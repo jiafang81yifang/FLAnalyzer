@@ -43,7 +43,9 @@ try {
 # a777bd5 = 四套比分矩阵五段改造(市均×竞彩对比/市短/市热/冷门窗口)+市均前16进球矩阵
 #           +TG正文全中文(原因码/来源标识集中映射,模型英文回包重试)
 #           +0球~7+ 均赔/比分表固定两页(0~3球/4~7+)且页间页尾各自成条
-$PinCommit = 'a777bd5e22018df5823871ca893938e0bf34458f'
+# 2844f0c = 视角7顺位追踪矩阵接回报告(独立成条) + API-Football作市场数据补充源
+#           (向导里配 API_FOOTBALL_KEY，--check-api-football 可自检连通)
+$PinCommit = '2844f0ca392a740ceae85ecf78613ee98ccbe5fb'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
