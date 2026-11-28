@@ -2362,8 +2362,14 @@ class DeepSeekAnalyzer:
         # 列分隔：同一组内（市均赔率/市均占比）用一格空格，组与组之间用
         # 两格，读者一眼能看出「市均」这一组包着哪两个子列。
         seps = ['  ', '  ', ' ', '  ', ' ', '  ', '  ']
+        # Δ 的列名必须**自解释**：它右边紧挨着市均占比、竞彩占比两列，只写一个
+        # `Δ` 必然被读成「市均占比 − 竞彩占比」（实测用户就是这么读的）。
+        # 实际口径是 `market − theory`（与市热矩阵 `Δ=市均%−理论%` 同一把尺子），
+        # 而 theory 列本身不印，所以「对谁做差」只能写在列名上：
+        # `Δ对理论` = 相对理论概率的差。
+        delta_header = 'Δ对理论'
         groups = [('序', (0,)), ('比分', (1,)), ('市均', (2, 3)),
-                  ('竞彩', (4, 5)), ('Δ', (6,)), ('来源', (7,))]
+                  ('竞彩', (4, 5)), (delta_header, (6,)), ('来源', (7,))]
         aligns = ['right', 'left', 'right', 'right', 'right', 'right', 'right', 'left']
         # 表格其余各列取哪一格字段（`序` 单独按行号生成）。
         keys = ['', 'score', 'market_odds', 'market_pct', 'jc_odds', 'jc_pct', 'delta', 'source']
@@ -2382,7 +2388,7 @@ class DeepSeekAnalyzer:
                 values += [source_table_label(cell['source']) for cell in cells]
             col_widths.append(_widths(values + [
                 {'score': '比分', 'market_odds': '赔率', 'market_pct': '占比',
-                 'jc_odds': '赔率', 'jc_pct': '占比', 'delta': 'Δ',
+                 'jc_odds': '赔率', 'jc_pct': '占比', 'delta': delta_header,
                  'source': '来源'}[key],
             ]))
 
