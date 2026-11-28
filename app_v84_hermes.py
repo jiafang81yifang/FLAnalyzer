@@ -35882,6 +35882,9 @@ def analyze_match(m_obj, i=0, total=0, first_leg_score=None, all_first_scores=No
             _calib_full_markets = []
             # 数据源硬规则：仅澳客真值盘口；不再解析 API-Football / 500 校准阵列。
             # calibrate_lambdas_by_market 在 full_market_data 为空时仍可用 ref_ah/ref_ou 校准。
+            # 这条禁令只关「用境外 API 的 1x2/AH/OU 概率反推 λ 校准」，与「把 API-Football
+            # 的波胆赔率当市场数据填 31 表」是两件事：后者的入口在数据抓取段
+            # （`api_football_fill_market_gaps`），不经过这里，也不改 λ。
 
             # 【澳客真值锚定】始终准备外层权威盘口，供无样本时直接校准
             _ref_ah_for_calib = None
