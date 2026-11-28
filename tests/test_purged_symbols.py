@@ -206,3 +206,30 @@ def test_report_generator_guard_survives_its_deletion() -> None:
     audit_src = (ROOT / 'scripts' / 'full_audit.py').read_text(encoding='utf-8')
     assert 'tg-chat:report-generator-guarded' in audit_src
     assert 'current_tg_chat_id()' in audit_src
+
+
+# --------------------------------------------------------------------------- #
+# 同类方法的同名删除：RankTrackingMatrix.build_prompt_section
+# --------------------------------------------------------------------------- #
+# 与上面 `PURGED` 里那条 `build_prompt_section` **不是同一个东西**：
+# 那条指的是早已删除的**模块级**同名符号（同名不同物，历史记录，本单不动）；
+# 这里删的是 `RankTrackingMatrix` 的**类方法**，零调用点的死代码。
+# 两条各自独立钉住，谁也不改谁的条目。
+def test_class_method_build_prompt_section_is_absent_from_the_app() -> None:
+    """守卫：类方法的 `def` 不许回到 `app_v84_hermes.py`。
+
+    反证：把 `def build_prompt_section(...)` 加回 `RankTrackingMatrix` 里
+    → 本条变红（`'def build_prompt_section' not in ...` 失败）。
+    """
+    source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
+    assert 'def build_prompt_section' not in source
+
+
+def test_purged_module_level_entry_still_guards_its_own_symbol() -> None:
+    """`PURGED` 里那条条目仍在守它自己的对象：模块级同名符号不许回来。
+
+    本条同时证明那条历史条目**没有被**本单的类方法删除顺手改掉。
+    """
+    assert 'build_prompt_section' in PURGED
+    app = _app()
+    assert not hasattr(app, 'build_prompt_section')

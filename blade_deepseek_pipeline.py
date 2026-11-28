@@ -3239,6 +3239,18 @@ class DeepSeekAnalyzer:
             )
         sections.append('\n'.join(_goal_top))
 
+        # 4b3) 视角7：顺位追踪矩阵与拓扑过滤器。
+        #      信息与上面各段正交（四维顺位 / 位移极差 / 拓扑角色 /
+        #      马尔可夫稳态 / Fisher 权重），不含任何赔率，不重复任何数字。
+        #      自成一条消息：前 15 行是一张等宽表，与相邻的网格挤在同一条里
+        #      读者分不清表头属于谁；`\x0c` 是强制分页符，与三套矩阵、市均前16
+        #      同款写法。计算在调用方（app），这里只负责装配，取不到就不出这一段。
+        _rank7 = _as_lines(kwargs.get('rank_tracking_tg_lines'))
+        if not _rank7 and isinstance(payload, dict):
+            _rank7 = _as_lines(payload.get('rank_tracking_tg_lines'))
+        if _rank7:
+            sections.append('\x0c' + '\n'.join(_rank7))
+
         # 4c) 六盘口事实板：六块盘口逐行给值或「无数据（原因：…）」。
         #     紧贴在研判正文之前，读者先看到缺什么，再读结论。
         _six_fact = _as_lines(kwargs.get('six_market_fact_tg_lines'))
@@ -3297,6 +3309,10 @@ class DeepSeekAnalyzer:
         '市热·胜平负比分矩阵',
         '市均前15·进球赔率矩阵',
         '【市热·市短分布｜冷门窗口】',
+        # 视角7 顺位追踪矩阵：独立成条，且可以合法地整段不存在（15池凑不齐、
+        # 或上游没算），所以是可选段。登记进来是为了让 `_section_is_empty`
+        # 在它后面能正确切出段边界，不被当成上一段正文。
+        '【视角7：顺位追踪矩阵与拓扑过滤器】',
     )
     REGISTERED_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
         REQUIRED_TG_SECTIONS + OPTIONAL_TG_SECTIONS
