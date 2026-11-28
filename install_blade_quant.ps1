@@ -40,7 +40,10 @@ try {
 # 9edddaa = 竞彩31/市场26·25 比分口径模块上线(同口径桶比较进报告) + 10万组e2e压测与冻结时钟
 # da5f14c = 澳客双路由按序回退(直连优先)+NO_PROXY 不再被当日志出口+cookie预热真的发生
 #           +六盘口整侧未抓不再报0条+测试不再依赖开球时间
-$PinCommit = 'da5f14cd40c9acd06788fae25e626b01515fdbfb'
+# a777bd5 = 四套比分矩阵五段改造(市均×竞彩对比/市短/市热/冷门窗口)+市均前16进球矩阵
+#           +TG正文全中文(原因码/来源标识集中映射,模型英文回包重试)
+#           +0球~7+ 均赔/比分表固定两页(0~3球/4~7+)且页间页尾各自成条
+$PinCommit = 'a777bd5e22018df5823871ca893938e0bf34458f'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
