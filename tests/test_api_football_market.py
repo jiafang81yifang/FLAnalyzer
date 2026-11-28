@@ -162,6 +162,38 @@ def test_check_route_line_reports_the_route_actually_used() -> None:
     assert 'HTTP 200' in route_lines[0], route_lines
 
 
+def test_route_label_is_taken_before_requests_mutates_the_dict(monkeypatch) -> None:
+    """路由标签必须在请求**之前**取。
+
+    缺陷形态（实测）：`requests.Session.merge_environment_settings` 会往同一个
+    proxies dict 里 setdefault `no`（NO_PROXY 排除规则）与环境代理；请求之后再
+    读这个 dict，日志会把「代理」说成
+    `代理 http://127.0.0.1:7890/localhost,127.0.0.1,::1`
+    ——一个所有运行里都假的出口标签，而它正是自检输出的证据行。
+
+    这里用一条**独立的**代理 dict（不是 `_DIRECT_PROXIES` 那个单例），
+    否则 `_describe_route` 的恒等判断会把改动掩盖掉。
+    """
+    proxy_route = {'http': 'http://127.0.0.1:7890', 'https': 'http://127.0.0.1:7890'}
+    monkeypatch.setattr(app, 'API_FOOTBALL_KEY', REAL_KEY)
+    monkeypatch.setattr(app, '_http_routes', lambda url=None: [proxy_route])
+    captured: list[tuple] = []
+
+    def _get(url, headers=None, timeout=None, proxies=None, verify=None, params=None):
+        # 复刻 requests 的行为：合并环境设置时往同一个 dict 写入排除规则。
+        if isinstance(proxies, dict):
+            proxies.setdefault('no', 'localhost,127.0.0.1,::1')
+        return _Resp(200, _status_payload())
+
+    monkeypatch.setattr(app.requests, 'get', _get)
+    app.safe_api_get('https://v3.football.api-sports.io/status', headers={'k': 'v'},
+                     route_log=lambda label, result: captured.append((label, result)))
+    assert captured, 'route_log 没被调用'
+    label = captured[0][0]
+    assert label == '代理 http://127.0.0.1:7890', f'路由标签被请求后的 dict 污染了：{label!r}'
+    assert 'localhost' not in label, label
+
+
 # --------------------------------------------------------------------------- #
 # 2. 明文 key 不入仓库
 # --------------------------------------------------------------------------- #
@@ -490,6 +522,30 @@ def test_fixture_id_is_never_guessed(monkeypatch) -> None:
     assert app.api_football_fixture_for(rec) == '1649500'
     # 记录上带了 id 就直接用。
     assert app.api_football_fixture_for({'api_fixture_id': '42'}) == '42'
+
+
+def test_diagnostics_shows_api_football_without_any_request(monkeypatch) -> None:
+    """`--diagnose` 只报「配没配 / 能不能用」，不发请求（真实连通性走自检）。"""
+    monkeypatch.setattr(app, 'API_FOOTBALL_KEY', '')
+    text = app.format_system_diagnostics_text(force_tg_check=False)
+    assert 'API-Football key: missing' in text, text
+    monkeypatch.setattr(app, 'API_FOOTBALL_KEY', REAL_KEY)
+    monkeypatch.setattr(app, 'API_FOOTBALL_ENABLED', True)
+    monkeypatch.setattr(app, 'API_FOOTBALL_AVAILABLE', True)
+    text2 = app.format_system_diagnostics_text(force_tg_check=False)
+    assert 'API-Football key: present (enabled)' in text2, text2
+    # 不发请求：诊断文本里不带 HTTP 状态码行（那是自检才有的）。
+    assert 'HTTP 状态码' not in text2
+
+
+def test_cli_flag_is_wired_as_headless() -> None:
+    """`--check-api-football` 必须进 CLI 分流（否则会去起 Streamlit 页面）。"""
+    source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
+    assert "_CLI_CHECK_API_FOOTBALL = ('--check-api-football' in sys.argv)" in source
+    assert '_CLI_CHECK_API_FOOTBALL' in source.split('_CLI_HEADLESS = (')[1][:200]
+    assert 'if _CLI_CHECK_API_FOOTBALL:' in source
+    # 退出码要能让脚本判断：连通 0，失败 1。
+    assert "sys.exit(0 if _af_check.get('ok') else 1)" in source
 
 
 # --------------------------------------------------------------------------- #

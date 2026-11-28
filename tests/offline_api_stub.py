@@ -1,4 +1,4 @@
-"""Offline HTTPS/HTTP fake for api.telegram.org and api.deepseek.com.
+"""Offline HTTPS/HTTP fake for api.telegram.org, api.deepseek.com and api-sports.io.
 
 Routes are chosen from the URL path so the wizard's real code paths run
 unchanged: it just points its base URLs at this server.
@@ -6,6 +6,9 @@ unchanged: it just points its base URLs at this server.
   /bot<token>/getMe   -> 200 {"ok":true,"result":{"username":...}} for good tokens
                          401 {"ok":false} for tokens containing "bad"
   /user/balance       -> 200 for keys starting with "sk-good", 401 otherwise
+  /status             -> 200 for a 32-char lowercase hex key in the
+                         `x-apisports-key` header (shape matches the real
+                         API-Football /status), 401 otherwise
 
 A control port lets tests flip modes (e.g. force connection refusal) without
 restarting, and records every request path so tests can assert the token
@@ -91,6 +94,26 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {'is_available': True, 'balance_infos': []})
                 return
             self._send(401, {'error': {'message': 'invalid key'}})
+            return
+
+        if path == '/status':
+            # API-Football 的 /status：key 走 x-apisports-key 头。32 位小写十六进制
+            # 视为有效（与真实服务的形状一致），其余 401。
+            key = (self.headers.get('x-apisports-key') or '').strip()
+            if len(key) == 32 and all(c in '0123456789abcdef' for c in key):
+                self._send(200, {
+                    'get': 'status', 'parameters': [], 'errors': [], 'results': 0,
+                    'paging': {'current': 1, 'total': 1},
+                    'response': {
+                        'account': {'firstname': 'Test', 'lastname': 'Account',
+                                    'email': 'test@example.com'},
+                        'subscription': {'plan': 'Pro', 'end': '2026-12-28T17:22:54+00:00',
+                                         'active': True},
+                        'requests': {'current': 5, 'limit_day': 7500},
+                    },
+                })
+                return
+            self._send(401, {'get': 'status', 'errors': {'token': 'invalid'}, 'response': []})
             return
 
         self._send(404, {'ok': False, 'description': 'not found'})

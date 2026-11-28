@@ -818,6 +818,10 @@ API_FOOTBALL_KEY = (
     or _blade_config_env_value('API_FOOTBALL_KEY')
     or ''
 ).strip()
+#: 守卫把不可用的 key 清空之后，自检仍需知道「用户填了东西、只是形态不对」。
+#: 这一份是**清空前**的原文，只在 `--check-api-football` 里用来区分
+#: 「无 key」与「key 形态非法」两种失败；它从不参与任何请求，也从不打印。
+_API_FOOTBALL_KEY_RAW = API_FOOTBALL_KEY
 API_FOOTBALL_BASE_URL = (
     os.environ.get('API_FOOTBALL_BASE_URL')
     or os.environ.get('BLADE_API_FOOTBALL_BASE_URL')
@@ -1081,25 +1085,29 @@ def safe_api_get(url, headers=None, timeout=20, params=None, route_log=None):
         requests.exceptions.ProxyError,
     )
 
-    def _note(route, result):
+    def _note(route_label, result):
         if not callable(route_log):
             return
         try:
-            route_log(_describe_route(route), result)
+            route_log(route_label, result)
         except Exception:  # noqa: BLE001,S110 - 日志回调失败不能影响请求  # nosec B110
             pass
 
     # 第一轮：HTTPS（代理可用才先走，失败后直连且不吃环境代理）
     for proxies in _proxies_list:
+        # 标签必须在请求**之前**取：requests 的 merge_environment_settings 会把
+        # NO_PROXY / 环境代理 setdefault 进同一个 dict，请求后再读就会多出
+        # `no=localhost,...` 这类排除规则，日志会把「直连」说成代理。
+        _route_label = _describe_route(proxies)
         try:
             r = requests.get(url, headers=headers, timeout=timeout,
                              proxies=cast(Any, proxies), verify=_verify_tls, params=params)
         except _net_errors as exc:
-            _note(proxies, f'网络失败（{type(exc).__name__}）')
+            _note(_route_label, f'网络失败（{type(exc).__name__}）')
             if proxies is not _DIRECT_PROXIES:
                 _forget_dead_proxy()
             continue
-        _note(proxies, f'HTTP {getattr(r, "status_code", "?")}')
+        _note(_route_label, f'HTTP {getattr(r, "status_code", "?")}')
         if _is_api_football_target(url):
             _api_football_note_quota_from_headers(r)
         return r
@@ -1107,18 +1115,19 @@ def safe_api_get(url, headers=None, timeout=20, params=None, route_log=None):
     http_url = _downgrade_okooo_https(url)
     if http_url:
         for proxies in _proxies_list:
+            _route_label = _describe_route(proxies)
             try:
                 r = requests.get(http_url, headers=headers, timeout=timeout,
                                  proxies=cast(Any, proxies), params=params)
             except _net_errors as exc:
-                _note(proxies, f'网络失败（{type(exc).__name__}）')
+                _note(_route_label, f'网络失败（{type(exc).__name__}）')
                 if proxies is not _DIRECT_PROXIES:
                     _forget_dead_proxy()
                 continue
-            _note(proxies, f'HTTP {getattr(r, "status_code", "?")}')
+            _note(_route_label, f'HTTP {getattr(r, "status_code", "?")}')
             return r
     if not _proxies_list:
-        _note(_DIRECT_PROXIES, '无可用路由')
+        _note('直连', '无可用路由')
     print(f"   ⚠️ [safe_api_get] 所有链路均失败，return None 让调用方降级: {str(url)[:80]}")
     return None
 
@@ -1168,6 +1177,16 @@ def api_football_check_lines(key=None, probe=None, route_log=None):
     """
     raw_key = API_FOOTBALL_KEY if key is None else key
     text_key = str(raw_key or '').strip()
+    # 没有可用 key 时，还要分清「用户根本没填」与「填了但形态不对」：
+    # 后者是被守卫清空后的状态，`_API_FOOTBALL_KEY_RAW` 保留的是原文。
+    if key is None and not text_key:
+        try:
+            if not secret_shape_issue(_API_FOOTBALL_KEY_RAW, 'api_football'):
+                text_key = ''  # 原文本来就没有东西
+            else:
+                text_key = str(_API_FOOTBALL_KEY_RAW or '').strip()
+        except Exception:  # noqa: BLE001 - 自检不能因为这一层抛异常
+            text_key = ''
     out = {
         'ok': False, 'lines': [], 'verdict': '', 'reason_code': '',
         'http_status': None, 'route': '', 'status': {},
@@ -1187,7 +1206,7 @@ def api_football_check_lines(key=None, probe=None, route_log=None):
 
     shape = secret_shape_issue(text_key, 'api_football')
     if shape:
-        lines.append(f'key: 已填写，但形态不合法：{shape}')
+        lines.append('key: 已填写，但形态不合法（不打印内容）')
         out['verdict'] = f'{API_FOOTBALL_CHECK_FAIL_PREFIX}（key 形态不合法：{shape}）'
         out['reason_code'] = 'bad_key_shape'
         lines.append(f'结论: {out["verdict"]}')
@@ -7046,6 +7065,10 @@ def build_system_diagnostics(force_tg_check=False):
         'db': db_status,
         'deepseek_key_present': bool(os.environ.get('DEEPSEEK_API_KEY') or os.environ.get('DEEPSEEK_KEY')),
         'telegram_token_present': token_present,
+        'api_football_key_present': bool(API_FOOTBALL_KEY),
+        'api_football_enabled': bool(API_FOOTBALL_ENABLED),
+        'api_football_available': bool(API_FOOTBALL_AVAILABLE),
+        'api_football_quota': dict(_API_FOOTBALL_QUOTA_STATE),
         'telegram_getme': getme,
         'viscosity': {
             'source': VISCOSITY_SOURCE_UNAVAILABLE,
@@ -7076,6 +7099,12 @@ def format_system_diagnostics_text(force_tg_check=False):
         f"DB row_counts: {counts_text}",
         f"DeepSeek key: {'present' if diag.get('deepseek_key_present') else 'missing'}",
         f"Telegram token: {'present' if diag.get('telegram_token_present') else 'missing'}",
+        # 只看「配没配 / 能不能用」，不发请求：真实连通性用 --check-api-football。
+        "API-Football key: " + ('present' if diag.get('api_football_key_present') else 'missing')
+        + (" (enabled)" if diag.get('api_football_enabled') else " (disabled)")
+        + ("" if diag.get('api_football_available') else " (quota reserved)")
+        if diag.get('api_football_key_present') else
+        "API-Football key: missing (market data from okooo only)",
         f"Telegram getMe: {getme.get('status') or 'unknown'}"
         + (f" @{getme.get('username')}" if getme.get('username') else ''),
         f"Proxy route: {proxy.get('route') or 'auto'}",
