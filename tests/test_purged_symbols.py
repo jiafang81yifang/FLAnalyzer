@@ -23,7 +23,9 @@ import io
 import os
 import re
 import sys
+import threading
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -101,20 +103,53 @@ def test_purged_symbol_is_really_gone(name: str) -> None:
 
 
 def test_no_registry_points_at_a_purged_symbol() -> None:
-    """A string-keyed registry that still names a purged callable would raise at dispatch."""
+    """A string-keyed registry that still names a purged callable would raise at dispatch.
+
+    `deepseek_flash_skill_dispatch` hands every entry to
+    `_start_background_skill`, which spawns a daemon thread and returns
+    immediately. Calling it for real therefore leaves a worker running
+    `auto_run` after the test has finished — and because
+    `scripts/sweep_100k_e2e.run_shard` redirects `app.HISTORY_FILE` with
+    `mock.patch.object(app, ...)` (a *process-wide* module attribute), that
+    worker can write into whichever history file the next test is using. That is
+    how the E9 replay comparison came to read a record it did not write.
+
+    The docstring always said "resolve every registry entry without starting the
+    background work"; this test now actually does that: the background launcher
+    is replaced, so dispatch's registry resolution is exercised but nothing is
+    spawned. `tests/conftest.py::_join_stray_threads` is the backstop for any
+    other test that forgets.
+    """
     app = _app()
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-        dispatch = app.deepseek_flash_skill_dispatch
-        # resolve every registry entry without starting the background work
-        source = inspect.getsource(dispatch)
-    for name in PURGED:
-        assert name not in source, f'deepseek_flash_skill_dispatch still references purged {name}'
-    # And the real registry resolves: every value is a live module attribute.
-    for key in ('auto_run', 'game_theory', 'harvest', 'furnace', 'review', 'compare'):
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            out = dispatch(key)
-        assert '未知技能' not in out, f'dispatch registry lost {key!r}'
+    launched: list[str] = []
+
+    def _record_only(label, fn):
+        # Same return shape as the real launcher, but no thread.
+        launched.append(str(label))
+        return f'【{label}】已在后台开始。页面不会停，进度写在这个运行窗口里。'
+
+    with mock.patch.object(app, '_start_background_skill', _record_only):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            dispatch = app.deepseek_flash_skill_dispatch
+            source = inspect.getsource(dispatch)
+        for name in PURGED:
+            assert name not in source, (
+                f'deepseek_flash_skill_dispatch still references purged {name}'
+            )
+        # And the real registry resolves: every value is a live module attribute.
+        for key in ('auto_run', 'game_theory', 'harvest', 'furnace', 'review', 'compare'):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                out = dispatch(key)
+            assert '未知技能' not in out, f'dispatch registry lost {key!r}'
+
+    assert len(launched) == 6, (
+        f'dispatch 应当对六个登记项都请求启动后台，实际 {launched!r}'
+    )
+    assert not [t for t in threading.enumerate()
+                if t is not threading.current_thread() and t.name.endswith('(_job)')], (
+        'dispatch 仍然起了后台线程——本测试必须不启动后台工作'
+    )
 
 
 def test_embedded_payload_does_not_reintroduce_a_purged_name() -> None:
