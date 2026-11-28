@@ -617,7 +617,8 @@ if (Test-Path $ConfigEnv) {
 }
 Write-Host ""
 
-Write-Host "配置 Telegram / DeepSeek / API-Football 请运行 configure_blade_quant.ps1。" -ForegroundColor Cyan
+Write-Host "配置 Telegram / DeepSeek 请运行 configure_blade_quant.ps1。" -ForegroundColor Cyan
+Write-Host "配置 API-Football（市场数据补充源）同样在这个向导里。" -ForegroundColor Cyan
 Write-Host "下一步（复制这一行运行）：" -ForegroundColor White
 Write-Host ""
 Write-Host "  $psHostExe -NoProfile -ExecutionPolicy Bypass -File `"$ConfigScript`"" -ForegroundColor Yellow
