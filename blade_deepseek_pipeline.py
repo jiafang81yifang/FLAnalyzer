@@ -447,8 +447,35 @@ SOURCE_LABELS: dict[str, str] = {
     'okooo_mobile_jc_official': '澳客手机竞彩官方',
     'local': '本地',
     'deepseek': 'DeepSeek 模型',
+    'api_football': 'API-Football 市场',
     'unknown': '未知来源',
 }
+
+#: 31 表来源列的**缩写名**：`SOURCE_LABELS` 之外新增的一层，长名一个都没删。
+#:
+#: 31 表表头已经把「市均 / 竞彩 / Δ」提到表头一次，行里只剩数字；来源列若继续
+#: 印「澳客桌面比分均」8 字，整张表有一半宽度被重复的全名占掉。缩写统一取
+#: **全角 2 字**（显示宽度 4），来源列才能既窄又逐行等宽。
+#:
+#: 长名仍然用于汇总行之外的所有地方（`source_label`）。短名只在 31 表表体
+#: 与汇总行里出现。键集合必须与 31 表能产出的来源令牌一致；查不到时退回长名
+#: （绝不编一个缩写）。
+#:
+#: 口径：`澳比`=澳客桌面比分均（市场主源），`竞比`=竞彩官方 31 项比分盘
+#: （竞彩专指中国竞彩），`外比`=API-Football 的境外公司波胆盘（市场补充源）。
+SOURCE_SHORT_LABELS: dict[str, str] = {
+    'desktop_cs': '澳比',
+    'jc_official': '竞比',
+    'api_football': '外比',
+}
+
+#: 31 表表体里**已经启用缩写**的来源令牌。
+#:
+#: `desktop_cs` / `jc_official` 那一列的缩写切换属于 31 表版式改造（在途分支），
+#: 本单不动，避免两条在途分支改同一处渲染。本单新增的**市场补充源**
+#: `api_football` 自带上表就用缩写（全角 2 字，与「澳比 / 竞比」同宽）：
+#: 否则「API-Football 市场」8 字会把整张表撑宽，反而改动了版式。
+SOURCE_SHORT_IN_TABLE: frozenset = frozenset({'api_football'})
 
 #: 未知令牌的兜底**必须是中文**，并且把原令牌放进括号里供排障。
 #: 括号里的英文是排障位：用户明确要求「映射表要有一处兜底，兜底也必须是中文，
@@ -542,6 +569,35 @@ def source_label_mapping(source: Any) -> str:
     if not token or token in ('-', '—'):
         return token or '-'
     return f'{source_label(token)}（{token}）'
+
+
+def source_short_label(source: Any) -> str:
+    """来源标识 → **31 表专用缩写**（`api_football` → 外比）。
+
+    这是 `source_label` 之外新增的一层，长名一个字都没删：汇总行、日志、
+    `source_label_mapping` 里仍然是「API-Football 市场」这样的全名。
+    缩写表里没有的令牌退回 `source_label`（可能带排障括号），绝不编缩写：
+    猜一个两字名比印长名更糟——读者会把它当成登记的来源。
+    """
+    token = _clean_token(source)
+    if not token or token in ('-', '—'):
+        return token or '-'
+    known = SOURCE_SHORT_LABELS.get(token)
+    if known:
+        return known
+    return source_label(token)
+
+
+def source_table_label(source: Any) -> str:
+    """31 表表体用的来源名：已启用缩写的令牌给短名，其余一律长名。
+
+    只有 `SOURCE_SHORT_IN_TABLE` 里的令牌会缩——31 表版式改造在途分支正在改
+    `desktop_cs` / `jc_official` 那一列，本单不碰。
+    """
+    token = _clean_token(source)
+    if token in SOURCE_SHORT_IN_TABLE:
+        return source_short_label(token)
+    return source_label(token)
 
 
 #: 正文里出现这些**纯英文小标题**时，按它翻译；模型自己造的小标题走
@@ -2123,7 +2179,7 @@ class DeepSeekAnalyzer:
             'desktop_cs' if t == 'market_avg_odds' else ('jc_official' if t == 'jc_score_odds' else t)
             for t in _src_tokens
         ]
-        source_w = max([_display_width(source_label(t)) for t in _src_tokens] or [1])
+        source_w = max([_display_width(source_table_label(t)) for t in _src_tokens] or [1])
         for idx, row in enumerate(rows, 1):
             score = str(row.get('score') or '')
             market = _f(row.get('market'))
@@ -2179,7 +2235,7 @@ class DeepSeekAnalyzer:
             # 与比分列同一套理由、同一份 `_display_width`。
             lines.append(
                 f'  {idx:02d} {_cell_fit(score, score_w, "left")} 市均{market_txt:>7s} {market_pct:>7s} '
-                f'竞彩{jc_txt:>7s} {jc_pct:>7s} Δ{delta:>7s} {_cell_fit(source_label(src), source_w, "left")}'
+                f'竞彩{jc_txt:>7s} {jc_pct:>7s} Δ{delta:>7s} {_cell_fit(source_table_label(src), source_w, "left")}'
             )
         # 来源计数用中文名 + 括号原标识：读者读得懂「澳客桌面比分均」，
         # 括号里的 `desktop_cs` 留在唯一允许的排障位上。

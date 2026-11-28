@@ -5,6 +5,7 @@ FLAnalyzer - blade-quant 配置向导（Windows PowerShell 5.1 兼容）
   一次一个问题地配置可选项，不需要 setx，不需要手工编辑文件，不需要管理员权限：
     * Telegram 机器人 token（会真的调用 getMe 校验）
     * DeepSeek API key（可选在线校验）
+    * API-Football key（可选在线校验：/status 一次给出套餐、到期日与当日用量）
     * 本机代理（自动探测 127.0.0.1 的 7890 / 7897 / 10809 / 1080）
   配置写入安装目录下的 config.env（严格 UTF-8 无 BOM，每行一个 KEY=VALUE）。
 
@@ -61,15 +62,18 @@ $ConfigName  = 'config.env'
 $ProxyPorts  = @(7890, 7897, 10809, 1080)
 $KeyTelegram = 'TELEGRAM_BOT_TOKEN'
 $KeyDeepSeek = 'DEEPSEEK_API_KEY'
+$KeyApiFootball = 'API_FOOTBALL_KEY'
 $KeyProxy    = 'OKOOO_PROXY'
-$KeyOrder    = @($KeyTelegram, $KeyDeepSeek, $KeyProxy)
+$KeyOrder    = @($KeyTelegram, $KeyDeepSeek, $KeyApiFootball, $KeyProxy)
 $MaskTail    = '********'
 
 # Test-only overrides; leave these alone in normal use.
 $TelegramBase = 'https://api.telegram.org'
 $DeepSeekBase = 'https://api.deepseek.com'
+$ApiFootballBase = 'https://v3.football.api-sports.io'
 if ($env:BLADE_CONFIG_TG_BASE) { $TelegramBase = ([string]$env:BLADE_CONFIG_TG_BASE).TrimEnd('/') }
 if ($env:BLADE_CONFIG_DS_BASE) { $DeepSeekBase = ([string]$env:BLADE_CONFIG_DS_BASE).TrimEnd('/') }
+if ($env:BLADE_CONFIG_AF_BASE) { $ApiFootballBase = ([string]$env:BLADE_CONFIG_AF_BASE).TrimEnd('/') }
 
 # --------------------------------------------------------------------------- #
 # Output helpers
@@ -271,7 +275,7 @@ function Save-ConfigEnv([string]$Path, $Values) {
 # --------------------------------------------------------------------------- #
 # HTTP probing. No URL is ever printed: the Telegram URL embeds the token.
 # --------------------------------------------------------------------------- #
-function Invoke-JsonGet([string]$Url, [string]$ProxyUrl = '', [string]$Bearer = '', [int]$TimeoutSec = 12) {
+function Invoke-JsonGet([string]$Url, [string]$ProxyUrl = '', [string]$Bearer = '', [int]$TimeoutSec = 12, $ExtraHeaders = $null) {
     $result = @{ Outcome = 'network'; HttpStatus = 0; Body = ''; Reason = 'unknown' }
 
     $request = $null
@@ -294,6 +298,11 @@ function Invoke-JsonGet([string]$Url, [string]$ProxyUrl = '', [string]$Bearer = 
         }
         if ($Bearer -ne '') {
             $request.Headers.Add('Authorization', 'Bearer ' + $Bearer)
+        }
+        if ($null -ne $ExtraHeaders) {
+            foreach ($hk in $ExtraHeaders.Keys) {
+                $request.Headers.Add([string]$hk, [string]$ExtraHeaders[$hk])
+            }
         }
     } catch {
         $result.Reason = 'request_setup'
@@ -410,6 +419,47 @@ function Test-DeepSeekKey([string]$Key, [int]$ProxyPort = 0) {
             $result.HttpStatus = $raw.HttpStatus
             if ($raw.HttpStatus -eq 200) {
                 $result.Status = 'ok'
+                return $result
+            }
+            if ($raw.HttpStatus -eq 401 -or $raw.HttpStatus -eq 403) {
+                $result.Status = 'invalid'
+                return $result
+            }
+            $result.Status = 'other'
+            $result.Reason = 'http_status'
+            return $result
+        }
+        $result.Reason = $raw.Reason
+    }
+    $result.Status = 'network'
+    return $result
+}
+
+function Test-ApiFootballKey([string]$Key, [int]$ProxyPort = 0) {
+    # API-Football（api-sports.io）的 key 走 `x-apisports-key` 头，/status 同时给出
+    # 套餐、到期日与当日用量：一次请求三件事。key 绝不打印。
+    $result = @{ Status = 'network'; HttpStatus = 0; Reason = 'unknown'; Plan = ''; End = ''; Used = ''; Limit = '' }
+    if ($Key -eq '') { $result.Reason = 'empty'; return $result }
+    $url = $ApiFootballBase + '/status'
+    $headers = @{ 'x-apisports-key' = $Key }
+
+    foreach ($proxy in (Get-ProxyCandidates -Port $ProxyPort)) {
+        $raw = Invoke-JsonGet -Url $url -ProxyUrl $proxy -TimeoutSec 12 -ExtraHeaders $headers
+        if ($raw.Outcome -eq 'http') {
+            $result.HttpStatus = $raw.HttpStatus
+            if ($raw.HttpStatus -eq 200) {
+                $payload = ConvertFrom-JsonSafe -Text $raw.Body
+                $block = $null
+                if ($null -ne $payload) {
+                    try { $block = $payload.response } catch { $block = $null }
+                }
+                $result.Status = 'ok'
+                if ($null -ne $block) {
+                    try { $result.Plan = [string]$block.subscription.plan } catch { $result.Plan = '' }
+                    try { $result.End = [string]$block.subscription.end } catch { $result.End = '' }
+                    try { $result.Used = [string]$block.requests.current } catch { $result.Used = '' }
+                    try { $result.Limit = [string]$block.requests.limit_day } catch { $result.Limit = '' }
+                }
                 return $result
             }
             if ($raw.HttpStatus -eq 401 -or $raw.HttpStatus -eq 403) {
@@ -670,6 +720,77 @@ function Read-DeepSeekKey([string]$Current, [int]$ProxyPort) {
     return $Current
 }
 
+function Read-ApiFootballKey([string]$Current, [int]$ProxyPort) {
+    # 与 DeepSeek 同一套问答：粘贴 → 可选联网校验 → 保存/重试/跳过。
+    # key 只写 config.env；任何分支都不回显，只显示前 4 位 + 星号。
+    Write-Step 'API-Football key（可选，市场数据补充源）'
+    Write-Note '在 dashboard.api-football.com 的 API key 里复制，用来补境外公司的波胆赔率。'
+
+    if ($Current -ne '') {
+        Write-Note ('当前值：' + (Format-MaskedValue -Value $Current))
+        Write-Note '直接回车 = 保持不变；粘贴新 key = 替换。'
+    } else {
+        Write-Note '直接回车 = 这次先跳过（市场数据仍走澳客，功能正常）。'
+    }
+
+    $attempts = 0
+    while ($attempts -lt 12) {
+        $attempts = $attempts + 1
+        $answer = ([string](Read-SecretInput -Prompt 'API-Football key')).Trim()
+        if ($answer -eq '') { return $Current }
+        if ($answer -match '[\s"' + [char]39 + '<>|&]') {
+            Write-Warn '这不像一个 API-Football key（里面有空格或引号），没有保存。'
+            continue
+        }
+        if ($answer -notmatch '^[0-9a-f]{32}$') {
+            Write-Warn 'API-Football 的 key 是 32 位小写十六进制（0-9a-f），这个不是，没有保存。'
+            continue
+        }
+
+        if (-not (Read-YesNo -Prompt '现在联网校验这个 key 吗？' -Default $true)) {
+            Write-Note '已跳过校验，直接保存。'
+            return $answer
+        }
+
+        Write-Note '正在向 API-Football 校验……'
+        $check = Test-ApiFootballKey -Key $answer -ProxyPort $ProxyPort
+        if ($check.Status -eq 'ok') {
+            $detail = ''
+            if ($check.Plan -ne '') { $detail = $detail + '套餐 ' + $check.Plan }
+            if ($check.End -ne '') { $detail = $detail + '，到期 ' + $check.End }
+            if ($check.Used -ne '' -or $check.Limit -ne '') {
+                $detail = $detail + '，当日 ' + $check.Used + '/' + $check.Limit
+            }
+            if ($detail -ne '') { Write-Ok ('key 有效（' + $detail + '）。') }
+            else { Write-Ok 'key 有效。' }
+            return $answer
+        }
+        if ($check.Status -eq 'invalid') {
+            $code = ''
+            if ($check.HttpStatus -gt 0) { $code = '（HTTP ' + [string]$check.HttpStatus + '）' }
+            Write-Warn ('API-Football 拒绝了这个 key' + $code + '，没有保存。')
+            Write-Note '请到 dashboard.api-football.com 核对；直接回车可跳过。'
+            continue
+        }
+
+        $detail = Format-NetworkReason -Reason $check.Reason
+        if ($check.HttpStatus -gt 0) { $detail = 'HTTP ' + [string]$check.HttpStatus }
+        Write-Warn ('没法完成校验：' + $detail + '。')
+        Write-Note 'Clash 没开时 api-sports.io 常常连不上，这不代表 key 有问题。'
+        $choice = Read-Choice -Prompt '仍然保存 / 重试 / 跳过 (s/r/k)' -Valid @('s', 'r', 'k')
+        if ($choice -eq 's') {
+            Write-Warn '已保存未经校验的 key。'
+            return $answer
+        }
+        if ($choice -eq 'k') {
+            Write-Note '已跳过，保留原来的设置。'
+            return $Current
+        }
+    }
+    Write-Warn '尝试次数太多，API-Football key 保持原样。'
+    return $Current
+}
+
 function Read-ProxySetting([string]$Current, [int]$LivePort) {
     # Returns @{ Action = keep|set|unset; Value = url }. keep also covers "there
     # was nothing configured before", so a re-run never drops a proxy by accident.
@@ -776,9 +897,11 @@ foreach ($key in $state.Values.Keys) { $values[$key] = [string]$state.Values[$ke
 
 $currentTelegram = ''
 $currentDeepSeek = ''
+$currentApiFootball = ''
 $currentProxy = ''
 if ($values.Contains($KeyTelegram)) { $currentTelegram = [string]$values[$KeyTelegram] }
 if ($values.Contains($KeyDeepSeek)) { $currentDeepSeek = [string]$values[$KeyDeepSeek] }
+if ($values.Contains($KeyApiFootball)) { $currentApiFootball = [string]$values[$KeyApiFootball] }
 if ($values.Contains($KeyProxy)) { $currentProxy = [string]$values[$KeyProxy] }
 
 Write-Host ''
@@ -795,6 +918,9 @@ if ($telegram -ne '') { $values[$KeyTelegram] = $telegram } else { $values.Remov
 
 $deepseek = Read-DeepSeekKey -Current $currentDeepSeek -ProxyPort $livePort
 if ($deepseek -ne '') { $values[$KeyDeepSeek] = $deepseek } else { $values.Remove($KeyDeepSeek) }
+
+$apiFootball = Read-ApiFootballKey -Current $currentApiFootball -ProxyPort $livePort
+if ($apiFootball -ne '') { $values[$KeyApiFootball] = $apiFootball } else { $values.Remove($KeyApiFootball) }
 
 $proxyResult = Read-ProxySetting -Current $currentProxy -LivePort $livePort
 if ($proxyResult.Action -eq 'set') { $values[$KeyProxy] = $proxyResult.Value }
@@ -828,6 +954,7 @@ if ($ScriptSelf -ne '') {
     Write-Note ('以后随时可以再运行本向导：' + $ScriptSelf)
     Write-Note ('只看状态：' + $ScriptSelf + ' --check')
 }
+Write-Note ('验证 API-Football 是否连通（在安装目录里）：& "' + (Join-PathSafe $dir $RelPython) + '" "' + (Join-PathSafe $dir 'app_v84_hermes.py') + '" --check-api-football')
 Write-Host ''
 
 exit 0

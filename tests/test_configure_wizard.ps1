@@ -35,9 +35,11 @@ function Invoke-Wizard {
     param([string]$WizardPath, [string[]]$Lines, [string]$Dir, [string]$Stub)
     $savedTg = $env:BLADE_CONFIG_TG_BASE
     $savedDs = $env:BLADE_CONFIG_DS_BASE
+    $savedAf = $env:BLADE_CONFIG_AF_BASE
     if ($Stub -ne '') {
         $env:BLADE_CONFIG_TG_BASE = $Stub
         $env:BLADE_CONFIG_DS_BASE = $Stub
+        $env:BLADE_CONFIG_AF_BASE = $Stub
     }
     try {
         $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -68,6 +70,7 @@ function Invoke-Wizard {
     } finally {
         $env:BLADE_CONFIG_TG_BASE = $savedTg
         $env:BLADE_CONFIG_DS_BASE = $savedDs
+        $env:BLADE_CONFIG_AF_BASE = $savedAf
     }
 }
 
@@ -128,6 +131,7 @@ $r = Invoke-Wizard -WizardPath $Wizard -Dir $dir1 -Stub $Stub -Lines @(
     $bogus,     # telegram: rejected by stub (401)
     '',         # telegram: empty -> skip
     '',         # deepseek: skip
+    '',         # api-football: skip
     'y'         # proxy: leave unset
 )
 Check 'bogus-token: exit 0' ($r.ExitCode -eq 0) ("exit=" + $r.ExitCode)
@@ -148,6 +152,7 @@ $r = Invoke-Wizard -WizardPath $Wizard -Dir $dir2 -Stub 'http://127.0.0.1:9' -Li
     $unverified,  # telegram: connection refused -> network path
     's',          # save anyway
     '',           # deepseek: skip
+    '',           # api-football: skip
     'y'           # proxy: leave unset
 )
 Check 'save-anyway: exit 0' ($r.ExitCode -eq 0) ("exit=" + $r.ExitCode)
@@ -162,10 +167,14 @@ Write-Host '-- 3. valid token prints username; deepseek accepted; proxy detected
 $dir3 = New-TempInstall
 $goodTg = '555000111:AAFakeGoodTokenValueAcceptedByStub'
 $goodDs = 'sk-good-test-key-abcdefghijklmnop'
+# 32 位小写十六进制：形态合法、由 offline stub 的 /status 判定有效（不是真实 key）。
+$goodAf = '0123456789abcdef0123456789abcdef'
 $r = Invoke-Wizard -WizardPath $Wizard -Dir $dir3 -Stub $Stub -Lines @(
     $goodTg,
     $goodDs,
     'y',        # validate deepseek
+    $goodAf,
+    'y',        # validate api-football
     'y'         # proxy prompt (no live proxy -> leave unset)
 )
 Check 'good-token: exit 0' ($r.ExitCode -eq 0) ("exit=" + $r.ExitCode)
@@ -175,16 +184,19 @@ $cfg3 = Join-Path $dir3 'config.env'
 $map3 = Read-ConfigMap $cfg3
 Check 'good-token: telegram saved' ($map3['TELEGRAM_BOT_TOKEN'] -eq $goodTg)
 Check 'good-token: deepseek saved' ($map3['DEEPSEEK_API_KEY'] -eq $goodDs)
+Check 'good-token: api-football saved' ($map3['API_FOOTBALL_KEY'] -eq $goodAf) ([string]$map3['API_FOOTBALL_KEY'])
+Check 'good-token: api-football shows plan' ($r.Output -match 'key 有效（套餐 Pro') $r.Output
 Check 'good-token: proxy key absent' (-not $map3.ContainsKey('OKOOO_PROXY')) ($map3.Keys -join ',')
 Check 'good-token: secrets not echoed' (-not $r.Output.Contains($goodTg)) $r.Output
 Check 'good-token: deepseek not echoed' (-not $r.Output.Contains($goodDs)) $r.Output
+Check 'good-token: api-football not echoed' (-not $r.Output.Contains($goodAf)) $r.Output
 $bytes3 = Get-ConfigBytes $cfg3
 $hasBom = $false
 if ($bytes3.Length -ge 3 -and $bytes3[0] -eq 0xEF -and $bytes3[1] -eq 0xBB -and $bytes3[2] -eq 0xBF) { $hasBom = $true }
 Check 'config.env: no BOM' (-not $hasBom)
 $text3 = [System.IO.File]::ReadAllText($cfg3, [System.Text.Encoding]::UTF8)
 Check 'config.env: CRLF line endings' ($text3.Contains("`r`n")) 
-Check 'config.env: one KEY=VALUE per line' (($text3 -split "`r`n" | Where-Object { $_ -match '^[A-Z_]+=' }).Count -eq 2) $text3
+Check 'config.env: one KEY=VALUE per line' (($text3 -split "`r`n" | Where-Object { $_ -match '^[A-Z_]+=' }).Count -eq 3) $text3
 
 # mask format: first 4 chars then asterisks
 Check 'summary: masks token as first 4 chars' ($r.Output -match ([regex]::Escape($goodTg.Substring(0, 4)) + '\*+')) $r.Output
@@ -195,6 +207,7 @@ Write-Host '-- 4. idempotent re-run keeps values on Enter' -ForegroundColor Cyan
 $r = Invoke-Wizard -WizardPath $Wizard -Dir $dir3 -Stub $Stub -Lines @(
     '',    # telegram: keep
     '',    # deepseek: keep
+    '',    # api-football: keep
     'y'    # proxy: leave unset
 )
 Check 'rerun: exit 0' ($r.ExitCode -eq 0) ("exit=" + $r.ExitCode)
@@ -255,7 +268,7 @@ $out8 = $run8.Output
 Check 'parse-quirks: telegram read' ($out8 -match 'TELEGRAM_BOT_TOKEN\s+已设置') $out8
 Check 'parse-quirks: deepseek read' ($out8 -match 'DEEPSEEK_API_KEY\s+已设置') $out8
 Check 'parse-quirks: proxy read verbatim' ($out8 -match 'OKOOO_PROXY.*http://127\.0\.0\.1:7890') $out8
-$r = Invoke-Wizard -WizardPath $Wizard -Dir $dir8 -Stub $Stub -Lines @('', '', 'y')
+$r = Invoke-Wizard -WizardPath $Wizard -Dir $dir8 -Stub $Stub -Lines @('', '', '', 'y')
 Check 'parse-quirks: rewrite exit 0' ($r.ExitCode -eq 0) ("exit=" + $r.ExitCode)
 $map8 = Read-ConfigMap $cfg8
 Check 'parse-quirks: quotes stripped on read' ($map8['TELEGRAM_BOT_TOKEN'] -eq '888777666:QuotedTokenValueFromFixtures') ([string]$map8['TELEGRAM_BOT_TOKEN'])
@@ -271,6 +284,7 @@ $r = Invoke-Wizard -WizardPath $Wizard -Dir $dir9 -Stub $Stub -Lines @(
     'sk-bad-rejected',   # deepseek rejected
     'y',                 # validate
     '',                  # key prompt again -> empty = skip
+    '',                  # api-football skip
     'y'                  # proxy unset
 )
 Check 'bad-deepseek: exit 0' ($r.ExitCode -eq 0) ("exit=" + $r.ExitCode)
