@@ -1,40 +1,57 @@
 """0球~7+ 均赔/比分表：Telegram 与 Streamlit 共用的纯 Python 渲染器。
 
+版式与 `市均前15·进球赔率矩阵` **完全同构**（用户 2026-11-28 要求：
+「必须按照市均前15·进球赔率矩阵进行排版，删除旧有的格式及代码」）：
+
+    第1页 0-3球
+    |  进球   |    0球     |    1球     |    2球     |    3球     |
+    |   均    |   18.05    |   13.70    |   13.66    |   13.42    |
+    | 【胜】  |     —      |    1-0     |    2-0     |    2-1     |
+    |         |            |   14.55    |   18.30    |   10.11    |
+    ...
+
+  * 行结构 = `进球` 行头 + `均` 行 + `【胜】/【平】/【负】` 各占**两行**
+    （上一行比分、下一行赔率）。旧的「胜 / 胜赔 / 平 / 平赔 / 负 / 负赔」
+    六行独立标签已删——同一个方向在同一张表里印两遍标签是把列当行用。
+  * 列结构 = 每页 4 列，表头行是列名（`build_grid_lines(None, grid, ...)`
+    与市均前15 同一用法：列名由 grid 首行自己带）。
+  * 空格标记 = `—`（U+2014），**上半行写、下半行留空**，与市均前15 一致。
+  * 列宽 = 两页**共用一套**（按两页全部格子里最长者算），翻页时 `|` 不跳。
+  * 对齐 = 一律走 ``build_grid_lines(..., aligns=..., min_widths=...)``，
+    本模块不自己补空格。
+
 契约（签名与返回类型不得改动）：
     COLS、``_fmt_num(val, compact=False)``、
     ``build_telegram_goal_table(data, compact=False, use_html_pre=True)``
     data 的 7 个键固定为 avg / win_score / win_odds / draw_score / draw_odds /
     lose_score / lose_odds，每键 8 列 0球..7+。
 
-六处缺陷的修法与取舍（逐条对应 tests/test_tg_goal_table.py）：
+保留的既有取舍（逐条对应 tests/test_tg_goal_table.py）：
 
-    D1 列宽按**显示列宽**计算（``unicodedata.east_asian_width`` 为 W/F 记 2 列），
-       补齐空格也按列宽补；因此含中文的「胜赔/平赔/负赔」行与纯数字行对齐到同一
-       显示宽度。每行末尾的空格统一去掉：补齐用显示列宽、裁尾用最后一个非空格
-       之后的可见内容宽度，两种量纲不能混用。
     D2 compact 只压到 **2 位小数并去掉尾随 0**，不再降到 1 位：22.02/22.39/21.85
-       在 compact 下仍是 "22.02"/"22.39"/"21.85"，可逐值比较大小。报告标题会写明
-       「赔率保留≤2位小数」，不让读者误以为看到的是 1 位小数的数。
+       在 compact 下仍是 "22.02"/"22.39"/"21.85"，可逐值比较大小。
     D3 7 个键缺任一个 -> 抛 ``GoalTableDataError``（ValueError 子类），不再静默整
        行变 "-"。单个单元格是 "-"/""/None 仍渲染 "-"，那是「无该比分」。
-    D4 Telegram 单条 4096 字符上限：``build_telegram_goal_table`` 保持 8 列单条
-       字符串，超限抛 ``GoalTableTooLongError``（docstring 已写明）。对外发送改用
-       ``build_telegram_goal_table_messages``：**固定两页**（0~3 球 / 4~7+），一页
-       一条、每页各自重挂标题与表头，页内仍超长才按行再拆，单行永不劈开。
-       8 列整表与两页共用 ``_render_rows`` / ``_format_rows``，只按列切片。
+    D4 Telegram 单条 4096 字符上限：``build_telegram_goal_table`` 保持单条字符串，
+       超限抛 ``GoalTableTooLongError``。对外发送改用
+       ``build_telegram_goal_table_messages``：**固定两页**（0~3 球 / 4~7+），
+       一页一条、每页各自重挂页标题与表头，页内仍超长才按行再拆，单行永不劈开。
     D5 本模块不发送任何东西：没有 token 参数、没有 HTTP 客户端导入、没有
-       ``send_telegram_html``。发送由调用方现有通道（``_tg_post``/``send_tg``）负责，
-       4xx 的 description 也由那条通道带出。
+       ``send_telegram_html``。发送由调用方现有通道（``_tg_post``/``send_tg``）负责。
     D6 单元格里的 ``|``（半角）与 ``｜``（全角）渲染前换成 ``/``，换行/制表符换成
        空格，所以单元格内容再脏也不会把表格劈成额外的列。
+
+显示宽度**全仓只有一份实现**：``blade_deepseek_pipeline._display_width``。
+本模块以前自带 ``display_width``/``_pad_right``，两份实现在「组合符算 0 列」
+这类边界上会漂，所以现在直接复用那一份（见 ``display_width`` 的转发定义）。
 
 数据来源（接线见 app_v84_hermes.goal_table_payload）：
     均    = 总进球市场 0球~7+ 的均赔（``tg_avg_odds`` 的 avg_0..avg_7plus）。
     胜/平/负       = 该方向、该总进球档位的真实比分（按赔率升序，空格分隔）。
-    胜赔/平赔/负赔 = 与左侧比分一一对应的真实赔率。
+    （比分对的赔率在下方第二行，与比分按位置一一对应。）
     竞彩「胜其它/平其它/负其它」不是具体比分，但它们是该方向 7 球以上的真实投注
     选项，按本项目既有口径（app 内「其它」按 7 球计）归入 7+ 列。
-    某一档没有数据就留 "-"，并由 ``format_goal_table_coverage_note`` 在报告里点名
+    某一档没有数据就留 `—`，并由 ``format_goal_table_coverage_note`` 在报告里点名
     缺哪些列——缺数据必须显式可见，绝不能当成功。
 """
 from __future__ import annotations
@@ -42,9 +59,14 @@ from __future__ import annotations
 import html
 import math
 import re
-import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
+
+from blade_deepseek_pipeline import (
+    GRID_EMPTY,
+    _display_width,
+    build_grid_lines,
+)
 
 COLS = ["0球", "1球", "2球", "3球", "4球", "5球", "6球", "7+"]
 
@@ -69,15 +91,13 @@ DATA_KEYS = (
     "lose_odds",
 )
 
-# (行标签, data 键, 该行是否按赔率格式渲染)
-ROW_DEFS: tuple[tuple[str, str, bool], ...] = (
-    ("均", "avg", False),
-    ("胜", "win_score", False),
-    ("胜赔", "win_odds", True),
-    ("平", "draw_score", False),
-    ("平赔", "draw_odds", True),
-    ("负", "lose_score", False),
-    ("负赔", "lose_odds", True),
+# (方向, 比分数据键, 赔率数据键)。三个方向各占表里**两行**：
+# 上一行是比分、下一行是与之按位置对应的赔率。旧的「胜/胜赔/平/平赔/负/负赔」
+# 六行独立标签已删——方向名只在行标签 `【胜】` 上出现一次。
+DIRECTIONS: tuple[tuple[str, str, str], ...] = (
+    ("胜", "win_score", "win_odds"),
+    ("平", "draw_score", "draw_odds"),
+    ("负", "lose_score", "lose_odds"),
 )
 
 # 报告里点名的 4 个主行；赔率行与对应的比分行同缺同有。
@@ -102,18 +122,15 @@ class GoalTableTooLongError(ValueError):
 
 # ---------------------------------------------------------------- 显示列宽 (D1)
 def display_width(text: Any) -> int:
-    """按终端/等宽字体的显示列宽计数：W/F 记 2 列，组合符记 0 列。"""
-    width = 0
-    for ch in str(text if text is not None else ""):
-        if unicodedata.combining(ch):
-            continue
-        width += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
-    return width
+    """显示列宽：**转发** `blade_deepseek_pipeline._display_width`。
 
-
-def _pad_right(text: str, width: int) -> str:
-    gap = width - display_width(text)
-    return text + " " * gap if gap > 0 else text
+    全仓只留一份实现。本模块以前自带一份（`unicodedata.east_asian_width` 为
+    W/F 记 2 列、组合符记 0 列），与 pipeline 那一份在组合符上口径不同；
+    两份宽度函数并存，任何一次口径微调都会让「表是等宽的」这句话取决于
+    读者用的是哪一份。这个函数名保留是为了既有调用点（含测试）不用改，
+    但它不再有第二份逻辑。
+    """
+    return _display_width(text)
 
 
 # ---------------------------------------------------------------- 单元格 (D2/D6)
@@ -192,76 +209,123 @@ def validate_goal_table_data(data: Any) -> dict[str, Mapping[Any, Any]]:
     return out
 
 
-def _cell_text(raw: Any, is_odds: bool, compact: bool) -> str:
-    cleaned = clean_cell_text(_fmt_num(raw, compact=is_odds and compact))
-    return cleaned or "-"
+def _cell_text(raw: Any, compact: bool = False) -> str:
+    """一格：缺值一律 `—`（与市均前15 同一标记），否则给压平后的文本。
+
+    `_fmt_num` 对缺值给的是半角 `-`；这里统一换成 `GRID_EMPTY`（U+2014），
+    因为一张表里两种空值写法并存时，读者分不清「没有这一档」和「这一档的值是
+    负号」。全表的空值标记只认 `—`。
+
+    一格里有多个比分（同一档 2-1 与 3-0）时，按 `市均前15` 的写法用 ` / ` 分隔；
+    对应赔率用 `/` 分隔。分隔符两侧不留空格，赔率串才能在 9 列宽里放下。
+    """
+    cleaned = clean_cell_text(_fmt_num(raw, compact=compact))
+    if not cleaned or cleaned == "-":
+        return GRID_EMPTY
+    tokens = cleaned.split()
+    if len(tokens) <= 1:
+        return cleaned
+    separator = "/" if all(_looks_numeric(tok) for tok in tokens) else " / "
+    return separator.join(tokens)
+
+
+def _looks_numeric(token: str) -> bool:
+    try:
+        float(token)
+    except (TypeError, ValueError):
+        return False
+    return True
 
 
 # --------------------------------------------------------------------- 渲染
-def _render_rows(valid: Mapping[str, Mapping[Any, Any]], columns: Iterable[str],
-                 compact: bool) -> list[tuple[str, list[str]]]:
-    """按给定列切片构造 (行标签, 单元格文本) —— 8 列整表与每页都走这一份代码。"""
-    cols = list(columns)
-    built: list[tuple[str, list[str]]] = []
-    for label, key, is_odds in ROW_DEFS:
-        src = valid[key]
-        built.append(
-            (label, [_cell_text(src.get(col, "-"), is_odds, compact) for col in cols])
-        )
-    return built
+#: 行标签列的最小宽度。`进球`/`均`/`【胜】` 里最宽的是 `【胜】`（显示宽 6），
+#: 但这一列与市均前15 保持同一口径（9），所以两段并排看时列边界是同一组。
+LABEL_MIN_WIDTH = 9
+#: 每个球数列的最小宽度：与市均前15 同一口径，窄列也留出呼吸位。
+CELL_MIN_WIDTH = 9
 
 
-def _format_rows(columns: Iterable[str], built: list[tuple[str, list[str]]]) -> list[str]:
-    """给一份已构造好的行挂表头并按**本份列**独立算列宽，返回等宽行列表。
+def _grid_rows(valid: Mapping[str, Mapping[Any, Any]], columns: Iterable[str],
+               compact: bool) -> list[list[str]]:
+    """一页的网格（未补空格）：`进球` 行头 + `均` + 三向各两行。
 
-    列宽只由传入的 `columns` 决定，所以第 2 页不会继承第 1 页某列被撑开的宽度。
+    上半行（`【胜】` 那一行）放比分，下半行（行标签为空）放与比分**按位置
+    一一对应**的赔率。某一格没有数据就在上半行写 `—`、下半行留空——这与
+    `市均前15·进球赔率矩阵` 是同一套写法，读者不必在两段里学两种空值语义。
     """
     cols = list(columns)
-    first_width = max(display_width("项"), *(display_width(lbl) for lbl, _ in built))
-    col_widths = [
-        max(display_width(col), *(display_width(cells[idx]) for _, cells in built))
-        for idx, col in enumerate(cols)
+    rows: list[list[str]] = [
+        ["进球", *cols],
+        ["均", *[_cell_text(valid["avg"].get(col), compact) for col in cols]],
     ]
+    for direction, score_key, odds_key in DIRECTIONS:
+        scores: list[str] = [f"【{direction}】"]
+        odds: list[str] = [""]
+        for col in cols:
+            scores.append(_cell_text(valid[score_key].get(col), compact))
+            odds.append(_cell_text(valid[odds_key].get(col), compact=False)
+                        if _cell_text(valid[odds_key].get(col), compact) != GRID_EMPTY
+                        else "")
+        rows.extend([scores, odds])
+    return rows
 
-    def format_line(first_text: str, cells: Iterable[str]) -> str:
-        head = _pad_right(first_text, first_width)
-        body = "|".join(_pad_right(txt, width) for txt, width in zip(cells, col_widths))
-        # 不做 rstrip：行尾空格也是列宽的一部分，裁掉会让最后一列的行宽变短。
-        return f"{head}|{body}"
 
-    return [format_line("项", cols)] + [
-        format_line(label, cells) for label, cells in built
+def _render_grids(grids: list[list[list[str]]]) -> list[list[str]]:
+    """把它们渲染成等宽网格，**共用一套列宽**。
+
+    列宽按传入的**全部** grid 里最长的格子算（不是每页各算一份）：这样第 1 页
+    与第 2 页的 `|` 落在同一组显示列上，翻页/滚动时列不会跳。这也是
+    `市均前15·进球赔率矩阵` 的做法，两段并排看时列边界仍是同一组。
+    """
+    if not grids:
+        return []
+    ncols = len(grids[0][0]) - 1
+    longest = 0
+    for grid in grids:
+        for row in grid:
+            for cell in row:
+                longest = max(longest, _display_width(cell))
+    head_width = max(LABEL_MIN_WIDTH, _display_width("进球"), _display_width("均"))
+    col_width = max(CELL_MIN_WIDTH, longest + 2)
+    return [
+        build_grid_lines(
+            None, grid,
+            aligns=["center"] * (ncols + 1),
+            min_widths=[head_width, *([col_width] * ncols)],
+        )
+        for grid in grids
     ]
 
 
 def build_goal_table_lines(data: Any, compact: bool = False) -> list[str]:
-    """渲染为**完整 8 列**纯文本行（表头 + 7 行）；每行显示列宽完全相等。"""
+    """渲染为**完整 8 列**一张网格（表头 + `均` + 三向各两行）。
+
+    这是 `build_telegram_goal_table` 的单条消息形态（8 列一条，超 4096 抛
+    ``GoalTableTooLongError``）。版式与两页那两张**同构**，只是列不切。
+    """
     valid = validate_goal_table_data(data)
-    return _format_rows(COLS, _render_rows(valid, COLS, compact))
+    return _render_grids([_grid_rows(valid, COLS, compact)])[0]
+
+
+def build_goal_table_pages_lines(data: Any, compact: bool = False) -> list[list[str]]:
+    """两页的行列表，一页一项；顺序固定 0~3 球 → 4/5/6/7+，**两页共用一套列宽**。"""
+    valid = validate_goal_table_data(data)
+    return _render_grids(
+        [_grid_rows(valid, cols, compact) for _no, cols in PAGE_SPECS]
+    )
 
 
 def build_goal_table_page_lines(
     data: Any, page_no: int, compact: bool = False
 ) -> list[str]:
-    """渲染**某一页**（4 列）的纯文本行：本页自己的表头 + 7 个行标签。
+    """渲染**某一页**（4 列）。列宽与另一页共用，所以翻页时列不跳。
 
-    `page_no` 取 1 或 2。本页列宽按本页 4 列独立计算，不受另一页影响——
-    第 1 页某格特别长时不会把第 2 页的列撑成同一宽度。
+    `page_no` 取 1 或 2。
     """
     spec = {no: cols for no, cols in PAGE_SPECS}.get(int(page_no))
     if spec is None:
         raise ValueError(f"0球~7+ 表只有 {PAGE_TOTAL} 页，收到 page_no={page_no!r}")
-    valid = validate_goal_table_data(data)
-    return _format_rows(spec, _render_rows(valid, spec, compact))
-
-
-def build_goal_table_pages_lines(data: Any, compact: bool = False) -> list[list[str]]:
-    """两页的行列表，一页一项；顺序固定 0~3 球 → 4/5/6/7+。"""
-    valid = validate_goal_table_data(data)
-    return [
-        _format_rows(cols, _render_rows(valid, cols, compact))
-        for _no, cols in PAGE_SPECS
-    ]
+    return build_goal_table_pages_lines(data, compact=compact)[int(page_no) - 1]
 
 
 def build_goal_table_text(data: Any, compact: bool = False) -> str:
@@ -453,7 +517,7 @@ def build_goal_table_messages_text(
 
 # ------------------------------------------------------------ 数据缺口可见化
 def format_goal_table_coverage_note(data: Any) -> str:
-    """一行说明哪些列没有数据（"-" 必须在报告里点名，不能当成功）。"""
+    """一行说明哪些列没有数据（`—` 必须在报告里点名，不能当成功）。"""
     valid = validate_goal_table_data(data)
     gaps: list[str] = []
     for label, key, odds_key in PRIMARY_ROWS:
@@ -472,7 +536,7 @@ def format_goal_table_coverage_note(data: Any) -> str:
             gaps.append(f"{label} {'、'.join(empty)}")
     if not gaps:
         return "数据覆盖：均/胜/平/负 4 行 × 8 列 均有数据"
-    return "数据缺口（表内显示为 -）：" + "；".join(gaps)
+    return f"数据缺口（表内显示为 {GRID_EMPTY}）：" + "；".join(gaps)
 
 
 # ------------------------------------------------------------------- 数据装配
