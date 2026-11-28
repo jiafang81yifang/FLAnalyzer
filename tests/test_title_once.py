@@ -241,38 +241,46 @@ def _e9_shard(drop: str = '', n: int = 12, seed: int = 20261127,
                 lines = sec.splitlines()
                 # 只从 **31 项对比表那一节**删行。判据钉的是**表结构**，不是
                 # 每格数值的形状：
-                #   表头两行 —— 第一行以 `  序 ` 开头、第二行以 `   ` 开头且没有序号；
-                #   数据行   —— 以 `  01`..`  31` 这样的两位序号开头；
-                #   汇总/附注 —— 以 `  汇总` / `  附注` 开头，**不删**。
+                #   表体终点 —— `  汇总` / `  附注` / `  无数据项` 这些行之前；
+                #   表体起点 —— **第一行带两位序号的行**（`  01 …`）。
+                #
+                # 用「第一行序号行」而不是「固定跳过前 3 行」：表头占几行会随
+                # 版式变（改前是「标题 + 1 行表头」，改后是「标题 + 列组行 +
+                # 子列行」= 2 行表头）。写死 3 行在改前那张表上会多吃掉 2 行
+                # 数据（实测只删到 29 条），桩就不再是「丢了一整张表」。
                 #
                 # 为什么不能按「行里含 市均/竞彩」：表头分组后列名只在表头出现
                 # 一次，旧判据恒为假、桩一行都不删，反证退化成「E9 未触发」的假绿。
-                # 为什么也不能按「竞彩占比是 \d+.\d+%」：竞彩缺价的行那一格是
-                # `-`（`4-1` / `4-2` 实测如此），按数值形状匹配只能删到 21/31 行，
-                # 桩就不再是「丢了一整张表」。
+                #
+                # 为什么不能按「竞彩占比是 \d+.\d+%」：竞彩缺价的行那一格是
+                # `-`（`4-1` / `4-2` 实测如此），按数值形状匹配只能删到 21/31 行。
+                #
+                # 「无数据（原因：…）」那种说明行**算表体**：它们属于这一行比分
+                # （实测有的 case 是 27 条网格行 + 4 条说明行，合计仍是 31 项）。
                 if '31项市均×竞彩对比表' not in sec:
                     out.append(sec)
                     continue
-                # 表体 = 直到 `  汇总` / `  附注` / `  无数据项` 之前的行。
-                # 前 3 行不是数据：section 标题 `📈【…】` + 两行表头
-                # （列组行 + 「赔率 / 占比」子列行）。其余全部是数据行——
-                # 包括「无数据（原因：…）」那种说明行：它们属于这一行比分，
-                # 也是表体的一部分（实测有的 case 是 27 条网格行 + 4 条说明行，
-                # 合计仍是 31 项）。只删 `^  \d{2}  ` 的网格行会漏掉说明行，
-                # 桩删掉的行数就不再是「一整张表」。
-                head_end = 0
+                tail_start = len(lines)
                 for index, line in enumerate(lines):
                     if re.match(r'^  汇总|^  附注|^  无数据项', line):
+                        tail_start = index
                         break
-                    head_end = index + 1
-                table_lines, tail_lines = lines[:head_end], lines[head_end:]
-                keep_head, data_rows = table_lines[:3], table_lines[3:]
-                removed = len(data_rows)
+                # 起点判据用 `^  \d{2}\s`（两位序号后面跟空白），**不写死空格数**：
+                # 改前那张表是 `  01 1-0 …`（序号后一格），当前这张是 `  01  1-0 …`
+                # （序号后两格，因为列宽更宽）。写死 `  ` 会让桩在改前那张表上
+                # 找不到任何数据行、一行都不删。
+                body_start = next(
+                    (i for i in range(tail_start) if re.match(r'^  \d{2}\s', lines[i])),
+                    tail_start,
+                )
+                removed = tail_start - body_start
+                head_lines = lines[:body_start]
+                tail_lines = lines[tail_start:]
                 if removed and dropped is not None:
                     dropped.append(
                         f"case={current_case['id']} {removed} table row(s)"
                     )
-                out.append('\n'.join(keep_head + tail_lines) or sec)
+                out.append('\n'.join(head_lines + tail_lines) or sec)
             return out
         if drop == 'fact_panel':
             kept = [sec for sec in sections if '六盘口' not in sec]
