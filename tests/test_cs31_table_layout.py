@@ -261,13 +261,35 @@ def test_short_label_map_is_a_second_layer_not_a_replacement() -> None:
     反向：把 `SOURCE_LABELS['desktop_cs']` 改成 `澳比` → 本断言与
     `source_label_mapping` 的括号映射一起红。
     """
-    assert pipe.SOURCE_SHORT_LABELS == {'desktop_cs': '澳比', 'jc_official': '竞比'}
+    assert pipe.SOURCE_SHORT_LABELS == {
+        'desktop_cs': '澳比', 'jc_official': '竞比', 'api_football': '外比',
+    }
     assert pipe.SOURCE_LABELS['desktop_cs'] == '澳客桌面比分均'
     assert pipe.SOURCE_LABELS['jc_official'] == '竞彩官方比分'
     # 两个短名的显示宽度都是 4，所以来源列可以固定 4。
     assert {pipe._display_width(v) for v in pipe.SOURCE_SHORT_LABELS.values()} == {4}
     # 未知令牌退回长名，绝不编一个两字名。
     assert pipe.source_short_label('mobile') == pipe.source_label('mobile')
+
+
+def test_short_label_map_is_defined_exactly_once() -> None:
+    """`SOURCE_SHORT_LABELS` 在源码里只能有一个定义。
+
+    重复定义是**静默覆盖**：后一份把前一份顶掉，谁也没报错，但另一处代码
+    读到的可能是旧的键集合。实测踩过——rebase 时 #44 的
+    `{'desktop_cs','jc_official','api_football'}` 与本分支的
+    `{'desktop_cs','jc_official'}` 并存，后者把 `api_football` 悄悄删了，
+    表现为 `KeyError: 'api_football'`（离真正原因隔了好几层）。
+
+    反向：把旧的块粘回去 → 计数变成 2 → 红。
+    """
+    source = (ROOT / 'blade_deepseek_pipeline.py').read_text(encoding='utf-8')
+    for name in ('SOURCE_SHORT_LABELS', 'SOURCE_SHORT_IN_TABLE', 'SOURCE_LABELS'):
+        count = len(re.findall(rf'^{name}(?::[^=]+)?\s*=', source, re.MULTILINE))
+        assert count == 1, (
+            f'{name} 在 blade_deepseek_pipeline.py 里定义了 {count} 次'
+            '（重复定义会静默覆盖前一份，必须只留一处）'
+        )
 
 
 def test_summary_drops_the_english_token_but_keeps_the_long_name_layer() -> None:

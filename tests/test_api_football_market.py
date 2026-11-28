@@ -358,7 +358,14 @@ def test_check_distinguishes_every_failure_reason_code() -> None:
 # 5. 来源标识：外比，不是澳比
 # --------------------------------------------------------------------------- #
 def test_api_football_source_renders_as_its_own_short_label() -> None:
-    """31 表里 API-Football 的行印 `外比`，澳客的行仍印长名——每行如实标来源。"""
+    """31 表里 API-Football 的行与汇总都印 `外比`；长名层仍在。
+
+    **2026-11-28 规范更新**：31 表汇总行改印短名、正文不夹带英文标识
+    （`汇总：外比=5 澳比=20 竞比=6｜共31项`）。本用例原先断言汇总行是
+    `API-Football 市场（api_football）=5`——那是规范确立之前写的。它真正要
+    证明的是「API-Football 的项能被区分出来、长名没被删、计数不漏」，所以
+    断言跟着新规范换成短名口径，三件事一条没少（见下面三段断言）。
+    """
     jc = {option: 8.0 for option in pipe.JCZQ_ALL_OPTIONS}
     market = {option: 7.5 for option in pipe.JCZQ_ALL_OPTIONS[:20]}
     market.update({option: 6.5 for option in pipe.JCZQ_ALL_OPTIONS[20:25]})
@@ -375,10 +382,18 @@ def test_api_football_source_renders_as_its_own_short_label() -> None:
         row = next(ln for ln in lines if option in ln and ln.strip()[:2].isdigit())
         assert '外比' in row, row
         assert '澳比' not in row, row
-    assert 'API-Football 市场（api_football）=5' in text, text[-400:]
-    # 长名这一层没被删。
+    # 1) 外比与澳比是两个不同的标签：这 5 项记在「外比」名下，不在「澳比」名下。
+    assert '外比=5' in text, text[-400:]
+    assert '澳比=5' not in text, text[-400:]
+    assert '澳比=20' in text, text[-400:]
+    # 2) 长名这一层没被删（只是不上表）。
     assert pipe.SOURCE_LABELS['api_football'] == 'API-Football 市场'
     assert pipe.SOURCE_SHORT_LABELS['api_football'] == '外比'
+    # 3) 来源计数总数正确：三个来源加起来仍是 31 项。
+    import re as _re
+    counts = [int(n) for n in _re.findall(r'[澳竞外]比=(\d+)', text)]
+    assert len(counts) == 3, counts
+    assert sum(counts) == 31, counts
     # 31 行仍逐行等宽（缩写 2 字与「澳比/竞比」同宽，没把表撑开）。
     widths = {pipe._display_width(ln) for ln in lines if ln.strip()[:2].isdigit()}
     assert len(widths) == 1, sorted(widths)

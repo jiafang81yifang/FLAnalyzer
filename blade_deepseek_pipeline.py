@@ -486,20 +486,6 @@ UNKNOWN_REASON_TEMPLATE = '未登记的原因（{token}）'
 UNKNOWN_FIELD_TEMPLATE = '未登记字段（{token}）'
 UNKNOWN_SOURCE_TEMPLATE = '未登记来源（{token}）'
 
-#: 31 表来源列的**缩写名**：`SOURCE_LABELS` 之外新增的一层，长名一个都没删。
-#:
-#: 31 表的表头已经把「市均 / 竞彩 / Δ」三组名提到表头一次，行里只剩数字；
-#: 来源列若继续印「澳客桌面比分均」8 字，整张表有一半宽度被重复的全名占掉。
-#: 缩写是**全角 2 字**：`澳比` / `竞比`，显示宽度都是 4，所以来源列宽固定 4。
-#:
-#: 长名仍然用于汇总行之外的所有地方（`source_label`），短名只在 31 表表体
-#: 与汇总行里出现。键集合必须与 31 表能产出的来源令牌一致；`_short` 查不到
-#: 时退回长名（绝不编一个缩写）。
-SOURCE_SHORT_LABELS: dict[str, str] = {
-    'desktop_cs': '澳比',
-    'jc_official': '竞比',
-}
-
 #: 异常 → 给人读的中文短句。异常类型名与原文放在括号里（排障位），
 #: 括号外必须是中文——`KeyError: 'home'` 直接印进「未形成（…）」就是英文泄漏。
 EXCEPTION_TEMPLATE = '内部异常（{name}：{detail}）'
