@@ -611,12 +611,13 @@ Write-Host ""
 Write-Host "  程序：$AppFile"
 Write-Host "  启动：双击 $StartBat"
 Write-Host "  体检：$VenvPython `"$AppFile`" --diagnose"
+Write-Host "  市场源：$VenvPython `"$AppFile`" --check-api-football"
 if (Test-Path $ConfigEnv) {
     Write-Host "  配置：$ConfigEnv（已保留，未改动）" -ForegroundColor Gray
 }
 Write-Host ""
 
-Write-Host "配置 Telegram / DeepSeek 请运行 configure_blade_quant.ps1。" -ForegroundColor Cyan
+Write-Host "配置 Telegram / DeepSeek / API-Football 请运行 configure_blade_quant.ps1。" -ForegroundColor Cyan
 Write-Host "下一步（复制这一行运行）：" -ForegroundColor White
 Write-Host ""
 Write-Host "  $psHostExe -NoProfile -ExecutionPolicy Bypass -File `"$ConfigScript`"" -ForegroundColor Yellow

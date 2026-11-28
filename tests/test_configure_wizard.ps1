@@ -128,6 +128,7 @@ $r = Invoke-Wizard -WizardPath $Wizard -Dir $dir1 -Stub $Stub -Lines @(
     $bogus,     # telegram: rejected by stub (401)
     '',         # telegram: empty -> skip
     '',         # deepseek: skip
+    '',         # api-football: skip
     'y'         # proxy: leave unset
 )
 Check 'bogus-token: exit 0' ($r.ExitCode -eq 0) ("exit=" + $r.ExitCode)
@@ -148,6 +149,7 @@ $r = Invoke-Wizard -WizardPath $Wizard -Dir $dir2 -Stub 'http://127.0.0.1:9' -Li
     $unverified,  # telegram: connection refused -> network path
     's',          # save anyway
     '',           # deepseek: skip
+    '',           # api-football: skip
     'y'           # proxy: leave unset
 )
 Check 'save-anyway: exit 0' ($r.ExitCode -eq 0) ("exit=" + $r.ExitCode)
@@ -166,6 +168,7 @@ $r = Invoke-Wizard -WizardPath $Wizard -Dir $dir3 -Stub $Stub -Lines @(
     $goodTg,
     $goodDs,
     'y',        # validate deepseek
+    '',         # api-football: skip
     'y'         # proxy prompt (no live proxy -> leave unset)
 )
 Check 'good-token: exit 0' ($r.ExitCode -eq 0) ("exit=" + $r.ExitCode)
@@ -195,6 +198,7 @@ Write-Host '-- 4. idempotent re-run keeps values on Enter' -ForegroundColor Cyan
 $r = Invoke-Wizard -WizardPath $Wizard -Dir $dir3 -Stub $Stub -Lines @(
     '',    # telegram: keep
     '',    # deepseek: keep
+    '',    # api-football: keep
     'y'    # proxy: leave unset
 )
 Check 'rerun: exit 0' ($r.ExitCode -eq 0) ("exit=" + $r.ExitCode)
@@ -255,7 +259,7 @@ $out8 = $run8.Output
 Check 'parse-quirks: telegram read' ($out8 -match 'TELEGRAM_BOT_TOKEN\s+已设置') $out8
 Check 'parse-quirks: deepseek read' ($out8 -match 'DEEPSEEK_API_KEY\s+已设置') $out8
 Check 'parse-quirks: proxy read verbatim' ($out8 -match 'OKOOO_PROXY.*http://127\.0\.0\.1:7890') $out8
-$r = Invoke-Wizard -WizardPath $Wizard -Dir $dir8 -Stub $Stub -Lines @('', '', 'y')
+$r = Invoke-Wizard -WizardPath $Wizard -Dir $dir8 -Stub $Stub -Lines @('', '', '', 'y')
 Check 'parse-quirks: rewrite exit 0' ($r.ExitCode -eq 0) ("exit=" + $r.ExitCode)
 $map8 = Read-ConfigMap $cfg8
 Check 'parse-quirks: quotes stripped on read' ($map8['TELEGRAM_BOT_TOKEN'] -eq '888777666:QuotedTokenValueFromFixtures') ([string]$map8['TELEGRAM_BOT_TOKEN'])
@@ -271,6 +275,7 @@ $r = Invoke-Wizard -WizardPath $Wizard -Dir $dir9 -Stub $Stub -Lines @(
     'sk-bad-rejected',   # deepseek rejected
     'y',                 # validate
     '',                  # key prompt again -> empty = skip
+    '',                  # api-football skip
     'y'                  # proxy unset
 )
 Check 'bad-deepseek: exit 0' ($r.ExitCode -eq 0) ("exit=" + $r.ExitCode)
