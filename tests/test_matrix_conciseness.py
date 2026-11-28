@@ -245,7 +245,7 @@ def test_31_table_units_live_in_the_header_only() -> None:
 def test_user_named_number_anchors_are_all_present() -> None:
     pack = _pack()
     body = '\n'.join(DSA.build_deepseek_only_tg_sections(
-        title_line='📌 t',
+        title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
         theo_mkt_31_tg_lines=DSA.format_theo_mkt_31_tg_lines(pack),
         ds_payload={'theo_mkt_31_pack': pack},
         heat_tg_lines=['HEATM'],

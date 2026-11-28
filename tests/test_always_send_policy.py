@@ -266,10 +266,25 @@ def test_both_gaps_at_once_still_sends(
     banner = body[: body.find('\n\n')] if '\n\n' in body else body[:1500]
     assert '· 31 表缺：' in banner, banner[:1200]
     assert '· 六盘口缺：' in banner, banner[:1200]
-    # 两个缺口都要在横幅里，且横幅是第一条消息的第一段（用户第一眼看到的就是它）。
+    # 两个缺口都要在横幅里；横幅紧跟抬头，抬头是第一条消息的第一行
+    # （用户给定规范：每场报告的第一行必须是 `[周X NNN] 队名 vs 队名 年-月-日 时间`）。
     first_chunk = telegram[0]
-    head = re.sub(r'^\[\d+/\d+\]\n', '', first_chunk).lstrip()
-    assert head.startswith('⚠️【本场缺口（先说清楚，不影响出报）】'), head[:200]
+    lines = [
+        re.sub(r'^\[\d+/\d+\]\n', '', ln.strip().removeprefix('<b>').removesuffix('</b>'))
+        for ln in first_chunk.splitlines()
+    ]
+    lines = [ln for ln in lines if ln]
+    assert lines[0] == '[周五002] 海登海姆 vs 纽伦堡 2026-11-28 03:30', lines[:3]
+    banner_at = next(
+        (i for i, ln in enumerate(lines) if ln.startswith('⚠️【本场缺口（先说清楚，不影响出报）】')),
+        None,
+    )
+    assert banner_at is not None, lines[:5]
+    # 抬头之后只允许一个 `[n/m]` 分页标记，横幅紧随其后（标记不许顶在抬头上面）。
+    between = lines[1:banner_at]
+    assert all(re.fullmatch(r'\[\d+/\d+\]', ln) for ln in between), (
+        f'抬头与横幅之间只允许分页标记: {lines[:5]}'
+    )
 
 
 # --------------------------------------------------------------------------- #

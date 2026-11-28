@@ -1,10 +1,11 @@
-"""The delivered first line must not carry the match title twice.
+"""The delivered first line must be the one canonical match header.
 
-`rebuild_pipeline_bundle_from_history` returns an already-formatted
-`title_line` (📌 + match no + kickoff). `emit_pipeline_deepseek_tg_report` fed
-that whole line back through `format_tg_match_header`, which prepends 📌 and
-appends the kickoff again. After PR #28 the result is pinned to the first line
-and bolded, so the duplication became the first thing a reader sees.
+Format (user-specified): `[周X NNN] 队名 vs 队名 年-月-日 时间`, single ASCII
+spaces, `vs` lowercase, no decoration. `rebuild_pipeline_bundle_from_history`
+returns an already-formatted `title_line`; `emit_pipeline_deepseek_tg_report`
+feeds that back through the formatter, which is idempotent on that shape. After
+PR #28 the result is pinned to the first line and bolded, so anything doubled
+becomes the first thing a reader sees.
 
 These tests drive the real rebuild -> emit path; nothing in the title path is
 monkeypatched.
@@ -109,25 +110,46 @@ def _first_line(sent) -> str:
 
     #28 pins the match title to the first line of message 1, but a gap banner can
     precede it in the same body, so "the first non-empty line" is not reliable.
-    The title is the first line carrying 📌.
+    The title is the first line that parses as a match header.
     """
     for _pm, text in sent:
         for line in (text or '').splitlines():
-            if '📌' in line:
-                return line.strip()
+            candidate = line.strip().removeprefix('<b>').removesuffix('</b>')
+            if candidate.startswith('[') and ' vs ' in candidate:
+                return candidate
     return ''
 
 
-def test_delivered_first_line_has_one_title_and_one_kickoff(tmp_path) -> None:
-    """📌 exactly once and the kickoff exactly once on the first delivered line.
+# 手抄的期望值：这段渲染结果由实现产出后逐字符抄进测试（不是用同一套
+# 格式化函数现算），所以渲染器改坏时这里会红。
+EXPECTED_HEADER = '[周五002] 海登海姆 vs 纽伦堡 2026-11-28 03:30'
 
-    Revert tested: restoring the unconditional `format_tg_match_header(_raw_title, ...)`
-    -> the first line reads '📌 [周五002] 📌 [周五002] … 时间 时间' and both counts are 2.
+
+def test_delivered_first_line_is_the_canonical_match_header(tmp_path) -> None:
+    """逐字符比对：`[周X NNN] 队名 vs 队名 年-月-日 时间`。
+
+    Revert tested（三条，每条都真的把守卫打红过）：
+      * 去掉日期时间 → `'[周五002] 海登海姆 vs 纽伦堡'` ≠ 常量；
+      * `vs` 改成 `VS`   → `'… 海登海姆 VS 纽伦堡 …'` ≠ 常量；
+      * 抬头重新加回 `📌` → 首行以 `[` 之后多出 `📌 `，≠ 常量。
     """
     sent = _deliver(tmp_path)
     first = _first_line(sent)
     assert first, 'nothing was delivered'
-    assert first.count('📌') == 1, f'title emitted twice: {first!r}'
+    assert first == EXPECTED_HEADER, first
+
+
+def test_delivered_first_line_has_one_title_and_one_kickoff(tmp_path) -> None:
+    """📌 计数为 0，kickoff 与场次号各出现一次（旧的重复缺陷仍不许回来）。
+
+    Revert tested: restoring the unconditional `format_tg_match_header(_raw_title, ...)`
+    on the old non-idempotent implementation -> the first line reads
+    '📌 [周五002] 📌 [周五002] … 时间 时间' and both counts are 2.
+    """
+    sent = _deliver(tmp_path)
+    first = _first_line(sent)
+    assert first, 'nothing was delivered'
+    assert first.count('📌') == 0, f'抬头不许带 📌: {first!r}'
     assert first.count(KICKOFF) == 1, f'kickoff emitted twice: {first!r}'
     assert first.count('周五002') == 1, f'match no emitted twice: {first!r}'
 
@@ -136,7 +158,7 @@ def test_delivered_first_line_has_one_title_on_the_raising_fallback(tmp_path) ->
     sent = _deliver(tmp_path, selector='raise')
     first = _first_line(sent)
     assert first, 'nothing was delivered'
-    assert first.count('📌') == 1, f'title emitted twice: {first!r}'
+    assert first == EXPECTED_HEADER, first
     assert first.count(KICKOFF) == 1, f'kickoff emitted twice: {first!r}'
 
 
@@ -144,7 +166,7 @@ def test_delivered_first_line_has_one_title_on_the_empty_fallback(tmp_path) -> N
     sent = _deliver(tmp_path, selector='empty')
     first = _first_line(sent)
     assert first, 'nothing was delivered'
-    assert first.count('📌') == 1, f'title emitted twice: {first!r}'
+    assert first == EXPECTED_HEADER, first
     assert first.count(KICKOFF) == 1, f'kickoff emitted twice: {first!r}'
 
 

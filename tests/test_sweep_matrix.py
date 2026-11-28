@@ -429,7 +429,7 @@ def _check_case(pool_size, water, channel, source, stub_shape, gap_state) -> lis
 
     # ---- (xvi) TG assembly must find the pack inside ds_payload ----
     _tg16 = '\n'.join(pipe.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
-        title_line='t',
+        title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
         theo_mkt_31_tg_lines=pipe.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(_pk15),
         ds_payload={'theo_mkt_31_pack': _pk15},
         mkt_over_theo_tg_lines=['📉MKT_OVER'],

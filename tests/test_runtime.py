@@ -1681,7 +1681,7 @@ def test_tg_payload_contains_all_31_options_and_three_matrices() -> None:
         [], lam_home=1.45, lam_away=1.10, jc_score_odds=jc,
     )
     sections = pipe_mod.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
-        theo_mkt_31_pack=pack, title_line='📌 测试',
+        theo_mkt_31_pack=pack, title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
     )
     text = '\n'.join(sections)
     # hardcoded expected option list — deliberately NOT taken from the builder
@@ -1970,7 +1970,7 @@ def test_tg_sections_find_the_pack_inside_ds_payload() -> None:
     pack = _pack_with_market()
     t31 = pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack)
     text = '\n'.join(pipe_mod.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
-        title_line='📌 t',
+        title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
         theo_mkt_31_tg_lines=t31,
         ds_payload={'theo_mkt_31_pack': pack},
     ))
@@ -1988,7 +1988,7 @@ def test_tg_sections_emit_pos_over_heat_in_reading_order() -> None:
     """
     pack = _pack_with_market()
     text = '\n'.join(pipe_mod.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
-        title_line='📌 t',
+        title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
         theo_mkt_31_tg_lines=pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack),
         ds_payload={'theo_mkt_31_pack': pack},
         mkt_over_theo_tg_lines=['📉【市热超理论专表】', '  条数: 22'],
@@ -2011,7 +2011,7 @@ def test_production_shaped_tg_has_every_option_exactly_once() -> None:
         pack = _pack_with_market(mid)
         t31 = pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack)
         text = '\n'.join(pipe_mod.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
-            title_line='📌 t',
+            title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
             theo_mkt_31_tg_lines=t31,
             ds_payload={'theo_mkt_31_pack': pack},
             mkt_over_theo_tg_lines=['📉【市热超理论专表】', '  条数: n'],

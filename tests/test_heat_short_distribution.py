@@ -414,7 +414,7 @@ def test_no_direction_lock_mutation() -> None:
 def test_section_reaches_the_report_after_the_fourth_section() -> None:
     pack = _sample_pack()
     text = '\n'.join(DSA.build_deepseek_only_tg_sections(
-        title_line='📌 t',
+        title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
         theo_mkt_31_tg_lines=DSA.format_theo_mkt_31_tg_lines(pack),
         ds_payload={'theo_mkt_31_pack': pack},
         mkt_over_theo_tg_lines=['📉【市热超理论专表】', '  条数: 8'],

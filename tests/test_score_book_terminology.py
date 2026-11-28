@@ -203,7 +203,7 @@ def _sections_text(pack: dict, matrix: dict | None = None) -> str:
     """走真实报告装配路径，取回渲染文本。"""
     matrix = matrix if matrix is not None else bd.DeepSeekAnalyzer.build_mkt_short_matrix_from_pack(pack)
     return '\n'.join(bd.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
-        title_line='📌 t',
+        title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
         theo_mkt_31_tg_lines=bd.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack),
         ds_payload={'theo_mkt_31_pack': pack, 'mkt_short_wdl_matrix': matrix},
         heat_tg_lines=['HEATMARK'],

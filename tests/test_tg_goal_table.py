@@ -717,7 +717,7 @@ def test_pipeline_puts_the_two_pages_in_two_messages() -> None:
     pages = tgt.build_goal_table_messages_text(SAMPLE)
     assert len(pages) == 2
     sections = pipe.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
-        title_line='📌 t',
+        title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
         goal_table_tg_lines=pages,
     )
     goal_section = [s for s in sections if PAGE1_TITLE in s]
@@ -743,7 +743,7 @@ def test_two_pages_stay_separate_messages_among_the_other_sections() -> None:
 
     pages = tgt.build_goal_table_messages_text(SAMPLE)
     sections = pipe.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
-        title_line='📌 标题行',
+        title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
         goal_table_tg_lines=pages,
         mkt_over_theo_tg_lines=['📉【市热超理论专表】', '  条数: 22'],
         six_market_fact_tg_lines=['🔎【六盘口事实板】', '  亚盘让球 无数据'],
@@ -777,7 +777,7 @@ def test_tables_last_section_still_splits_two_pages() -> None:
 
     pages = tgt.build_goal_table_messages_text(SAMPLE)
     sections = pipe.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
-        title_line='📌 标题行', goal_table_tg_lines=pages,
+        title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30', goal_table_tg_lines=pages,
     )
     chunks = pipe.split_tg_html_preserving_pre("\n\n".join(sections), 4000)
     heads = [c.splitlines()[0] for c in chunks if c.strip()]
