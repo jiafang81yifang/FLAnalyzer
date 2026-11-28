@@ -206,14 +206,34 @@ def test_pack_rows_have_no_ibi_so_the_pool_cannot_be_reversed() -> None:
 
 
 def test_emit_path_builds_the_pool_from_build_pool31_option_rows() -> None:
-    """源码级守卫：发送侧必须用 `build_pool31_option_rows` 造池，不许读 pack 行。"""
-    source = APP_PATH.read_text(encoding='utf-8')
-    body = _function_body(source, 'def emit_pipeline_deepseek_tg_report')
-    assert 'build_pool31_option_rows(' in body
-    assert 'rank_tracking_tg_lines=_rank7_lines' in body
-    # 池不许来自 31 全表：这一段里出现 pack 行做池就是回退了。
-    assert "theo_mkt_31_pack']['rows']" not in body
-    assert "pack['rows']" not in body
+    """源码级守卫：发送侧必须用 `build_pool31_option_rows` 造池，不许读 pack。
+
+    只看「有没有调 build_pool31_option_rows」不够——把 `odds_correct_score=`
+    改成从 pack 行还原，那个调用还在，守卫会假绿（反证 R4 实测过）。
+    所以这里按段落切出视角7 那一段代码（从 `_rank7_lines` 声明到段装配），
+    把注释行剔掉后要求它**完全不提 pack**：一旦有人改回反推，`pack` 字样
+    必然出现在段内，守卫就红。
+    """
+    block = _rank7_block(_function_body(APP_PATH.read_text(encoding='utf-8'),
+                                        'def emit_pipeline_deepseek_tg_report'))
+    assert 'build_pool31_option_rows(' in block
+    assert 'odds_correct_score=_rtm7_market or {}' in block
+    # 池不许来自 31 全表：pack 本身、以及 pack 行的键名（`market_odds_raw` /
+    # `jc_odds_raw` / `theo_mkt_31_pack`）在段内一个都不许出现。
+    # 反证 R4：把 odds_correct_score 改成从 pack 行还原 → 本条变红。
+    for forbidden in ('theo_mkt_31_pack', 'market_odds_raw', 'jc_odds_raw'):
+        assert forbidden not in block, (
+            f'视角7 的池不许来自 31 全表（出现 {forbidden}）：pack 行缺 ibi，反推会改判铁锚/诱饵'
+        )
+
+
+def test_rank7_block_is_present_and_non_empty() -> None:
+    """上面那条守卫的前提：真的切到了那一段（切不到就等于没守）。"""
+    block = _rank7_block(_function_body(APP_PATH.read_text(encoding='utf-8'),
+                                        'def emit_pipeline_deepseek_tg_report'))
+    assert '_rank7_lines' in block
+    assert 'build_tg_view(' in block
+    assert 'RankTrackingMatrix.run(' in block
 
 
 def test_emit_path_does_not_fall_back_to_recomputing_in_the_pipeline() -> None:
@@ -331,3 +351,10 @@ def _function_body(source: str, def_line: str) -> str:
             break
         out.append(line)
     return '\n'.join(out)
+
+
+def _rank7_block(body: str) -> str:
+    """从 emit 函数体里切出视角7 那一段：`_rank7_lines` 声明 → 段装配实参。"""
+    start = body.index('_rank7_lines: list[str] = []')
+    end = body.index('rank_tracking_tg_lines=_rank7_lines', start)
+    return body[start:end + len('rank_tracking_tg_lines=_rank7_lines')]
