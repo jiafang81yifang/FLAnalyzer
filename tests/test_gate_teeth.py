@@ -39,7 +39,7 @@ DSA = pipe_mod.DeepSeekAnalyzer
 
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
 
-GOOD_REPORT = """📌 [周六001] 主队A vs 客队B
+GOOD_REPORT = """[周六001] 主队A vs 客队B 2026-11-28 20:00
 
 📈【31项市均×竞彩对比表】
   01 1-0   市均   6.83    6.8% 竞彩   9.36    7.8% Δ   -3.9 desktop_cs
@@ -141,10 +141,10 @@ def _emit(rec: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
 # D2 — the HTML renderer must never silently blank a report
 # --------------------------------------------------------------------------
 @pytest.mark.parametrize('text', [
-    '📌 t',
+    '[周六001] 甲 vs 乙 2026-11-28 03:30',
     GOOD_REPORT,
     'no title at all\nsecond line',
-    '  \n📌 leading blank\nbody',
+    '  \n[周六001] 甲 vs 乙 2026-11-28 03:30\nbody',
     'a & b < c > d',
 ])
 def test_html_renderer_non_empty_in_means_non_empty_out(text: str) -> None:
@@ -161,8 +161,8 @@ def test_html_renderer_non_empty_in_means_non_empty_out(text: str) -> None:
 
 def test_html_renderer_escapes_markup() -> None:
     """Telegram HTML mode rejects unbalanced entities, so the body must be escaped."""
-    out = DSA.format_matrix_dual_prejudge_html('📌 a < b & c')
-    assert '&lt;' in out and '&amp;' in out
+    out = DSA.format_matrix_dual_prejudge_html('[周六001] a<b> vs c 2026-11-28 03:30')
+    assert '&lt;' in out and '&gt;' in out
     assert '< b' not in out
 
 

@@ -1122,38 +1122,49 @@ def _count_word(n: int) -> str:
 
 
 def _check_title_once(case: dict[str, Any], text: str) -> list[tuple[str, str]]:
-    """E13: the delivered title line carries 📌 and the kickoff exactly once.
+    """E13: the delivered first line is the canonical match header.
 
-    `rebuild_pipeline_bundle_from_history` returns an already-formatted title_line;
-    feeding that back through `format_tg_match_header` doubles 📌, the match
-    number and the kickoff, and #28 pins the result to the first line a reader
-    sees. Zero tolerance: one occurrence each.
+    Format (user-specified): `[周X NNN] 队名 vs 队名 年-月-日 时间`, single ASCII
+    spaces, lowercase `vs`, no decoration — in particular no `📌`. The old guard
+    counted 📌 to catch a doubled title; `format_tg_match_header` is idempotent
+    and the header no longer carries a marker, so the guard now pins the shape
+    itself (decorations, kickoff, `vs` casing) and the zero-📌 rule.
 
-    The kickoff rule is waived for the pack-absent states only, and that is a
-    per-state exception rather than a blanket one: with no bundle there is no
-    kickoff to quote, so that path heads its own body with
-    `📌 名称（order=…）` by design. Only the kickoff assertion is waived —
-    the 📌 count stays zero-tolerance on those cases too, because a doubled
-    title is just as wrong there.
+    The kickoff rule is waived for the pack-absent states only: with no bundle
+    there is no kickoff to quote, so the header writes `未形成（缺开球时间）`
+    by design. Only that assertion is waived — the shape and 📌 rules hold
+    there too, because a wrong-looking header is just as wrong on that path.
     """
     out: list[tuple[str, str]] = []
     title = ''
     for line in text.splitlines():
-        if '📌' in line:
-            title = line.strip()
+        candidate = line.strip()
+        if candidate.startswith('[') and ' vs ' in candidate:
+            title = candidate
             break
     if not title:
         return out
     marks = title.count('📌')
-    if marks != 1:
-        out.append(('E13', f'title_mark_count:{marks}（实际{_count_word(marks)}个📌，应为1个）:{title[:70]}'))
+    if marks:
+        out.append(('E13', f'title_mark_count:{marks}（实际{_count_word(marks)}个📌，应为0个）:{title[:70]}'))
+    if ' VS ' in title:
+        out.append(('E13', f'uppercase_vs:{title[:70]}'))
+    if ' vs ' not in title:
+        out.append(('E13', f'no_separator:{title[:70]}'))
+    # 段数：`[X] A vs B YYYY-MM-DD HH:MM` —— 单个空格分隔，多一个空格都不行。
+    if '  ' in title:
+        out.append(('E13', f'double_space:{title[:70]}'))
     if case.get('pack_absent_state'):
         return out
     rec = case.get('rec') or {}
     kickoff = str(rec.get('match_time') or rec.get('time') or rec.get('kickoff_time') or '')
-    hits = title.count(kickoff) if kickoff else 0
-    if kickoff and hits != 1:
-        out.append(('E13', f'kickoff_count:{hits}（实际{_count_word(hits)}次，应为1次）:{title[:70]}'))
+    stamp = PIPE.format_kickoff_stamp(kickoff) if kickoff else ''
+    if stamp:
+        hits = title.count(stamp)
+        if hits != 1:
+            out.append(('E13', f'kickoff_count:{hits}（实际{_count_word(hits)}次，应为1次）:{title[:70]}'))
+        elif not title.endswith(' ' + stamp):
+            out.append(('E13', f'kickoff_not_last:{title[:70]}'))
     return out
 
 

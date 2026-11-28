@@ -1110,6 +1110,46 @@ def _poisson_score_probs(lam_home: float, lam_away: float, max_goals: int = 10) 
     return out
 
 
+# 每场报告抬头的未形成标记。抬头缺件时由 `format_tg_match_header` 打出，
+# 与全仓既有的「未形成（原因）」写法同形状，读者一眼看出这不是正常抬头。
+TG_HEADER_NOT_FORMED = '未形成'
+
+_MATCH_NO_RE = re.compile(r'周[一二三四五六日]\s*\d{1,3}')
+_KICKOFF_RE = re.compile(
+    r'^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})[ T](\d{1,2}):(\d{2})(?::\d{2})?$'
+)
+
+
+def format_kickoff_stamp(kickoff: Any) -> str:
+    """开球时间 → `年-月-日 时间`（4 位年、补零月日、24 小时制、补零时分）。
+
+    输入认 `2026-11-28 03:30[:00]`、`2026/11/28 03:30`、ISO `T` 分隔三种写法，
+    也认已经规整成目标形状的串（幂等）。认不出就返回空串——**不猜、不补默认值**：
+    抬头里的时间一旦是编造的，读者会按错的时间去对表。
+    """
+    raw = str(kickoff or '').strip()
+    if not raw:
+        return ''
+    found = _KICKOFF_RE.match(raw)
+    if not found:
+        # 带时区尾巴/毫秒的 ISO 串：只取到分钟为止再试一次，仍认不出就放弃。
+        head = raw.replace('Z', '').split('+')[0].split('.')[0].strip()
+        found = _KICKOFF_RE.match(head.replace('T', ' '))
+        if not found:
+            return ''
+    year, month, day, hour, minute = found.groups()
+    try:
+        hour_n, minute_n = int(hour), int(minute)
+        month_n, day_n = int(month), int(day)
+    except (TypeError, ValueError):
+        return ''
+    if not (0 <= hour_n <= 23 and 0 <= minute_n <= 59):
+        return ''
+    if not (1 <= month_n <= 12 and 1 <= day_n <= 31):
+        return ''
+    return f'{int(year):04d}-{month_n:02d}-{day_n:02d} {hour_n:02d}:{minute_n:02d}'
+
+
 def _line_or_none(primary: Any, secondary: Any) -> Any:
     """盘口线取值：primary 只要 is not None 就用（0.0 是平手盘），否则用 secondary。
 
@@ -1119,6 +1159,90 @@ def _line_or_none(primary: Any, secondary: Any) -> Any:
     if primary is not None:
         return primary
     return secondary
+
+
+#: 已形成的抬头：`[周X NNN] 队名 vs 队名 年-月-日 时间`。
+#: 方括号/`vs`/空格都是 ASCII，`周X NNN` 原样照抄数据源，时间固定 16 字符。
+TG_MATCH_HEADER_RE = re.compile(
+    r'^\[周[一二三四五六日]\d{1,3}\] \S(?:[^\n]*?) vs \S(?:[^\n]*?) '
+    r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}$'
+)
+
+
+def format_tg_match_header(match: Any, kickoff: Any = '', match_no: Any = '') -> str:
+    """每场 TG 报告的抬头唯一实现：`[周X NNN] 队名 vs 队名 年-月-日 时间`。
+
+    契约（用户给定，逐条可测）：
+
+    * 三段用**单个空格**分隔，不多不少；
+    * `[周X NNN]` **照抄数据源**——`周六915` 就印 `[周六915]`，不重拼星期、
+      不补零、不改位数（`00X` 在需求里是占位符，不是三位数要求）；
+    * 日期时间走 `format_kickoff_stamp`（4 位年 / 补零月日 / 24 小时制 / 补零时分）；
+    * 抬头里不加任何装饰：没有 `📌`、没有轮次/联赛/赔率/emoji；
+    * 幂等：喂进来一条已经合规的抬头，原样返回（历史记录里落盘的旧抬头
+      经过这里会被规整，不会叠加）。
+
+    缺件（赛号/队名/开球时间）时**不输出半截抬头**：缺的那一段写成
+    `未形成（缺…）`，其余段照常保留，读者一眼看见缺的是哪一项。
+    `📌` 前缀（旧版本落盘的抬头）在这里被剥掉，不会被带进 Telegram。
+    """
+    existing = str(match or '').strip()
+    if TG_MATCH_HEADER_RE.match(existing):
+        return existing
+    # 旧抬头：`📌 [周五002] 队名 vs 队名 2026-11-28 03:30`。剥掉 📌 继续解析，
+    # 让历史记录里的成品抬头也能被规整成新形状，而不是原样漏出去。
+    existing = existing.lstrip('📌').strip()
+
+    no_raw = str(match_no or '').strip()
+    # 赛号优先从显式参数取，没有就从抬头文本里找 `周XNNN`（cn_name 常自带 `[周五002]`）。
+    found_no = _MATCH_NO_RE.search(no_raw) if no_raw else None
+    if found_no is None:
+        found_no = _MATCH_NO_RE.search(existing)
+    no_text = found_no.group(0) if found_no else ''
+
+    # 队名：去掉开头的 `[赛号]` 与结尾的开球时间，再统一分隔符为小写 ASCII `vs`。
+    teams_raw = re.sub(r'^\s*\[[^\]]{1,16}\]\s*', '', existing).strip()
+    teams_raw = re.sub(
+        r'\s*\d{4}[-/.]\d{1,2}[-/.]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?\s*$', '', teams_raw
+    ).strip()
+    teams_raw = re.sub(r'\s*[Vv][Ss]\s*', ' vs ', teams_raw)
+    if ' vs ' in teams_raw:
+        home, away = teams_raw.split(' vs ', 1)
+        home, away = home.strip(), away.strip()
+    elif teams_raw:
+        home, away = teams_raw, ''          # 只有一边：另一边点名缺失，不猜
+    else:
+        home, away = '', ''
+
+    stamp = format_kickoff_stamp(kickoff)
+
+    if home and away:
+        teams_text = f'{home} vs {away}'
+    elif home or away:
+        known = home or away
+        teams_text = f'{known} vs 未形成（缺队名）'
+    else:
+        teams_text = '未形成（缺队名）'
+
+    return ' '.join([
+        f'[{no_text}]' if no_text else '未形成（缺赛号）',
+        teams_text,
+        stamp or '未形成（缺开球时间）',
+    ])
+
+
+def is_tg_match_title_line(line: Any) -> bool:
+    """这一行是不是「一场比赛」的抬头（已形成或明确标注未形成都算）。"""
+    s = str(line or '').strip()
+    if not s:
+        return False
+    if TG_MATCH_HEADER_RE.match(s):
+        return True
+    # 未形成形态：三段里至少两段在，且有一段是 `未形成（…）`。
+    return bool(
+        re.match(r'^(?:\[\S+\]|未形成（[^）]*）) \S.* vs \S', s)
+        and '未形成（' in s
+    )
 
 
 class DeepSeekAnalyzer:
@@ -1141,8 +1265,8 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def _is_tg_match_title_line(line: Any) -> bool:
-        s = str(line or '')
-        return bool(s.startswith('📌') or ' vs ' in s or 'VS' in s)
+        """这一行是不是比赛抬头（新形状或明确「未形成」），见 `is_tg_match_title_line`。"""
+        return is_tg_match_title_line(line)
 
     @staticmethod
     def _is_tg_section_suppressed(line: Any) -> bool:
@@ -1150,18 +1274,8 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def format_tg_match_header(match: Any, kickoff: Any = '', match_no: Any = '') -> str:
-        """组一行赛事标题：`📌 [赛号] 对阵 开赛时间`（幂等，不重复赛号）。"""
-        existing = str(match or '').strip()
-        if existing.startswith('📌'):
-            return existing
-        clean = re.sub(r'^\s*\[[^\]]{1,12}\]\s*', '', existing).strip() or existing
-        bits = ['📌']
-        if match_no:
-            bits.append(f'[{match_no}]')
-        bits.append(clean or '未知比赛')
-        if kickoff:
-            bits.append(str(kickoff))
-        return ' '.join(bits)
+        """每场报告抬头：`[周X NNN] 队名 vs 队名 年-月-日 时间`（唯一实现见模块级函数）。"""
+        return format_tg_match_header(match, kickoff=kickoff, match_no=match_no)
 
     @staticmethod
     def build_jc_cross_only_payload(data: Any, **kwargs: Any) -> dict[str, Any]:
@@ -3191,8 +3305,16 @@ class DeepSeekAnalyzer:
             return list(value or [])
 
         sections: list[str] = []
-        title = str(kwargs.get('title_line') or '').strip()
-        if title:
+        # 抬头由本模块的唯一实现组：调用点给的 title_line 可能是裸队名、
+        # 也可能是历史落盘的旧 `📌…` 成品，这里统一规整成
+        # `[周X NNN] 队名 vs 队名 年-月-日 时间`，缺件写成「未形成（…）」。
+        _title_src = str(kwargs.get('title_line') or '').strip()
+        _title_kick = kwargs.get('kickoff') or ''
+        _title_no = kwargs.get('match_no') or ''
+        if _title_src or _title_kick or _title_no:
+            title = format_tg_match_header(
+                _title_src, kickoff=_title_kick, match_no=_title_no,
+            )
             sections.append(title)
 
         # 1) 31 项对比表：优先用调用方已渲染好的行，否则按 pack 现渲染。
@@ -4084,11 +4206,12 @@ class DeepSeekAnalyzer:
             return ''
         lines = raw.split('\n')
         # 首行加粗的规则与 `bold_tg_match_title_html` 完全一致：只加粗第一个
-        # 非空行，且它必须以 `📌` 开头（比赛标题）。缺口横幅不是标题，不加粗。
+        # 非空行，且它必须是比赛抬头（`[周X NNN] 队名 vs 队名 时间`）。
+        # 缺口横幅不是抬头，不加粗。
         first_content = next((i for i, ln in enumerate(lines) if ln.strip()), None)
         bold_line = (
             first_content is not None
-            and lines[first_content].lstrip().startswith('📌')
+            and is_tg_match_title_line(lines[first_content])
         )
         out: list[str] = []
         block: list[str] = []
@@ -4159,7 +4282,7 @@ class DeepSeekAnalyzer:
         for index, line in enumerate(lines):
             if not line.strip():
                 continue
-            if line.lstrip().startswith('📌'):
+            if is_tg_match_title_line(line):
                 lines[index] = f'<b>{line.lstrip()}</b>'
             break
         return '\n'.join(lines)
@@ -4204,18 +4327,18 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def pin_match_title_first(text: Any) -> str:
-        """把 `📌` 那行挪到正文最前面，其余行顺序原样保留。
+        """把比赛抬头那一行挪到正文最前面，其余行顺序原样保留。
 
         纯文本重排，不注入任何标签，所以 `parse_mode=None` 那条降级发送路径
         看到的仍是同一批字符（测量：真实 emit 正文 -0/+0 行）。
-        调用点在两处 HTML 兜底里，那里 `send_tg` 会按「首行是不是比赛标题」
-        决定把 `[n/m]` 分页标记挂在标题前还是后；标题不在首行时标记会挤在
+        调用点在两处 HTML 兜底里，那里 `send_tg` 会按「首行是不是比赛抬头」
+        决定把 `[n/m]` 分页标记挂在抬头前还是后；抬头不在首行时标记会挤在
         缺口横幅上面，读者看到的第一条消息以 `[1/6]` + `⚠️` 开头。
         """
         raw = str(text or '')
         lines = raw.split('\n')
         title_index = next(
-            (i for i, line in enumerate(lines) if line.lstrip().startswith('📌')), None
+            (i for i, line in enumerate(lines) if is_tg_match_title_line(line)), None
         )
         if title_index is None:
             return raw

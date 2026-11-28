@@ -170,13 +170,14 @@ def test_title_delivery_still_works_when_the_clock_is_far_future(tmp_path, monke
     first = ''
     for _pm, text in sent:
         for line in (text or '').splitlines():
-            if '📌' in line:
-                first = line.strip()
+            candidate = line.strip().removeprefix('<b>').removesuffix('</b>')
+            if candidate.startswith('[') and ' vs ' in candidate:
+                first = candidate
                 break
         if first:
             break
     assert first, 'clock pushed to 2030: nothing was delivered'
-    assert first.count('📌') == 1, first
+    assert first == title_mod.EXPECTED_HEADER, first
     assert first.count(title_mod.KICKOFF) == 1, first
 
 

@@ -31,7 +31,7 @@ with contextlib.redirect_stdout(_boot), contextlib.redirect_stderr(_boot):
 DSA = pipe.DeepSeekAnalyzer
 
 GOOD_REPORT = (
-    '📌 周日001 曼城 vs 阿森纳\n'
+    '[周日001] 曼城 vs 阿森纳 2026-11-30 20:00\n'
     '🏆 方向锁定：主胜\n'
     '📊 31项市均×竞彩对比表\n'
     '1:0  6.5  7.0\n'
@@ -39,10 +39,10 @@ GOOD_REPORT = (
 
 
 @pytest.mark.parametrize('text', [
-    '📌 t',
+    '[周六001] 甲 vs 乙 2026-11-28 03:30',
     GOOD_REPORT,
     'no title at all\nsecond line',
-    '  \n📌 leading blank\nbody',
+    '  \n[周六001] 甲 vs 乙 2026-11-28 03:30\nbody',
     'a & b < c > d',
 ])
 def test_non_empty_in_means_non_empty_out(text: str) -> None:
@@ -55,8 +55,8 @@ def test_non_empty_in_means_non_empty_out(text: str) -> None:
 
 def test_escapes_markup() -> None:
     """Telegram HTML mode rejects unbalanced entities, so the body must be escaped."""
-    out = DSA.format_matrix_dual_prejudge_html('📌 a < b & c')
-    assert '&lt;' in out and '&amp;' in out
+    out = DSA.format_matrix_dual_prejudge_html('[周六001] a<b> vs c 2026-11-28 03:30')
+    assert '&lt;' in out and '&gt;' in out
     assert '< b' not in out
 
 
@@ -68,6 +68,6 @@ def test_empty_only_for_empty_input() -> None:
 def test_bolds_the_title_line_and_keeps_the_body() -> None:
     """The 31-row table must survive rendering; only the title gets markup."""
     out = DSA.format_matrix_dual_prejudge_html(GOOD_REPORT)
-    assert '<b>📌' in out
+    assert '<b>[周日001] 曼城 vs 阿森纳 2026-11-30 20:00</b>' in out
     assert '31项市均×竞彩对比表' in out
     assert '1:0  6.5  7.0' in out

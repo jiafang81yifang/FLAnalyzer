@@ -161,12 +161,13 @@ def _text(sent: list[str]) -> str:
 def test_pin_match_title_first_puts_the_title_line_above_the_gap_banner(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    """`pin_match_title_first` 必须把 `📌` 行挪到正文最前。
+    """`pin_match_title_first` 必须把抬头行挪到正文最前。
 
     调用点在两处 HTML 兜底里（渲染器崩了 / 渲染器返回空串）。`send_tg` 按
-    「首行是不是比赛标题」决定把 `[n/m]` 分页标记挂在标题前还是后：标题不在
+    「首行是不是比赛抬头」决定把 `[n/m]` 分页标记挂在抬头前还是后：抬头不在
     首行时，`[1/6]` 会顶在缺口横幅上面，用户第一眼看到的是分页标记和警告。
-    纯文本重排，不注入任何标签——所以这条用例断言的首行是 `📌`，不是 `<b>📌`。
+    纯文本重排，不注入任何标签——所以这条用例断言的首行是 `[周五002] …`，
+    不是 `<b>[周五002] …`。
     """
     lock = {'locked': True, 'direction': '胜', 'scores': ['2-1', '1-0'], 'source': 'operator'}
 
@@ -179,16 +180,18 @@ def test_pin_match_title_first_puts_the_title_line_above_the_gap_banner(
     assert payloads, '渲染器抛异常后必须仍然发送，不许丢整份报告'
     body = _text(texts)
     first_line = body.lstrip().splitlines()[0].lstrip()
-    # HTML 兜底会把标题行包进 `<b>`，所以先剥掉那一对标签再判首行。
-    first_line = first_line.removeprefix('<b>')
-    assert first_line.startswith('📌'), (
-        f'首行不是比赛标题（{first_line[:80]!r}）——标题没有前置，分页标记会挂在缺口横幅上'
+    # HTML 兜底会把抬头行包进 `<b>`，所以先剥掉那一对标签再判首行。
+    first_line = first_line.removeprefix('<b>').removesuffix('</b>')
+    assert first_line.startswith('['), (
+        f'首行不是比赛抬头（{first_line[:80]!r}）——抬头没有前置，分页标记会挂在缺口横幅上'
     )
+    # 首行逐字符就是那一条抬头（常量手抄，不由渲染器现算）。
+    assert first_line == '[周五002] 海登海姆 vs 纽伦堡 2026-11-28 03:30', first_line
     assert '本场缺口' in body, '缺口横幅被整段丢了：这个函数只该重排，不该删内容'
     assert '【31项市均×竞彩对比表】' in body, '31 表被丢了'
-    # HTML 兜底这条路仍然是 HTML，但粗体只覆盖标题行，不覆盖全篇。
+    # HTML 兜底这条路仍然是 HTML，但粗体只覆盖抬头行，不覆盖全篇。
     assert body.count('<b>') == 1, f'粗体不该盖住整份报告：{body[:300]}'
-    assert '<b>📌' in body
+    assert '<b>[周五002]' in body
 
 
 def test_title_emphasis_covers_only_the_title_line(

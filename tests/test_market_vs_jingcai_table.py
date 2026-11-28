@@ -470,7 +470,7 @@ def test_goal_matrix_unformed_without_market_odds() -> None:
 def test_all_five_sections_reach_the_assembled_report() -> None:
     pack = _sample_pack()
     text = '\n'.join(DSA.build_deepseek_only_tg_sections(
-        title_line='📌 t',
+        title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
         theo_mkt_31_tg_lines=DSA.format_theo_mkt_31_tg_lines(pack),
         ds_payload={'theo_mkt_31_pack': pack},
         heat_tg_lines=['HEATM'],
