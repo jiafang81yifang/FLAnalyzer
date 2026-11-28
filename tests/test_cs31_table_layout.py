@@ -587,3 +587,49 @@ def test_fork_fixture_really_exposes_the_fallback() -> None:
     jc_row = next(r for r in pack['rows'] if r['score'] == '5-0')
     assert jc_row['delta_same_source'] is True
     assert jc_row['market_odds_raw'] is None
+
+
+def test_column_width_and_rendering_use_the_same_source_label() -> None:
+    """31 表的来源列：算列宽与印格子必须走**同一个** `source_table_label`。
+
+    缺陷形态（本单实测）：算宽时用 `source_short_label`、渲染时用
+    `source_table_label`。平时两者同值，所以看不出来；一旦
+    `SOURCE_SHORT_IN_TABLE` 被置空（`test_api_football_market_reverts.py`
+    就是这么验「长名回表会变宽」的），渲染拿到 8 字长名、列宽却按 2 字算，
+    `_cell_fit` 直接抛 `ValueError: 单元格超宽 显示12>4`——整张表炸掉。
+
+    反向：把算宽那一行改回 `source_short_label` → 本断言红。
+    """
+    source = (ROOT / 'blade_deepseek_pipeline.py').read_text(encoding='utf-8')
+    start = source.index('def format_theo_mkt_31_tg_lines')
+    end = source.index('\n    @staticmethod', start)
+    body = source[start:end]
+    assert body.count("source_table_label(cell['source'])") == 2, (
+        '算列宽与渲染应当**两处**都调用 source_table_label(cell["source"])，'
+        f'实得 {body.count("source_table_label(cell[\'source\'])")} 处'
+    )
+    assert "source_short_label(cell['source'])" not in body, (
+        '渲染侧不该直接调 source_short_label：它绕过了 SOURCE_SHORT_IN_TABLE 开关，'
+        '与算宽用的 source_table_label 不同源'
+    )
+
+    # 行为证据：把开关缩回 #44 的原状（只剩 api_football），仍不抛错且整表等宽。
+    # 用**只含 `api_football`** 的包（#44 的 `test_api_football_market_reverts`
+    # 也是这个形状）：若两边不同源，置空开关会让渲染变长名、列宽按短名算，
+    # `_cell_fit` 立刻抛「单元格超宽」。
+    options = pipe.JCZQ_ODDS_ORDER[:5]
+    pack = DSA.build_theo_mkt_31_pack(
+        [], jc_score_odds={option: 8.0 for option in options},
+        extra_market_odds={option: 6.5 for option in options},
+        market_provenance={option: 'api_football' for option in options},
+        lam_home=1.5, lam_away=1.1,
+    )
+    saved = pipe.SOURCE_SHORT_IN_TABLE
+    try:
+        pipe.SOURCE_SHORT_IN_TABLE = frozenset({'api_football'})
+        lines = DSA.format_theo_mkt_31_tg_lines(pack)
+        widths = {pipe._display_width(ln) for ln in lines if re.match(r'^  \d{2}  ', ln)}
+        assert len(widths) == 1, sorted(widths)
+        assert all('API-Football 市场' not in ln for ln in lines), '开关生效时该印外比'
+    finally:
+        pipe.SOURCE_SHORT_IN_TABLE = saved

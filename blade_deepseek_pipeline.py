@@ -2379,7 +2379,7 @@ class DeepSeekAnalyzer:
             key = keys[col]
             values = [cell[key] for cell in cells if key != 'source']
             if key == 'source':
-                values += [source_short_label(cell['source']) for cell in cells]
+                values += [source_table_label(cell['source']) for cell in cells]
             col_widths.append(_widths(values + [
                 {'score': '比分', 'market_odds': '赔率', 'market_pct': '占比',
                  'jc_odds': '赔率', 'jc_pct': '占比', 'delta': 'Δ',
