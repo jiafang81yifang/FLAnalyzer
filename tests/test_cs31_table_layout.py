@@ -416,3 +416,151 @@ def test_extras_note_is_untouched() -> None:
         assert extra in note, (extra, note)
     # 附注不是表体行，不参与等宽。
     assert not re.match(r'^  \d{2} ', note)
+
+
+# --------------------------------------------------------------------------- #
+# 8. 与 `📈【市均***竞彩对比表】` 的同口径核验（跨表守卫）
+# --------------------------------------------------------------------------- #
+#: 让两列赔率**必须**走同一份取数才可能相等的那一行：`app_rows` 里给的
+#: `jc_odds` 是 0.0（脏值），而 `jc_score_odds` 里同一比分是 17.00。
+#: `build_theo_mkt_31_pack` 的 `jc_odds_raw = _f(row.get('jc_odds')) or
+#: _raw_jc.get(option)` 会回退到 17.00，`row['jc_odds']` 却留在 0.0——
+#: 直接读 `jc_odds` 的渲染器会印 `0.00`，与对比表的 `17.00` 分叉。
+FORK_ROWS: list[dict] = [
+    # 有独立市均报价的行：赔率位必须印真实均赔。
+    {'score': '1-0', 'jc_odds': 0.0, 'market': 5.0, 'theory': 10.0},
+    # 市均取自竞彩的行：`market_odds_raw` 为 None，赔率位必须是 `-`。
+    {'score': '5-0', 'jc_odds': 400.0, 'market': 1.0, 'theory': 1.0},
+]
+
+FORK_JC: dict[str, float] = {**JC31, '5-0': 400.0}
+
+
+def _fork_pack() -> dict:
+    """同时踩到「回退」与「同源无市均报价」两种形状的 pack。"""
+    return DSA.build_theo_mkt_31_pack(
+        [dict(r) for r in FORK_ROWS],
+        jc_score_odds=FORK_JC,
+        extra_market_odds=MARKET22,
+        lam_home=1.45,
+        lam_away=1.10,
+        market_provenance={score: ('desktop_cs' if score in MARKET22 else 'jc_official')
+                           for score in FORK_JC},
+    )
+
+
+def _cs31_row_cells(pack: dict) -> dict[str, tuple[str, str]]:
+    """31 项表：`{比分: (市均赔率格, 竞彩赔率格)}`，取的是**渲染出来的字符串**。"""
+    out: dict[str, tuple[str, str]] = {}
+    for line in DSA.format_theo_mkt_31_tg_lines(pack):
+        m = re.match(r'^  \d{2}  (\S+)\s+(\S+)\s+\S+\s+(\S+)\s', line)
+        if m:
+            out[m.group(1)] = (m.group(2), m.group(3))
+    return out
+
+
+def _mkt_vs_jc_row_cells(pack: dict) -> dict[str, tuple[str, str]]:
+    """`市均***竞彩对比表`：`{比分: (市均赔率格, 竞彩赔率格)}`，同为渲染字符串。"""
+    out: dict[str, tuple[str, str]] = {}
+    for line in DSA.format_market_vs_jingcai_odds_tg_lines(pack):
+        m = re.match(r'^\|\s*(\S+?)\s*\|\s*(\S+)\s*\|\s*(\S+)\s*\|', line)
+        if m and m.group(1) != '比分':
+            out[m.group(1)] = (m.group(2), m.group(3))
+    return out
+
+
+@pytest.mark.parametrize('case_name', ['plain', 'fork'])
+def test_cs31_odds_columns_match_the_market_vs_jingcai_table_exactly(
+    case_name: str,
+) -> None:
+    """31 表的两列赔率与 `📈【市均***竞彩对比表】` 逐项相同（比字符串，不比浮点）。
+
+    两张表看的是同一份 31 全表，同一信息全仓只能有一个权威取值路径：
+    31 表的赔率位必须走 `DeepSeekAnalyzer._raw_odds_rows(pack)`，也就是
+    对比表自己的取数入口。**两张表在同一个测试里用同一份 pack 渲染**——
+    各用各的 fixture 就测不出漂移，守卫会永远绿。
+
+    `fork` 那份夹具是刻意造的：它的 `1-0` 在 `app_rows` 里 `jc_odds=0.0`，
+    而 `jc_score_odds` 里是 17.00，`jc_odds_raw` 的回退会把竞彩赔率补成
+    17.00。所以「直接读 `row['jc_odds']`」与「走 `_raw_odds_rows`」在这里
+    给出**不同**的数——守卫对这种分叉有牙齿。
+
+    反向：把 31 表的竞彩赔率位改回 `_f(row['jc_odds'])` → `fork` 那条红，
+    报「1-0: 市均 15.28 vs 15.28；竞彩 0.00 vs 17.00」。
+
+    **对比表自己的一种取舍**：`市-竞差` 算不出来时（这一项没有市均原始报价）
+    它把两格都印 `—`、差写「不适用」——一张「市均 vs 竞彩」的表在没有市均
+    报价时没有可比项。31 表不是这么取舍的：那 9 行的市均赔率位印 `-`
+    （没有独立市均报价），竞彩赔率位照印真实赔率（这一列本身是有数的）。
+    所以逐字符比对只对「对比表印了数字」的行做，另外 9 行另有一条判据——
+    31 表的市均赔率位必须是 `-`，与对比表的 `—` 表达同一件事：这一项没有
+    独立市均报价。31 项全部相等由下面的
+    `test_cs31_odds_columns_cover_all_31_scores_from_the_shared_source`
+    直接对 `_raw_odds_rows` 逐项钉住。
+    """
+    pack = _fork_pack() if case_name == 'fork' else _pack()
+    cs31 = _cs31_row_cells(pack)
+    versus = _mkt_vs_jc_row_cells(pack)
+
+    assert len(cs31) == 31, len(cs31)
+    assert len(versus) == 31, len(versus)
+    # `_raw_odds_rows` 的「有数」判据，与对比表判「不适用」用的是同一个
+    # （`diff is None`）——这里不另写一套，直接从源数据取。
+    priced = {
+        item['score'] for item in DSA._raw_odds_rows(pack) if item['diff'] is not None
+    }
+    assert len(priced) >= 20, (case_name, len(priced))
+
+    diffs = [
+        (score, cs31[score], versus[score])
+        for score in sorted(priced)
+        if cs31[score] != versus[score]
+    ]
+    assert diffs == [], (
+        '31 表的赔率列与市均***竞彩对比表不一致（31表 vs 对比表）：\n'
+        + '\n'.join(f'  {s}: 市均 {a[0]} vs {b[0]}；竞彩 {a[1]} vs {b[1]}'
+                    for s, a, b in diffs)
+    )
+
+    # 剩下 9 项：对比表印 `—`（没有可比项），31 表的市均赔率位必须是 `-`。
+    # 不许是数字——那意味着拿竞彩赔率或占比顶出了一个假市均。
+    for score in sorted(set(cs31) - priced):
+        assert versus[score] == (pipe.GRID_EMPTY, pipe.GRID_EMPTY), (score, versus[score])
+        assert cs31[score][0] == '-', (score, cs31[score])
+
+
+def test_cs31_odds_columns_cover_all_31_scores_from_the_shared_source() -> None:
+    """把「31 项全部相等」也钉住：对比表里印 `—` 的行，31 表对应格必须是那 31 项自身。
+
+    对比表只对 22 项市均有报价，另外 9 项它印 `—`/`不适用`；那些行的 31 表格子
+    由 `_raw_odds_rows` 同样给出 `-`（市均取自竞彩）与真实竞彩赔率。
+    这里对 31 项逐项断言：31 表的格子 == `_raw_odds_rows` 该项格式化后的字符串。
+    """
+    pack = _fork_pack()
+    cs31 = _cs31_row_cells(pack)
+    raw = {item['score']: item for item in DSA._raw_odds_rows(pack)}
+    assert len(cs31) == 31 and len(raw) == 31
+
+    for score, item in raw.items():
+        want_market = f'{item["market"]:.2f}' if item['market'] is not None else '-'
+        want_jc = f'{item["jc"]:.2f}' if item['jc'] is not None else '-'
+        assert cs31[score] == (want_market, want_jc), (
+            f'{score}: 31表 {cs31[score]} vs 共享取数 {(want_market, want_jc)}'
+        )
+
+
+def test_fork_fixture_really_exposes_the_fallback() -> None:
+    """先证明夹具本身有分叉：否则上面那条守卫是假绿的。
+
+    `row['jc_odds']` 是 0.0、`row['jc_odds_raw']` 是 17.00 —— 两个取值路径
+    在这行给出不同的数。夹具没有这个分叉时，反向验证就证明不了任何事。
+    """
+    pack = _fork_pack()
+    row = next(r for r in pack['rows'] if r['score'] == '1-0')
+    assert row['jc_odds'] == 0.0, row['jc_odds']
+    assert row['jc_odds_raw'] == 17.0, row['jc_odds_raw']
+    assert row['jc_odds_raw'] != row['jc_odds']
+    # 同源行（5-0）确实没有独立市均报价。
+    jc_row = next(r for r in pack['rows'] if r['score'] == '5-0')
+    assert jc_row['delta_same_source'] is True
+    assert jc_row['market_odds_raw'] is None

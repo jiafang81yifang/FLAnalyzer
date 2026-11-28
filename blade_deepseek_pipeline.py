@@ -2323,19 +2323,40 @@ class DeepSeekAnalyzer:
                 return 'jc_official'
             return token
 
+        # 两列赔率走**同一份取数**：`_raw_odds_rows(pack)` 是
+        # `📈【市均***竞彩对比表】` 的唯一取数入口。31 表与那张表看的是同一份
+        # 31 全表，同一信息全仓只能有一个权威取值路径——这里再自己从
+        # `row['market_odds_raw']` / `row['jc_odds']` 取一遍就会两边分叉：
+        # `_raw_odds_rows` 的竞彩赔率取 `jc_odds_raw`，而
+        # `jc_odds_raw = _f(row.get('jc_odds')) or _raw_jc.get(option)` 有回退，
+        # 直接读 `jc_odds` 拿不到那份回退值。
+        #
+        # 行序不同：`_raw_odds_rows` 按 `JCZQ_ODDS_ORDER`（胜→平→负），
+        # 本表按 `score_sort_key`（总进球升序）。**不改本表的排序**，只按
+        # `score` 建索引再按现有顺序输出。
+        raw_by_score = {
+            str(item.get('score') or ''): item
+            for item in DeepSeekAnalyzer._raw_odds_rows(p)
+        }
+
         cells: list[dict[str, str]] = []
         for row in rows:
+            score = str(row.get('score') or '')
+            raw = raw_by_score.get(score) or {}
+            raw_market = _f(raw.get('market'))
+            raw_jc = _f(raw.get('jc'))
             cells.append({
-                'score': str(row.get('score') or ''),
-                'market_odds': (
-                    f'{_f(row.get("market_odds_raw")):.2f}'
-                    if _f(row.get('market_odds_raw')) is not None else '-'
-                ),
+                'score': score,
+                # 市均赔率：`_raw_odds_rows` 的 market（= market_odds_raw）。
+                # 为 None 表示这一行的市均取自竞彩、没有独立的市均报价——
+                # 印 `-`，不拿竞彩赔率顶上（竞彩减竞彩恒为 0，是假信号）。
+                'market_odds': f'{raw_market:.2f}' if raw_market is not None else '-',
                 # 市均占比 = 归一化到 100% 的隐含占比（`market`）。
                 # 旧版把同一个 `market` 当赔率又打印一遍（`8.34 8.3%`），
                 # 表头写「赔率 / 占比」时那就是假话：两列必须取两个字段。
                 'market_pct': f'{_f(row.get("market")):.1f}%' if _f(row.get('market')) is not None else '-',
-                'jc_odds': f'{_f(row.get("jc_odds")):.2f}' if _f(row.get('jc_odds')) is not None else '-',
+                # 竞彩赔率：`_raw_odds_rows` 的 jc（= jc_odds_raw，带回退）。
+                'jc_odds': f'{raw_jc:.2f}' if raw_jc is not None else '-',
                 # 竞彩占比用去水归一的 `jc_odds_pct`，不能是单家 1/odds：
                 # 单家口径 31 项加起来 145.95%，和已归一的市均% 不是一把尺子。
                 'jc_pct': f'{_f(row.get("jc_odds_pct")):.1f}%' if _f(row.get('jc_odds_pct')) is not None else '-',
