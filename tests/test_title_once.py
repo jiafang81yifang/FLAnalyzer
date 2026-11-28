@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import sys
 from pathlib import Path
 from unittest import mock
@@ -238,28 +239,40 @@ def _e9_shard(drop: str = '', n: int = 12, seed: int = 20261127,
             out = []
             for sec in sections:
                 lines = sec.splitlines()
-                # 只从 **31 项对比表那一节**删行，判据是**该表的行形**：
-                # `  01  1-0      15.28  5.54%   17.00 4.03%  -5.78  澳比`
-                # —— 两空格 + 两位序号 + 比分，且行里**没有** `市均` 之类列名。
+                # 只从 **31 项对比表那一节**删行。判据钉的是**表结构**，不是
+                # 每格数值的形状：
+                #   表头两行 —— 第一行以 `  序 ` 开头、第二行以 `   ` 开头且没有序号；
+                #   数据行   —— 以 `  01`..`  31` 这样的两位序号开头；
+                #   汇总/附注 —— 以 `  汇总` / `  附注` 开头，**不删**。
                 #
-                # 表头分组后行里不再印 `市均`/`竞彩`（列名只在表头出现一次），
-                # 所以旧判据「含 市均 且 含 竞彩」在这里恒为假、桩什么都不删，
-                # 这条反证就退化成了「E9 没被触发」的假绿。现在的判据钉住新行形：
-                # 序号 + 比分 + 至少 4 个数值格，既不命中两行表头（它们以 `序`
-                # 开头、没有序号），也不命中汇总行（以 `  汇总` 开头）。
-                row_re = re.compile(
-                    r'^  \d{2}  \S+\s+\S+\s+\S+%\s+\S+\s+\S+%\s+[-+]\d+\.\d{2}\s+\S+\s*$'
-                )
+                # 为什么不能按「行里含 市均/竞彩」：表头分组后列名只在表头出现
+                # 一次，旧判据恒为假、桩一行都不删，反证退化成「E9 未触发」的假绿。
+                # 为什么也不能按「竞彩占比是 \d+.\d+%」：竞彩缺价的行那一格是
+                # `-`（`4-1` / `4-2` 实测如此），按数值形状匹配只能删到 21/31 行，
+                # 桩就不再是「丢了一整张表」。
                 if '31项市均×竞彩对比表' not in sec:
                     out.append(sec)
                     continue
-                kept = [ln for ln in lines if not row_re.match(ln)]
-                removed = len(lines) - len(kept)
+                # 表体 = 直到 `  汇总` / `  附注` / `  无数据项` 之前的行。
+                # 前 3 行不是数据：section 标题 `📈【…】` + 两行表头
+                # （列组行 + 「赔率 / 占比」子列行）。其余全部是数据行——
+                # 包括「无数据（原因：…）」那种说明行：它们属于这一行比分，
+                # 也是表体的一部分（实测有的 case 是 27 条网格行 + 4 条说明行，
+                # 合计仍是 31 项）。只删 `^  \d{2}  ` 的网格行会漏掉说明行，
+                # 桩删掉的行数就不再是「一整张表」。
+                head_end = 0
+                for index, line in enumerate(lines):
+                    if re.match(r'^  汇总|^  附注|^  无数据项', line):
+                        break
+                    head_end = index + 1
+                table_lines, tail_lines = lines[:head_end], lines[head_end:]
+                keep_head, data_rows = table_lines[:3], table_lines[3:]
+                removed = len(data_rows)
                 if removed and dropped is not None:
                     dropped.append(
                         f"case={current_case['id']} {removed} table row(s)"
                     )
-                out.append('\n'.join(kept or lines))
+                out.append('\n'.join(keep_head + tail_lines) or sec)
             return out
         if drop == 'fact_panel':
             kept = [sec for sec in sections if '六盘口' not in sec]
