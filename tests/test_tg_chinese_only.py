@@ -309,10 +309,9 @@ def test_numbers_scores_and_units_are_preserved(
 ) -> None:
     """数字/比分/百分比/Δ/pp 一律原样——它们不算「非中文」。"""
     body = _run_emit(monkeypatch, tmp_path, _record(), MODEL_BODY_CHINESE)
-    # 31 全表的关键数字必须还在。`7.59` 不再出现：它是旧版把**归一化占比**
-    # 印在赔率位上的痕迹（同一个数按 22 位与 1 位各印一遍），表头分组后
-    # 赔率位换成真实均赔 `3.40`，占比位是 `7.6%`。
-    for value in ('3.40', '7.6%', '7.2%', '-3.7'):
+    # 31 全表的关键数字必须还在。占比与 Δ 现在是**定点 2 位**（全仓数值规范），
+    # 所以是 `7.59%` / `7.24%` / `-3.73`，不是 `7.6%` / `-3.7`。
+    for value in ('3.40', '7.59%', '7.24%', '-3.73'):
         assert value in body, f'数据被转换器改坏：{value} 不见了'
     assert 'Δ' in body, 'Δ 列被删了'
     assert 'pp' in body, '百分点单位被删了'
@@ -402,7 +401,7 @@ def test_all_31_rows_still_render_with_their_numbers() -> None:
     assert '澳比' in text and '竞比' in text, text[:800]
     assert '澳客桌面比分均' not in text and 'desktop_cs' not in text, text[:800]
     # 数字列原样（行里只有数字，列名在表头）。
-    assert re.search(r'^\s+\d{2}\s+\S+\s+\d+\.\d{2}\s+\d+\.\d%', text, re.M), text[:800]
+    assert re.search(r'^\s+\d{2}\s+\S+\s+\d+\.\d{2}\s+\d+\.\d\d%', text, re.M), text[:800]
 
 
 def test_all_31_rows_have_the_same_display_width() -> None:

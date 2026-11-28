@@ -1415,7 +1415,7 @@ class DeepSeekAnalyzer:
         share = share if isinstance(share, dict) else {}
         lines.append(
             '  胜平负: ' + ' '.join(
-                f"{k}={counts.get(k, 0)}({share.get(k, 0):.1f}%)" for k in ('胜', '平', '负')
+                f"{k}={counts.get(k, 0)}({share.get(k, 0):.2f}%)" for k in ('胜', '平', '负')
             )
         )
         return lines + DeepSeekAnalyzer._format_same_caliber_lines(m)
@@ -1632,7 +1632,7 @@ class DeepSeekAnalyzer:
         total = sum(counts.values()) or 1
         lines.append(
             '  胜平负: ' + ' '.join(
-                f"{k}={counts[k]}({counts[k] * 100.0 / total:.1f}%)" for k in ('胜', '平', '负')
+                f"{k}={counts[k]}({counts[k] * 100.0 / total:.2f}%)" for k in ('胜', '平', '负')
             )
         )
         return lines
@@ -2354,12 +2354,12 @@ class DeepSeekAnalyzer:
                 # 市均占比 = 归一化到 100% 的隐含占比（`market`）。
                 # 旧版把同一个 `market` 当赔率又打印一遍（`8.34 8.3%`），
                 # 表头写「赔率 / 占比」时那就是假话：两列必须取两个字段。
-                'market_pct': f'{_f(row.get("market")):.1f}%' if _f(row.get('market')) is not None else '-',
+                'market_pct': f'{_f(row.get("market")):.2f}%' if _f(row.get('market')) is not None else '-',
                 # 竞彩赔率：`_raw_odds_rows` 的 jc（= jc_odds_raw，带回退）。
                 'jc_odds': f'{raw_jc:.2f}' if raw_jc is not None else '-',
                 # 竞彩占比用去水归一的 `jc_odds_pct`，不能是单家 1/odds：
                 # 单家口径 31 项加起来 145.95%，和已归一的市均% 不是一把尺子。
-                'jc_pct': f'{_f(row.get("jc_odds_pct")):.1f}%' if _f(row.get('jc_odds_pct')) is not None else '-',
+                'jc_pct': f'{_f(row.get("jc_odds_pct")):.2f}%' if _f(row.get('jc_odds_pct')) is not None else '-',
                 'delta': '-',
                 'source': _src_of(row),
             })
@@ -2367,7 +2367,7 @@ class DeepSeekAnalyzer:
             theory = _f(row.get('theory'))
             if market is not None and theory is not None:
                 # Δ 的口径不变：市均占比 − 理论占比（带 `+` 号）。
-                cells[-1]['delta'] = f'{market - theory:+.1f}'
+                cells[-1]['delta'] = f'{market - theory:+.2f}'
 
         # 表头两行：第一行是列组（市均 / 竞彩 / Δ / 来源），第二行才是
         # 「赔率 / 占比」两个子列。第二行在 `序` / `比分` / `Δ` / `来源` 四列
@@ -2445,9 +2445,9 @@ class DeepSeekAnalyzer:
                 # 保留真有的那几列的数字，读者仍能看出缺的是哪一列。
                 real = []
                 if market is not None:
-                    real.append(f'市均占比{market:.1f}%')
+                    real.append(f'市均占比{market:.2f}%')
                 if theory is not None:
-                    real.append(f'理论{theory:.1f}%')
+                    real.append(f'理论{theory:.2f}%')
                 prefix = ' '.join(real)
                 lines.append(
                     f'  {idx:02d} {_cell_fit(cell["score"], col_widths[1], "left")} '
@@ -3209,9 +3209,9 @@ class DeepSeekAnalyzer:
             lines.append(
                 f' 计数 胜{counts["胜"]}/平{counts["平"]}/负{counts["负"]}（入选{total}/'
                 f'市均最低前{built["top_n"]}）｜'
-                f'占比 胜{shares["胜"]:.1f}%/平{shares["平"]:.1f}%/负{shares["负"]:.1f}%'
+                f'占比 胜{shares["胜"]:.2f}%/平{shares["平"]:.2f}%/负{shares["负"]:.2f}%'
                 f'（最多【{top_dir}】）｜'
-                f'少球{low_n}席{low_share:.1f}% 多球{high_n}席{high_share:.1f}%'
+                f'少球{low_n}席{low_share:.2f}% 多球{high_n}席{high_share:.2f}%'
                 f'（主导【{lead}】）｜'
                 f'最低市均 {lowest["score"]} {lowest["market"]:.2f}（{bucket}·{lowest["wdl"]}）'
                 + trend
