@@ -437,8 +437,8 @@ def test_goal_summary_numbers_match_the_sample() -> None:
     """表格之外那一行必须带齐用户点名的每个数字。"""
     lines = _lines(_sample_pack(), 'format_market_goal_top_matrix_tg_lines')
     summary = next(ln for ln in lines if ln.startswith(' 计数 胜'))
-    for token in ('胜5/平4/负6', '入选15', '胜33.3%', '平26.7%', '负40.0%', '最多【负】',
-                  '少球6席40.0%', '多球9席60.0%', '主导【多球】',
+    for token in ('胜5/平4/负6', '入选15', '胜33.33%', '平26.67%', '负40.00%', '最多【负】',
+                  '少球6席40.00%', '多球9席60.00%', '主导【多球】',
                   '1-1 8.05', '2球', '少球均赔14.40', '多球均赔14.79'):
         assert token in summary, (token, summary)
 

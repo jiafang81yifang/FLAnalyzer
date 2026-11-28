@@ -223,8 +223,11 @@ def _pack_source_render() -> dict[str, Callable[[], str]]:
     }
 
 
+#: 31 表的行形（表头分组后行里只有数字，列名只在表头一次）：
+#:   `  01  1-0      15.28  5.5%   17.00 4.0%  -5.8  澳比`
+#: 分组：1 比分 / 2 市均赔率 / 3 市均占比 / 4 竞彩赔率 / 5 竞彩占比 / 6 Δ / 7 来源。
 _THEO_31_ROW = re.compile(
-    r'^\s+\d\d\s+(\S+)\s+市均\s*[\d.]+\s+([\d.]+)%\s+竞彩\s*[\d.]+\s+([\d.]+)%\s+Δ\s+([+-][\d.]+)'
+    r'^\s+\d\d\s+(\S+)\s+(\S+)\s+([\d.]+%)\s+(\S+)\s+([\d.]+%)\s+([+-][\d.]+)\s+(\S+)\s*$'
 )
 _HOT_ROW = re.compile(r'^\s+(\S+)\s+市均([\d.]+)%\s+理论([\d.]+)%\s+Δ([+-][\d.]+)pp')
 _SHORT_ROW = re.compile(r'^\s+(\S+)\s+市均([\d.]+)%\s+竞彩([\d.]+)%\s+差([+-][\d.]+)pp')
@@ -233,7 +236,12 @@ _SHORT_ROW = re.compile(r'^\s+(\S+)\s+市均([\d.]+)%\s+竞彩([\d.]+)%\s+差([+
 def _market_minus_theory_extract(text: str) -> dict[str, float]:
     out: dict[str, float] = {}
     for line in text.splitlines():
-        row = _THEO_31_ROW.match(line) or _HOT_ROW.match(line)
+        row = _THEO_31_ROW.match(line)
+        if row:
+            # Δ 是第 6 组（第 4 组现在是竞彩赔率，不是 Δ）。
+            out[row.group(1)] = float(row.group(6))
+            continue
+        row = _HOT_ROW.match(line)
         if row:
             out[row.group(1)] = float(row.group(4))
     return out
@@ -261,7 +269,12 @@ def _pack_pct_extract(text: str) -> dict[str, float]:
     """把两列拍平成 `比分.列名`，与参照表逐字段对账。"""
     out: dict[str, float] = {}
     for line in text.splitlines():
-        row = _THEO_31_ROW.match(line) or _SHORT_ROW.match(line)
+        row = _THEO_31_ROW.match(line)
+        if row:
+            out[f'{row.group(1)}.market_pct'] = float(row.group(3).rstrip('%'))
+            out[f'{row.group(1)}.jc_pct'] = float(row.group(5).rstrip('%'))
+            continue
+        row = _SHORT_ROW.match(line)
         if row:
             out[f'{row.group(1)}.market_pct'] = float(row.group(2))
             out[f'{row.group(1)}.jc_pct'] = float(row.group(3))

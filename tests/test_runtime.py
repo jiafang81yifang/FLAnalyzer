@@ -2094,10 +2094,12 @@ def test_rendered_jc_column_is_devigged_not_single_house() -> None:
     pack = _pack_with_market('1347778')
     lines = pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack)
     jc_col: list[float] = []
+    # 表头分组后行里不再有「竞彩」二字，竞彩占比是行内第 5 个字段。
+    row_re = re.compile(r'^  \d{2}  \S+\s+\S+\s+[\d.]+%\s+\S+\s+([\d.]+)%')
     for line in lines:
         if not re.match(r'^  \d{2} ', line):
             continue
-        found = re.search(r'竞彩\s+[\d.]+\s+([\d.]+)%', line)
+        found = row_re.match(line)
         if found:
             jc_col.append(float(found.group(1)))
     assert len(jc_col) == 31, len(jc_col)
@@ -2263,19 +2265,25 @@ def test_merged_record_short_matrix_matches_the_raw_page_answer() -> None:
 
 
 def test_merged_record_table_renders_22_9_and_keeps_the_extras() -> None:
-    """The user-visible deliverable: 汇总 reads desktop_cs=22 jc_official=9.
+    """The user-visible deliverable: 汇总 reads 澳比=22 竞比=9.
 
-    Revert tested: without provenance the 31 rows all render as desktop_cs and
-    the 汇总 line reads desktop_cs=31.
+    Revert tested: without provenance the 31 rows all render as 澳比 and the
+    汇总 line reads 澳比=31. 汇总 用短名（正文不许夹带英文标识）；长名与
+    `desktop_cs` 仍留在 `SOURCE_LABELS` 与 `source_label_mapping` 里。
     """
     pack = _pack_from_record('1347776')
     lines = pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack)
     summary = next(ln for ln in lines if '汇总' in ln)
-    # 正文只说中文：来源名是「澳客桌面比分均」，原标识留在括号里作排障位。
-    assert '澳客桌面比分均（desktop_cs）=22' in summary, summary
-    assert '竞彩官方比分（jc_official）=9' in summary, summary
-    # 反向：裸令牌（括号外）不得再作为来源名出现在汇总行里。
-    assert 'desktop_cs=22' not in summary.replace('（desktop_cs）=22', ''), summary
+    assert '澳比=22' in summary, summary
+    assert '竞比=9' in summary, summary
+    # 正文不夹带英文标识：汇总行里没有裸的 `desktop_cs` / `jc_official`。
+    assert 'desktop_cs' not in summary, summary
+    assert 'jc_official' not in summary, summary
+    # 长名这一层没有被删掉，只是不再上表。
+    assert pipe_mod.SOURCE_LABELS['desktop_cs'] == '澳客桌面比分均'
+    assert pipe_mod.SOURCE_LABELS['jc_official'] == '竞彩官方比分'
+    assert pipe_mod.source_short_label('desktop_cs') == '澳比'
+    assert pipe_mod.source_short_label('jc_official') == '竞比'
     note = next((ln for ln in lines if '附注' in ln), '')
     for extra in ('4-3', '3-4', '4-4'):
         assert extra in note, (extra, note)
@@ -2372,8 +2380,8 @@ def test_old_record_table_labels_nine_and_says_it_inferred_them() -> None:
 
         lines = pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack)
         summary = next(ln for ln in lines if '汇总' in ln)
-        assert '澳客桌面比分均（desktop_cs）=22' in summary, summary
-        assert '竞彩官方比分（jc_official）=9' in summary, summary
+        assert '澳比=22' in summary, summary
+        assert '竞比=9' in summary, summary
         assert '出处：反推' in summary, summary
         note = next((ln for ln in lines if '附注' in ln), '')
         for extra in ('4-3', '3-4', '4-4'):
@@ -2469,7 +2477,7 @@ def test_recorded_and_derived_counts_agree_for_any_jc_subset() -> None:
         der_line = next(
             ln for ln in pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(derived)
             if '汇总' in ln)
-        assert (f'竞彩官方比分（jc_official）={expected_jc[name]}' in rec_line
+        assert (f'竞比={expected_jc[name]}' in rec_line
                 or expected_jc[name] == 0), rec_line
         marker = '｜出处：反推（老记录无逐项来源记录）'
         assert rec_line.replace(marker, '') == der_line.replace(marker, ''), (

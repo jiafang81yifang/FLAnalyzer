@@ -309,8 +309,9 @@ def test_numbers_scores_and_units_are_preserved(
 ) -> None:
     """数字/比分/百分比/Δ/pp 一律原样——它们不算「非中文」。"""
     body = _run_emit(monkeypatch, tmp_path, _record(), MODEL_BODY_CHINESE)
-    # 31 全表的关键数字必须还在。
-    for value in ('7.59', '3.40', '7.6%', '7.2%', '-3.7'):
+    # 31 全表的关键数字必须还在。占比与 Δ 现在是**定点 2 位**（全仓数值规范），
+    # 所以是 `7.59%` / `7.24%` / `-3.73`，不是 `7.6%` / `-3.7`。
+    for value in ('3.40', '7.59%', '7.24%', '-3.73'):
         assert value in body, f'数据被转换器改坏：{value} 不见了'
     assert 'Δ' in body, 'Δ 列被删了'
     assert 'pp' in body, '百分点单位被删了'
@@ -396,14 +397,15 @@ def test_all_31_rows_still_render_with_their_numbers() -> None:
     text = '\n'.join(lines)
     for option in pipe.JCZQ_ALL_OPTIONS:
         assert option in text, f'31 表丢了 {option} 这一行'
-    # 来源列必须是中文名 + 括号原标识。
-    assert '澳客桌面比分均（desktop_cs）' in text or '竞彩官方比分（jc_official）' in text, text[:800]
-    # 数字列原样。
-    assert re.search(r'市均\s+\d+\.\d{2}', text), text[:800]
+    # 来源列是缩写（全角 2 字，显示宽度 4）；长名与英文标识不再上表。
+    assert '澳比' in text and '竞比' in text, text[:800]
+    assert '澳客桌面比分均' not in text and 'desktop_cs' not in text, text[:800]
+    # 数字列原样（行里只有数字，列名在表头）。
+    assert re.search(r'^\s+\d{2}\s+\S+\s+\d+\.\d{2}\s+\d+\.\d\d%', text, re.M), text[:800]
 
 
 def test_all_31_rows_have_the_same_display_width() -> None:
-    """31 行必须**逐行等宽**——这是 #38 的网格保证，#39 的中文化不能破坏它。
+    """31 行必须**逐行等宽**——这是 #38 的网格保证，表头分组后仍要成立。
 
     缺陷形态（rebase 时实测）：来源列从定长的 `desktop_cs`/`jc_official`
     换成可变宽的中文名（「澳客桌面比分均」8 字 vs「竞彩官方比分」6 字）后，

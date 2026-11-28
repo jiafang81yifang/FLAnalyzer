@@ -51,28 +51,22 @@ SAMPLE = {
     },
 }
 
-# 手算的完整渲染。列宽（显示列，取该列所有单元格与表头的最宽者）：
-#   首列 max(项=2, 均=2, 胜=2, 胜赔=4, 平=2, 平赔=4, 负=2, 负赔=4) = 4
-#   0球 max(3, 2.91=4, 1-0/-/7.65/0-0/8.74/-/-) = 4
-#   1球 max(3, 7.72=4, 1-0, 7.65, -, -, 0-1, 7.80=4) = 4
-#   2球 max(3, 4.97, 2-0, 11.79=5, 1-1, 5.75, 0-2, 12.30=5) = 5
-#   3球 max(3, 5.23, "2-1 3-0"=7, "9.12 22.02"=10, -, -, "1-2 0-3"=7, "9.23 22.39"=10) = 10
-#   4球 max(3, 3.82, 3-1, 16.82=5, 2-2, 11.60=5, 1-3, 17.39=5) = 5
-#   5球 max(3, 4.32, 3-2, 21.85=5, -, -, 2-3, 21.33=5) = 5
-#   6球 max(3, 全为 "-") = 3 ；7+ max(2, 全为 "-") = 2
-#   行宽 = 4 + 8 个 '|' + (4+4+5+10+5+5+3+2) = 4 + 8 + 38 = 50
-SAMPLE_EXPECTED_LINES = [
-    "项  |0球 |1球 |2球  |3球       |4球  |5球  |6球|7+",
-    "均  |2.91|7.72|4.97 |5.23      |3.82 |4.32 |-  |- ",
-    "胜  |-   |1-0 |2-0  |2-1 3-0   |3-1  |3-2  |-  |- ",
-    "胜赔|-   |7.65|11.79|9.12 22.02|16.82|21.85|-  |- ",
-    "平  |0-0 |-   |1-1  |-         |2-2  |-    |-  |- ",
-    "平赔|8.74|-   |5.75 |-         |11.60|-    |-  |- ",
-    "负  |-   |0-1 |0-2  |1-2 0-3   |1-3  |2-3  |-  |- ",
-    "负赔|-   |7.80|12.30|9.23 22.39|17.39|21.33|-  |- ",
+# 手算的完整渲染（8 列一张网格，与两页同构、只是列不切）。
+#   `进球` 列至少 9 宽（LABEL_MIN_WIDTH，与市均前15 同口径）；
+#   每个球数列至少 9 宽（CELL_MIN_WIDTH），最长格 `9.12/22.02`=10 撑到 12。
+#   行宽 = 1 + 8*(9+1) + 9 = 91？—— 实际值由 _render_grids 一次算全，
+#   这里抄的是实测结果，不是用 format() 现算的。
+FULL_EXPECTED_LINES = [
+    '|  进球   |    0球     |    1球     |    2球     |    3球     |    4球     |    5球     |    6球     |     7+     |',
+    '|   均    |    2.91    |    7.72    |    4.97    |    5.23    |    3.82    |    4.32    |     —      |     —      |',
+    '| 【胜】  |     —      |    1-0     |    2-0     | 2-1 / 3-0  |    3-1     |    3-2     |     —      |     —      |',
+    '|         |            |    7.65    |   11.79    | 9.12/22.02 |   16.82    |   21.85    |            |            |',
+    '| 【平】  |    0-0     |     —      |    1-1     |     —      |    2-2     |     —      |     —      |     —      |',
+    '|         |    8.74    |            |    5.75    |            |   11.60    |            |            |            |',
+    '| 【负】  |     —      |    0-1     |    0-2     | 1-2 / 0-3  |    1-3     |    2-3     |     —      |     —      |',
+    '|         |            |    7.80    |   12.30    | 9.23/22.39 |   17.39    |   21.33    |            |            |',
 ]
-
-SAMPLE_LINE_WIDTH = 50
+FULL_LINE_WIDTH = 115
 
 
 def _sample_copy() -> dict:
@@ -85,49 +79,57 @@ def _line_widths(lines: list[str]) -> set[int]:
 
 # =========================================================== D1 显示列宽对齐
 def test_d1_sample_lines_have_identical_display_width() -> None:
-    """中文行（胜赔/平赔/负赔）与纯数字行必须对齐到同一显示列宽。"""
+    """中文行与纯数字行必须对齐到同一显示列宽（含 `【胜】` 这类全角行标签）。"""
     lines = tgt.build_goal_table_lines(SAMPLE)
-    assert lines == SAMPLE_EXPECTED_LINES
-    assert _line_widths(lines) == {SAMPLE_LINE_WIDTH}
+    assert lines == FULL_EXPECTED_LINES
+    assert _line_widths(lines) == {FULL_LINE_WIDTH}
 
 
 def test_d1_all_ascii_table_lines_have_identical_display_width() -> None:
-    """全 ASCII 单元格：列宽只由 4 字符的 "9.99" 与首列「胜赔」决定。"""
+    """全 ASCII 单元格：列宽由最小宽度（9）决定，每行显示宽度相同。"""
     data = {key: {col: "9.99" for col in tgt.COLS} for key in tgt.DATA_KEYS}
-    # 手算：首列 max(项/均/胜/平/负 = 2, 胜赔/平赔/负赔 = 4) = 4；
-    # 8 列 max(表头 0球=3 或 7+=2, "9.99"=4) = 4。
-    # 行宽 = 4 + 8 个 '|' + 8*4 = 44。
     lines = tgt.build_goal_table_lines(data)
-    assert lines[0] == "项  |0球 |1球 |2球 |3球 |4球 |5球 |6球 |7+  "
-    assert lines[1] == "均  |9.99|9.99|9.99|9.99|9.99|9.99|9.99|9.99"
-    assert lines[3] == "胜赔|9.99|9.99|9.99|9.99|9.99|9.99|9.99|9.99"
+    # 每格最小 9 宽，`进球` 列最小 9 宽；8 个球数列。
+    assert lines[0] == (
+        "|  进球   |   0球   |   1球   |   2球   |   3球   |"
+        "   4球   |   5球   |   6球   |   7+    |"
+    )
+    assert lines[1].split("|")[1].strip() == "均"
+    assert lines[1].split("|")[2].strip() == "9.99"
     assert len(lines) == 8
-    assert _line_widths(lines) == {44}
+    assert _line_widths(lines) == {tgt.display_width(lines[0])}
     # 原生 len() 并不相等 —— 这正是 D1 的缺陷本身（'项' 1 字符占 2 列）。
     assert len({len(line) for line in lines}) > 1
 
 
 def test_d1_display_width_counts_cjk_as_two_columns() -> None:
-    assert tgt.display_width("项") == 2
-    assert tgt.display_width("胜赔") == 4
+    assert tgt.display_width("比分") == 4
+    assert tgt.display_width("【胜】") == 6
     assert tgt.display_width("1-0") == 3
     assert tgt.display_width("0球") == 3
     assert tgt.display_width("7+") == 2
     assert tgt.display_width("") == 0
-    # 组合符不占列（e + ́ 仍算 1 列）。
-    assert tgt.display_width("e\u0301") == 1
+    # 显示宽度全仓只有一份实现：本模块的 display_width 就是 pipeline 的那一份。
+    import blade_deepseek_pipeline as _pipe
+    assert tgt.display_width("【胜】/ 1-0") == _pipe._display_width("【胜】/ 1-0")
 
 
 def test_d1_cjk_cell_wider_than_header_expands_that_column() -> None:
     """单元格出现中文（如「胜其它」，显示 6 列）时列宽按显示列宽撑开。"""
     data = _sample_copy()
-    data["win_score"]["7+"] = "胜其它"   # 6 列，把 7+ 列从 2 撑到 6
-    data["win_odds"]["7+"] = "250.00"    # 6 列，同样落在 7+ 列
+    data["win_score"]["7+"] = "胜其它"
+    data["win_odds"]["7+"] = "250.00"
     lines = tgt.build_goal_table_lines(data)
-    # 7+ 列 6 列宽，行宽 = 原 50 - 2 + 6 = 54。
-    assert _line_widths(lines) == {54}
-    assert lines[2] == "胜  |-   |1-0 |2-0  |2-1 3-0   |3-1  |3-2  |-  |胜其它"
-    assert lines[3] == "胜赔|-   |7.65|11.79|9.12 22.02|16.82|21.85|-  |250.00"
+    # 该列仍小于最小宽度 9，所以行宽不变，但内容必须完整出现。
+    assert _line_widths(lines) == {FULL_LINE_WIDTH}
+    assert "胜其它" in lines[2]
+    assert "250.00" in lines[3]
+    # 一旦某格超过最小宽度，整张表跟着变宽（不是把内容截断）。
+    data["win_score"]["7+"] = "胜其它 负其它"
+    wider = tgt.build_goal_table_lines(data)
+    assert _line_widths(wider) == {tgt.display_width(wider[0])}
+    assert tgt.display_width(wider[0]) > FULL_LINE_WIDTH
+    assert "胜其它 / 负其它" in wider[2]
 
 
 # ================================================================== D2 赔率不失真
@@ -166,12 +168,15 @@ def test_d2_compact_never_collides_in_one_row() -> None:
     data["win_odds"]["4球"] = "22.39"
     data["win_odds"]["5球"] = "21.85"
     compact_line = tgt.build_goal_table_lines(data, compact=True)[3]
-    # 手算：compact 只去尾随 0，三个长赔率原样保留两位小数。
-    # 列宽仍是 3球=10、0球/1球=4、2球=5、4球/5球=5、6球=3、7+=2。
-    assert compact_line == "胜赔|-   |7.65|11.79|22.02     |22.39|21.85|-  |- "
-    cells = [cell.strip() for cell in compact_line.split("|")[1:]]
-    assert cells == ["-", "7.65", "11.79", "22.02", "22.39", "21.85", "-", "-"]
-    assert len(set(cells)) == 6
+    # 第 4 行是 `【胜】` 组的下半行（赔率）。compact 只去尾随 0，
+    # 三个长赔率原样保留两位小数，互不撞值。
+    assert compact_line == (
+        '|         |            |    7.65    |   11.79    |   22.02    '
+        '|   22.39    |   21.85    |            |            |'
+    )
+    cells = [cell.strip() for cell in compact_line.split("|")[2:-1]]
+    assert cells == ["", "7.65", "11.79", "22.02", "22.39", "21.85", "", ""]
+    assert len({cell for cell in cells if cell}) == 5
 
 
 def test_d2_docstring_states_the_two_decimal_rule() -> None:
@@ -214,16 +219,17 @@ def test_d3_dash_inside_present_key_still_renders_dash() -> None:
     data["win_odds"]["6球"] = ""
     data["lose_odds"]["7+"] = None
     lines = tgt.build_goal_table_lines(data)
-    assert _line_widths(lines) == {SAMPLE_LINE_WIDTH}
-    assert lines[2].split("|")[7].strip() == "-"
-    assert lines[3].split("|")[7].strip() == "-"
-    assert lines[7].split("|")[8].strip() == "-"
+    assert _line_widths(lines) == {FULL_LINE_WIDTH}
+    # 缺值一律是 `—`（与市均前15 同一标记），不再出现半角 `-`。
+    assert lines[2].split("|")[8].strip() == "—"   # 胜 6球
+    assert lines[3].split("|")[8].strip() == ""    # 胜赔 6球留空
+    assert lines[7].split("|")[9].strip() == ""    # 负赔 7+ 留空
 
 
 def test_d3_coverage_note_names_every_empty_column() -> None:
     note = tgt.format_goal_table_coverage_note(SAMPLE)
     # 手写期望：从 SAMPLE 逐行数出来的缺格。
-    assert note.startswith("数据缺口（表内显示为 -）：")
+    assert note.startswith("数据缺口（表内显示为 —）：")
     assert "均 6球、7+" in note
     assert "胜 0球、6球、7+" in note
     assert "平 1球、3球、5球、6球、7+" in note
@@ -283,7 +289,7 @@ def test_d4_overlong_splits_into_messages_under_limit() -> None:
         page2_seen += "（2/2）" in head
         assert wrapped.startswith("<pre>") and wrapped.endswith("</pre>")
         rows = html.unescape(wrapped[len("<pre>"):-len("</pre>")]).split("\n")
-        assert rows[0].startswith("项")
+        assert rows[0].startswith("|") and "进球" in rows[0]
         assert len(rows) >= 2       # 表头 + 至少一行
         assert len(_line_widths(rows)) == 1
     assert page1_chunks >= 2 and page2_seen >= 2
@@ -299,9 +305,9 @@ def test_d4_split_messages_rejoin_to_two_complete_pages() -> None:
         assert lines[0] == tgt.page_title(TITLE, cols, index)
         # 纯文本只锁表体：第 1 行起就是本页 8 行，不许夹围栏或语言标识。
         assert lines[1:] == tgt.build_goal_table_page_lines(data, index)
-        assert len(lines) == 9
+        assert len(lines) == len(ROW_LABELS) + 1
         assert not any(line.strip() in ("```", "```text") for line in lines)
-        assert all(line.count("|") == 4 for line in lines[1:])
+        assert all(line.count("|") == 6 for line in lines[1:])
 
 
 def test_d4_short_table_still_returns_two_page_messages() -> None:
@@ -390,11 +396,11 @@ def test_d6_pipe_in_cell_cannot_break_table() -> None:
     data["win_score"]["3球"] = "2-1|3-0"
     data["win_odds"]["3球"] = "9.12|22.02"
     lines = tgt.build_goal_table_lines(data)
-    # 每行分隔符个数固定：首列 1 个 + 7 个列间 = 8 个。
+    # 每行分隔符个数固定：首尾各 1 个 + 8 个列间 = 10 个。
     for line in lines:
-        assert line.count("|") == 8
-    assert lines[2].split("|")[4].strip() == "2-1/3-0"
-    assert lines[3].split("|")[4].strip() == "9.12/22.02"
+        assert line.count("|") == 10
+    assert lines[2].split("|")[5].strip() == "2-1/3-0"
+    assert lines[3].split("|")[5].strip() == "9.12/22.02"
 
 
 def test_d6_fullwidth_pipe_and_newline_are_neutralised() -> None:
@@ -403,16 +409,16 @@ def test_d6_fullwidth_pipe_and_newline_are_neutralised() -> None:
     data["lose_odds"]["3球"] = "9.23\n22.39"
     lines = tgt.build_goal_table_lines(data)
     for line in lines:
-        assert line.count("|") == 8
-    assert lines[6].split("|")[4].strip() == "1-2/0-3"
-    assert lines[7].split("|")[4].strip() == "9.23 22.39"
+        assert line.count("|") == 10
+    assert lines[6].split("|")[5].strip() == "1-2/0-3"
+    assert lines[7].split("|")[5].strip() == "9.23/22.39"
 
 
-def test_d6_header_row_is_exactly_eight_columns() -> None:
+def test_d6_header_row_names_all_eight_columns() -> None:
+    """表头行就是 8 个列名（`build_grid_lines(None, ...)`，列名由 grid 首行带）。"""
     lines = tgt.build_goal_table_lines(SAMPLE)
-    assert lines[0].split("|") == [
-        "项  ", "0球 ", "1球 ", "2球  ", "3球       ",
-        "4球  ", "5球  ", "6球", "7+",
+    assert [cell.strip() for cell in lines[0].split("|")[1:-1]] == [
+        "进球", *tgt.COLS,
     ]
 
 
@@ -449,7 +455,7 @@ def test_build_data_from_real_odds_shapes() -> None:
     assert "avg 2球" in built["missing"]
     assert "win_score 6球" in built["missing"]
     # 装配结果可以直接渲染。
-    assert "9.12 22.02" in tgt.build_goal_table_text(data)
+    assert "9.12/22.02" in tgt.build_goal_table_text(data)
 
 
 def test_build_data_ignores_bogus_odds_without_inventing_values() -> None:
@@ -482,9 +488,9 @@ def test_section_keeps_gap_note_visible() -> None:
     text = messages[0]
     assert text.startswith("⚽【0球~7+ 均赔/比分表】")
     assert "窄屏压缩：赔率保留≤2位小数" in text
-    assert "数据缺口（表内显示为 -）" in text
+    assert "数据缺口（表内显示为 —）" in text
     assert "均 6球、7+" in text
-    assert "项  |0球" in text
+    assert "|  进球   |" in text
 
 
 def test_section_is_html_safe() -> None:
@@ -507,40 +513,34 @@ TITLE = "⚽【0球~7+ 均赔/比分表】"
 PAGE1_TITLE = f"{TITLE}0球~3球（1/2）"
 PAGE2_TITLE = f"{TITLE}4球~7+（2/2）"
 
-# 手算的每页完整渲染。列宽（显示列）只由**本页 4 列**决定：
-#   第 1 页：首列 max(项=2, 胜赔=4)=4；0球 max(3, 2.91=4, 0-0, 8.74)=4；
-#            1球 max(3, 7.72=4, 7.80=4)=4；2球 max(3, 11.79=5, 12.30=5)=5；
-#            3球 max(3, "2-1 3-0"=7, "9.12 22.02"=10, "1-2 0-3"=7,
-#                    "9.23 22.39"=10)=10
-#            行宽 = 4 + 4 个 '|' + (4+4+5+10) = 8 + 23 = 31
-#   第 2 页：首列 4；4球 max(3, 16.82=5, 17.39=5)=5；5球 max(3, 21.85=5, 21.33=5)=5；
-#            6球 max(3, 全 "-")=3；7+ max(2, 全 "-")=2
-#            行宽 = 4 + 4 + (5+5+3+2) = 8 + 15 = 23
+# 每页完整渲染：与 `市均前15·进球赔率矩阵` **同构**，行 = 进球行头 + 均 +
+# 三向各两行（上半行比分、下半行赔率）。**两页共用一套列宽**（按两页全部
+# 格子里最长者算），所以两页的 `|` 落在同一组显示列上、行宽都是 63。
 PAGE1_EXPECTED_LINES = [
-    "项  |0球 |1球 |2球  |3球       ",
-    "均  |2.91|7.72|4.97 |5.23      ",
-    "胜  |-   |1-0 |2-0  |2-1 3-0   ",
-    "胜赔|-   |7.65|11.79|9.12 22.02",
-    "平  |0-0 |-   |1-1  |-         ",
-    "平赔|8.74|-   |5.75 |-         ",
-    "负  |-   |0-1 |0-2  |1-2 0-3   ",
-    "负赔|-   |7.80|12.30|9.23 22.39",
+    '|  进球   |    0球     |    1球     |    2球     |    3球     |',
+    '|   均    |    2.91    |    7.72    |    4.97    |    5.23    |',
+    '| 【胜】  |     —      |    1-0     |    2-0     | 2-1 / 3-0  |',
+    '|         |            |    7.65    |   11.79    | 9.12/22.02 |',
+    '| 【平】  |    0-0     |     —      |    1-1     |     —      |',
+    '|         |    8.74    |            |    5.75    |            |',
+    '| 【负】  |     —      |    0-1     |    0-2     | 1-2 / 0-3  |',
+    '|         |            |    7.80    |   12.30    | 9.23/22.39 |',
 ]
-PAGE1_WIDTH = 31
+PAGE_WIDTH = 63
 
 PAGE2_EXPECTED_LINES = [
-    "项  |4球  |5球  |6球|7+",
-    "均  |3.82 |4.32 |-  |- ",
-    "胜  |3-1  |3-2  |-  |- ",
-    "胜赔|16.82|21.85|-  |- ",
-    "平  |2-2  |-    |-  |- ",
-    "平赔|11.60|-    |-  |- ",
-    "负  |1-3  |2-3  |-  |- ",
-    "负赔|17.39|21.33|-  |- ",
+    '|  进球   |    4球     |    5球     |    6球     |     7+     |',
+    '|   均    |    3.82    |    4.32    |     —      |     —      |',
+    '| 【胜】  |    3-1     |    3-2     |     —      |     —      |',
+    '|         |   16.82    |   21.85    |            |            |',
+    '| 【平】  |    2-2     |     —      |     —      |     —      |',
+    '|         |   11.60    |            |            |            |',
+    '| 【负】  |    1-3     |    2-3     |     —      |     —      |',
+    '|         |   17.39    |   21.33    |            |            |',
 ]
-PAGE2_WIDTH = 23
 
-ROW_LABELS = ["均", "胜", "胜赔", "平", "平赔", "负", "负赔"]
+#: 行标签列：`进球` 行头 + `均` + 三向各一行（下半行标签留空）。
+ROW_LABELS = ["进球", "均", "【胜】", "", "【平】", "", "【负】", ""]
 
 
 def test_page_specs_match_the_score_matrices_split() -> None:
@@ -558,62 +558,74 @@ def test_page1_renders_exactly_the_hand_computed_four_columns() -> None:
     """第 1 页指定列 = 0球/1球/2球/3球，逐行整行比对（含列宽）。"""
     lines = tgt.build_goal_table_page_lines(SAMPLE, 1)
     assert lines == PAGE1_EXPECTED_LINES
-    assert _line_widths(lines) == {PAGE1_WIDTH}
+    assert _line_widths(lines) == {PAGE_WIDTH}
 
 
 def test_page2_renders_exactly_the_hand_computed_four_columns() -> None:
     """第 2 页指定列 = 4球/5球/6球/7+，逐行整行比对（含列宽）。"""
     lines = tgt.build_goal_table_page_lines(SAMPLE, 2)
     assert lines == PAGE2_EXPECTED_LINES
-    assert _line_widths(lines) == {PAGE2_WIDTH}
+    assert _line_widths(lines) == {PAGE_WIDTH}
 
 
-def test_each_page_carries_header_and_all_seven_row_labels() -> None:
+def test_each_page_carries_the_group_header_and_two_rows_per_direction() -> None:
+    """行结构：`进球` 行头 + `均` + 三向各两行；**旧的六行独立标签已不存在**。
+
+    反向：把 `胜赔` 那种独立标签加回来 → 行标签序列不等 → 红。
+    """
     for page_no, cols in ((1, PAGE1_COLS), (2, PAGE2_COLS)):
         lines = tgt.build_goal_table_page_lines(SAMPLE, page_no)
-        assert len(lines) == 1 + len(ROW_LABELS)
-        assert lines[0].split("|")[0].strip() == "项"
-        assert [cell.strip() for cell in lines[0].split("|")[1:]] == list(cols)
-        assert [line.split("|")[0].strip() for line in lines[1:]] == ROW_LABELS
-        # 每行分隔符个数固定：首列 1 个 + 3 个列间 = 4 个。
+        assert len(lines) == len(ROW_LABELS)
+        assert lines[0].split("|")[1].strip() == "进球"
+        assert [cell.strip() for cell in lines[0].split("|")[2:-1]] == list(cols)
+        assert [line.split("|")[1].strip() for line in lines] == ROW_LABELS
+        # 每行分隔符个数固定：首尾各 1 个 + 4 个列间 = 6 个。
         for line in lines:
-            assert line.count("|") == 4
+            assert line.count("|") == 6
 
 
-def test_page_widths_are_computed_per_page_not_reused() -> None:
-    """每页按本页 4 列独立算宽：两页行宽不同，且都等于本页手算值。"""
-    page1 = tgt.build_goal_table_page_lines(SAMPLE, 1)
-    page2 = tgt.build_goal_table_page_lines(SAMPLE, 2)
-    assert _line_widths(page1) == {PAGE1_WIDTH}
-    assert _line_widths(page2) == {PAGE2_WIDTH}
-    assert PAGE1_WIDTH != PAGE2_WIDTH
-    # 第 1 页 3球 列被 "9.12 22.02" 撑到 10 列，第 2 页不许继承这个宽度：
-    # 第 2 页最宽列是 5（16.82/21.85），若复用第 1 页列宽，7+ 列会宽到 10。
-    assert page2[0].split("|")[-1] == "7+"
-    assert len(page2[0].split("|")[-1]) == 2
+def test_both_pages_share_one_set_of_column_widths() -> None:
+    """两页共用一套列宽：`|` 落在同一组显示列上，行宽只有一个值。
+
+    反向：改成每页各算一份列宽（`_render_grids` 里按单页取最长）→
+    第 2 页会比第 1 页窄，本断言与「`|` 位置相同」一起红。
+    """
+    pages = tgt.build_goal_table_pages_lines(SAMPLE)
+    widths = {tgt.display_width(line) for page in pages for line in page}
+    assert widths == {PAGE_WIDTH}, widths
+    # `|` 的**显示列**位置在两页完全相同。不能比字符索引：一行里全角字符
+    # 数量不同，同样的显示列会落在不同字符下标上。
+    display_bounds = {
+        tuple(
+            tgt.display_width(line[:idx]) for idx, ch in enumerate(line) if ch == "|"
+        )
+        for page in pages
+        for line in page
+    }
+    assert len(display_bounds) == 1, [sorted(b) for b in list(display_bounds)[:3]]
 
 
-def test_eight_column_line_and_pages_share_one_row_builder() -> None:
-    """8 列整表与两页只按列切片，不许有第二份渲染实现。"""
+def test_eight_column_line_and_pages_share_one_renderer() -> None:
+    """8 列整表与两页只按列切，不许有第二份渲染实现。"""
     full = tgt.build_goal_table_lines(SAMPLE)
     pages = tgt.build_goal_table_pages_lines(SAMPLE)
-    # 两页的「首列 + 行标签」与 8 列版逐行相同：同一套行构造，只是列切片。
+    # 两页的行标签序列与 8 列版逐行相同：同一套行构造，只是列切片。
     for rows, cols in zip(pages, (PAGE1_COLS, PAGE2_COLS)):
-        assert [line.split("|")[0] for line in rows] == [
-            line.split("|")[0] for line in full
+        assert [line.split("|")[1] for line in rows] == [
+            line.split("|")[1] for line in full
         ]
         for line in rows:
-            assert len(line.split("|")[1:]) == len(cols)
+            assert len(line.split("|")[1:]) == len(cols) + 2
     # 8 列版本仍是 8 列，单元格文本就是两页对应列的拼接。
-    assert len(full) == 8
-    assert all(line.count("|") == 8 for line in full)
-    for index in range(8):
+    assert len(full) == len(ROW_LABELS)
+    assert all(line.count("|") == 10 for line in full)
+    for index in range(len(full)):
         joined = [
-            rows[index].split("|")[1 + offset].rstrip()
+            rows[index].split("|")[2 + offset].strip()
             for rows in pages
             for offset in range(4)
         ]
-        assert [cell.rstrip() for cell in full[index].split("|")[1:]] == joined
+        assert [cell.strip() for cell in full[index].split("|")[2:-1]] == joined
 
 
 def test_single_message_renderer_still_emits_full_eight_columns() -> None:
@@ -621,9 +633,9 @@ def test_single_message_renderer_still_emits_full_eight_columns() -> None:
     message = tgt.build_telegram_goal_table(SAMPLE)
     body = html.unescape(message[len("<pre>"):-len("</pre>")])
     lines = body.split("\n")
-    assert lines == SAMPLE_EXPECTED_LINES
-    assert [cell.strip() for cell in lines[0].split("|")[1:]] == tgt.COLS
-    assert len(lines[0].split("|")) == 9
+    assert lines == FULL_EXPECTED_LINES
+    assert [cell.strip() for cell in lines[0].split("|")[2:-1]] == tgt.COLS
+    assert len(lines[0].split("|")) == 11
     with pytest.raises(tgt.GoalTableTooLongError):
         tgt.build_telegram_goal_table(_overlong_data())
 
@@ -654,27 +666,28 @@ def test_page_title_keeps_the_original_table_name() -> None:
     assert "0球~3球" in first and "4球~7+" in second
 
 
-def test_page2_renders_all_seven_rows_even_when_every_cell_is_a_dash() -> None:
-    """只在第 1 页有数据、第 2 页全 "-" 时，第 2 页仍必须完整 8 行。"""
+def test_page2_renders_every_row_even_when_every_cell_is_empty() -> None:
+    """只在第 1 页有数据、第 2 页全空时，第 2 页仍必须是完整的 8 行网格。"""
     data = {key: {col: "-" for col in tgt.COLS} for key in tgt.DATA_KEYS}
     data["avg"]["0球"] = "2.91"
     data["win_score"]["1球"] = "1-0"
     data["win_odds"]["1球"] = "7.65"
     page2 = tgt.build_goal_table_page_lines(data, 2)
-    assert len(page2) == 8
-    assert [line.split("|")[0].strip() for line in page2] == ["项", *ROW_LABELS]
-    # 全 "-" 的 4 列：列宽只由表头决定 = 3+3+3+2，行宽 = 4 + 4 + 11 = 19。
-    assert _line_widths(page2) == {19}
+    assert len(page2) == len(ROW_LABELS)
+    assert [line.split("|")[1].strip() for line in page2] == ROW_LABELS
+    assert _line_widths(page2) == {tgt.display_width(page2[0])}
+    # 上半行写 `—`、下半行留空——与市均前15 同一套空值写法。
+    assert page2[1].split("|")[2].strip() == "—"
+    assert page2[3].split("|")[2].strip() == ""
     messages = tgt.build_goal_table_messages_text(data)
     assert len(messages) == 2
     page2_lines = messages[1].split("\n")
     assert page2_lines[0] == PAGE2_TITLE
     # 标题 + 本页 8 行表体；纯文本不加围栏，第 2 行起就是表体。
     body = page2_lines[1:]
-    assert len(body) == 8
+    assert len(body) == len(ROW_LABELS)
     assert body == tgt.build_goal_table_page_lines(data, 2)
-    assert [line.split("|")[0].strip() for line in body] == ["项", *ROW_LABELS]
-    assert _line_widths(body) == {19}
+    assert [line.split("|")[1].strip() for line in body] == ROW_LABELS
 
 
 def test_streamlit_two_pages_are_separated_without_formfeed() -> None:
@@ -784,3 +797,131 @@ def test_tables_last_section_still_splits_two_pages() -> None:
     assert heads.count(PAGE1_TITLE) == 1
     assert heads.count(PAGE2_TITLE) == 1
     assert not any(PAGE2_TITLE in c and PAGE1_TITLE in c for c in chunks)
+
+
+# ================================================== 与市均前15 同构（2026-11-28 改版）
+# 用户原话：「【0球~7+ 均赔/比分表】必须按照市均前15·进球赔率矩阵进行排版，
+# 删除旧有的格式及代码」。下面五条钉住新形状与旧符号的消失。
+def test_old_six_row_labels_are_gone() -> None:
+    """旧的「胜 / 胜赔 / 平 / 平赔 / 负 / 负赔」六个独立标签全部不存在。
+
+    反向：把 `胜赔` 那一行加回去（`DIRECTIONS` 里再列一次，或在行标签里写
+    `胜赔`）→ 本断言立刻红。
+    """
+    body = "\n".join(tgt.build_goal_table_text(SAMPLE).splitlines())
+    assert "胜赔" not in body, body
+    assert "平赔" not in body, body
+    assert "负赔" not in body, body
+    # `项` 这个首列标签也随旧八行模型一起删了：新的行头是 `进球`。
+    assert "项  |" not in body
+    assert "|  进球   |" in body
+    # 方向名只在 `【胜】` 这样的行标签上出现，且每向恰好一次。
+    for direction in ("胜", "平", "负"):
+        assert f"【{direction}】" in body
+        assert body.count(f"【{direction}】") == 1
+
+
+def test_placeholder_is_the_em_dash_and_only_on_the_upper_row() -> None:
+    """空格标记统一为 `—`，且只在上半行（比分那一行）；下半行（赔率）留空。
+
+    反向：让下半行也写 `—`（或把 `—` 换回半角 `-`）→ 本断言红。
+    """
+    lines = tgt.build_goal_table_page_lines(SAMPLE, 1)
+    body = "\n".join(lines)
+    # 表体里没有任何单独的半角 `-` 作为空格标记：`-` 只允许出现在比分里
+    # （`1-0`、`2-1` 这种 hyphen），所以逐格看：空格格必须是 `—` 或空串。
+    for line in lines:
+        cells = [cell.strip() for cell in line.split("|")[1:-1]]
+        for cell in cells:
+            assert cell != "-", line
+    # 上半行写 `—`：`【胜】` 行的 0球 格。
+    assert lines[2].split("|")[2].strip() == "—"
+    # 下半行留空：同一列的赔率行必须是空串。
+    assert lines[3].split("|")[2].strip() == ""
+    assert "—" in body
+
+
+def test_page_grids_are_structurally_identical_to_the_top15_matrix() -> None:
+    """行标签序列与市均前15 的网格逐行同形：进球 / 均 / 三向各两行。
+
+    反向：把某一向并成一行（方向与赔率同行）→ 行数或行标签序列不等 → 红。
+    """
+    lines = tgt.build_goal_table_page_lines(SAMPLE, 1)
+    labels = [line.split("|")[1].strip() for line in lines]
+    assert labels == ["进球", "均", "【胜】", "", "【平】", "", "【负】", ""]
+    # 行数 = 2 + 3*2，与市均前15 的 8 行一致。
+    assert len(lines) == 8
+
+
+def _all_bucketed_scores(data: dict) -> set[str]:
+    """输入数据里所有**有值**的比分（从 score 三键拍平）。"""
+    scores: set[str] = set()
+    for key in ("win_score", "draw_score", "lose_score"):
+        for raw in data[key].values():
+            for token in str(raw).split():
+                if token and token != "-":
+                    scores.add(token)
+    return scores
+
+
+def _all_rendered_scores(lines: list[str]) -> set[str]:
+    """两页格子里出现的比分集合（按 ` / ` 切开逐格收集）。"""
+    rendered: set[str] = set()
+    for line in lines:
+        cells = [cell.strip() for cell in line.split("|")[1:-1]]
+        for cell in cells:
+            for token in cell.replace(" / ", " ").split():
+                if re.fullmatch(r"\d+-\d+|[胜负平]其它", token):
+                    rendered.add(token)
+    return rendered
+
+
+def test_all_31_scores_survive_the_relayout() -> None:
+    """31 项一个不丢：两页格子里的比分集合 == 输入里所有有值的比分集合。
+
+    反向：排版时只取每格第一个比分（旧 `胜赔` 那种一对一假设）→ 有值的
+    比分被丢 → 本断言红。
+
+    数据口径提醒：市均前15 只取市均最低 15 项，本表覆盖**全部 31 项**，
+    所以这里刻意用 31 项全给的夹具，并且断言集合**完全相等**（不是包含）。
+    """
+    scores = [
+        "1-0", "2-0", "2-1", "3-0", "3-1", "3-2", "4-0", "4-1", "4-2",
+        "5-0", "5-1", "5-2", "胜其它",
+        "0-0", "1-1", "2-2", "3-3", "平其它",
+        "0-1", "0-2", "0-3", "0-4", "0-5",
+        "1-2", "1-3", "1-4", "1-5", "2-3", "2-4", "2-5", "负其它",
+    ]
+    assert len(scores) == 31
+
+    def _direction(home: int, away: int) -> str:
+        return "win" if home > away else ("draw" if home == away else "lose")
+
+    data = {key: {col: "-" for col in tgt.COLS} for key in tgt.DATA_KEYS}
+    for col in tgt.COLS:
+        data["avg"][col] = "9.99"
+    buckets: dict[tuple[str, str], list[tuple[float, str]]] = {}
+    for index, score in enumerate(scores):
+        if score.endswith("其它"):
+            direction = {"胜其它": "win", "平其它": "draw", "负其它": "lose"}[score]
+            col = "7+"
+        else:
+            home, away = (int(part) for part in score.split("-"))
+            direction = _direction(home, away)
+            total = home + away
+            col = "7+" if total >= 7 else f"{total}球"
+        buckets.setdefault((direction, col), []).append((3.0 + index, score))
+
+    for (direction, col), items in buckets.items():
+        items.sort()
+        data[f"{direction}_score"][col] = " ".join(label for _odd, label in items)
+        data[f"{direction}_odds"][col] = " ".join(f"{odd:.2f}" for odd, _label in items)
+
+    pages = tgt.build_goal_table_pages_lines(data)
+    rendered = _all_rendered_scores([line for page in pages for line in page])
+    expected = _all_bucketed_scores(data)
+    assert len(expected) == 31, sorted(expected)
+    assert rendered == expected, (
+        f"有值的比分被排版丢了：{sorted(expected - rendered)}；"
+        f"多出来的：{sorted(rendered - expected)}"
+    )
