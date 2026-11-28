@@ -238,19 +238,22 @@ def _e9_shard(drop: str = '', n: int = 12, seed: int = 20261127,
             out = []
             for sec in sections:
                 lines = sec.splitlines()
-                # 只从 **31 项对比表那一节**删行，且要求该行同时含 `市均` 和 `竞彩`。
-                # 这条桩的全部意义是「写回时丢了一行 31 表数据」；判据收窄到
-                # 「哪一节」+「行里到底是什么」之后，新加的段（★市短 / 市热 /
-                # 进球网格…）就不会被同形状的行误命中，反证才仍然证明的是它
-                # 名字里说的那件事。
+                # 只从 **31 项对比表那一节**删行，判据是**该表的行形**：
+                # `  01  1-0      15.28  5.54%   17.00 4.03%  -5.78  澳比`
+                # —— 两空格 + 两位序号 + 比分，且行里**没有** `市均` 之类列名。
+                #
+                # 表头分组后行里不再印 `市均`/`竞彩`（列名只在表头出现一次），
+                # 所以旧判据「含 市均 且 含 竞彩」在这里恒为假、桩什么都不删，
+                # 这条反证就退化成了「E9 没被触发」的假绿。现在的判据钉住新行形：
+                # 序号 + 比分 + 至少 4 个数值格，既不命中两行表头（它们以 `序`
+                # 开头、没有序号），也不命中汇总行（以 `  汇总` 开头）。
+                row_re = re.compile(
+                    r'^  \d{2}  \S+\s+\S+\s+\S+%\s+\S+\s+\S+%\s+[-+]\d+\.\d{2}\s+\S+\s*$'
+                )
                 if '31项市均×竞彩对比表' not in sec:
                     out.append(sec)
                     continue
-                kept = [
-                    ln for ln in lines
-                    if not (ln.startswith('  ') and ln[2:4].strip().isdigit()
-                            and '市均' in ln and '竞彩' in ln)
-                ]
+                kept = [ln for ln in lines if not row_re.match(ln)]
                 removed = len(lines) - len(kept)
                 if removed and dropped is not None:
                     dropped.append(
