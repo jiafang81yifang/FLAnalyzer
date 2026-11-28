@@ -1,0 +1,418 @@
+"""31 项市均×竞彩对比表的**版式**守卫：两行表头、来源缩写、全等宽。
+
+用户要求（原话）：
+
+  > 将31项市均×竞彩对比表中的市均，竞彩， Δ放在表头，这样跟简洁，
+  > 同时将表中的澳客桌面比分均缩改成澳比，将表中的竞彩官方比分 缩改成竞比，
+  > 将表中的数据进行左右上下均对齐。
+
+改前每行都重印一遍 `市均 8.34 8.3% 竞彩 8.70 7.9% Δ -1.4 澳客桌面比分均`，
+于是 31 行里「市均」「竞彩」「Δ」各出现 31 次，全名把表格撑到 75 列。
+
+改后：
+
+  * `市均` / `竞彩` / `Δ` 三组名**只在表头出现一次**（表头两行：列组行 +
+    「赔率 / 占比」子列行），行里只有数字；
+  * 来源列只印 `澳比` / `竞比`（全角 2 字，显示宽度 4），长名与英文令牌
+    留在 `SOURCE_LABELS` / `source_label_mapping` 里，一个字都没删；
+  * 每一行（含两行表头、31 行数据）的**显示宽度完全相等**，所有数字列右
+    对齐、文本列左对齐，行尾空格**不 rstrip**——它也是列宽的一部分。
+
+## 为什么期望值是手抄字面量
+
+`EXPECTED` 是照着一次真实渲染**逐行抄下来**的常量，不是用
+`format(x, '.2f')` 现算的。现算等于用同一套逻辑生成期望值：渲染器把赔率位
+写成 `market` 的百分数时，测试也会跟着算出同样的期望值，于是测试永远绿。
+手抄的那一份只在「版式被人无意改动」时红，这正是它要抓的东西。
+
+## 每条守卫都做了反向验证
+
+改动与红色报错原文记在 PR 报告里（`internal/2026-11-28-cs31-table-layout.md`）。
+没有反向验证的守卫不算守卫，所以每条断言旁边都写了「改坏哪里会红」。
+"""
+from __future__ import annotations
+
+import contextlib
+import importlib
+import io
+import re
+import sys
+import unicodedata
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+_boot = io.StringIO()
+with contextlib.redirect_stdout(_boot), contextlib.redirect_stderr(_boot):
+    pipe = importlib.import_module('blade_deepseek_pipeline')
+
+DSA = pipe.DeepSeekAnalyzer
+
+#: 夹具：31 项竞彩全给，市均只给 22 项（另外 9 项来源标 竞比）。
+#: 数值刻意选成「市均赔率 ≠ 市均占比」的形状：市均占比是归一化后的 100%
+#: 尺子，赔率是原始报价，同一行两个数必然不同（改前它们印的是同一个数）。
+JC31: dict[str, float] = {
+    '1-0': 17.00, '2-0': 25.00, '2-1': 12.00, '3-0': 50.00, '3-1': 30.00,
+    '3-2': 25.00, '4-0': 150.00, '4-1': 80.00, '4-2': 70.00, '5-0': 400.00,
+    '5-1': 250.00, '5-2': 250.00,
+    '0-0': 23.00, '1-1': 8.00, '2-2': 11.00, '3-3': 37.00,
+    '0-1': 10.00, '0-2': 9.50, '0-3': 12.00, '0-4': 21.00, '0-5': 40.00,
+    '1-2': 7.00, '1-3': 11.00, '1-4': 19.00, '1-5': 40.00,
+    '2-3': 16.00, '2-4': 30.00, '2-5': 60.00,
+    '胜其它': 70.00, '平其它': 150.00, '负其它': 21.00,
+}
+
+#: 22 项市均（真实均赔；与上面的竞彩赔率是两套报价）。
+MARKET22: dict[str, float] = {
+    '1-0': 15.28, '2-0': 25.48, '2-1': 19.09, '3-0': 57.84, '3-1': 25.78,
+    '3-2': 23.07, '4-0': 101.56, '4-1': 61.59, '4-2': 57.70,
+    '0-0': 17.21, '1-1': 7.88, '2-2': 16.43, '3-3': 48.30,
+    '0-1': 9.58, '0-2': 9.41, '1-2': 12.04, '0-3': 32.28, '1-3': 16.06,
+    '2-3': 47.31, '0-4': 50.02, '1-4': 27.82, '2-4': 23.04,
+}
+
+#: 市均覆盖不到的 9 项（来源正是「竞比」）。
+JC_ONLY = ['5-0', '5-1', '5-2', '0-5', '1-5', '2-5', '胜其它', '平其它', '负其它']
+
+
+def _pack() -> dict:
+    provision = {score: ('desktop_cs' if score in MARKET22 else 'jc_official')
+                 for score in JC31}
+    return DSA.build_theo_mkt_31_pack(
+        [],
+        jc_score_odds=JC31,
+        extra_market_odds=MARKET22,
+        lam_home=1.45,
+        lam_away=1.10,
+        market_provenance=provision,
+    )
+
+
+def _lines() -> list[str]:
+    return DSA.format_theo_mkt_31_tg_lines(_pack())
+
+
+# --------------------------------------------------------------------------- #
+# 期望值：照一次真实渲染逐行手抄（不是现算）
+# --------------------------------------------------------------------------- #
+EXPECTED: list[str] = [
+    '  序   比分       市均         竞彩       Δ    来源',
+    '                赔率  占比    赔率 占比            ',
+    '  01  1-0      15.28  5.5%   17.00 4.0%  -5.8  澳比',
+    '  02  2-0      25.48  3.3%   25.00 2.7%  -4.9  澳比',
+    '  03  2-1      19.09  4.4%   12.00 5.7%  -4.6  澳比',
+    '  04  3-0      57.84  1.5%   50.00 1.4%  -2.5  澳比',
+    '  05  3-1      25.78  3.3%   30.00 2.3%  -1.1  澳比',
+    '  06  3-2      23.07  3.7%   25.00 2.7%  +1.3  澳比',
+    '  07  4-0     101.56  0.8%  150.00 0.5%  -0.6  澳比',
+    '  08  4-1      61.59  1.4%   80.00 0.9%  -0.2  澳比',
+    '  09  4-2      57.70  1.5%   70.00 1.0%  +0.6  澳比',
+    '  10  5-0          -  0.2%  400.00 0.2%  -0.3  竞比',
+    '  11  5-1          -  0.2%  250.00 0.3%  -0.2  竞比',
+    '  12  5-2          -  0.2%  250.00 0.3%  -0.0  竞比',
+    '  13  0-0      17.21  4.9%   23.00 3.0%  -2.9  澳比',
+    '  14  1-1       7.88 10.7%    8.00 8.6%  -1.7  澳比',
+    '  15  2-2      16.43  5.2%   11.00 6.2%  +0.2  澳比',
+    '  16  3-3      48.30  1.8%   37.00 1.9%  +0.9  澳比',
+    '  17  0-1       9.58  8.8%   10.00 6.9%  +0.2  澳比',
+    '  18  0-2       9.41  9.0%    9.50 7.2%  +4.3  澳比',
+    '  19  1-2      12.04  7.0%    7.00 9.8%  +0.2  澳比',
+    '  20  0-3      32.28  2.6%   12.00 5.7%  +0.9  澳比',
+    '  21  1-3      16.06  5.3%   11.00 6.2%  +2.8  澳比',
+    '  22  2-3      47.31  1.8%   16.00 4.3%  -0.0  澳比',
+    '  23  0-4      50.02  1.7%   21.00 3.3%  +1.2  澳比',
+    '  24  1-4      27.82  3.0%   19.00 3.6%  +2.4  澳比',
+    '  25  2-4      23.04  3.7%   30.00 2.3%  +3.2  澳比',
+    '  26  0-5          -  1.6%   40.00 1.7%  +1.5  竞比',
+    '  27  1-5          -  1.6%   40.00 1.7%  +1.4  竞比',
+    '  28  2-5          -  1.0%   60.00 1.1%  +0.9  竞比',
+    '  29  胜其它       -  0.9%   70.00 1.0%  +0.1  竞比',
+    '  30  平其它       -  0.4%  150.00 0.5%  +0.3  竞比',
+    '  31  负其它       -  3.0%   21.00 3.3%  +2.6  竞比',
+    '  汇总：澳比=22 竞比=9｜共31项',
+]
+
+#: 表体 = 两行表头 + 31 行数据（汇总行单独验，不是等宽表体的一部分）。
+BODY = EXPECTED[:-1]
+HEAD_ROWS = 2
+
+
+def _w(text: str) -> int:
+    """独立实现的显示宽度（不 import 渲染器的 `_display_width`）。
+
+    用渲染器自己的宽度函数当标尺，把它换成 `len` 时两侧一起变，永远绿——
+    这正是上一轮踩过的坑。CJK/全角占 2 列，其余 1 列。
+    """
+    return sum(2 if unicodedata.east_asian_width(ch) in 'WF' else 1 for ch in str(text))
+
+
+def _body_rows(lines: list[str]) -> list[str]:
+    """表体行：两行表头 + 31 行数据。汇总/附注不在其中。"""
+    return [ln for ln in lines if re.match(r'^  (\d{2} |序 )', ln) or ln.startswith('   ')]
+
+
+# --------------------------------------------------------------------------- #
+# 1. 逐行比对字面量
+# --------------------------------------------------------------------------- #
+def test_table_is_verbatim_the_hand_copied_lines() -> None:
+    """整段（含表头两行、31 行、汇总）逐行等于手抄常量。
+
+    反向：把行内的 `市均` / `竞彩` / `Δ` 标签加回去 → 31 行的字面量全变 → 红。
+    """
+    lines = _lines()
+    assert lines[0] == '📈【31项市均×竞彩对比表】', lines[0]
+    assert lines[1:1 + len(EXPECTED)] == EXPECTED, (
+        '31 表版式与手抄常量不一致：\n'
+        + '\n'.join(
+            f'  [{i}] 实际 {got!r}\n        期望 {want!r}'
+            for i, (got, want) in enumerate(zip(lines[1:1 + len(EXPECTED)], EXPECTED), 1)
+            if got != want
+        )
+    )
+
+
+# --------------------------------------------------------------------------- #
+# 2. 等宽守卫（用 _display_width，不用 len）
+# --------------------------------------------------------------------------- #
+def test_every_body_line_has_one_display_width() -> None:
+    """两行表头 + 31 行数据，显示宽度只有一个值。
+
+    反向：表头第二行不为 `序`/`比分`/`Δ`/`来源` 留空格占位 → 那一行短 8 列 → 红；
+    行尾 rstrip → 同样红（行尾空格也是列宽的一部分）。
+    """
+    lines = _lines()
+    body = [ln for ln in lines[1:1 + len(BODY)]]
+    assert len(body) == 33, len(body)
+    widths = {pipe._display_width(ln) for ln in body}
+    assert len(widths) == 1, f'表体行宽不齐（显示宽度 {sorted(widths)}）'
+    # 标尺独立复算一遍：两把尺子给同一个答案，才算真的等宽。
+    assert len({_w(ln) for ln in body}) == 1, sorted({_w(ln) for ln in body})
+
+
+def test_no_trailing_whitespace_was_stripped_from_rows() -> None:
+    """行尾空格必须留着：`来源` 列只有 4 宽，行尾那几格是列宽的一部分。
+
+    反向：渲染后对每行 `rstrip()` → 数据行都变短，本断言与等宽断言一起红。
+    """
+    lines = _lines()
+    body = lines[1:1 + len(BODY)]
+    # 子列行的 `/ 来源` 两列都是空格，行尾空格就是这两列的宽度；
+    # rstrip 掉它这一行比其余行短 8 列，等宽守卫也一起红。
+    assert body[1] != body[1].rstrip(' '), repr(body[1])
+    assert _w(body[1]) == _w(body[2]), (_w(body[1]), _w(body[2]))
+
+
+# --------------------------------------------------------------------------- #
+# 3. 三组名只在表头出现一次
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize('label', ['市均', '竞彩', 'Δ'])
+def test_group_label_appears_once_outside_the_summary(label: str) -> None:
+    """`市均` / `竞彩` / `Δ` 在表体（含两行表头）里各只出现一次。
+
+    反向：行里印回 `市均{...}` → 出现 23 次（表头 1 + 行 22 里带市均的）→ 红。
+    """
+    lines = _lines()
+    body = lines[1:1 + len(BODY)]
+    assert sum(ln.count(label) for ln in body) == 1, (
+        f'{label} 在表体里出现了 {sum(ln.count(label) for ln in body)} 次，'
+        '它只该出现在表头一次'
+    )
+
+
+def test_summary_line_carries_none_of_the_group_labels() -> None:
+    """汇总行不含这三个词，所以上面那条不需要收窄范围——这里把它钉住。"""
+    summary = next(ln for ln in _lines() if '汇总' in ln)
+    for label in ('市均', '竞彩', 'Δ'):
+        assert label not in summary, summary
+
+
+# --------------------------------------------------------------------------- #
+# 4. 来源列只有短名
+# --------------------------------------------------------------------------- #
+def test_source_column_prints_only_the_short_labels() -> None:
+    """来源列只有 `澳比` / `竞比`；长名与英文标识一个都不在表里。
+
+    反向：行里改回 `source_label(src)`（长名）→ 出现「澳客桌面比分均」→ 红。
+    """
+    lines = _lines()
+    body = lines[1:1 + len(BODY)]
+    text = '\n'.join(body)
+    assert '澳客桌面比分均' not in text, '来源长名又回到了表体里'
+    assert '竞彩官方比分' not in text, '来源长名又回到了表体里'
+    assert 'desktop_cs' not in text and 'jc_official' not in text, '英文标识进了表体'
+    assert '澳比' in text and '竞比' in text
+    # 出现次数与汇总里的计数一致。
+    summary = next(ln for ln in lines if '汇总' in ln)
+    desktop = int(re.search(r'澳比=(\d+)', summary).group(1))
+    jc = int(re.search(r'竞比=(\d+)', summary).group(1))
+    assert sum(ln.count('澳比') for ln in body[2:]) == desktop, summary
+    assert sum(ln.count('竞比') for ln in body[2:]) == jc, summary
+    assert desktop == 22 and jc == 9, summary
+
+
+def test_short_label_map_is_a_second_layer_not_a_replacement() -> None:
+    """短名是新增的一层：`SOURCE_LABELS` 的长名一个字都没删。
+
+    反向：把 `SOURCE_LABELS['desktop_cs']` 改成 `澳比` → 本断言与
+    `source_label_mapping` 的括号映射一起红。
+    """
+    assert pipe.SOURCE_SHORT_LABELS == {'desktop_cs': '澳比', 'jc_official': '竞比'}
+    assert pipe.SOURCE_LABELS['desktop_cs'] == '澳客桌面比分均'
+    assert pipe.SOURCE_LABELS['jc_official'] == '竞彩官方比分'
+    # 两个短名的显示宽度都是 4，所以来源列可以固定 4。
+    assert {pipe._display_width(v) for v in pipe.SOURCE_SHORT_LABELS.values()} == {4}
+    # 未知令牌退回长名，绝不编一个两字名。
+    assert pipe.source_short_label('mobile') == pipe.source_label('mobile')
+
+
+def test_summary_drops_the_english_token_but_keeps_the_long_name_layer() -> None:
+    """汇总行印短名，正文不夹带英文；长名与令牌的对应关系留在常量里。"""
+    summary = next(ln for ln in _lines() if '汇总' in ln)
+    assert '澳比=22' in summary and '竞比=9' in summary, summary
+    assert 'desktop_cs' not in summary and 'jc_official' not in summary, summary
+    assert pipe.source_label_mapping('desktop_cs') == '澳客桌面比分均（desktop_cs）'
+
+
+# --------------------------------------------------------------------------- #
+# 5. 市均两列不再是同一个数
+# --------------------------------------------------------------------------- #
+def test_market_odds_and_market_pct_are_two_different_fields() -> None:
+    """市均赔率位取 `market_odds_raw`，占比位取归一化的 `market`。
+
+    改前两列印的是**同一个** `market`：`8.34 8.3%`，同一数按两种精度各印一遍。
+    表头一旦写「赔率 / 占比」，那就是假话。
+
+    反向：赔率位改回 `f'{market:.2f}'` → 赔率位变成占比值（`8.34` 之类），
+    与占比位「8.3%」同源；本断言要求两格的**数值**不同，会红。
+    """
+    pack = _pack()
+    lines = DSA.format_theo_mkt_31_tg_lines(pack)
+    row = next(r for r in pack['rows'] if r['score'] == '1-0')
+    assert row['market_odds_raw'] == pytest.approx(15.28)
+    line = next(ln for ln in lines if re.match(r'^  01 ', ln))
+    odds_cell = re.search(r'1-0\s+(\S+)', line).group(1)
+    pct_cell = re.search(r'1-0\s+\S+\s+(\S+)', line).group(1)
+    assert odds_cell == '15.28', line
+    assert pct_cell.endswith('%'), line
+    assert odds_cell != pct_cell.rstrip('%'), (
+        '市均赔率位与占比位数值相同——两个格子又在印同一个数'
+    )
+    # 占比 = 归一化后的 market，不是赔率除以 100。
+    assert float(pct_cell.rstrip('%')) == pytest.approx(round(row['market'], 1), abs=0.051)
+    assert float(odds_cell) == pytest.approx(row['market_odds_raw'], abs=0.005)
+
+
+@pytest.mark.parametrize('score', JC_ONLY)
+def test_jc_sourced_rows_print_a_dash_for_the_market_odds(score: str) -> None:
+    """市均取自竞彩的行没有独立市均报价：赔率位印 `-`，绝不拿竞彩赔率顶上。
+
+    竞彩减竞彩恒为 0，那是假信号；拿占比反推一个假赔率同样不行。
+
+    反向：赔率位写成 `f'{jc:.2f}'`（拿竞彩顶）→ 这一格变成数字 → 红。
+    """
+    pack = _pack()
+    row = next(r for r in pack['rows'] if r['score'] == score)
+    assert row['delta_same_source'] is True, (score, row['market_source'])
+    assert row['market_odds_raw'] is None, (score, row['market_odds_raw'])
+    line = next(
+        ln for ln in DSA.format_theo_mkt_31_tg_lines(pack)
+        if ln[2:4].isdigit() and re.match(r'^  \d{2}  ' + re.escape(score), ln)
+    )
+    odds_cell = re.search(re.escape(score) + r'\s+(\S+)', line).group(1)
+    assert odds_cell == '-', line
+    # 来源正是「竞比」。
+    assert line.rstrip().endswith('竞比'), line
+
+
+def test_jc_odds_and_jc_pct_are_not_mixed() -> None:
+    """竞彩赔率位取 `jc_odds`，竞彩占比位取去水归一的 `jc_odds_pct`。
+
+    反向：占比位改成 `100 / jc_odds`（单家口径）→ 31 项加起来 ~146%，红。
+    """
+    pack = _pack()
+    jc_col: list[float] = []
+    for line in DSA.format_theo_mkt_31_tg_lines(pack):
+        if not re.match(r'^  \d{2}  ', line):
+            continue
+        jc_col.append(float(re.search(r'\s(\d+\.\d)%\s+[+-]', line).group(1)))
+    assert len(jc_col) == 31, len(jc_col)
+    assert abs(sum(jc_col) - 100.0) < 0.6, sum(jc_col)
+    row = next(r for r in pack['rows'] if r['score'] == '1-0')
+    assert float(repr(row['jc_odds'])) == 17.0
+    assert float(row['jc_odds_pct']) != pytest.approx(100.0 / 17.0, abs=0.001)
+
+
+def test_delta_caliber_is_unchanged() -> None:
+    """Δ 仍是「市均占比 − 理论占比」，带 `+` 号；这次只改版式。"""
+    pack = _pack()
+    for row in pack['rows']:
+        line = next(ln for ln in DSA.format_theo_mkt_31_tg_lines(pack)
+                    if re.match(r'^  \d{2}  ' + re.escape(row['score']) + r'\s', ln))
+        cell = re.search(r'([+-]\d+\.\d)\s+\S+\s*$', line).group(1)
+        assert float(cell) == pytest.approx(round(row['market'] - row['theory'], 1), abs=0.051), (
+            row['score'], cell, row['market'], row['theory'])
+
+
+# --------------------------------------------------------------------------- #
+# 6. 列宽先算后印：比分列按「整表最宽比分」补
+# --------------------------------------------------------------------------- #
+def test_score_column_is_sized_by_display_width_not_len() -> None:
+    """`胜其它` 显示宽 6、`1-0` 宽 3：比分列必须按 6 补，不能按 `len` 补。
+
+    判据：`1-0` 与 `胜其它` 两行的**市均赔率格**必须从同一个显示列开始。
+    按 `len` 补（`{score:<5s}`）时两行差 3 列，这条立刻红。
+
+    反向：用 `f'  {idx:02d} {score:<5s} ...'` → 红。
+    """
+    lines = _lines()
+    short = next(ln for ln in lines if re.match(r'^  01 ', ln))
+    wide = next(ln for ln in lines if re.match(r'^  29 ', ln))
+    # 数字列右对齐：两行市均赔率格的**右边缘**必须落在同一个显示列上。
+    # 按 `len` 补时 `1-0` 比 `胜其它` 少 3 列，右边缘差 3 列，这条立刻红。
+    short_end = _w(short[:short.index('15.28') + len('15.28')])
+    dash = wide.index('-', 10)
+    wide_end = _w(wide[:dash + 1])
+    assert short_end == wide_end, (
+        f'比分列没有按整表最宽比分补齐：市均赔率右边缘 {short_end} vs {wide_end}'
+    )
+
+
+# --------------------------------------------------------------------------- #
+# 7. 缺数据 / 空表分支的行为不变
+# --------------------------------------------------------------------------- #
+def test_empty_pack_still_says_unformed() -> None:
+    """空表分支原样：标题 + 一行「未形成（…）」。"""
+    lines = DSA.format_theo_mkt_31_tg_lines({})
+    assert lines == ['📈【31项市均×竞彩对比表】', '  未形成（缺少31全表（无市均且无竞彩赔率））'], lines
+
+
+def test_missing_theory_row_still_names_the_reason() -> None:
+    """缺 theory 的行仍在表里点名「无数据（原因：…）」，且不塞进等宽表体。"""
+    pack = DSA.build_theo_mkt_31_pack(
+        [], jc_score_odds=JC31, extra_market_odds=MARKET22,
+        market_provenance={k: 'desktop_cs' for k in MARKET22},
+    )
+    lines = DSA.format_theo_mkt_31_tg_lines(pack)
+    assert any('无数据（原因：' in ln for ln in lines), lines[:6]
+    assert any('无数据项' in ln for ln in lines), lines[-3:]
+
+
+def test_extras_note_is_untouched() -> None:
+    """附注行仍单列在表尾，不塞进表体。"""
+    pack = DSA.build_theo_mkt_31_pack(
+        [], jc_score_odds=JC31,
+        extra_market_odds={**MARKET22, '3-4': 90.57, '4-3': 99.50, '4-4': 150.59},
+        lam_home=1.45, lam_away=1.10,
+        market_provenance={k: 'desktop_cs' for k in MARKET22},
+    )
+    lines = DSA.format_theo_mkt_31_tg_lines(pack)
+    note = next((ln for ln in lines if '附注' in ln), '')
+    assert note.startswith('  附注（不属31项，未计入上表）：'), note
+    for extra in ('3-4=90.57', '4-3=99.50', '4-4=150.59'):
+        assert extra in note, (extra, note)
+    # 附注不是表体行，不参与等宽。
+    assert not re.match(r'^  \d{2} ', note)

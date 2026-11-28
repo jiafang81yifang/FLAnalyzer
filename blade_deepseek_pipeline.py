@@ -471,11 +471,13 @@ SOURCE_SHORT_LABELS: dict[str, str] = {
 
 #: 31 表表体里**已经启用缩写**的来源令牌。
 #:
-#: `desktop_cs` / `jc_official` 那一列的缩写切换属于 31 表版式改造（在途分支），
-#: 本单不动，避免两条在途分支改同一处渲染。本单新增的**市场补充源**
-#: `api_football` 自带上表就用缩写（全角 2 字，与「澳比 / 竞比」同宽）：
-#: 否则「API-Football 市场」8 字会把整张表撑宽，反而改动了版式。
-SOURCE_SHORT_IN_TABLE: frozenset = frozenset({'api_football'})
+#: `api_football` 由 #44 先加（否则「API-Football 市场」8 字会把表撑宽）；
+#: 本单的 31 表版式改造把 `desktop_cs` / `jc_official` 也切进来——同一列里
+#: 三个令牌都是全角 2 字（显示宽度 4），来源列才能固定 4 宽、逐行等宽。
+#: 未登记的令牌仍走长名，见 `source_table_label`。
+SOURCE_SHORT_IN_TABLE: frozenset = frozenset(
+    {'desktop_cs', 'jc_official', 'api_football'}
+)
 
 #: 未知令牌的兜底**必须是中文**，并且把原令牌放进括号里供排障。
 #: 括号里的英文是排障位：用户明确要求「映射表要有一处兜底，兜底也必须是中文，
@@ -483,6 +485,20 @@ SOURCE_SHORT_IN_TABLE: frozenset = frozenset({'api_football'})
 UNKNOWN_REASON_TEMPLATE = '未登记的原因（{token}）'
 UNKNOWN_FIELD_TEMPLATE = '未登记字段（{token}）'
 UNKNOWN_SOURCE_TEMPLATE = '未登记来源（{token}）'
+
+#: 31 表来源列的**缩写名**：`SOURCE_LABELS` 之外新增的一层，长名一个都没删。
+#:
+#: 31 表的表头已经把「市均 / 竞彩 / Δ」三组名提到表头一次，行里只剩数字；
+#: 来源列若继续印「澳客桌面比分均」8 字，整张表有一半宽度被重复的全名占掉。
+#: 缩写是**全角 2 字**：`澳比` / `竞比`，显示宽度都是 4，所以来源列宽固定 4。
+#:
+#: 长名仍然用于汇总行之外的所有地方（`source_label`），短名只在 31 表表体
+#: 与汇总行里出现。键集合必须与 31 表能产出的来源令牌一致；`_short` 查不到
+#: 时退回长名（绝不编一个缩写）。
+SOURCE_SHORT_LABELS: dict[str, str] = {
+    'desktop_cs': '澳比',
+    'jc_official': '竞比',
+}
 
 #: 异常 → 给人读的中文短句。异常类型名与原文放在括号里（排障位），
 #: 括号外必须是中文——`KeyError: 'home'` 直接印进「未形成（…）」就是英文泄漏。
@@ -572,10 +588,15 @@ def source_label_mapping(source: Any) -> str:
 
 
 def source_short_label(source: Any) -> str:
-    """来源标识 → **31 表专用缩写**（`api_football` → 外比）。
+    """来源标识 → **31 表专用缩写**（`desktop_cs` → 澳比，`jc_official` → 竞比，
+    `api_football` → 外比）。
 
     这是 `source_label` 之外新增的一层，长名一个字都没删：汇总行、日志、
-    `source_label_mapping` 里仍然是「API-Football 市场」这样的全名。
+    `source_label_mapping` 里仍然是「澳客桌面比分均」「竞彩官方比分」
+    「API-Football 市场」这样的全名。
+    31 表把「市均 / 竞彩 / Δ」提到表头之后，来源列只剩一个 2 字标识，
+    长度与「澳比 / 竞比 / 外比」一致，表格才收得窄又对齐。
+
     缩写表里没有的令牌退回 `source_label`（可能带排障括号），绝不编缩写：
     猜一个两字名比印长名更糟——读者会把它当成登记的来源。
     """
@@ -591,8 +612,10 @@ def source_short_label(source: Any) -> str:
 def source_table_label(source: Any) -> str:
     """31 表表体用的来源名：已启用缩写的令牌给短名，其余一律长名。
 
-    只有 `SOURCE_SHORT_IN_TABLE` 里的令牌会缩——31 表版式改造在途分支正在改
-    `desktop_cs` / `jc_official` 那一列，本单不碰。
+    `SOURCE_SHORT_IN_TABLE` 是「哪些令牌已经切到缩写」的唯一开关。本单把
+    `desktop_cs` / `jc_official` 也切进来了（31 表版式改造正是本单的活），
+    与 #44 先加的 `api_football` 同宽（全角 2 字），来源列因此可以固定 4 宽。
+    表里没登记的令牌一律长名——猜一个两字名比印长名更糟。
     """
     token = _clean_token(source)
     if token in SOURCE_SHORT_IN_TABLE:
@@ -2254,8 +2277,16 @@ class DeepSeekAnalyzer:
     def format_theo_mkt_31_tg_lines(pack: Any) -> list[str]:
         """31 项「市均 × 竞彩」完整对比表（每个选项一行）。
 
-        用户明确要求的交付物：31 行齐全（含三个「其它」），列 =
-        序/比分/市均赔率/市均隐含%/竞彩赔率/竞彩隐含%/Δ/来源。
+        用户明确要求的交付物：31 行齐全（含三个「其它」）。列 =
+        序/比分/市均赔率/市均占比/竞彩赔率/竞彩占比/Δ/来源。
+
+        **两行表头**：第一行是列组（市均 / 竞彩 / Δ / 来源），第二行才是
+        「赔率 / 占比」两个子列。行里不再重复印「市均」「竞彩」「Δ」这三个
+        名——它们只出现在表头一次。旧版每行都重印一遍（`市均 8.34 8.3% 竞彩
+        8.70 7.9% Δ -1.4`），既啰嗦又让表收不窄。
+
+        来源列只印缩写（`澳比` / `竞比`，见 `SOURCE_SHORT_LABELS`），全名与
+        英文令牌留在 `SOURCE_LABELS` / 汇总行的映射里，没有删掉任何映射。
         市均覆盖不到的 9 项来源标 jc_official；不在 31 项里的 4-3/3-4/4-4
         单独放在表尾附注，绝不混进 31 行。
         """
@@ -2280,37 +2311,108 @@ class DeepSeekAnalyzer:
         why_map: dict[str, str] = _why_raw if isinstance(_why_raw, dict) else {}
         counts: dict[str, int] = {}
         unaudited: list[str] = []
-        # 比分列宽 = 整表最宽比分的显示宽度（`胜其它` 是 6，`1-0` 是 3）。
-        # 先算一遍再逐行渲染，否则每行各按自己的宽度补，行宽就不齐了。
-        score_w = max([_display_width(str(r.get('score') or '')) for r in rows] or [3])
-        # 来源列宽同理：中文来源名长度不一（8 字 vs 6 字），必须按整表最宽
-        # 补齐，否则最后一行会比别行宽（实测 73/75）。
-        _src_tokens = [
-            str(r.get('market_source') or provenance.get(str(r.get('score') or '')) or '-')
-            for r in rows
-        ]
-        _src_tokens = [
-            'desktop_cs' if t == 'market_avg_odds' else ('jc_official' if t == 'jc_score_odds' else t)
-            for t in _src_tokens
-        ]
-        source_w = max([_display_width(source_table_label(t)) for t in _src_tokens] or [1])
-        for idx, row in enumerate(rows, 1):
-            score = str(row.get('score') or '')
+        # 先把每一行该印的**字符串**定下来，再一次性算列宽，最后才渲染。
+        # 逐行各按自己的宽度补是行宽不齐的根源：来源名长短不一、`胜其它`
+        # 显示宽 6 而 `1-0` 只有 3，任一列按各自宽度补，整张表就歪了。
+        def _src_of(row: dict[str, Any]) -> str:
+            token = str(row.get('market_source')
+                        or provenance.get(str(row.get('score') or '')) or '-')
+            if token == 'market_avg_odds':
+                return 'desktop_cs'
+            if token == 'jc_score_odds':
+                return 'jc_official'
+            return token
+
+        cells: list[dict[str, str]] = []
+        for row in rows:
+            cells.append({
+                'score': str(row.get('score') or ''),
+                'market_odds': (
+                    f'{_f(row.get("market_odds_raw")):.2f}'
+                    if _f(row.get('market_odds_raw')) is not None else '-'
+                ),
+                # 市均占比 = 归一化到 100% 的隐含占比（`market`）。
+                # 旧版把同一个 `market` 当赔率又打印一遍（`8.34 8.3%`），
+                # 表头写「赔率 / 占比」时那就是假话：两列必须取两个字段。
+                'market_pct': f'{_f(row.get("market")):.1f}%' if _f(row.get('market')) is not None else '-',
+                'jc_odds': f'{_f(row.get("jc_odds")):.2f}' if _f(row.get('jc_odds')) is not None else '-',
+                # 竞彩占比用去水归一的 `jc_odds_pct`，不能是单家 1/odds：
+                # 单家口径 31 项加起来 145.95%，和已归一的市均% 不是一把尺子。
+                'jc_pct': f'{_f(row.get("jc_odds_pct")):.1f}%' if _f(row.get('jc_odds_pct')) is not None else '-',
+                'delta': '-',
+                'source': _src_of(row),
+            })
             market = _f(row.get('market'))
             theory = _f(row.get('theory'))
-            jc = _f(row.get('jc_odds'))
-            src = str(row.get('market_source') or provenance.get(score) or '-')
-            if src == 'market_avg_odds':
-                src = 'desktop_cs'
-            elif src == 'jc_score_odds':
-                src = 'jc_official'
-            counts[src] = counts.get(src, 0) + 1
+            if market is not None and theory is not None:
+                # Δ 的口径不变：市均占比 − 理论占比（带 `+` 号）。
+                cells[-1]['delta'] = f'{market - theory:+.1f}'
+
+        # 表头两行：第一行是列组（市均 / 竞彩 / Δ / 来源），第二行才是
+        # 「赔率 / 占比」两个子列。第二行在 `序` / `比分` / `Δ` / `来源` 四列
+        # 留空格占位——不留就把那一格的内容顶到相邻列，行宽也跟着短。
+        #
+        # 列分隔：同一组内（市均赔率/市均占比）用一格空格，组与组之间用
+        # 两格，读者一眼能看出「市均」这一组包着哪两个子列。
+        seps = ['  ', '  ', ' ', '  ', ' ', '  ', '  ']
+        groups = [('序', (0,)), ('比分', (1,)), ('市均', (2, 3)),
+                  ('竞彩', (4, 5)), ('Δ', (6,)), ('来源', (7,))]
+        aligns = ['right', 'left', 'right', 'right', 'right', 'right', 'right', 'left']
+        # 表格其余各列取哪一格字段（`序` 单独按行号生成）。
+        keys = ['', 'score', 'market_odds', 'market_pct', 'jc_odds', 'jc_pct', 'delta', 'source']
+
+        def _widths(values: list[str], floor: int = 1) -> int:
+            return max([_display_width(v) for v in values] + [floor])
+
+        # 列宽一次算全：表头两行、31 行数据行号、来源短名都参与取最大值。
+        # 不先算就逐行补，每行会按自己的内容宽，行宽立刻不齐。
+        col_widths = [_widths(['序']
+                              + [f'{idx:02d}' for idx in range(1, len(rows) + 1)])]
+        for col in range(1, len(keys)):
+            key = keys[col]
+            values = [cell[key] for cell in cells if key != 'source']
+            if key == 'source':
+                values += [source_short_label(cell['source']) for cell in cells]
+            col_widths.append(_widths(values + [
+                {'score': '比分', 'market_odds': '赔率', 'market_pct': '占比',
+                 'jc_odds': '赔率', 'jc_pct': '占比', 'delta': 'Δ',
+                 'source': '来源'}[key],
+            ]))
+
+        def _group_span(first: int, last: int) -> int:
+            """一组横跨的显示宽度（含组内分隔符）。"""
+            return sum(col_widths[first:last + 1]) + sum(
+                len(seps[i]) for i in range(first, last))
+
+        def _render(cells_row: list[str]) -> str:
+            out = '  ' + _cell_fit(cells_row[0], col_widths[0], aligns[0])
+            for index, cell in enumerate(cells_row[1:], 1):
+                out += seps[index - 1] + _cell_fit(cell, col_widths[index], aligns[index])
+            return out
+
+        def _render_groups() -> str:
+            """列组行：每组名居中在它跨的那几列上。"""
+            out = '  ' + _cell_fit(groups[0][0], col_widths[0], 'center')
+            for index, (label, span) in enumerate(groups[1:], 1):
+                out += seps[span[0] - 1] + _cell_fit(
+                    label, _group_span(span[0], span[-1]), 'center')
+            return out
+
+        # 子列行：只有 `市均` / `竞彩` 两组各有两格，其余四列留空占位。
+        header_sub = ['', '', '赔率', '占比', '赔率', '占比', '', '']
+
+        lines.append(_render_groups())
+        lines.append(_render(header_sub))
+        for idx, (row, cell) in enumerate(zip(rows, cells), 1):
+            counts[cell['source']] = counts.get(cell['source'], 0) + 1
+            market = _f(row.get('market'))
+            theory = _f(row.get('theory'))
             if market is None or theory is None:
                 # 有一列没数：绝不写「-」（那是「这一列没有」的歧义写法），
                 # 也绝不用 0 或估价顶上去。保留真有的那几列，把缺的那一列
                 # 写成唯一约定的「无数据（原因：…）」，并逐项点名缺哪个源。
-                unaudited.append(score)
-                why = str(why_map.get(score) or '')
+                unaudited.append(cell['score'])
+                why = str(why_map.get(cell['score']) or '')
                 if not why:
                     why = (
                         '市均与竞彩31比分都没给这一项'
@@ -2318,43 +2420,29 @@ class DeepSeekAnalyzer:
                         else ('理论概率未形成——冻结λ缺失' if theory is None
                               else '市场赔率未取到——市均与竞彩31比分都没给')
                     )
+                # 缺项行不进表体：它是一整句中文说明，塞进等宽表会把行宽拉长。
+                # 保留真有的那几列的数字，读者仍能看出缺的是哪一列。
                 real = []
                 if market is not None:
-                    real.append(f'市均{market:.2f}')
+                    real.append(f'市均占比{market:.1f}%')
                 if theory is not None:
                     real.append(f'理论{theory:.1f}%')
                 prefix = ' '.join(real)
                 lines.append(
-                    f'  {idx:02d} {score:<5s} '
+                    f'  {idx:02d} {_cell_fit(cell["score"], col_widths[1], "left")} '
                     + (prefix + ' ' if prefix else '')
                     + DeepSeekAnalyzer.unavailable_line(why)
                 )
                 continue
-            market_txt = f'{market:.2f}' if market is not None else '-'
-            jc_txt = f'{jc:.2f}' if jc is not None else '-'
-            # 竞彩隐含% 必须用去水归一后的 jc_odds_pct，不能是单家 1/odds。
-            # 单家口径 31 项加起来是 145.95%，和已归一的市均% 不是一把尺子，
-            # 同表的 Δ 与「市均热过理论」都会被这列带偏。
-            jc_pct_val = _f(row.get('jc_odds_pct'))
-            market_pct = f'{market:.1f}%' if market is not None else '-'
-            jc_pct = f'{jc_pct_val:.1f}%' if jc_pct_val is not None else '-'
-            delta = f'{market - theory:+.1f}' if (market is not None and theory is not None) else '-'
-            # 比分列按**显示宽度**补到「整表最宽比分」的宽度，不能用 `{score:<5s}`：
-            # `胜其它` 三个全角字 len=3、显示宽度 6，`1-0` len=3、宽度 3。
-            # 按 len 补，这两行就差 3 列，整张 31 表的行宽不再相等（实测 70/73）。
-            #
-            # 来源列同理：#39 把来源标识换成中文名后，这一列变成**可变宽**
-            # （「澳客桌面比分均」8 字 vs「竞彩官方比分」6 字），用定宽 f-string
-            # 会把行宽再次拉开（实测 73/75）。所以先把它按显示宽度补齐，
-            # 与比分列同一套理由、同一份 `_display_width`。
-            lines.append(
-                f'  {idx:02d} {_cell_fit(score, score_w, "left")} 市均{market_txt:>7s} {market_pct:>7s} '
-                f'竞彩{jc_txt:>7s} {jc_pct:>7s} Δ{delta:>7s} {_cell_fit(source_table_label(src), source_w, "left")}'
-            )
-        # 来源计数用中文名 + 括号原标识：读者读得懂「澳客桌面比分均」，
-        # 括号里的 `desktop_cs` 留在唯一允许的排障位上。
+            lines.append(_render([
+                f'{idx:02d}', cell['score'], cell['market_odds'], cell['market_pct'],
+                cell['jc_odds'], cell['jc_pct'], cell['delta'],
+                source_table_label(cell['source']),
+            ]))
+        # 汇总行用**短名**：读者读得懂「澳比=22 竞比=9」，长名与英文令牌留在
+        # `SOURCE_LABELS` 与日志里，正文不再夹带 `desktop_cs` 这种英文标识。
         summary_counts = ' '.join(
-            f'{source_label_mapping(k)}={v}' for k, v in sorted(counts.items()) if k != '-'
+            f'{source_short_label(k)}={v}' for k, v in sorted(counts.items()) if k != '-'
         )
         lines.append(
             '  汇总：' + summary_counts + f'｜共{len(rows)}项'

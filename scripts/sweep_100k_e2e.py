@@ -1257,8 +1257,12 @@ def _check_31_rows(text: str, sections: dict[str, str],
         out.append(('E4', f'row_count={len(rows)}'))
     seen: list[str] = []
     for line in rows:
+        # 表头分组后的行形：`  01  1-0      15.28  5.5%   17.00 4.0%  -5.8  澳比`
+        # 列名只在表头出现一次，行里只有数字，所以位置才是唯一判据。
+        # 分组：1 序号 / 2 比分 / 3 市均赔率 / 4 市均占比 / 5 竞彩赔率 /
+        #       6 竞彩占比 / 7 Δ / 8 来源缩写。
         m = re.match(
-            r'^  (\d{2}) (\S+)\s+市均\s+(\S+)\s+(\S+)\s+竞彩\s*(\S+)\s+(\S+)\s+Δ\s*(\S+)', line)
+            r'^  (\d{2})\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*$', line)
         if not m:
             out.append(('E4', f'unparsable_row:{line[:60]}'))
             continue
@@ -1267,7 +1271,12 @@ def _check_31_rows(text: str, sections: dict[str, str],
         # A dash is only a defect when the record *did* carry a legal value for
         # that option. When neither jc copy nor any market copy has one, the
         # dash is the honest rendering of "no odds were captured".
-        if m.group(3) == '-' and _case_has_legal_market(case, score):
+        #
+        # 市均赔率位还有一个合法来源的 `-`：这一行的市均本身就取自竞彩
+        # （来源列印「竞比」，`delta_same_source`）时没有独立的市均报价，
+        # 印 '-' 是刻意的——拿竞彩赔率顶上去会变成「竞彩减竞彩」，是假信号。
+        jc_sourced = m.group(8) == '竞比'
+        if m.group(3) == '-' and not jc_sourced and _case_has_legal_market(case, score):
             out.append(('E4', f'market_empty:{score}'))
         if m.group(5) == '-' and _case_has_legal_jc(case, score):
             out.append(('E4', f'jc_empty:{score}'))
