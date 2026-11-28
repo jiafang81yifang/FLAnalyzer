@@ -402,6 +402,31 @@ def test_all_31_rows_still_render_with_their_numbers() -> None:
     assert re.search(r'市均\s+\d+\.\d{2}', text), text[:800]
 
 
+def test_all_31_rows_have_the_same_display_width() -> None:
+    """31 行必须**逐行等宽**——这是 #38 的网格保证，#39 的中文化不能破坏它。
+
+    缺陷形态（rebase 时实测）：来源列从定长的 `desktop_cs`/`jc_official`
+    换成可变宽的中文名（「澳客桌面比分均」8 字 vs「竞彩官方比分」6 字）后，
+    31 行的显示宽度变成 73/75 两种。用 `_display_width` 量真实字符宽度，
+    不用 `len`：`胜其它` 的 `len` 是 3、显示宽度是 6。
+
+    反向：把来源列改回 `{source_label(src)}`（不定宽）→ 本断言立刻红。
+    """
+    pack = DA.build_theo_mkt_31_pack(
+        [], jc_score_odds=_jc31(),
+        extra_market_odds={o: float(_jc31()[o]) for o in _page22_keys()},
+        lam_home=1.45, lam_away=1.10,
+    )
+    lines = DA.format_theo_mkt_31_tg_lines(pack)
+    rows = [ln for ln in lines if ln.strip()[:2].isdigit()]
+    assert len(rows) == 31, f'应渲出 31 行，实际 {len(rows)}'
+    widths = {pipe._display_width(ln) for ln in rows}
+    assert len(widths) == 1, (
+        f'31 表行宽不齐（显示宽度 {sorted(widths)}）——来源列或比分列没有按'
+        f'整表最宽补齐；行宽不等会让表格在等宽字体下错列'
+    )
+
+
 def _page22_keys() -> list[str]:
     jc = _jc31()
     return [o for o in pipe.JCZQ_ALL_OPTIONS if o not in NINE_JC_ONLY and jc.get(o)]

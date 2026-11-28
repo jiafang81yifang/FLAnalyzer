@@ -2113,6 +2113,17 @@ class DeepSeekAnalyzer:
         # 比分列宽 = 整表最宽比分的显示宽度（`胜其它` 是 6，`1-0` 是 3）。
         # 先算一遍再逐行渲染，否则每行各按自己的宽度补，行宽就不齐了。
         score_w = max([_display_width(str(r.get('score') or '')) for r in rows] or [3])
+        # 来源列宽同理：中文来源名长度不一（8 字 vs 6 字），必须按整表最宽
+        # 补齐，否则最后一行会比别行宽（实测 73/75）。
+        _src_tokens = [
+            str(r.get('market_source') or provenance.get(str(r.get('score') or '')) or '-')
+            for r in rows
+        ]
+        _src_tokens = [
+            'desktop_cs' if t == 'market_avg_odds' else ('jc_official' if t == 'jc_score_odds' else t)
+            for t in _src_tokens
+        ]
+        source_w = max([_display_width(source_label(t)) for t in _src_tokens] or [1])
         for idx, row in enumerate(rows, 1):
             score = str(row.get('score') or '')
             market = _f(row.get('market'))
@@ -2161,9 +2172,14 @@ class DeepSeekAnalyzer:
             # 比分列按**显示宽度**补到「整表最宽比分」的宽度，不能用 `{score:<5s}`：
             # `胜其它` 三个全角字 len=3、显示宽度 6，`1-0` len=3、宽度 3。
             # 按 len 补，这两行就差 3 列，整张 31 表的行宽不再相等（实测 70/73）。
+            #
+            # 来源列同理：#39 把来源标识换成中文名后，这一列变成**可变宽**
+            # （「澳客桌面比分均」8 字 vs「竞彩官方比分」6 字），用定宽 f-string
+            # 会把行宽再次拉开（实测 73/75）。所以先把它按显示宽度补齐，
+            # 与比分列同一套理由、同一份 `_display_width`。
             lines.append(
                 f'  {idx:02d} {_cell_fit(score, score_w, "left")} 市均{market_txt:>7s} {market_pct:>7s} '
-                f'竞彩{jc_txt:>7s} {jc_pct:>7s} Δ{delta:>7s} {source_label(src)}'
+                f'竞彩{jc_txt:>7s} {jc_pct:>7s} Δ{delta:>7s} {_cell_fit(source_label(src), source_w, "left")}'
             )
         # 来源计数用中文名 + 括号原标识：读者读得懂「澳客桌面比分均」，
         # 括号里的 `desktop_cs` 留在唯一允许的排障位上。
