@@ -79,3 +79,36 @@ def test_build_is_reproducible_for_the_same_tree() -> None:
     if not dist.exists():
         return
     assert dist.read_bytes() == app
+
+
+def test_embedded_module_imports_come_after_the_loader() -> None:
+    """内嵌模块的顶层 import **必须在加载器调用之后**。
+
+    单文件部署时内嵌模块不在磁盘上，只有在
+    `_flanalyzer_install_embedded_runtime_modules()` 执行后才出现在
+    `sys.modules`。把 `import api_football_fixtures` 这类语句提到加载器之前，
+    源码树能跑（磁盘上有同名 .py），但**单文件版启动就 `ModuleNotFoundError`**
+    ——实测过一次，整个程序起不来，而全量测试全绿（因为测试跑的是源码树）。
+
+    判据：模块文件里，`_flanalyzer_install_embedded_runtime_modules()` 这次调用
+    的行号必须小于任何 `import <内嵌模块名>` 的行号。
+
+    反证：把 `import api_football_fixtures` 挪到文件顶部 → 本断言红。
+    """
+    text = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
+    lines = text.split('\n')
+    call_line = next(
+        i for i, ln in enumerate(lines)
+        if ln.strip() == '_flanalyzer_install_embedded_runtime_modules()'
+    )
+    offenders: list[tuple[int, str]] = []
+    for module_name in build_single_file.MODULES:
+        for i, ln in enumerate(lines):
+            stripped = ln.strip()
+            if stripped in (f'import {module_name}', f'from {module_name} import'):
+                if i < call_line:
+                    offenders.append((i + 1, stripped))
+    assert offenders == [], (
+        f'这些内嵌模块的 import 在加载器（第 {call_line + 1} 行）之前，'
+        f'单文件版会 ModuleNotFoundError：{offenders}'
+    )

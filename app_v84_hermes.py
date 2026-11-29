@@ -7,10 +7,10 @@ import warnings
 from typing import Any, ClassVar, cast, overload
 from urllib.parse import urlsplit, urlunsplit
 
-# fixture 自动匹配：当天赛程缓存、双重证据匹配、日志文案都在这个模块里。
-# 它只做纯逻辑、不联网（请求由调用方注入），所以 CLI/测试都能直接跑。
-import api_football_fixtures
-import fixture_id_map
+# fixture 自动匹配（`api_football_fixtures`）与持久化映射（`fixture_id_map`）
+# 的 import **必须放在内嵌加载器之后**：单文件部署时这两个模块以源码形式嵌在
+# `FLANALYZER_EMBEDDED_RUNTIME_MODULES` 块里，加载器执行前 `sys.modules` 里没有
+# 它们，提前 import 会 `ModuleNotFoundError`（实测单文件版直接启动失败）。
 
 
 # >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>
@@ -66,6 +66,15 @@ def _flanalyzer_install_embedded_runtime_modules():
 
 _flanalyzer_install_embedded_runtime_modules()
 # <<< FLANALYZER_EMBEDDED_RUNTIME_MODULES <<<
+
+# fixture 自动匹配：当天赛程缓存、双重证据匹配、日志文案都在这个模块里。
+# 它只做纯逻辑、不联网（请求由调用方注入），所以 CLI/测试都能直接跑。
+#
+# **必须在上面那个加载器之后 import**：单文件部署时这两个模块以源码形式嵌在
+# 内嵌块里，加载器执行前 `sys.modules` 里没有它们。提到块前面会让单文件版
+# 在启动时 `ModuleNotFoundError`（实测过一次，整个程序起不来）。
+import api_football_fixtures
+import fixture_id_map
 
 
 def _blade_get_console_cp():
