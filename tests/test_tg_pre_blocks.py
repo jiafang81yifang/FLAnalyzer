@@ -148,6 +148,7 @@ def _sections() -> dict[str, list[str]]:
         out[f'市均前16·进球赔率矩阵 第{index}页'] = page.splitlines()
     out['视角7 顺位表'] = _rank7_lines()
     out['市均***竞彩（市热×竞彩合并表）'] = _merged_jc_lines()
+    out['同口径桶比较（定价差 + 结构性差异）'] = _same_caliber_lines()
     return out
 
 
@@ -157,6 +158,39 @@ def _merged_jc_lines() -> list[str]:
     rows = [{'score': score, 'heat': 0.12 - index * 0.01, 'jc_odds': 8.05 + index}
             for index, score in enumerate(['1-1', '0-2', '胜其它', '0-0', '1-0'])]
     return jc_mod.format_merged_heat_jc_tg_lines({'rows': rows})
+
+
+def _same_caliber_lines() -> list[str]:
+    """`🧮【同口径桶比较】`：真实形状（可达桶定价差 + 结构性不可达桶）。
+
+    这一段是**四列空格对齐矩阵**（桶 / 竞彩 / 市场 / 差值）。曾经误判成
+    「散文式差值说明」而留在块外——理由是「测试按行首正则取 Δ」。
+    这个理由不成立：它的列起点本来就对齐，差的只是末列没补齐；把测试改成
+    先剥标记再取值，产品就能按用户口径进等宽块。
+    """
+    matrix = {
+        'same_caliber': {
+            'available': True,
+            'policy_label': '单队5球及以上→方向桶',
+            'per_bucket_lossless': False,
+            'aggregate_lossless': True,
+            'aggregate_sizes': {'market_buckets_union': 234, 'jc_other_union': 234},
+            'rows': [
+                {'bucket': '2:4', 'jc': 0.0323, 'market': 1.40, 'delta': -1.3677},
+                {'bucket': '0:4', 'jc': 0.0323, 'market': 1.20, 'delta': -1.1677},
+                {'bucket': '1:4', 'jc': 0.0323, 'market': 0.90, 'delta': -0.8677},
+                {'bucket': '3:3', 'jc': 0.0323, 'market': 0.55, 'delta': -0.5177},
+            ],
+            'structural_buckets': ['任何其他'],
+            'structural_rows': [
+                {'bucket': '任何其他', 'jc': 0.0, 'market': None, 'delta': None,
+                 'reason': '本口径下竞彩无法在该桶落任何概率'},
+            ],
+            'other_delta': None,
+            'warnings': [],
+        },
+    }
+    return DSA._format_same_caliber_lines(matrix)
 
 
 def _rank7_lines() -> list[str]:

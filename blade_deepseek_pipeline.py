@@ -327,17 +327,26 @@ def is_table_row(line: Any) -> bool:
     return bool(table_row_columns(line))
 
 
+#: 分组小标题的形态：`  · 定价差（按绝对值排序，同口径可比）`。
+#: 它把**同一张表**分成两组（可达桶 / 结构性不可达桶），本身不是表体行。
+#: 判据要求「缩进 2 空格 + `·`」，比表体行（缩进 4 空格 + 内容）更靠左——
+#: 靠这个差别区分「表的组标题」与「格子里恰好带 `·` 的值」。
+_TABLE_GROUP_HEADER_RE = re.compile(r'^ {1,3}· \S')
+
+
 def _pre_row_flags(lines: Any) -> list[bool]:
     """逐行标出「这一行属于一个**成块的**表格」，供渲染器决定包不包 `<pre>`。
 
     判据是「这一段是表格/矩阵」，不是「这一行恰好是表格行」：
 
       * 连续的表格行算一段，段与段之间由散文行（段标题、口径句、脚注）切开；
+      * **分组小标题不切断表**：`  · 定价差` / `  · 结构性差异` 是同宽表格的
+        两个分组标签，中间隔着它仍是一张表（否则第二组只剩 1 行，会被
+        `TABLE_MIN_ROWS` 判成「不是表」而裸奔在外）；
       * 段内**显示宽度必须一致**——宽度一变就是另一张表（市短矩阵的「逐项表 +
         同口径差价表」就是这样相邻的两张），各自成块；
-      * 一段至少 `TABLE_MIN_ROWS` 行才算表。单行不是表：`任何其他 竞彩0.00%
-        市场- Δ 不适用` 是一行数据说明，给它套 `<pre>` 只会把下游按行首解析
-        的代码绕进去。
+      * 一段至少 `TABLE_MIN_ROWS` 行才算表。单行不是表：一行数据说明套 `<pre>`
+        只会把下游按行首解析的代码绕进去。
 
     返回与 `lines` 等长的布尔表。这是渲染器唯一的包块判据；`table_blocks` 用它
     的同一套规则切块，两者不会分叉。
@@ -351,15 +360,24 @@ def _pre_row_flags(lines: Any) -> list[bool]:
             continue
         end = start
         width = _display_width(items[start])
-        while (
-            end + 1 < len(items)
-            and is_table_row(items[end + 1])
-            and _display_width(items[end + 1]) == width
-        ):
-            end += 1
-        if end - start + 1 >= TABLE_MIN_ROWS:
+        rows = 1
+        # 向后扫：同宽表体行继续，分组小标题跳过（不切断），其余停。
+        probe = end + 1
+        while probe < len(items):
+            nxt = items[probe]
+            if is_table_row(nxt) and _display_width(nxt) == width:
+                end = probe
+                rows += 1
+                probe += 1
+                continue
+            if _TABLE_GROUP_HEADER_RE.match(nxt):
+                probe += 1
+                continue
+            break
+        if rows >= TABLE_MIN_ROWS:
             for index in range(start, end + 1):
-                flags[index] = True
+                if is_table_row(items[index]):
+                    flags[index] = True
         start = end + 1
     return flags
 
@@ -2304,57 +2322,70 @@ class DeepSeekAnalyzer:
             if isinstance(r, dict) and r.get('delta') is not None
         ]
         priced.sort(key=lambda r: abs(r['delta']), reverse=True)
-        if priced:
-            # 这一行是**散文小标题**，不是表格行。它里面原本写着 `|Δ|`（绝对值
-            # 记号），而 `|` 正是全仓唯一的列分隔符——一行散文因此被下游
-            # 的「这一行含 `|` 所以它是表格行」判据当成了表体，等宽守卫
-            # 立刻报「同段行宽不等」。改写成中文「绝对值排序」，语义不变，
-            # 也不再和列分隔符撞字符。
-            lines.append('  · 定价差（按绝对值排序，同口径可比）')
-            # 表体**保持原本的「标签 + 值」文本形态**（`竞彩 xx% 市场 xx% Δ±x.xxpp`）：
-            # 多处解析器按这个形状取 Δ，换成网格会打断它们。但列宽必须一次算全
-            # 再补位——以前每行 `{bucket!s:<6}` 各自补，`胜其它`（显示宽 6）与
-            # `3球`（4）把后面每一列推歪，同一张表出现 45/46/48 三种行宽。
-            priced_rows = priced[:10]
+        # 定价差 + 结构性差异：**同一张四列矩阵**的两个分组。列宽必须一起算，
+        # 否则两个分块的 `竞彩` / `市场` 落在不同显示列上（实测 42 vs 47），
+        # 读者看到的是两张互不成列的碎表，而它们讲的是同一把尺子。
+        structural = {str(b) for b in (same.get('structural_buckets') or [])}
+        structural_rows = [
+            row for row in (same.get('structural_rows') or []) if isinstance(row, dict)
+        ]
+        priced_rows = priced[:10]
+        table_rows = priced_rows + structural_rows
+        if table_rows:
             _bucket_w = max(
                 [_display_width('桶'), *(_display_width(str(r.get('bucket', '?')))
-                                        for r in priced_rows)]
+                                        for r in table_rows)]
             )
             _jc_w = max([_display_width('竞彩'), *(_display_width(_pct(r.get('jc')))
-                                                  for r in priced_rows)])
+                                                  for r in table_rows)])
             _market_w = max([_display_width('市场'), *(_display_width(_pct(r.get('market')))
-                                                      for r in priced_rows)])
-            for row in priced_rows:
-                lines.append(
+                                                      for r in table_rows)])
+            _delta_w = max([
+                _display_width('差值'),
+                _display_width('Δ 不适用'),
+                *(_display_width(f"Δ{_pp(r.get('delta'))}pp") for r in table_rows
+                  if r.get('delta') is not None),
+            ])
+
+            def _caliber_row(row: dict[str, Any], delta_text: str) -> str:
+                """一行四列：桶 / 竞彩 / 市场 / 差值。
+
+                列间**固定两个空格**（不是「补位后剩下多少空格」）：补位到 0 时
+                列间只剩 1 个空格，而「≥2 个空格」正是全仓判定空格对齐表列边界的
+                唯一依据（`_TABLE_GAP_RE`）——差一格，这一行就不被认成表体，
+                于是只有宽度对齐、没有等宽块。固定两格让判据与版式同时成立。
+
+                下游解析器（`test_renderer_parity._CALIBER_ROW` 等）用的是
+                `竞彩\\s+\\S+\\s+市场\\s+\\S+\\s+Δ`，多空格同样匹配。
+                """
+                return (
                     '    ' + _cell_fit(str(row.get('bucket', '?')), _bucket_w, 'left')
-                    + ' 竞彩 ' + _cell_fit(_pct(row.get('jc')), _jc_w, 'right')
-                    + ' 市场 ' + _cell_fit(_pct(row.get('market')), _market_w, 'right')
-                    + f" Δ{_pp(row.get('delta'))}pp"
+                    + '  竞彩  ' + _cell_fit(_pct(row.get('jc')), _jc_w, 'right')
+                    + '  市场  ' + _cell_fit(_pct(row.get('market')), _market_w, 'right')
+                    + '  ' + _cell_fit(delta_text, _delta_w, 'right')
                 )
 
-        # 结构性差异：盘面报了价、竞彩落不进任何键。不进上面那段，也不出 Δ 数字。
-        structural = {str(b) for b in (same.get('structural_buckets') or [])}
-        if structural:
-            lines.append('  · 结构性差异（不是定价差，Δ 不适用）')
-            structural_rows = [
-                row for row in (same.get('structural_rows') or [])
-                if isinstance(row, dict)
-            ]
-            _sb_w = max(
-                [_display_width('桶'), *(_display_width(str(r.get('bucket', '?')))
-                                       for r in structural_rows)]
-            )
-            _sjc_w = max([_display_width('竞彩'), *(_display_width(_pct(r.get('jc')))
-                                                  for r in structural_rows)])
-            _smk_w = max([_display_width('市场'), *(_display_width(_pct(r.get('market')))
-                                                  for r in structural_rows)])
-            for row in structural_rows:
-                lines.append(
-                    '    ' + _cell_fit(str(row.get('bucket', '?')), _sb_w, 'left')
-                    + ' 竞彩 ' + _cell_fit(_pct(row.get('jc')), _sjc_w, 'right')
-                    + ' 市场 ' + _cell_fit(_pct(row.get('market')), _smk_w, 'right')
-                    + f" Δ 不适用 — {row.get('reason') or '盘面报价，竞彩无法在此桶落概率'}"
-                )
+            if priced_rows:
+                # 这一行是**散文小标题**，不是表格行：它原本写着 `|Δ|`（绝对值
+                # 记号），`|` 是全仓唯一的列分隔符，那行会被判成表体、等宽守卫
+                # 立刻报「同段行宽不等」。改写成中文「绝对值排序」，语义不变。
+                lines.append('  · 定价差（按绝对值排序，同口径可比）')
+                # 行形态 `桶 竞彩 10.33% 市场 7.36% Δ+2.98pp` 保持**逐字不变**：
+                # 下游解析器（`test_renderer_parity._CALIBER_ROW` 等）按这个形状
+                # 取桶名与 Δ，补的只有列间与行尾的空格。
+                for row in priced_rows:
+                    lines.append(_caliber_row(row, f"Δ{_pp(row.get('delta'))}pp"))
+            if structural_rows:
+                lines.append('  · 结构性差异（不是定价差，Δ 不适用）')
+                for row in structural_rows:
+                    lines.append(_caliber_row(row, 'Δ 不适用'))
+                # 原因逐桶单独一行：它是散文（长度随原因变），塞进格子会把整张
+                # 表撑到手机屏外，也会让「这一行是表体」的判据失效。
+                for row in structural_rows:
+                    lines.append(
+                        f"    · {row.get('bucket', '?')}："
+                        f"{row.get('reason') or '盘面报价，竞彩无法在此桶落概率'}"
+                    )
 
         other_delta = same.get('other_delta')
         if other_delta is None:
