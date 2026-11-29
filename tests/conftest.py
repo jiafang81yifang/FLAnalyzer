@@ -54,6 +54,15 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# The app's embedded-module loader uses the embedded copy whenever a sibling
+# `<name>.py` differs from it — right for a single-file install, wrong for this
+# source tree, where the revert controls (`scripts/matrix_revert_control.py`,
+# `scripts/verify_gate_reverts.sh`) edit a sibling module in place and expect the
+# tests to see the edit. The loader's explicit switch keeps the source-tree
+# semantics; tests that exercise the single-file behaviour run in a subprocess
+# with the variable removed.
+os.environ.setdefault('BLADE_PREFER_SIBLING_MODULES', '1')
+
 #: How long a stray thread gets to finish before we give up on it.
 #:
 #: This is not a "grant the racy thing more time" knob. It is the boundary

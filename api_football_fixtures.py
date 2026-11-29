@@ -16,6 +16,12 @@ API-Football **不支持中文队名**（`/teams?search=摩雷伦斯` 直接返�
   * `knowledge_base/league_map.json` —— 澳客联赛名 → API-Football `league.id`。
     映射不到时退化为「按日期取全量 + 时间 + 队名都要求」，且日志说明退化了。
 
+两张表**随程序分发**：本文件末尾的 `EMBEDDED_TEAM_NAME_MAP` /
+`EMBEDDED_LEAGUE_MAP` 由 `scripts/build_single_file.py` 从仓库 `knowledge_base/`
+生成。用户机上的 `knowledge_base/*.json` 存在且解析出非空表时以文件为准（用户可
+改）；文件缺失、损坏或表为空时回落到内嵌数据——否则单文件版/安装器装出来的机器
+上队名表是空的，每场都是 `team_not_in_map`，API-Football 补源整块失效。
+
 时间
 ----
 澳客给的是北京时间（`Asia/Shanghai`，无时区）。换算只有一个入口
@@ -28,6 +34,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -43,11 +50,41 @@ KICKOFF_TOLERANCE_MINUTES = 5
 #: 北京时间 → UTC 的固定偏移。全仓只有这一处定义（`shanghai_to_utc_epoch`）。
 SHANGHAI_TZ = timezone(timedelta(hours=8))
 
-_KB_DIR = Path(__file__).resolve().parent / 'knowledge_base'
+def _default_kb_dir() -> Path:
+    """`knowledge_base/` 所在目录。
+
+    单文件版里本模块是内嵌执行的，`__file__` 是 `<embedded:...>`，不是真实路径；
+    这时取主程序所在目录（安装器把 knowledge_base 写在 app 旁边），再退到当前目录。
+    """
+    bases: list[Path] = []
+    here = str(globals().get('__file__') or '')
+    if here and not here.startswith('<'):
+        bases.append(Path(here).resolve().parent)
+    else:
+        main_file = str(getattr(sys.modules.get('__main__'), '__file__', '') or '')
+        if main_file and not main_file.startswith('<'):
+            bases.append(Path(main_file).resolve().parent)
+    bases.append(Path.cwd())
+    for base in bases:
+        if (base / 'knowledge_base').is_dir():
+            return base / 'knowledge_base'
+    return bases[0] / 'knowledge_base'
+
+
+_KB_DIR = _default_kb_dir()
 TEAM_MAP_FILE = _KB_DIR / 'team_name_map.json'
 LEAGUE_MAP_FILE = _KB_DIR / 'league_map.json'
 
-_CACHE: dict[str, Any] = {'team': None, 'league': None, 'team_mtime': None, 'league_mtime': None}
+#: 对照表来源：`file` = knowledge_base 下的文件；`embedded` = 程序内嵌；`empty` = 两边都没有。
+MAP_SOURCE_FILE = 'file'
+MAP_SOURCE_EMBEDDED = 'embedded'
+MAP_SOURCE_EMPTY = 'empty'
+MAP_SOURCE_LABELS = {MAP_SOURCE_FILE: '文件', MAP_SOURCE_EMBEDDED: '内嵌', MAP_SOURCE_EMPTY: '无'}
+
+#: 按 `(路径, 表键)` 缓存文件里读出的原始表：`{slot: (stamp, raw)}`。
+#: stamp 是 `(st_mtime_ns, st_size)`；文件不存在时是 None——缓存的是「没有文件」，
+#: 文件后来出现或被改写时 stamp 变了就重读，不会卡在回落内嵌的结果上。
+_CACHE: dict[tuple[str, str], tuple[tuple[int, int] | None, dict[str, Any]]] = {}
 
 
 # --------------------------------------------------------------------------- #
@@ -97,30 +134,49 @@ def utc_epoch_to_text(epoch: Any) -> str:
 # --------------------------------------------------------------------------- #
 # 两张人工对照表
 # --------------------------------------------------------------------------- #
+def _payload(doc: Any, key: str) -> dict[str, Any]:
+    payload = doc.get(key) if isinstance(doc, dict) else None
+    return payload if isinstance(payload, dict) else {}
+
+
 def _load_json_map(path: Path, key: str) -> dict[str, Any]:
-    """读一张表；读不到就是空表（不因此让链路失败）。按 mtime 缓存。"""
+    """读**文件里**的一张表；缺失 / 损坏 / 没有该键都是 `{}`。按 `(路径, mtime, 大小)` 缓存。
+
+    这里只管文件；回落内嵌由 `_resolve_map` 决定，所以缓存只反映文件本身的状态。
+    """
+    target = Path(path)
     try:
-        mtime = path.stat().st_mtime
+        info = target.stat()
+        stamp: tuple[int, int] | None = (info.st_mtime_ns, info.st_size)
     except OSError:
-        return {}
-    slot = f'{key}_mtime'
-    if _CACHE.get(slot) == mtime and isinstance(_CACHE.get(key), dict):
-        return _CACHE[key]
-    data: Any = {}
-    try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        data = {}
-    payload = data.get(key) if isinstance(data, dict) else None
-    result = payload if isinstance(payload, dict) else {}
-    _CACHE[key] = result
-    _CACHE[slot] = mtime
+        stamp = None
+    slot = (str(target), key)
+    cached = _CACHE.get(slot)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    result: dict[str, Any] = {}
+    if stamp is not None:
+        try:
+            result = _payload(json.loads(target.read_text(encoding='utf-8')), key)
+        except (OSError, ValueError):
+            result = {}
+    _CACHE[slot] = (stamp, result)
     return result
 
 
-def load_team_name_map(path: Path = TEAM_MAP_FILE) -> dict[str, list[str]]:
-    """`{'摩雷伦斯': ['Moreirense'], ...}`（中文名 → API-Football 队名列表）。"""
-    raw = _load_json_map(path, 'teams')
+def _resolve_map(path: Path, key: str, clean: Callable[[dict[str, Any]], dict[str, Any]],
+                 embedded: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """文件解析出非空表就用文件，否则用内嵌。返回 `(表, 来源)`。"""
+    from_file = clean(_load_json_map(path, key))
+    if from_file:
+        return from_file, MAP_SOURCE_FILE
+    from_embedded = clean(_payload(embedded, key))
+    if from_embedded:
+        return from_embedded, MAP_SOURCE_EMBEDDED
+    return {}, MAP_SOURCE_EMPTY
+
+
+def _clean_team_map(raw: dict[str, Any]) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for cn, names in raw.items():
         key = str(cn or '').strip()
@@ -133,9 +189,7 @@ def load_team_name_map(path: Path = TEAM_MAP_FILE) -> dict[str, list[str]]:
     return out
 
 
-def load_league_map(path: Path = LEAGUE_MAP_FILE) -> dict[str, dict[str, Any]]:
-    """`{'英超': {'id': 39, 'season': 2026}, ...}`（澳客联赛名 → API-Football 联赛）。"""
-    raw = _load_json_map(path, 'leagues')
+def _clean_league_map(raw: dict[str, Any]) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for name, spec in raw.items():
         key = str(name or '').strip()
@@ -153,6 +207,121 @@ def load_league_map(path: Path = LEAGUE_MAP_FILE) -> dict[str, dict[str, Any]]:
             season = None
         out[key] = {'id': league_id, 'season': season}
     return out
+
+
+def load_team_name_map(path: Path | None = None) -> dict[str, list[str]]:
+    """`{'摩雷伦斯': ['Moreirense'], ...}`（中文名 → API-Football 队名列表）。
+
+    文件非空以文件为准；文件缺失/损坏/空表时回落内嵌 `EMBEDDED_TEAM_NAME_MAP`。
+    """
+    target = TEAM_MAP_FILE if path is None else Path(path)
+    return _resolve_map(target, 'teams', _clean_team_map, EMBEDDED_TEAM_NAME_MAP)[0]
+
+
+def load_league_map(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    """`{'英超': {'id': 39, 'season': 2026}, ...}`（澳客联赛名 → API-Football 联赛）。
+
+    文件非空以文件为准；文件缺失/损坏/空表时回落内嵌 `EMBEDDED_LEAGUE_MAP`。
+    """
+    target = LEAGUE_MAP_FILE if path is None else Path(path)
+    return _resolve_map(target, 'leagues', _clean_league_map, EMBEDDED_LEAGUE_MAP)[0]
+
+
+def map_status(team_path: Path | None = None, league_path: Path | None = None) -> dict[str, Any]:
+    """两张对照表的现状：条数 + 来源（文件 / 内嵌 / 无）。自检与诊断都用这一份。"""
+    team_file = Path(team_path) if team_path is not None else TEAM_MAP_FILE
+    league_file = Path(league_path) if league_path is not None else LEAGUE_MAP_FILE
+    teams, team_source = _resolve_map(team_file, 'teams', _clean_team_map, EMBEDDED_TEAM_NAME_MAP)
+    leagues, league_source = _resolve_map(
+        league_file, 'leagues', _clean_league_map, EMBEDDED_LEAGUE_MAP,
+    )
+    return {
+        'teams': len(teams),
+        'team_aliases': sum(len(names) for names in teams.values()),
+        'team_source': team_source,
+        'team_path': str(team_file),
+        'leagues': len(leagues),
+        'league_source': league_source,
+        'league_path': str(league_file),
+    }
+
+
+def format_map_status_lines(status: dict[str, Any] | None = None) -> list[str]:
+    """自检/诊断里的对照表行：一行现状，表为空时再加显式警告。"""
+    info = status if isinstance(status, dict) else map_status()
+    team_label = MAP_SOURCE_LABELS.get(str(info.get('team_source')), '无')
+    league_label = MAP_SOURCE_LABELS.get(str(info.get('league_source')), '无')
+    summary = (
+        f"对照表: 队名 {int(info.get('teams') or 0)} 队（来源: {team_label}）"
+        f"｜联赛 {int(info.get('leagues') or 0)} 项（来源: {league_label}）"
+    )
+    lines = [summary]
+    if not info.get('teams'):
+        lines.append(
+            '⚠️ 队名对照表为空：API-Football 匹配不可能成功'
+            '（每场都会卡在「队名不在 team_name_map.json」，市场补充源整块跳过）'
+        )
+    if not info.get('leagues'):
+        lines.append(
+            '⚠️ 联赛对照表为空：只能按日期全量匹配（时间 + 队名都要求），同时段撞场风险高'
+        )
+    return lines
+
+
+def format_map_document(doc: dict[str, Any], key: str) -> str:
+    """对照表 JSON 的落盘排版：与仓库 `knowledge_base/*.json` 一致，一条映射一行。
+
+    补种出来的文件与仓库文件逐字节相同，用户拿去 diff / 手改都按同一个排版。
+    """
+    lines = ['{']
+    items = list(doc.items())
+    for index, (field, value) in enumerate(items):
+        tail = ',' if index < len(items) - 1 else ''
+        label = json.dumps(field, ensure_ascii=False)
+        if field == key and isinstance(value, dict) and value:
+            lines.append(f'  {label}: {{')
+            entries = list(value.items())
+            for pos, (name, spec) in enumerate(entries):
+                comma = ',' if pos < len(entries) - 1 else ''
+                lines.append(
+                    f'    {json.dumps(name, ensure_ascii=False)}: '
+                    f'{json.dumps(spec, ensure_ascii=False)}{comma}'
+                )
+            lines.append(f'  }}{tail}')
+        else:
+            lines.append(f'  {label}: {json.dumps(value, ensure_ascii=False)}{tail}')
+    lines.append('}')
+    return '\n'.join(lines) + '\n'
+
+
+def seed_map_files(kb_dir: Path | str) -> list[str]:
+    """把内嵌对照表写进 `kb_dir`（安装器调用）。
+
+    语义与安装器补种技能库一致：文件已存在且能解析出非空表 → 一个字节都不动；
+    不存在 / 损坏 / 空表 → 用内嵌数据写。返回每个**动过或没能动**的文件一条说明，
+    全部无需改动时返回空列表。
+    """
+    target_dir = Path(kb_dir)
+    results: list[str] = []
+    plan = (
+        ('team_name_map.json', 'teams', _clean_team_map, EMBEDDED_TEAM_NAME_MAP),
+        ('league_map.json', 'leagues', _clean_league_map, EMBEDDED_LEAGUE_MAP),
+    )
+    for name, key, clean, embedded in plan:
+        path = target_dir / name
+        if clean(_load_json_map(path, key)):
+            continue
+        if not clean(_payload(embedded, key)):
+            results.append(f'{name}(无内置对照表)')
+            continue
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            path.write_text(format_map_document(embedded, key), encoding='utf-8')
+        except OSError as exc:
+            results.append(f'{name}(写入失败:{type(exc).__name__})')
+            continue
+        results.append(f'{name}(已补种)')
+    return results
 
 
 def _team_matches_map(cn_name: str, api_name: str, team_map: dict[str, list[str]]) -> bool:
@@ -426,3 +595,229 @@ class FixtureScheduleFetcher:
         if not isinstance(rows, list):
             return {'available': False, 'fixtures': [], 'reason': 'bad_body'}
         return {'available': True, 'fixtures': rows, 'reason': 'ok'}
+
+
+# >>> FLANALYZER_EMBEDDED_FIXTURE_MAPS >>>
+# Generated from knowledge_base/team_name_map.json + league_map.json by
+# scripts/build_single_file.py. Do not hand-edit.
+EMBEDDED_TEAM_NAME_MAP: dict[str, Any] = {
+    "schema_version": 1,
+    "kind": "team_name_map",
+    "note": "澳客/500 中文队名 → API-Football 英文队名。这是**唯一**的队名匹配依据（不做拼音/编辑距离相似度）。表里没有的队名一律不匹配，日志会点名「请补充」。confidence=high 的是与 API-Football 官方队名逐一核对过的（本轮用真实 /fixtures 返回核对）；confidence=review 的按常见中文译名收录，**需要用户核对**后才算确认——核对方式：跑一轮，看日志里有没有 `未匹配：队名 X 不在 team_name_map.json，请补充`，或看 31 表来源列是否出现了本该是「外比」却是「澳比」的行。",
+    "teams": {
+        "埃弗顿": ["Everton"],
+        "利物浦": ["Liverpool"],
+        "富勒姆": ["Fulham"],
+        "伯恩茅斯": ["Bournemouth"],
+        "布莱顿": ["Brighton", "Brighton & Hove Albion"],
+        "纽卡斯尔": ["Newcastle", "Newcastle United"],
+        "水晶宫": ["Crystal Palace"],
+        "赫尔城": ["Hull City"],
+        "桑德兰": ["Sunderland"],
+        "热刺": ["Tottenham", "Tottenham Hotspur"],
+        "阿森纳": ["Arsenal"],
+        "曼城": ["Manchester City"],
+        "曼联": ["Manchester United"],
+        "切尔西": ["Chelsea"],
+        "阿斯顿维拉": ["Aston Villa"],
+        "西汉姆": ["West Ham", "West Ham United"],
+        "狼队": ["Wolves", "Wolverhampton Wanderers"],
+        "诺丁汉森林": ["Nottingham Forest"],
+        "布伦特福德": ["Brentford"],
+        "莱斯特城": ["Leicester", "Leicester City"],
+        "利兹联": ["Leeds", "Leeds United"],
+        "伯恩利": ["Burnley"],
+        "瓦伦西亚": ["Valencia"],
+        "奥萨苏纳": ["Osasuna"],
+        "拉科鲁尼亚": ["Deportivo La Coruna"],
+        "巴塞罗那": ["Barcelona"],
+        "巴萨": ["Barcelona"],
+        "塞尔塔": ["Celta Vigo"],
+        "比利亚雷亚尔": ["Villarreal"],
+        "皇家社会": ["Real Sociedad"],
+        "塞维利亚": ["Sevilla"],
+        "皇家马德里": ["Real Madrid"],
+        "皇马": ["Real Madrid"],
+        "马竞": ["Atletico Madrid"],
+        "马德里竞技": ["Atletico Madrid"],
+        "毕尔巴鄂竞技": ["Athletic Club", "Athletic Bilbao"],
+        "贝蒂斯": ["Real Betis", "Betis"],
+        "赫塔费": ["Getafe"],
+        "西班牙人": ["Espanyol"],
+        "赫罗纳": ["Girona"],
+        "巴列卡诺": ["Rayo Vallecano"],
+        "阿拉维斯": ["Alaves"],
+        "马略卡": ["Mallorca"],
+        "埃尔切": ["Elche"],
+        "莱万特": ["Levante"],
+        "皇家奥维耶多": ["Real Oviedo"],
+        "拜仁": ["Bayern Munich", "Bayern München"],
+        "拜仁慕尼黑": ["Bayern Munich", "Bayern München"],
+        "多特蒙德": ["Borussia Dortmund", "Dortmund"],
+        "莱比锡红牛": ["RB Leipzig", "Leipzig"],
+        "勒沃库森": ["Bayer Leverkusen", "Leverkusen"],
+        "法兰克福": ["Eintracht Frankfurt", "Frankfurt"],
+        "斯图加特": ["VfB Stuttgart", "Stuttgart"],
+        "沃尔夫斯堡": ["VfL Wolfsburg", "Wolfsburg"],
+        "门兴": ["Borussia Monchengladbach", "Monchengladbach"],
+        "云达不莱梅": ["Werder Bremen", "Bremen"],
+        "弗赖堡": ["Freiburg"],
+        "海登海姆": ["Heidenheim", "1. FC Heidenheim"],
+        "霍芬海姆": ["Hoffenheim"],
+        "美因茨": ["Mainz", "Mainz 05"],
+        "奥格斯堡": ["Augsburg"],
+        "柏林联合": ["Union Berlin", "1. FC Union Berlin"],
+        "波鸿": ["Bochum"],
+        "圣保利": ["St. Pauli", "Sankt Pauli"],
+        "科隆": ["Cologne", "1. FC Koln"],
+        "汉堡": ["Hamburg", "Hamburger SV"],
+        "尤文图斯": ["Juventus"],
+        "国际米兰": ["Inter", "Inter Milan"],
+        "AC米兰": ["AC Milan", "Milan"],
+        "那不勒斯": ["Napoli"],
+        "罗马": ["Roma", "AS Roma"],
+        "拉齐奥": ["Lazio"],
+        "亚特兰大": ["Atalanta"],
+        "佛罗伦萨": ["Fiorentina"],
+        "博洛尼亚": ["Bologna"],
+        "都灵": ["Torino"],
+        "乌迪内斯": ["Udinese"],
+        "热那亚": ["Genoa"],
+        "巴黎圣日耳曼": ["Paris Saint Germain", "PSG"],
+        "马赛": ["Marseille", "Olympique Marseille"],
+        "里昂": ["Lyon", "Olympique Lyonnais"],
+        "摩纳哥": ["Monaco", "AS Monaco"],
+        "里尔": ["Lille", "LOSC Lille"],
+        "尼斯": ["Nice", "OGC Nice"],
+        "朗斯": ["Lens", "RC Lens"],
+        "雷恩": ["Rennes", "Stade Rennais"],
+        "摩雷伦斯": ["Moreirense"],
+        "圣克拉拉": ["Santa Clara"],
+        "本菲卡": ["Benfica"],
+        "波尔图": ["Porto", "FC Porto"],
+        "里斯本竞技": ["Sporting CP", "Sporting Lisbon"],
+        "布拉加": ["Braga", "SC Braga"],
+        "卡萨皮亚": ["Casa Pia"],
+        "阿贾克斯": ["Ajax"],
+        "埃因霍温": ["PSV", "PSV Eindhoven"],
+        "费耶诺德": ["Feyenoord"],
+        "阿尔克马尔": ["AZ Alkmaar", "AZ"],
+        "凯尔特人": ["Celtic"],
+        "格拉斯哥流浪者": ["Rangers"],
+        "加拉塔萨雷": ["Galatasaray"],
+        "费内巴切": ["Fenerbahce"],
+        "贝西克塔斯": ["Besiktas"],
+        "上海海港": ["Shanghai Port", "Shanghai SIPG"],
+        "上海申花": ["Shanghai Shenhua"],
+        "北京国安": ["Beijing Guoan"],
+        "山东泰山": ["Shandong Taishan", "Shandong Luneng"],
+        "成都蓉城": ["Chengdu Rongcheng"],
+        "浙江队": ["Zhejiang", "Zhejiang FC"],
+        "天津津门虎": ["Tianjin Jinmen Tiger", "Tianjin TEDA"],
+        "武汉三镇": ["Wuhan Three Towns"],
+        "长春亚泰": ["Changchun Yatai"],
+        "河南队": ["Henan", "Henan Songshan Longmen"],
+        "梅州客家": ["Meizhou Hakka"],
+        "青岛海牛": ["Qingdao Hainiu"],
+        "深圳新鹏城": ["Shenzhen Peng City"],
+        "沧州雄狮": ["Cangzhou Mighty Lions"],
+        "南通支云": ["Nantong Zhiyun"],
+        "横滨水手": ["Yokohama F. Marinos"],
+        "川崎前锋": ["Kawasaki Frontale"],
+        "浦和红钻": ["Urawa Red Diamonds"],
+        "鹿岛鹿角": ["Kashima Antlers"],
+        "神户胜利船": ["Vissel Kobe"],
+        "全北现代": ["Jeonbuk Hyundai Motors"],
+        "蔚山现代": ["Ulsan Hyundai"],
+        "首尔FC": ["FC Seoul"],
+        "墨尔本城": ["Melbourne City"],
+        "墨尔本胜利": ["Melbourne Victory"],
+        "悉尼FC": ["Sydney FC"],
+        "西悉尼流浪者": ["Western Sydney Wanderers"],
+        "中央海岸水手": ["Central Coast Mariners"],
+        "阿德莱德联": ["Adelaide United"],
+        "布里斯班狮吼": ["Brisbane Roar"],
+        "惠灵顿凤凰": ["Wellington Phoenix"],
+        "珀斯光荣": ["Perth Glory"],
+        "西部联": ["Western United"],
+        "奥克兰FC": ["Auckland FC"],
+        "博卡青年": ["Boca Juniors"],
+        "河床": ["River Plate"],
+        "弗拉门戈": ["Flamengo"],
+        "帕尔梅拉斯": ["Palmeiras"],
+        "桑托斯": ["Santos"],
+        "科林蒂安": ["Corinthians"],
+        "圣保罗": ["Sao Paulo"],
+        "克鲁塞罗": ["Cruzeiro"],
+        "米内罗竞技": ["Atletico Mineiro"],
+    },
+}
+EMBEDDED_LEAGUE_MAP: dict[str, Any] = {
+    "schema_version": 1,
+    "kind": "league_map",
+    "note": "澳客/500 联赛名 → API-Football 联赛（id + season）。澳客名取报告里出现的那几种写法（`英超` / `J2联赛` / `K联赛` …）。映射不到时程序退化为「按日期取全量 + 时间 + 队名都要求」，并在日志里说明退化。season 是 API-Football 的赛季编号：欧洲主流联赛跨年赛季用起始年（2026-27 → 2026），日职/中超/北欧等自然年赛季用当年。",
+    "leagues": {
+        "英超": {"id": 39, "season": 2026},
+        "英冠": {"id": 40, "season": 2026},
+        "英甲": {"id": 41, "season": 2026},
+        "英乙": {"id": 42, "season": 2026},
+        "英足总杯": {"id": 45, "season": 2026},
+        "英联杯": {"id": 48, "season": 2026},
+        "西甲": {"id": 140, "season": 2026},
+        "西乙": {"id": 141, "season": 2026},
+        "国王杯": {"id": 143, "season": 2026},
+        "德甲": {"id": 78, "season": 2026},
+        "德乙": {"id": 79, "season": 2026},
+        "德国杯": {"id": 81, "season": 2026},
+        "意甲": {"id": 135, "season": 2026},
+        "意乙": {"id": 136, "season": 2026},
+        "意大利杯": {"id": 137, "season": 2026},
+        "法甲": {"id": 61, "season": 2026},
+        "法乙": {"id": 62, "season": 2026},
+        "法国杯": {"id": 66, "season": 2026},
+        "荷甲": {"id": 88, "season": 2026},
+        "荷乙": {"id": 89, "season": 2026},
+        "葡超": {"id": 94, "season": 2026},
+        "葡甲": {"id": 95, "season": 2026},
+        "苏超": {"id": 179, "season": 2026},
+        "比甲": {"id": 144, "season": 2026},
+        "奥甲": {"id": 218, "season": 2026},
+        "瑞士超": {"id": 207, "season": 2026},
+        "丹超": {"id": 119, "season": 2026},
+        "瑞超": {"id": 113, "season": 2026},
+        "挪超": {"id": 103, "season": 2026},
+        "芬超": {"id": 244, "season": 2026},
+        "波兰甲": {"id": 106, "season": 2026},
+        "捷克甲": {"id": 345, "season": 2026},
+        "希腊超": {"id": 197, "season": 2026},
+        "土超": {"id": 203, "season": 2026},
+        "俄超": {"id": 235, "season": 2026},
+        "乌超": {"id": 333, "season": 2026},
+        "以超": {"id": 383, "season": 2026},
+        "欧冠": {"id": 2, "season": 2026},
+        "欧联": {"id": 3, "season": 2026},
+        "欧会杯": {"id": 848, "season": 2026},
+        "中超": {"id": 169, "season": 2026},
+        "中甲": {"id": 170, "season": 2026},
+        "日职": {"id": 98, "season": 2026},
+        "J1联赛": {"id": 98, "season": 2026},
+        "J2联赛": {"id": 99, "season": 2026},
+        "日乙": {"id": 99, "season": 2026},
+        "日联杯": {"id": 100, "season": 2026},
+        "K联赛": {"id": 292, "season": 2026},
+        "韩K联": {"id": 292, "season": 2026},
+        "韩K2联": {"id": 293, "season": 2026},
+        "澳超": {"id": 188, "season": 2026},
+        "美职": {"id": 253, "season": 2026},
+        "美职联": {"id": 253, "season": 2026},
+        "墨超": {"id": 262, "season": 2026},
+        "巴甲": {"id": 71, "season": 2026},
+        "阿甲": {"id": 128, "season": 2026},
+        "智利甲": {"id": 265, "season": 2026},
+        "沙特联": {"id": 307, "season": 2026},
+        "卡塔尔联": {"id": 305, "season": 2026},
+        "阿联酋联": {"id": 301, "season": 2026},
+        "伊朗甲": {"id": 290, "season": 2026},
+    },
+}
+# <<< FLANALYZER_EMBEDDED_FIXTURE_MAPS <<<
