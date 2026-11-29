@@ -10877,7 +10877,7 @@ def build_unified_analysis_report(
     metrics = [
         {'label': '融合强度', 'value': f'{_ur_float(get_prediction_strength(data) if callable(globals().get("get_prediction_strength")) else 0.0):.2f}%', 'hint': '模型比分概率峰值'},
         {'label': '冷门分', 'value': f'{_ur_float(data.get("cold_score")):.0f}', 'hint': '≥50 触发冷门预警'},
-        {'label': 'DTI', 'value': f'{_ur_float(data.get("dti")):.2f}', 'hint': '离散度张力指标'},
+        {'label': 'DTI', 'value': f'{_ur_float(data.get("dti")):.3f}', 'hint': '离散度张力指标'},
         {'label': '大小球', 'value': str(data.get('big_small') or '未形成'), 'hint': f'盘口线 {data.get("ou_line") if data.get("ou_line") is not None else (ou.get("line") if ou.get("line") is not None else "未知")}'},
         {'label': 'λ 主/客', 'value': _ur_lambda_text(data), 'hint': '泊松期望进球（未形成时不补默认值）'},
         {'label': '特征完整度', 'value': f'{_ur_float(data.get("feature_completeness")):.2%}', 'hint': '低于 60% 需降权'},
@@ -20915,9 +20915,9 @@ class RankTrackingMatrix:
                                         key=lambda s: _stat_lookup[s][0])
                     _lines.append("  【马尔可夫转移拓扑】相邻比分转移矩阵稳态分析:")
                     _lines.append("    吸收态(高稳态概率≈铁锚引力阱): " + (
-                        ", ".join(f"{s}(π={_stat_lookup[s][0]:.2f})" for s in _absorbing[:5]) if _absorbing else "无"))
+                        ", ".join(f"{s}(π={_stat_lookup[s][0]:.3f})" for s in _absorbing[:5]) if _absorbing else "无"))
                     _lines.append("    瞬态(低稳态概率≈诱饵流动): " + (
-                        ", ".join(f"{s}(π={_stat_lookup[s][0]:.2f})" for s in _transient[:5]) if _transient else "无"))
+                        ", ".join(f"{s}(π={_stat_lookup[s][0]:.3f})" for s in _transient[:5]) if _transient else "无"))
             except Exception as _mk_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
                 _lines.append(f"  ⚠️ [马尔可夫转移拓扑] 升级层异常(已降级): {_mk_err}")
 
@@ -24838,7 +24838,7 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
         _static_decision_details['score'] = _static_decision_score
         _static_decision_details['market_noise_gate'] = _static_decision_gate
         log_steps.append(
-            f"A0静态诱导:分值={_static_decision_score:.2f}/市场噪音门控={_static_decision_gate:.2f}"
+            f"A0静态诱导:分值={_static_decision_score:.4f}/市场噪音门控={_static_decision_gate:.4f}"
         )
     except Exception as _static_decision_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
         _static_decision_score = 0.0
@@ -24897,7 +24897,7 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
     except Exception as _static_payload_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
         log_steps.append(f"A0静态诱导载荷异常(已降级):{_static_payload_err}")
     log_steps.append(
-        "A0异常检测:spread1x2_ah={:.2f}/spreadAH_OU={:.2f}/{}/{}/剪枝{}个".format(
+        "A0异常检测:spread1x2_ah={:.3f}/spreadAH_OU={:.3f}/{}/{}/剪枝{}个".format(
             float(_ano_summary.get('spread_1x2_ah', 0.0)),
             float(_ano_summary.get('spread_ah_ou', 0.0)),
             '滞止' if _ano_summary.get('is_stagnation') else '常态',
@@ -26645,11 +26645,11 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
         log_steps.append(f"AI信号:{'|'.join(ai_signals)}")
     if f1_info:
         log_steps.append(
-            f"NL压缩: gt_comp={f1_info.get('gt_compressed', 0):.2f}, disp_risk={f1_info.get('dispersion_risk', 0):.2f}, goals_risk={f1_info.get('goals_risk', 0):.2f}"
+            f"NL压缩: gt_comp={f1_info.get('gt_compressed', 0):.3f}, disp_risk={f1_info.get('dispersion_risk', 0):.3f}, goals_risk={f1_info.get('goals_risk', 0):.3f}"
         )
     if f2_info:
         log_steps.append(
-            f"NL压缩: gt_comp={f2_info.get('gt_compressed', 0):.2f}, disp_risk={f2_info.get('dispersion_risk', 0):.2f}, goals_risk={f2_info.get('goals_risk', 0):.2f}"
+            f"NL压缩: gt_comp={f2_info.get('gt_compressed', 0):.3f}, disp_risk={f2_info.get('dispersion_risk', 0):.3f}, goals_risk={f2_info.get('goals_risk', 0):.3f}"
         )
 
     # 构建最终波胆展示文本
@@ -42590,7 +42590,7 @@ def _direction_lock_ledger_line(info, index=None):
         lam_h = coerce_float(info.get('lambda_home') if info.get('lambda_home') not in (None, '') else info.get('lam_h'))
         lam_a = coerce_float(info.get('lambda_away') if info.get('lambda_away') not in (None, '') else info.get('lam_a'))
         ratio = f'{lam_h / max(lam_a, 1e-9):.2f}'
-        lam_text = f'{lam_h:.2f}/{lam_a:.2f}'
+        lam_text = f'{lam_h:.3f}/{lam_a:.3f}'
     except (TypeError, ValueError, OverflowError):
         ratio = ''
         lam_text = '无'

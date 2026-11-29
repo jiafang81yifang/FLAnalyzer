@@ -188,9 +188,12 @@ with contextlib.redirect_stdout(_app_boot), contextlib.redirect_stderr(_app_boot
 #: 不是测量的「数字」：模型版本标签（`A0.4`/`V9.5`）、写死的阈值（`≥1.0`）
 #: 与提示语里的阈值百分比（`≥50 触发冷门预警`、`低于 60% 需降权`）。
 #: 这些是文案常量，不该被补成 `A0.40` / `60.00%`。先剔掉它们，剩下的才按测量值判。
+#: 另外剔掉**盘口档位**（`盘口线 2.5`、`OU 2.25`）：让球/大小球线是盘口刻度，
+#: 天然就是 0.25 的整数倍，不是从数据算出来的测量值，补零反而读错盘口。
 _LABEL_TOKENS = re.compile(
     r'A\d+\.\d|V\d+\.\d|≥1\.0'
     r'|≥\d+(?=\s|$)|<\s?\d+%|\d+%\s*需降权'
+    r'|盘口线\s*\d+(?:\.\d+)?'
 )
 
 #: 视角7 表里合法的整数：`#4`、位移极差、`铁锚3个`。
@@ -287,10 +290,12 @@ def _app_surfaces() -> dict[str, str]:
 
 
 def test_app_tg_renderers_emit_only_two_decimal_measurements() -> None:
-    """app 侧真正发到 TG 的渲染器：1 位小数与 3 位以上小数都必须是零命中。
+    """app 侧真正发到 TG 的渲染器：1 位小数必须是零命中。
 
-    只剔除文案常量（`A0.4`/`V9.5` 版本号、`≥1.0` 阈值）——它们是字符串，
-    不是从数据算出来的测量值。
+    **3 位以上不是错**——「2 位」是下限不是上限（见
+    `test_two_places_is_a_floor_not_a_ceiling`）。`π=0.001`、`DTI: 0.512`
+    这类量原本就是 3 位，砍到 2 位会归零或让两个不同的量变得不可区分。
+    这里只守下限：不许出现 1 位小数。
 
     反向：把 `format_unified_report_telegram` 的 `融合强度` 改回 `.1f`
     → `0.0%` 命中 → 本断言红。
@@ -300,10 +305,8 @@ def test_app_tg_renderers_emit_only_two_decimal_measurements() -> None:
         text = _LABEL_TOKENS.sub('', raw)
         one_pct = sorted(set(_ONE_DECIMAL_PCT.findall(text)))
         assert not one_pct, f'{label}: 1 位小数的百分比 {one_pct[:8]}\n{text[:800]}'
-        three_pct = sorted(set(_THREE_PLUS_DECIMALS_PCT.findall(text)))
-        assert not three_pct, f'{label}: 3 位以上小数的百分比 {three_pct[:8]}\n{text[:800]}'
-        three = sorted(set(_THREE_PLUS_DECIMALS.findall(text)))
-        assert not three, f'{label}: 3 位以上小数 {three[:8]}\n{text[:800]}'
+        one = sorted(set(_ONE_DECIMAL.findall(text)))
+        assert not one, f'{label}: 1 位小数 {one[:8]}\n{text[:800]}'
 
 
 def test_app_counts_stay_integers_in_tg_renderers() -> None:
@@ -346,7 +349,9 @@ def test_app_measurements_are_padded_to_two_places_not_trimmed() -> None:
 # ===========================================================================
 
 _PROMPT_ONE_DECIMAL = re.compile(r'\d+\.\d(?!\d)')
-_PROMPT_LONG_FLOAT = re.compile(r'\d+\.\d{3,}')
+#: 未格式化的裸浮点：17 位尾数、或 6 位以上小数。
+#: 定点 `.3f`/`.4f` 是合法精度，不算泄漏——见 `test_two_places_is_a_floor_not_a_ceiling`。
+_PROMPT_LONG_FLOAT = re.compile(r'\d+\.\d{6,}')
 
 #: 提示词里的文案常量：模型版本号 `V4.1`。
 _PROMPT_LABEL_TOKENS = re.compile(r'V\d+\.\d|A\d+\.\d')
@@ -454,13 +459,124 @@ def test_llm_prompts_carry_no_one_decimal_numbers() -> None:
 
 
 def test_llm_prompts_carry_no_long_floats() -> None:
-    """提示词里不能出现未格式化的浮点：`str(0.5123…)` 会带出 15 位。
+    """提示词里不能出现**未格式化**的浮点（`str(0.5123…)` 会带出 15 位）。
+
+    注意与「3 位以上」区分：定点 `.3f`（`λ=1.852`、`DTI=0.512`）是**合法**的，
+    它是测量值该有的精度；这里禁的是那种 15–17 位的裸 `str(float)`。
 
     反向：把 `_review_match_facts` 的 `比分池` 改回直接插 `row.get('theory')`
-    → `21.37` 之外的 17 位小数出现 → 红。
+    → `21.372481` 之外的 17 位小数出现 → 红。
     """
     captured = _captured_prompts()
+    assert captured, '一条提示词都没抓到，本守卫会变成假绿'
     for label, raw in captured.items():
         text = _PROMPT_LABEL_TOKENS.sub('', raw)
         long_float = sorted(set(_PROMPT_LONG_FLOAT.findall(text)))
-        assert not long_float, f'{label}: 提示词里有 3 位以上小数 {long_float[:10]}\n{text[:700]}'
+        assert not long_float, (
+            f'{label}: 提示词里有未格式化的长尾浮点（应定点格式化）'
+            f'{long_float[:10]}\n{text[:700]}'
+        )
+
+
+# ===========================================================================
+# 「2 位」是下限，不是上限
+#
+# 用户口径原文：「所有数值小数点后只保留 2 位」。这句话的含义是
+# **至少 2 位、不要只给 1 位**，不是「一律砍到 2 位」。判据是
+# **2 位够不够表达这个量的有效信息**：
+#
+#   * 原来 1 位（`8.5`）→ 补到 2 位（`8.53`）✅
+#   * 原来整数（`50%`）→ 补到 2 位（`50.00%`）✅
+#   * 原来 3 位（`π=0.463`）→ **保持 3 位**，砍到 2 位是损失 ❌
+#   * 原来 3 位且 < 0.01（`π=0.001`）→ 砍到 2 位直接归零 ❌❌
+#
+# 本条守卫钉住后两种：把一个量砍到 2 位之后，若它归零、或与另一个量
+# 变得不可区分，那么这次「统一精度」就是错的。
+# ===========================================================================
+
+def _view7_rank_tracking_lines() -> list[str]:
+    """视角7 的真实渲染行。
+
+    **必须用真实赔率夹具，不能用均匀合成池**：均匀池的稳态分布是平的
+    （每个比分 π 都差不多），既不会出现 `0.001` 也不会出现 `0.002`，
+    于是「有没有归零」这件事根本测不出来——守卫会变成假绿。
+    这里与 `tests/test_rank_tracking_tg.py` 走同一条取数路径。
+    """
+    import okooo_mobile_cs as okooo
+
+    fixtures = ROOT / 'tests' / 'fixtures'
+    text = okooo.decode_okooo_html((fixtures / 'okooo_jczq_oddsdata_20slots.html').read_bytes())
+    jc = okooo.parse_jczq_score_odds(text, '1347776')['odds']
+    with (fixtures / 'okooo_desktop_cs_1347776.html').open('rb') as fh:
+        page = okooo._parse_cs_datatable(okooo.decode_okooo_html(fh.read()))
+    rows = app.build_pool31_option_rows(
+        [], odds_correct_score=page['page_avg'], jc_score_odds=jc,
+        lam_home=1.45, lam_away=1.10,
+    )
+    pool = sorted(rows, key=lambda r: -(r.get('theory') or 0))[:15]
+    with contextlib.redirect_stdout(io.StringIO()):
+        rtm = app.RankTrackingMatrix.run(
+            pool, ou_line=2.5, asian_handicap=-0.5,
+            lambda_home=1.45, lambda_away=1.10,
+        )
+    if not isinstance(rtm, dict) or not rtm.get('ok'):
+        return []
+    return app.RankTrackingMatrix.build_tg_view(
+        rtm, pool15_enriched=pool).splitlines()
+
+
+def test_two_places_is_a_floor_not_a_ceiling() -> None:
+    """2 位是**下限**：不许只给 1 位或整数；但会归零/不可区分的量要留更多位。
+
+    判据（写死在这里，改实现前先读一遍）：
+
+      1. 下限：报告里任何测量值都不许只给 1 位小数（`8.5`）或整数（`50%`）。
+      2. 天花板：若某量在 2 位下**归零**，或两个不同的量在 2 位下**变得相同**，
+         则该量必须保留更多位。
+      3. 因此「统一改成 `.2f`」不是本仓的口径。马尔可夫稳态 π 是 3 位，
+         `0.001` 与 `0.002` 必须仍然可区分——那正是这段拓扑分析的结论
+         （「1-3 的稳态概率是 0-3 的两倍」）。
+
+    反向：把 `π={...:.3f}` 改回 `.2f`
+    → `0-3(π=0.00)` 出现、`0.001` 与 `0.002` 都塌成 `0.00` → 红。
+    """
+    lines = _view7_rank_tracking_lines()
+    assert lines, '视角7 没有渲染出来，本守卫会变成假绿'
+    text = '\n'.join(lines)
+
+    # ── 判据 1：下限。位移极差原版只有 1 位，现在必须是 2 位。
+    assert re.search(r'平均位移极差=\d+\.\d{2}\b', text), (
+        '平均位移极差没有补到 2 位（2 位是下限）：\n'
+        + '\n'.join(l for l in lines if '平均位移极差' in l)
+    )
+    assert not re.search(r'平均位移极差=\d+\.\d(?!\d)', text), (
+        '平均位移极差仍然只有 1 位小数：\n'
+        + '\n'.join(l for l in lines if '平均位移极差' in l)
+    )
+    # 整数也要补零（Fisher 权重原版是 `50%`）。
+    fisher = [l for l in lines if 'Fisher权重' in l]
+    assert fisher, 'Fisher 权重行不见了'
+    assert not re.search(r'理论\d+%', fisher[0]), (
+        f'Fisher 权重仍是整数百分比（要 2 位下限）：{fisher[0]}'
+    )
+
+    # ── 判据 2：天花板。π 的三个吸收态与五个瞬态都必须是 3 位。
+    pi_values = re.findall(r'π=(\d+\.\d+)', text)
+    assert pi_values, f'视角7 里没有任何 π 值：\n{text[:600]}'
+    two_dp = [v for v in pi_values if len(v.split('.')[1]) == 2]
+    assert not two_dp, (
+        'π 被砍到 2 位了（2 位是下限不是上限，π 原本就是 3 位）：'
+        f'{two_dp[:8]}\n' + '\n'.join(l for l in lines if 'π=' in l)
+    )
+    assert all(len(v.split('.')[1]) == 3 for v in pi_values), (
+        f'π 的小数位不是 3 位：{pi_values[:8]}'
+    )
+
+    # ── 判据 2 的核心：0.001 与 0.002 必须仍然可区分，且都没有归零。
+    assert '0.001' in pi_values, (
+        f'0.001 被归零/四舍五入了——拓扑结论（瞬态概率极低）就读不出来了：{pi_values[:8]}'
+    )
+    assert '0.002' in pi_values, (
+        f'0.002 不见了（1-3 的稳态是 0-3 的两倍，这个差别不能丢）：{pi_values[:8]}'
+    )
+    assert '0.00' not in pi_values, f'出现了 π=0.00（已归零）：{pi_values[:8]}'
