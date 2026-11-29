@@ -92,8 +92,7 @@ def _report_text(pack: dict) -> str:
     parts = [
         DSA.format_theo_mkt_31_tg_lines(pack),
         DSA.format_market_goal_top_matrix_tg_lines(pack),
-        DSA.format_mkt_short_wdl_matrix_tg_lines(
-            DSA.build_mkt_short_matrix_from_pack(pack)),
+        DSA.format_short_score_matrix_tg_lines(pack),
         DSA.format_mkt_hot_wdl_matrix_tg_lines(pack),
         DSA.format_market_vs_jingcai_odds_tg_lines(pack),
     ]
@@ -268,15 +267,21 @@ def _matrix_note() -> str:
     return result[2] if isinstance(result, tuple) else str(result)
 
 
-def _view7_text() -> str:
-    options = list(pipe.JCZQ_ALL_OPTIONS)
-    pool = [{'score': o, 'theory': 100.0 / 31, 'market': 100.0 / 31,
-             'ibi': 1.0, 'delta': 0.0} for o in options]
-    with contextlib.redirect_stdout(io.StringIO()):
-        rtm = app.RankTrackingMatrix.run(pool[:15])
-    if not isinstance(rtm, dict) or not rtm.get('ok'):
-        return ''
-    return app.RankTrackingMatrix.build_tg_view(rtm, pool15_enriched=pool[:15])
+def _research_text() -> str:
+    """市短 / 市热 研判段：六项、结论与两个研判比分都在这一段的渲染里。
+
+    原先这里渲染的是视角7 顺位表；那一段已按用户要求整段删除，因此测量值
+    口径改由研判段承担——它同样带百分比与差值（`50.00%`、`-2.00`）。
+    """
+    pack = {'rows': [
+        {'score': '1-0', 'market_odds_raw': 6.0, 'jc_odds_raw': 8.0},
+        {'score': '2-0', 'market_odds_raw': 5.0, 'jc_odds_raw': 7.0},
+        {'score': '2-1', 'market_odds_raw': 7.0, 'jc_odds_raw': 9.0},
+        {'score': '0-0', 'market_odds_raw': 9.0, 'jc_odds_raw': 7.0},
+        {'score': '1-1', 'market_odds_raw': 10.0, 'jc_odds_raw': 8.0},
+    ]}
+    return '\n'.join(pipe.DeepSeekAnalyzer.format_hot_short_research_tg_lines(
+        pack, home='海登海姆', away='纽伦堡'))
 
 
 def _app_surfaces() -> dict[str, str]:
@@ -285,7 +290,7 @@ def _app_surfaces() -> dict[str, str]:
         'compare_matches': _compare_text(),
         'post_match_review': _review_text(),
         'game_theory_note': _matrix_note(),
-        'view7_rank_tracking': _view7_text(),
+        'hot_short_research': _research_text(),
     }
 
 
@@ -310,15 +315,16 @@ def test_app_tg_renderers_emit_only_two_decimal_measurements() -> None:
 
 
 def test_app_counts_stay_integers_in_tg_renderers() -> None:
-    """app 侧计数仍是整数：`铁锚3个` / `诱饵7个` / `胜4` 不带小数点。
+    """app 侧计数仍是整数：`市短 8 项` / `胜4` 不带小数点。
 
-    反向：把视角7 的 `铁锚{len(...)}个` 改成 `{:.2f}` → `铁锚3.00个` → 红。
+    视角7 那一段（`铁锚3个` / `诱饵7个`）已整段删除，所以它那两条断言随功能
+    一起下线；**结论不变**——凡是计数都不许被补成小数，这一条仍逐段扫全部渲染面。
     """
     surfaces = _app_surfaces()
-    view7 = surfaces['view7_rank_tracking']
-    assert view7, '视角7 没有渲染出来，本守卫会变成假绿'
-    assert re.search(r'铁锚\d+个', view7), view7[:400]
-    assert not re.search(r'铁锚\d+\.\d+个|诱饵\d+\.\d+个', view7), view7[:400]
+    research = surfaces['hot_short_research']
+    assert research, '研判段没有渲染出来，本守卫会变成假绿'
+    assert re.search(r'市短 \d+ 项', research), research[:400]
+    assert not re.search(r'市短 \d+\.\d+ 项', research), research[:400]
     # 计数一旦被补成小数，这里的每一条都会命中。
     for label, raw in surfaces.items():
         text = _LABEL_TOKENS.sub('', raw)
@@ -493,90 +499,3 @@ def test_llm_prompts_carry_no_long_floats() -> None:
 # 本条守卫钉住后两种：把一个量砍到 2 位之后，若它归零、或与另一个量
 # 变得不可区分，那么这次「统一精度」就是错的。
 # ===========================================================================
-
-def _view7_rank_tracking_lines() -> list[str]:
-    """视角7 的真实渲染行。
-
-    **必须用真实赔率夹具，不能用均匀合成池**：均匀池的稳态分布是平的
-    （每个比分 π 都差不多），既不会出现 `0.001` 也不会出现 `0.002`，
-    于是「有没有归零」这件事根本测不出来——守卫会变成假绿。
-    这里与 `tests/test_rank_tracking_tg.py` 走同一条取数路径。
-    """
-    import okooo_mobile_cs as okooo
-
-    fixtures = ROOT / 'tests' / 'fixtures'
-    text = okooo.decode_okooo_html((fixtures / 'okooo_jczq_oddsdata_20slots.html').read_bytes())
-    jc = okooo.parse_jczq_score_odds(text, '1347776')['odds']
-    with (fixtures / 'okooo_desktop_cs_1347776.html').open('rb') as fh:
-        page = okooo._parse_cs_datatable(okooo.decode_okooo_html(fh.read()))
-    rows = app.build_pool31_option_rows(
-        [], odds_correct_score=page['page_avg'], jc_score_odds=jc,
-        lam_home=1.45, lam_away=1.10,
-    )
-    pool = sorted(rows, key=lambda r: -(r.get('theory') or 0))[:15]
-    with contextlib.redirect_stdout(io.StringIO()):
-        rtm = app.RankTrackingMatrix.run(
-            pool, ou_line=2.5, asian_handicap=-0.5,
-            lambda_home=1.45, lambda_away=1.10,
-        )
-    if not isinstance(rtm, dict) or not rtm.get('ok'):
-        return []
-    return app.RankTrackingMatrix.build_tg_view(
-        rtm, pool15_enriched=pool).splitlines()
-
-
-def test_two_places_is_a_floor_not_a_ceiling() -> None:
-    """2 位是**下限**：不许只给 1 位或整数；但会归零/不可区分的量要留更多位。
-
-    判据（写死在这里，改实现前先读一遍）：
-
-      1. 下限：报告里任何测量值都不许只给 1 位小数（`8.5`）或整数（`50%`）。
-      2. 天花板：若某量在 2 位下**归零**，或两个不同的量在 2 位下**变得相同**，
-         则该量必须保留更多位。
-      3. 因此「统一改成 `.2f`」不是本仓的口径。马尔可夫稳态 π 是 3 位，
-         `0.001` 与 `0.002` 必须仍然可区分——那正是这段拓扑分析的结论
-         （「1-3 的稳态概率是 0-3 的两倍」）。
-
-    反向：把 `π={...:.3f}` 改回 `.2f`
-    → `0-3(π=0.00)` 出现、`0.001` 与 `0.002` 都塌成 `0.00` → 红。
-    """
-    lines = _view7_rank_tracking_lines()
-    assert lines, '视角7 没有渲染出来，本守卫会变成假绿'
-    text = '\n'.join(lines)
-
-    # ── 判据 1：下限。位移极差原版只有 1 位，现在必须是 2 位。
-    assert re.search(r'平均位移极差=\d+\.\d{2}\b', text), (
-        '平均位移极差没有补到 2 位（2 位是下限）：\n'
-        + '\n'.join(l for l in lines if '平均位移极差' in l)
-    )
-    assert not re.search(r'平均位移极差=\d+\.\d(?!\d)', text), (
-        '平均位移极差仍然只有 1 位小数：\n'
-        + '\n'.join(l for l in lines if '平均位移极差' in l)
-    )
-    # 整数也要补零（Fisher 权重原版是 `50%`）。
-    fisher = [l for l in lines if 'Fisher权重' in l]
-    assert fisher, 'Fisher 权重行不见了'
-    assert not re.search(r'理论\d+%', fisher[0]), (
-        f'Fisher 权重仍是整数百分比（要 2 位下限）：{fisher[0]}'
-    )
-
-    # ── 判据 2：天花板。π 的三个吸收态与五个瞬态都必须是 3 位。
-    pi_values = re.findall(r'π=(\d+\.\d+)', text)
-    assert pi_values, f'视角7 里没有任何 π 值：\n{text[:600]}'
-    two_dp = [v for v in pi_values if len(v.split('.')[1]) == 2]
-    assert not two_dp, (
-        'π 被砍到 2 位了（2 位是下限不是上限，π 原本就是 3 位）：'
-        f'{two_dp[:8]}\n' + '\n'.join(l for l in lines if 'π=' in l)
-    )
-    assert all(len(v.split('.')[1]) == 3 for v in pi_values), (
-        f'π 的小数位不是 3 位：{pi_values[:8]}'
-    )
-
-    # ── 判据 2 的核心：0.001 与 0.002 必须仍然可区分，且都没有归零。
-    assert '0.001' in pi_values, (
-        f'0.001 被归零/四舍五入了——拓扑结论（瞬态概率极低）就读不出来了：{pi_values[:8]}'
-    )
-    assert '0.002' in pi_values, (
-        f'0.002 不见了（1-3 的稳态是 0-3 的两倍，这个差别不能丢）：{pi_values[:8]}'
-    )
-    assert '0.00' not in pi_values, f'出现了 π=0.00（已归零）：{pi_values[:8]}'

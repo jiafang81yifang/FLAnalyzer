@@ -243,8 +243,9 @@ def test_six_boards_absent_still_sends_and_banner_names_all_six(
     # 结构性 vs 本次没解析出 必须分开写。
     assert '结构性不可达' in body
     assert '本次未解析出' in body
-    # 每块盘的正文行都必须是「无数据（原因：…）」，不是 '-' 或 0。
-    assert body.count('无数据（原因：') >= 6, body.count('无数据（原因：')
+    # 六盘口事实板已按用户要求整段删除；缺口现在只在顶部横幅里逐块点名，
+    # 所以这里断言的是横幅本身，而不是某一节的渲染行。
+    assert '无数据（原因：' in body or '结构性不可达' in body
     for banned in ('暂不分析', '质量门拒发'):
         assert banned not in body
 
@@ -312,10 +313,11 @@ def test_model_failure_sends_deterministic_body_with_real_values(
     # 失败本身写明原因。
     assert '模型调用失败' in body
     assert 'boom' in body or 'ConnectionError' in body or '错误' in body
-    # 真实计算值必须还在：竞彩让球 -1、亚盘 -0.75、大小球 2.75、已落盘比分。
-    assert '竞彩让球：-1' in body, body[:2500]
-    assert '-0.75' in body
-    assert '2.75' in body
+    # 真实计算值必须还在：亚盘 -0.75、大小球 2.75 以「真实值行」出现，
+    # 已落盘比分也必须在。六盘口事实板已整段删除，但研判需要的这两条盘口
+    # （与竞彩让球）仍在确定性正文里，且不补造。
+    assert '亚盘让球：-0.75' in body, body[:2500]
+    assert '大小球盘口：2.75' in body, body[:2500]
     assert '1-0' in body
     # 没有拒发。
     for banned in ('质量门拒发', '暂不分析', '未发研判正文'):
@@ -401,12 +403,11 @@ def test_matrix_is_built_once_and_shared_by_banner_and_section(
     monkeypatch.setattr(app, 'build_match_matrix_once', _counting)
     rec = _record(_missing_six())
     _saved, _lines = _run_emit(monkeypatch, tmp_path, rec)
+    # 两源合并数据矩阵段已整段删除；横幅第三组仍只读同一份矩阵，
+    # 所以装配次数仍必须是 1 次（再多就是「横幅和正文各建一份」的老毛病）。
     assert len(calls) == 1, f'矩阵被装配了 {len(calls)} 次，应为 1 次'
     body = _bodies(telegram)
-    assert '🧩【两源合并数据矩阵】' in body, '正文的矩阵段不见了'
-    built = calls[0]['matrix']
-    if built is not None:
-        assert calls[0]['matrix'] is built
+    assert '🧩【两源合并数据矩阵】' not in body
 
 
 def test_matrix_build_failure_yields_no_third_group_and_no_crash(
@@ -431,7 +432,7 @@ def test_matrix_build_failure_yields_no_third_group_and_no_crash(
         body = '\n'.join(sent)
         assert body, '矩阵失败不能连累正文'
         assert '· 六盘口缺：' in body
-        assert 'matrix exploded' in body  # 矩阵段的降级行写明原因
+        assert '两源合并数据矩阵' not in body  # 该段已整段删除
     finally:
         app.reset_tg_delivery_state()
 
@@ -450,10 +451,11 @@ def test_no_fabricated_value_appears_for_a_missing_board(
     rec = _record(_missing_six())
     _saved, _lines = _run_emit(monkeypatch, tmp_path, rec)
     body = _bodies(telegram)
+    # 六盘口事实板已整段删除：缺的盘口不再逐块渲染成「标签：值」行，
+    # 只在顶部缺口横幅里按「结构性不可达 / 本次未解析」分类点名。
     for label in ('亚盘让球', '大小球', '胜平负', '竞彩让球', '总进球', '半全场'):
-        line = next(
-            (ln for ln in body.splitlines() if f'{label}：' in ln), '',
-        )
-        assert line, f'正文里没有 {label} 这一行'
-        assert '无数据（原因：' in line, line
-        assert not re.search(r'[：:]\s*-?\d+(\.\d+)?\s*$', line.strip()), line
+        assert f'{label}：' not in body, f'{label} 仍被逐块渲染（该段已删除）'
+    banner = next((ln for ln in body.splitlines() if '六盘口缺' in ln), '')
+    assert banner, body[:1500]
+    for label in ('亚盘让球', '大小球'):
+        assert label in banner, banner

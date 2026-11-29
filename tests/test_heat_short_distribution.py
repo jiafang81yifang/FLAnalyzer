@@ -5,7 +5,7 @@
 
 三条最容易写错的规矩，这里逐条钉住：
 
-  1. 判据只有一份（`DeepSeekAnalyzer.split_hot_short`），★市短 / 市热 /
+  1. 判据只有一份（`DeepSeekAnalyzer.split_hot_short`），市短 / 市热 /
      本段共用。三处各写一份 `diff > 0`，迟早某处把 0 或 None 算进去。
   2. 差恰为 0 的项**两边都不算**。样本 11 + 14 = 25，缺的 6 项正是
      5-0/5-1/5-2 与 0-5/1-5/2-5。
@@ -126,10 +126,10 @@ def test_section_is_registered() -> None:
 
 
 def test_existing_heat_and_short_sections_are_untouched() -> None:
-    """`市短矩阵｜市均隐含 > 竞彩隐含` 与 `市热超理论专表` 的名字/口径不动。"""
+    """`市热超理论专表` 的段名不动；市短只有一处出处（市短比分矩阵）。"""
     source = (ROOT / 'blade_deepseek_pipeline.py').read_text(encoding='utf-8')
-    assert '📊【市短矩阵｜市均隐含 > 竞彩隐含】' in source
     assert '📉【市热超理论专表】' in source
+    assert '市短比分矩阵' in source
 
 
 # --------------------------------------------------------------------------- #
@@ -138,7 +138,7 @@ def test_existing_heat_and_short_sections_are_untouched() -> None:
 def test_sample_counts_match_verbatim() -> None:
     lines = _lines(_sample_pack())
     assert _field(lines, '市热(11)') == '市热(11)：胜1 平2 负8｜头向【负】（8/11）', lines
-    assert _field(lines, '★市短(14)') == '★市短(14)：胜9 平3 负2｜头向【胜】（9/14）', lines
+    assert _field(lines, '市短(14)') == '市短(14)：胜9 平3 负2｜头向【胜】（9/14）', lines
 
 
 def test_sample_score_lists_match_as_sets() -> None:
@@ -423,8 +423,8 @@ def test_section_reaches_the_report_after_the_fourth_section() -> None:
     ))
     order = [
         text.find(n) for n in (
-            '31项市均×竞彩对比表', '市均***竞彩对比表', '市短矩阵',
-            '市热矩阵', '★市短·胜平负比分矩阵', '市热·胜平负比分矩阵',
+            '31项市均×竞彩对比表', '市均***竞彩对比表',
+            '市短比分矩阵', '市热矩阵', '市热·胜平负比分矩阵',
             '【市热·市短分布｜冷门窗口】', '市热超理论专表',
             '市均前15·进球赔率矩阵',
         )

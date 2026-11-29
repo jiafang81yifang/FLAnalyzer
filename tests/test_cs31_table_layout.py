@@ -92,8 +92,22 @@ def _pack() -> dict:
     )
 
 
+#: 用户 2026-11-29 要求在标题下补两行：队名抬头 + 口径行。表体（含两行表头与
+#: 31 行数据、汇总）**一个字都没改**，所以手抄常量仍然逐行比对，只把起点从
+#: `lines[1]` 挪到表体真正开始的位置。
+HEADER_ROWS = 2
+
+
 def _lines() -> list[str]:
     return DSA.format_theo_mkt_31_tg_lines(_pack())
+
+
+def _body_start(lines: list[str]) -> int:
+    """表体第一行（列组行 `  序 …`）的下标；抬头两行在它之前。"""
+    return next(
+        (i for i, ln in enumerate(lines) if ln.lstrip().startswith('序 ')),
+        HEADER_ROWS + 1,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -166,11 +180,13 @@ def test_table_is_verbatim_the_hand_copied_lines() -> None:
     """
     lines = _lines()
     assert lines[0] == '📈【31项市均×竞彩对比表】', lines[0]
-    assert lines[1:1 + len(EXPECTED)] == EXPECTED, (
+    start = _body_start(lines)
+    assert lines[start:start + len(EXPECTED)] == EXPECTED, (
         '31 表版式与手抄常量不一致：\n'
         + '\n'.join(
             f'  [{i}] 实际 {got!r}\n        期望 {want!r}'
-            for i, (got, want) in enumerate(zip(lines[1:1 + len(EXPECTED)], EXPECTED), 1)
+            for i, (got, want) in enumerate(
+                zip(lines[start:start + len(EXPECTED)], EXPECTED), 1)
             if got != want
         )
     )
@@ -186,7 +202,8 @@ def test_every_body_line_has_one_display_width() -> None:
     行尾 rstrip → 同样红（行尾空格也是列宽的一部分）。
     """
     lines = _lines()
-    body = [ln for ln in lines[1:1 + len(BODY)]]
+    start = _body_start(lines)
+    body = [ln for ln in lines[start:start + len(BODY)]]
     assert len(body) == 33, len(body)   # 两行表头 + 31 行数据
     widths = {pipe._display_width(ln) for ln in body}
     assert len(widths) == 1, f'表体行宽不齐（显示宽度 {sorted(widths)}）'
@@ -200,7 +217,7 @@ def test_no_trailing_whitespace_was_stripped_from_rows() -> None:
     反向：渲染后对每行 `rstrip()` → 数据行都变短，本断言与等宽断言一起红。
     """
     lines = _lines()
-    body = lines[1:1 + len(BODY)]
+    body = lines[_body_start(lines):_body_start(lines) + len(BODY)]
     # 子列行的 `/ 来源` 两列都是空格，行尾空格就是这两列的宽度；
     # rstrip 掉它这一行比其余行短 8 列，等宽守卫也一起红。
     assert body[1] != body[1].rstrip(' '), repr(body[1])
@@ -217,7 +234,7 @@ def test_group_label_appears_once_outside_the_summary(label: str) -> None:
     反向：行里印回 `市均{...}` → 出现 23 次（表头 1 + 行 22 里带市均的）→ 红。
     """
     lines = _lines()
-    body = lines[1:1 + len(BODY)]
+    body = lines[_body_start(lines):_body_start(lines) + len(BODY)]
     assert sum(ln.count(label) for ln in body) == 1, (
         f'{label} 在表体里出现了 {sum(ln.count(label) for ln in body)} 次，'
         '它只该出现在表头一次'
@@ -247,7 +264,7 @@ def test_delta_column_header_names_the_subtrahend() -> None:
     反向：把列名改回裸 `Δ` → 本断言红。
     """
     lines = _lines()
-    header = lines[1]
+    header = lines[_body_start(lines)]
     assert 'Δ对理论' in header, f'Δ 列名没有写明减数：{header!r}'
     # 裸 `Δ` 不许作为独立列名出现（`Δ对理论` 里含 `Δ`，所以按「独立的 Δ 单元格」判）。
     assert not re.search(r'(?<![^\s])Δ(?=\s)', header.replace('Δ对理论', '')), (
@@ -300,7 +317,7 @@ def test_source_column_prints_only_the_short_labels() -> None:
     反向：行里改回 `source_label(src)`（长名）→ 出现「澳客桌面比分均」→ 红。
     """
     lines = _lines()
-    body = lines[1:1 + len(BODY)]
+    body = lines[_body_start(lines):_body_start(lines) + len(BODY)]
     text = '\n'.join(body)
     assert '澳客桌面比分均' not in text, '来源长名又回到了表体里'
     assert '竞彩官方比分' not in text, '来源长名又回到了表体里'

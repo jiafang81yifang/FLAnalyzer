@@ -125,7 +125,7 @@ def test_splitting_the_reading_into_four_lines_turns_the_guard_red() -> None:
         'mut_four_line_reading',
     )
     with pytest.raises(Exception):
-        _run(module, CONCISE, 'test_at_most_one_reading_line_outside_the_grid', {'name': '★市短·胜平负比分矩阵'})
+        _run(module, CONCISE, 'test_at_most_one_reading_line_outside_the_grid', {'name': '市短比分矩阵'})
 
 
 # --------------------------------------------------------------------------- #
@@ -163,7 +163,7 @@ def test_len_width_turns_the_alignment_guard_red() -> None:
         'mut_len_w',
     )
     with pytest.raises(Exception):
-        _run(module, ALIGN, 'test_new_section_is_a_strict_grid', {'name': '★市短·胜平负比分矩阵'})
+        _run(module, ALIGN, 'test_new_section_is_a_strict_grid', {'name': '市短比分矩阵'})
 
 
 # --------------------------------------------------------------------------- #

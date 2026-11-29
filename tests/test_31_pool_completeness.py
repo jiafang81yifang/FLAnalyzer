@@ -516,12 +516,16 @@ def test_emit_sends_when_six_boards_are_missing(
     assert reports, '缺盘口也不许只发一条告警'
     body = '\n'.join(reports)
     assert pipe_mod.DeepSeekAnalyzer.JUDGMENT_SHELL_MARKER in body, body[:2000]
-    # 横幅点名每一块缺的盘口。
+    # 横幅点名每一块缺的盘口。六盘口事实板已整段删除，所以缺的盘口只出现在
+    # 顶部横幅那一行里（逐块 `标签：无数据（原因：…）` 的渲染行不再存在）。
     assert '本场缺口（先说清楚，不影响出报）' in body
-    for label in ('大小球', '胜平负', '竞彩让球', '总进球', '半全场'):
-        assert label in body, (label, body[:2000])
-    # 缺口在正文里的写法统一为「无数据（原因：…）」，绝不补占位数字。
-    assert '无数据（原因：' in body
+    banner = next((ln for ln in body.splitlines() if '六盘口缺' in ln), '')
+    assert banner, body[:2000]
+    missing_any = [label for label in ('大小球', '胜平负', '竞彩让球', '总进球', '半全场')
+                   if label in banner]
+    assert missing_any, banner
+    # 逐块盘口行已随该段删除：不许再出现 `亚盘让球：<值>` 这种「一节六行」的形状。
+    assert '🔎【六盘口事实板】' not in body
     # 记录里留下披露，复盘能看到。
     assert saved.get('tg_quality_gate_disclosure')
     assert '缺六盘口' in str(saved['tg_quality_gate_disclosure'].get('reason') or '')

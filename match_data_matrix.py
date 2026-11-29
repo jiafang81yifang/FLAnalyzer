@@ -731,7 +731,7 @@ def format_matrix_tg_lines(matrix: dict[str, Any], max_rows: int = 0) -> list[st
     for row in shown:
         lines.append('    ' + _source_line(row))
     if max_rows and len(rows) > max_rows:
-        lines.append(f'  …另有 {len(rows) - max_rows} 场未列出（同表同口径）')
+        lines.append(f'  …另有 {len(rows) - max_rows} 场未列出（同表同一算法）')
     duplicates = matrix.get('duplicates') or []
     if duplicates:
         lines.append(f'  ⚠️ 去重合并 {len(duplicates)} 行（同 order 多次出现，已按字段完整度合并）')

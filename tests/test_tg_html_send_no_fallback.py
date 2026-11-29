@@ -47,19 +47,27 @@ SAMPLE = {
 }
 
 
+def _pack() -> dict:
+    """最小可渲染的 31 全表：够让市短比分矩阵与市热矩阵出真网格。"""
+    return {'rows': [
+        {'score': '1-0', 'market_odds_raw': 6.0, 'jc_odds_raw': 8.0},
+        {'score': '2-0', 'market_odds_raw': 5.0, 'jc_odds_raw': 7.0},
+        {'score': '2-1', 'market_odds_raw': 7.0, 'jc_odds_raw': 9.0},
+        {'score': '0-0', 'market_odds_raw': 9.0, 'jc_odds_raw': 7.0},
+        {'score': '1-1', 'market_odds_raw': 10.0, 'jc_odds_raw': 8.0},
+    ]}
+
+
 def _report_html() -> str:
     pages = tgt.build_goal_table_messages_text(SAMPLE)
     sections = pipe.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
+        theo_mkt_31_tg_lines=pipe.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(
+            _pack(), home='摩雷伦斯', away='圣克拉拉'),
+        ds_payload={'theo_mkt_31_pack': _pack()},
+        home='摩雷伦斯', away='圣克拉拉',
         title_line='[竞彩-周六014] 摩雷伦斯 vs 圣克拉拉 2026-11-28 23:00',
         goal_table_tg_lines=pages,
-        rank_tracking_tg_lines=[
-            '🧭【视角7：顺位追踪矩阵与拓扑过滤器】',
-            '| 顺位 | 比分 | 位移 |',
-            '|  1   | 1-1  |  +2  |',
-            '|  2   | 2-1  |  -1  |',
-        ],
         mkt_over_theo_tg_lines=['📉【市热超理论专表】', '  条数: 22'],
-        six_market_fact_tg_lines=['🔎【六盘口事实板】', '  亚盘让球：无数据（原因：结构性不可达）'],
         heat_tg_lines=['🔥【市热对照】', '  市热 6 项｜市短 19 项'],
         desc_lines=['DeepSeek 数据分析研判报告', '  正文一段。'],
     )
@@ -148,7 +156,7 @@ def test_send_tg_still_falls_back_when_telegram_rejects_anyway(monkeypatch, caps
 
 @pytest.mark.parametrize('marker', [
     '⚽【0球~7+ 均赔/比分表】',
-    '🧭【视角7：顺位追踪矩阵与拓扑过滤器】',
+    '市短比分矩阵',
 ])
 def test_every_preformatted_section_is_inside_its_own_pre(marker: str, monkeypatch) -> None:
     """每个等宽段都在自己的 `<pre>` 里，且分块之后仍然完整。"""

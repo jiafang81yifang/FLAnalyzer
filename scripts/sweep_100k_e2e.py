@@ -79,8 +79,7 @@ DESKTOP_CS_FIXTURE = ROOT / 'tests' / 'fixtures' / 'okooo_desktop_cs_1347776.htm
 TG_SECTIONS = (
     '31项市均×竞彩对比表',
     '市均***竞彩对比表',
-    '市短矩阵',
-    '★市短·胜平负比分矩阵',
+    '市短比分矩阵',
     '市热矩阵',
     '市热·胜平负比分矩阵',
     '【市热·市短分布｜冷门窗口】',
@@ -92,8 +91,11 @@ DEGRADED_MARKERS = (
     '跳过系统分析', '报告内容为空', '31全表未抓全', '暂不分析', '阶段2缺省',
     '无法输出 DeepSeek 研判',
 )
+# 研判结论里那两个比分行是用户点名的必写项（「研判首选 / 研判次选」），
+# 它们是**数据字段名**而不是推荐话术，所以整行豁免；其余位置的
+# 「首选/次选/双选/强推/推荐」仍然一律算违规。
+BANNED_ALLOWED = ('不做推荐', '研判首选', '研判次选', '首选比分', '次选比分')
 BANNED_WORDS = ('首选', '次选', '双选', '强推', '推荐')
-BANNED_ALLOWED = ('不做推荐',)
 # The designed refusal when a record genuinely cannot fill all 31 rows.
 REFUSAL_MARKERS = ('31全表未抓全', '暂不分析', '阶段2缺省', '无法输出 DeepSeek 研判',
                    '阶段2质量门拒发')

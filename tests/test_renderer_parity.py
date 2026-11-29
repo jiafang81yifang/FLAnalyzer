@@ -18,6 +18,11 @@
      否则红。所以「新增一个渲染器但忘了换算」不可能悄悄发生——「漏登记」
      本身就是红的。
 
+删段说明（2026-11-29）：`same_caliber`（同口径桶比较）与旧「市短矩阵（市均隐含 >
+竞彩隐含）」两段已按用户要求整段删除，它们的渲染器一起消失，因此 `caliber_delta`
+与 `pack_pct_columns` 两个 family 在这里一并移除——留着它们只会去对账一个不再存在
+的渲染器。`pack_market_minus_theory` 与 `matrix_odds_and_delta` 不受影响。
+
 范围说明（有意收窄）：这条守卫钉的是**百分点（pp）数字**，因为那正是上一个
 PR 的缺陷形态（0..1 分数该乘 100 而没乘）。百分比列（`_pct`）、赔率列
 （`format_matrices_*`）也各自在 `FAMILIES` 里，但它们由显式的解析器登记，
@@ -60,10 +65,8 @@ PR 的缺陷形态（0..1 分数该乘 100 而没乘）。百分比列（`_pct`�
     它们的覆盖靠 `FAMILIES` 里显式登记的解析器，不靠自动扫。
 
 反证（均实测，见 PR 报告的反证表；**每条注明用哪种写法验证**）：
-  * `_format_same_caliber_lines` 的 `_pp` 不乘 100（f-string 渲染，扫描无关）
-    → `test_every_pp_number_matches_its_source[caliber_delta]` 与
-      `test_renderers_agree_on_every_shared_field[caliber_delta]` 变红；
-  * `score_books.format_analysis_text` 的 `_scale_pct` 不乘 100 → 同上；
+  * `score_books.format_analysis_text` 的 `_scale_pct` 不乘 100 → 该渲染器
+    与登记表的对账变红（`caliber_delta` family 已随同口径段删除，见文件头说明）；
   * `format_mkt_hot_wdl_matrix_tg_lines` 的 Δ 写成 0..1 分数
     → `[pack_market_minus_theory]` 变红；
   * 新增一个不登记的 pp 渲染器，**用 f-string 写** → 清单完整性变红；
@@ -124,85 +127,6 @@ class Family:
 
 
 # --------------------------------------------------------------------------- #
-# 1) tier_a 定价差 Δ：离线 CLI 与 TG 同口径段
-# --------------------------------------------------------------------------- #
-def _caliber_source() -> dict[str, Any]:
-    """竞彩 31 项 × 市场 25 项的同一份残差分析，给 CLI 与 TG 两个渲染器共用。
-
-    25 项盘面（而不是 26 项）是刻意的：26 项下 `other_delta` 恒为 None，
-    「其他合计」那条数字分支根本走不到，两个渲染器都只会打「不可比」，
-    对账就退化成对空。
-    """
-    market_pcts = [
-        4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 8.0, 9.0, 10.0, 12.0, 14.0, 3.9,
-        3.7, 4.2, 4.8, 5.2, 6.1, 7.2, 8.4, 9.6, 11.0, 13.0, 15.0, 16.0,
-    ]
-    market_odds = {k: 100.0 / pct for k, pct in zip(sb.MARKET_25_KEYS, market_pcts)}
-    jc_odds = {k: 20.0 for k in sb.JC_31_KEYS}
-    analysis = sb.analyze_residuals(jc_odds, market_odds, book_size=25, top_n=40)
-    tier_a = analysis['tier_a']
-    assert tier_a['other_delta'] is not None, (
-        '25 项盘面必须走到 other_delta 数字分支，否则这条对账覆盖不到它'
-    )
-    # TG 侧吃的是 same_caliber dict；用同一份 tier_a 原样装出来，
-    # 这里不做任何单位换算——换算只许发生在渲染层。
-    same_caliber = {
-        'available': True,
-        'policy_label': tier_a['policy_label'],
-        'per_bucket_lossless': tier_a['per_bucket_lossless'],
-        'aggregate_lossless': tier_a['aggregate_lossless'],
-        'aggregate_sizes': dict(tier_a['aggregate_sizes']),
-        'rows': [{k: r[k] for k in ('bucket', 'jc', 'market', 'delta')} for r in tier_a['rows']],
-        'structural_buckets': [],
-        'structural_rows': [],
-        'other_delta': tier_a['other_delta'],
-        'warnings': [],
-    }
-    reference = {
-        r['bucket']: r['delta'] * 100.0 for r in tier_a['rows'] if r['delta'] is not None
-    }
-    reference['「其他」合计'] = tier_a['other_delta'] * 100.0
-    return {
-        'render': {
-            ('score_books', 'format_analysis_text'):
-                lambda: sb.format_analysis_text(analysis, top_n=40),
-            ('blade_deepseek_pipeline', '_format_same_caliber_lines'):
-                lambda: '\n'.join(
-                    bd.DeepSeekAnalyzer._format_same_caliber_lines({'same_caliber': same_caliber})),
-        },
-        'reference': reference,
-    }
-
-
-_CALIBER_ROW = re.compile(r'^\s+(\S+)\s+竞彩\s+\S+\s+市场\s+\S+\s+Δ([+-]\d+\.\d{2})pp')
-_CALIBER_TOTAL = re.compile(r'「其他」合计.*?Δ([+-]\d+\.\d{2})pp')
-
-
-def _caliber_extract(text: str) -> dict[str, float]:
-    """从同口径段取 `{桶: Δ}`。
-
-    **先剥等宽块标记再逐行取值**：这一段是等宽对齐矩阵，表体在 `<pre>` 里
-    （用户口径：表格必须在等宽块内发送），`<pre>` 挂在首行行首、`</pre>` 挂在
-    末行行尾。不剥的话首个桶名会带 `<pre>` 前缀、末行的 Δ 后粘 `</pre>`，
-    对账就少两个桶——那是取值方式的问题，不是渲染格式的问题，所以修在这里，
-    不改产品去迁就解析器。
-    """
-    out: dict[str, float] = {}
-    plain = text.replace('<pre>', '').replace('</pre>', '')
-    for line in plain.splitlines():
-        if 'Δ 不适用' in line:
-            continue
-        total = _CALIBER_TOTAL.search(line)
-        if total:
-            out['「其他」合计'] = float(total.group(1))
-            continue
-        row = _CALIBER_ROW.match(line)
-        if row:
-            out[row.group(1)] = float(row.group(2))
-    return out
-
-
-# --------------------------------------------------------------------------- #
 # 2) 市均% − 理论%：31 对比表与市热矩阵
 # --------------------------------------------------------------------------- #
 def _pack_source() -> dict[str, Any]:
@@ -226,9 +150,6 @@ def _pack_source_render() -> dict[str, Callable[[], str]]:
             lambda: '\n'.join(bd.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack)),
         ('blade_deepseek_pipeline', 'format_mkt_hot_wdl_matrix_tg_lines'):
             lambda: '\n'.join(bd.DeepSeekAnalyzer.format_mkt_hot_wdl_matrix_tg_lines(pack)),
-        ('blade_deepseek_pipeline', 'format_mkt_short_wdl_matrix_tg_lines'):
-            lambda: '\n'.join(bd.DeepSeekAnalyzer.format_mkt_short_wdl_matrix_tg_lines(
-                bd.DeepSeekAnalyzer.build_mkt_short_matrix_from_pack(pack))),
     }
 
 
@@ -239,86 +160,11 @@ _THEO_31_ROW = re.compile(
     r'^\s+\d\d\s+(\S+)\s+(\S+)\s+([\d.]+%)\s+(\S+)\s+([\d.]+%)\s+([+-][\d.]+)\s+(\S+)\s*$'
 )
 
-#: 市短 / 市热两段现在是真网格（`|` 分隔，用户 2026-11-29 统一等宽要求）：
 #:   `|3-2   |   3.98%|   2.40%|+1.58|`
 #: 列：1 比分 / 2 市均占比 / 3 竞彩|理论占比 / 4 差|Δ（单位在表头，格子里是数字）。
 _GRID_ROW = re.compile(
     r'^\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|$'
 )
-
-
-def _grid_cells(line: str) -> list[str] | None:
-    """`|a | b | c |` → `['a', 'b', 'c']` 去掉首尾空白；不是网格行返回 None。"""
-    match = _GRID_ROW.match(line)
-    if not match:
-        return None
-    return [cell.strip() for cell in match.groups()]
-
-
-def _market_minus_theory_extract(text: str) -> dict[str, float]:
-    out: dict[str, float] = {}
-    for line in text.splitlines():
-        row = _THEO_31_ROW.match(line)
-        if row:
-            # Δ 是第 6 组（第 4 组现在是竞彩赔率，不是 Δ）。
-            out[row.group(1)] = float(row.group(6))
-            continue
-        cells = _grid_cells(line)
-        if cells and 'Δ(pp)' not in line and cells[3] not in ('', '—'):
-            # 市热矩阵的网格行：比分 / 市均占比 / 理论占比 / Δ(pp)。
-            out[cells[0]] = float(cells[3])
-    return out
-
-
-# --------------------------------------------------------------------------- #
-# 3) 市均% / 竞彩% 两列：31 对比表与市短矩阵
-# --------------------------------------------------------------------------- #
-def _pack_pct_source() -> dict[str, Any]:
-    """两列百分比的源值来自 pack 本身，不是从渲染文本反算。"""
-    pack = _pack_source_pack()
-    reference: dict[str, float] = {}
-    for row in pack['rows']:
-        market, jc_pct = row.get('market'), row.get('jc_odds_pct')
-        if market is None:
-            continue
-        reference[f'{row["score"]}.market_pct'] = float(market)
-        if jc_pct is not None:
-            reference[f'{row["score"]}.jc_pct'] = float(jc_pct)
-    assert reference, '31 全表没有任何一项带市均概率，对账会退化成对空'
-    return {'render': _pack_source_render(), 'reference': reference}
-
-
-def _pack_pct_extract(text: str) -> dict[str, float]:
-    """把两列拍平成 `比分.列名`，与参照表逐字段对账。"""
-    out: dict[str, float] = {}
-    for line in text.splitlines():
-        row = _THEO_31_ROW.match(line)
-        if row:
-            out[f'{row.group(1)}.market_pct'] = float(row.group(3).rstrip('%'))
-            out[f'{row.group(1)}.jc_pct'] = float(row.group(5).rstrip('%'))
-            continue
-        cells = _grid_cells(line)
-        if cells and '差(pp)' not in line and cells[1] not in ('', '—'):
-            # 市短矩阵的网格行：比分 / 市均占比 / 竞彩占比 / 差(pp)。
-            out[f'{cells[0]}.market_pct'] = float(cells[1].rstrip('%'))
-            if cells[2] not in ('', '—'):
-                out[f'{cells[0]}.jc_pct'] = float(cells[2].rstrip('%'))
-    return out
-
-
-def _pack_pct_reference(source: dict[str, Any] | None = None) -> dict[str, float]:
-    """两列百分比的源值必须来自 pack 本身，不是从渲染文本反算。"""
-    pack = _pack_source_pack()
-    out: dict[str, float] = {}
-    for row in pack['rows']:
-        market, jc_pct = row.get('market'), row.get('jc_odds_pct')
-        if market is None:
-            continue
-        out[f'{row["score"]}.market_pct'] = float(market)
-        if jc_pct is not None:
-            out[f'{row["score"]}.jc_pct'] = float(jc_pct)
-    return out
-
 
 _PACK_CACHE: dict[str, Any] = {}
 
@@ -342,6 +188,29 @@ def _pack_source_pack() -> dict[str, Any]:
                                for k in jc_odds},
         )
     return _PACK_CACHE['pack']
+
+
+def _grid_cells(line: str) -> list[str] | None:
+    """`|a | b | c |` → `['a', 'b', 'c']` 去掉首尾空白；不是网格行返回 None。"""
+    match = _GRID_ROW.match(line)
+    if not match:
+        return None
+    return [cell.strip() for cell in match.groups()]
+
+
+def _market_minus_theory_extract(text: str) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for line in text.splitlines():
+        row = _THEO_31_ROW.match(line)
+        if row:
+            # Δ 是第 6 组（第 4 组现在是竞彩赔率，不是 Δ）。
+            out[row.group(1)] = float(row.group(6))
+            continue
+        cells = _grid_cells(line)
+        if cells and 'Δ(pp)' not in line and cells[3] not in ('', '—'):
+            # 市热矩阵的网格行：比分 / 市均占比 / 理论占比 / Δ(pp)。
+            out[cells[0]] = float(cells[3])
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -455,18 +324,6 @@ def _divergence_extract(text: str) -> dict[str, float]:
 
 FAMILIES: tuple[Family, ...] = (
     Family(
-        name='caliber_delta',
-        quantity='档 A 每个市场桶的定价差 Δ（0..1 分数 → 百分点）',
-        unit='pp',
-        tolerance=TWO_DP,
-        renderers=(
-            ('score_books', 'format_analysis_text'),
-            ('blade_deepseek_pipeline', '_format_same_caliber_lines'),
-        ),
-        build=_caliber_source,
-        extract=_caliber_extract,
-    ),
-    Family(
         name='pack_market_minus_theory',
         quantity='市均% − 理论%（pack 行上的 delta）',
         unit='pp',
@@ -477,18 +334,6 @@ FAMILIES: tuple[Family, ...] = (
         ),
         build=_pack_source,
         extract=_market_minus_theory_extract,
-    ),
-    Family(
-        name='pack_pct_columns',
-        quantity='31 表的市均% / 竞彩% 两列',
-        unit='pct',
-        tolerance=ONE_DP,
-        renderers=(
-            ('blade_deepseek_pipeline', 'format_theo_mkt_31_tg_lines'),
-            ('blade_deepseek_pipeline', 'format_mkt_short_wdl_matrix_tg_lines'),
-        ),
-        build=_pack_pct_source,
-        extract=_pack_pct_extract,
     ),
     Family(
         name='matrix_odds_and_delta',
@@ -527,9 +372,14 @@ for _family in FAMILIES:
         RENDERER_FAMILIES[_renderer] = RENDERER_FAMILIES.get(_renderer, ()) + (_family.name,)
 
 #: 会打印 `pp` 数字、但**不参与**跨渲染器对账的函数，每条必须写明理由。
-#: 目前为空：扫描面里所有打印 `pp` 的函数都进了 FAMILIES。留这个机制是为了
-#: 将来真有「只透传、不换算」的渲染器时不必放宽扫描规则。
-EXEMPT: dict[tuple[str, str], str] = {}
+EXEMPT: dict[tuple[str, str], str] = {
+    ('score_books', 'format_analysis_text'): (
+        '离线口径分析文本（`python -m score_books` 与 scripts/compare_score_books.py 用），'
+        '不进 TG 报告。它唯一的 TG 侧对账搭档是已删除的「同口径桶比较」段；'
+        '现在没有第二个渲染同一批 Δ 的出口，对账会退化成自比，所以豁免而不是硬配一个假搭档。'
+        '它自己的 pp 单位仍由 tests/test_score_books.py 的 Δ 断言钉住。'
+    ),
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -711,7 +561,7 @@ def _shipped_modules() -> list[Path]:
     """仓库根下随单文件构建一起发布的运行时模块。"""
     names = [
         'blade_deepseek_pipeline.py', 'score_books.py', 'score_matrices.py',
-        'sporttery_jc.py', 'match_data_matrix.py', 'score_convergence_engine.py',
+        'sporttery_jc.py', 'match_data_matrix.py',
         'tg_goal_table.py', 'app_v84_hermes.py',
     ]
     return [ROOT / name for name in names if (ROOT / name).exists()]
@@ -755,11 +605,8 @@ def test_inventory_covers_the_known_renderer_pairs() -> None:
     防止有人为了让上面那条变绿而把整个 family 悄悄删掉。
     """
     required = {
-        ('score_books', 'format_analysis_text'),
-        ('blade_deepseek_pipeline', '_format_same_caliber_lines'),
         ('blade_deepseek_pipeline', 'format_theo_mkt_31_tg_lines'),
         ('blade_deepseek_pipeline', 'format_mkt_hot_wdl_matrix_tg_lines'),
-        ('blade_deepseek_pipeline', 'format_mkt_short_wdl_matrix_tg_lines'),
         ('score_matrices', 'format_matrices_markdown'),
         ('score_matrices', 'format_matrices_telegram'),
         ('app_v84_hermes', '_ur_divergence_items'),

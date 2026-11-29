@@ -52,7 +52,6 @@ ENGLISH_REASON_TOKENS = (
     'no_usable_completed_scores',
     'poisson_matrix_empty',
     'okooo_six_market_incomplete',
-    'step2_ou_path',
 )
 
 MODEL_BODY_CHINESE = (

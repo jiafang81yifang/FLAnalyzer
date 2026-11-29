@@ -1026,7 +1026,7 @@ def _provenance_of(rec: Mapping[str, Any] | None) -> dict[str, str]:
 def _jc_filled_scores(rec: Mapping[str, Any] | None) -> list[str]:
     """记录里「市均其实来自竞彩官方」的比分（merge_cs31 的填充项）。
 
-    出处来源三层，与 ``blade_deepseek_pipeline.resolve_cs31_provenance`` 同口径：
+    出处来源三层，与 ``blade_deepseek_pipeline.resolve_cs31_provenance`` 同一判据：
       1. ``rec['cs31_provenance']`` 显式出处（新记录）；
       2. 没有出处表时从 ``rec['correct_score_books_avg']``（原始市均页的键集）
          反推：在键集里 = desktop_cs，不在 = jc_official（老记录）；

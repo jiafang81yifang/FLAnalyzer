@@ -20,9 +20,9 @@
 
 ## 哪些段是网格，哪些不是
 
-网格段（有 `|`）逐行验三条判据；空格分隔段（旧 31 表 / 市短矩阵 / 市热矩阵 /
-六盘口事实板）没有列分隔符，纵向判据退化为「列起点对齐」，这里对它们只验
-横向等宽 + 等宽块，并在 `SPACE_TABLE_SECTIONS` 里写明为什么不做 `|` 判据。
+网格段（有 `|`）逐行验三条判据；空格分隔段（31 项市均×竞彩对比表）没有列
+分隔符，纵向判据退化为「列起点对齐」，这里对它只验横向等宽 + 等宽块，并在
+`SPACE_TABLE_SECTIONS` 里写明为什么不做 `|` 判据。
 """
 from __future__ import annotations
 
@@ -114,8 +114,6 @@ def _pack() -> dict:
 NEW_SECTIONS = {
     '市均***竞彩对比表': lambda p: DSA.format_market_vs_jingcai_odds_tg_lines(
         p, home='曼城', away='阿森纳'),
-    '★市短·胜平负比分矩阵': lambda p: DSA.format_jingcai_short_wdl_matrix_tg_lines(
-        p, home='曼城', away='阿森纳'),
     '市热·胜平负比分矩阵': lambda p: DSA.format_jingcai_hot_wdl_matrix_tg_lines(
         p, home='曼城', away='阿森纳'),
     '市均前15·进球赔率矩阵': lambda p: DSA.format_market_goal_top_matrix_tg_lines(
@@ -152,13 +150,12 @@ def test_hot_short_distribution_is_uniform_width_lines() -> None:
 #: 这些段是已上线格式，多处测试与正则解析器钉住它们的形状；
 #: 它们内部每行已经等宽，改成 `|` 网格会同时打断解析器与既有守卫。
 #:
-#: 注意：`市短矩阵` / `市热矩阵` 已经从这张表里**挪出去**了——用户 2026-11-29
+#: 注意：`市短比分矩阵` / `市热矩阵` 已经从这张表里**挪出去**了——用户 2026-11-29
 #: 要求「所有矩阵统一等宽对齐」，那两段现在是真网格（`|` 分隔），由
 #: `NEW_SECTIONS` 的三条判据逐行验。留在本表里会让它们「名义上仍是非网格」，
 #: 那条豁免就变成了掩盖回归的挡箭牌。
 SPACE_TABLE_SECTIONS = {
     '31项市均×竞彩对比表': '已上线空格格式（两行表头），守卫与 parity 正则钉住',
-    '六盘口事实板': '已上线「标签：值」格式，不是列表',
 }
 
 
@@ -171,21 +168,19 @@ def test_31_table_rows_are_equal_width() -> None:
 
 
 def test_short_matrix_rows_are_equal_width() -> None:
-    """市短矩阵已是真网格（`|` 分隔）：每行显示宽度唯一、`|` 同列。
+    """市短比分矩阵是真网格（`|` 分隔）：每行显示宽度唯一、`|` 同列。
 
-    用户 2026-11-29：所有矩阵统一等宽对齐。这一段原先按空格补位，
-    `胜其它`（显示宽 6）与 `1-0`（3）把后面整段推歪；现在走
-    `build_grid_lines`，判据回到「网格行显示宽度集合恰好一个元素」。
+    用户 2026-11-29：所有矩阵统一等宽对齐。网格走 `build_grid_lines`，
+    判据是「网格行显示宽度集合恰好一个元素」。
     """
     pack = _pack()
-    lines = DSA.format_mkt_short_wdl_matrix_tg_lines(
-        DSA.build_mkt_short_matrix_from_pack(pack))
-    assert_grid_aligned(lines, '市短矩阵')
+    lines = DSA.format_short_score_matrix_tg_lines(pack, home='曼城', away='阿森纳')
+    assert_grid_aligned(lines, '市短比分矩阵')
 
 
 def test_hot_matrix_rows_are_equal_width() -> None:
     """市热矩阵同样已是真网格：判据与市短一致。"""
-    lines = DSA.format_mkt_hot_wdl_matrix_tg_lines(_pack())
+    lines = DSA.format_mkt_hot_wdl_matrix_tg_lines(_pack(), home='曼城', away='阿森纳')
     assert_grid_aligned(lines, '市热矩阵')
 
 
@@ -207,7 +202,7 @@ def test_table_body_is_wrapped_in_pre_and_title_stays_outside() -> None:
 
 
 def test_pre_block_contains_only_table_rows() -> None:
-    lines = DSA.format_jingcai_short_wdl_matrix_tg_lines(_pack(), home='曼城', away='阿森纳')
+    lines = DSA.format_short_score_matrix_tg_lines(_pack(), home='曼城', away='阿森纳')
     html = DSA.format_matrix_dual_prejudge_html('\n'.join(lines))
     for block in re.findall(r'<pre>(.*?)</pre>', html, re.S):
         for row in block.split('\n'):

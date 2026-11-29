@@ -62,27 +62,32 @@ def _run_test_in(module: types.ModuleType, test_module: str, test_name: str) -> 
             sys.modules['blade_deepseek_pipeline'] = saved_mod
 
 
-def _run_test(module: types.ModuleType, test_name: str) -> None:
+def _run_test(module: types.ModuleType, test_name: str,
+              test_module: str = 'test_market_vs_jingcai_table') -> None:
     """在被改坏的模块上跑一条测试；测试从 `tests/` 里取，只换掉 pipeline。
 
     任何异常都算「这条测试没有通过」——包括 `IndexError`：判据被反过来之后
     段落的**行数**都变了，测试在取值时先崩掉，同样证明它抓得住这种改坏。
+
+    `test_module` 默认钉在**本文件对应的那条测试**（31 项原始赔率差表）上；
+    市短/市热判据类反证改挂 `tests/test_hot_short_research.py`——那是新口径的
+    守卫所在，反证必须打在新守卫上才有意义。
     """
     import importlib.util as _ilu
 
     saved = sys.modules.get('blade_deepseek_pipeline')
-    saved_test = sys.modules.pop('test_market_vs_jingcai_table', None)
+    saved_test = sys.modules.pop(test_module, None)
     sys.modules['blade_deepseek_pipeline'] = module
     try:
-        spec = _ilu.spec_from_file_location('test_market_vs_jingcai_table', TESTS)
+        spec = _ilu.spec_from_file_location(test_module, ROOT / 'tests' / f'{test_module}.py')
         mod = _ilu.module_from_spec(spec)
         spec.loader.exec_module(mod)  # type: ignore[union-attr]
         assert mod.pipe is module, '测试没跑在被改坏的模块上，反证无效'
         getattr(mod, test_name)()
     finally:
-        sys.modules.pop('test_market_vs_jingcai_table', None)
+        sys.modules.pop(test_module, None)
         if saved_test is not None:
-            sys.modules['test_market_vs_jingcai_table'] = saved_test
+            sys.modules[test_module] = saved_test
         if saved is not None:
             sys.modules['blade_deepseek_pipeline'] = saved
 
@@ -124,9 +129,10 @@ def test_flipped_short_predicate_turns_the_guards_red() -> None:
           "            elif diff > 0:\n                short.append(row)")],
         'mut_short_pred',
     )
-    # 判据反过来后整段退化成「未形成」或计数变成 市热 的那组，两种都算红。
+    # 判据反过来后市短变空、市热变两组，结论与首选出处都会跟着翻。
     with pytest.raises(AssertionError):
-        _run_test(module, 'test_star_short_matches_the_sample_count_line')
+        _run_test(module, 'test_verdict_is_one_of_three_and_follows_the_data',
+                  'test_hot_short_research')
 
 
 def test_flipped_hot_predicate_turns_the_guards_red() -> None:
@@ -143,32 +149,11 @@ def test_flipped_hot_predicate_turns_the_guards_red() -> None:
 # --------------------------------------------------------------------------- #
 # 4. 两两比对规则反过来（大者 +1）
 # --------------------------------------------------------------------------- #
-def test_reversed_pairwise_rule_turns_the_sample_anchor_red() -> None:
-    """绝对值大者 +1 → 样本锚 胜+0/平-2/负+2 变红。"""
-    module = _mutated_module(
-        [("""                if lv < rv:
-                    score[left] += 1
-                    score[right] -= 1
-                else:
-                    score[left] -= 1
-                    score[right] += 1""",
-          """                if lv < rv:
-                    score[left] -= 1
-                    score[right] += 1
-                else:
-                    score[left] += 1
-                    score[right] -= 1""")],
-        'mut_pairwise',
-    )
-    with pytest.raises(AssertionError):
-        _run_test(module, 'test_pairwise_rule_minus_one_for_the_larger_abs')
-
-
 # --------------------------------------------------------------------------- #
-# 5. ★市短 比分列改成按市均降序
+# 5. 市短比分矩阵的比分列改成按差值排序
 # --------------------------------------------------------------------------- #
 def test_wrong_short_sort_turns_the_order_guard_red() -> None:
-    """把 ★市短 的组内排序换成「按差值」→ 顺序守卫必须红。"""
+    """把市短比分矩阵的组内排序换成「按差值」→ 顺序守卫必须红。"""
     module = _mutated_module(
         [("            items = sorted(by_dir[d], key=lambda r: score_sort_key(r['score']))\n"
           "            if not items:\n"
@@ -179,7 +164,7 @@ def test_wrong_short_sort_turns_the_order_guard_red() -> None:
         'mut_short_sort',
     )
     with pytest.raises(Exception):
-        _run_test(module, 'test_star_short_score_column_follows_the_shared_order')
+        _run_test(module, 'test_short_score_column_follows_the_shared_order')
 
 
 # --------------------------------------------------------------------------- #
@@ -271,17 +256,6 @@ def test_len_based_width_turns_the_alignment_guard_red() -> None:
 # --------------------------------------------------------------------------- #
 # 11. 形态编号写死成 3
 # --------------------------------------------------------------------------- #
-def test_hardcoded_shape_number_turns_the_guard_red() -> None:
-    """把形态编号写死成 3 → 渲染里出现 `形态3`，断言必须红。"""
-    module = _mutated_module(
-        [("        form = '未判定' if shape.get('form_no') is None else str(shape['form_no'])",
-          "        form = '3'")],
-        'mut_shape_no',
-    )
-    with pytest.raises(AssertionError):
-        _run_test(module, 'test_shape_is_never_numbered_without_a_confirmed_scheme')
-
-
 # --------------------------------------------------------------------------- #
 # 12. 把「市均最低前15」那句加回来
 # --------------------------------------------------------------------------- #
@@ -299,31 +273,17 @@ def test_restored_top15_claim_turns_the_guard_red() -> None:
 # --------------------------------------------------------------------------- #
 # 13. 渲染函数偷偷改方向锁
 # --------------------------------------------------------------------------- #
-def test_mutating_direction_lock_turns_the_guard_red() -> None:
-    """在 ★市短 渲染里塞一行改写 `direction`，不改方向锁的断言必须红。"""
-    module = _mutated_module(
-        [("        head = '★市短·胜平负比分矩阵'",
-          "        head = '★市短·胜平负比分矩阵'\n"
-          "        _lock = kwargs.get('direction_lock')\n"
-          "        if isinstance(_lock, dict):\n"
-          "            _lock['direction'] = '平'")],
-        'mut_lock',
-    )
-    with pytest.raises(AssertionError):
-        _run_test(module, 'test_rendering_never_touches_the_direction_lock')
-
-
 # --------------------------------------------------------------------------- #
 # 14. 队名缺失时写「未知 对 未知」
 # --------------------------------------------------------------------------- #
 def test_placeholder_team_line_turns_the_guard_red() -> None:
     module = _mutated_module(
-        [("        return [f' {h} 对 {a}'] if h and a else []",
-          "        return [f' {h or \"未知\"} 对 {a or \"未知\"}']")],
+        [("        return [' 队名未形成（缺主队与客队名）']",
+          "        return [' 未知 对 未知']")],
         'mut_team_fallback',
     )
     with pytest.raises(AssertionError):
-        _run_test(module, 'test_team_line_is_omitted_when_names_are_absent')
+        _run_test(module, 'test_team_line_names_both_sides_never_uses_a_placeholder')
 
 
 # --------------------------------------------------------------------------- #
