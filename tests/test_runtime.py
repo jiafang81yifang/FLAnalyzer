@@ -395,7 +395,7 @@ def test_every_deepseek_analyzer_method_has_a_real_implementation() -> None:
 def test_missing_analyzer_methods_are_all_defined() -> None:
     """Guards the whole DeepSeekAnalyzer surface the app calls."""
     required = [
-        'audit_theo_mkt_31_rows', 'build_theo_mkt_31_pack', 'build_mkt_short_wdl_matrix',
+        'audit_theo_mkt_31_rows', 'build_theo_mkt_31_pack', 'format_short_score_matrix_tg_lines',
         'analyze_match_judgment', 'analyze_cross_pairs', 'extract_physical_anchor',
         'explain_match_ou_bounds', 'extract_dual_scores_from_judgment_text',
     ]
@@ -1694,9 +1694,8 @@ def test_tg_payload_contains_all_31_options_and_three_matrices() -> None:
     missing = [o for o in expected if o not in text]
     assert missing == [], f'missing from TG payload: {missing}'
     assert '31项市均×竞彩对比表' in text
-    assert '市短矩阵' in text
+    assert '市短比分矩阵' in text
     assert '市热矩阵' in text
-    assert '胜平负' in text
 
 
 def test_tg_chunks_never_cut_a_table_row() -> None:
@@ -1915,19 +1914,6 @@ def test_pack_rows_carry_devigged_jc_odds_pct() -> None:
     assert abs(pack['jc_pct_sum'] - 100.0) < 0.5, pack['jc_pct_sum']
 
 
-def test_short_matrix_populates_from_the_pack() -> None:
-    """D9: with jc_odds_pct present the 市短 matrix must actually produce rows."""
-    pack = _pack_with_market()
-    matrix = pipe_mod.DeepSeekAnalyzer.build_mkt_short_matrix_from_pack(pack)
-    assert matrix['available'] is True, matrix.get('reason')
-    assert len(matrix['rows']) > 0
-    total = sum(matrix['counts'].values())
-    assert total == len(matrix['rows'])
-    rendered = pipe_mod.DeepSeekAnalyzer.format_mkt_short_wdl_matrix_tg_lines(matrix)
-    assert '未形成' not in '\n'.join(rendered)
-    assert '胜平负' in '\n'.join(rendered)
-
-
 def test_pack_bases_are_all_one_hundred() -> None:
     """D10: market was raw 100/odds (sum 145.95) vs theory at 100, so pos_rows lied.
 
@@ -1974,9 +1960,12 @@ def test_tg_sections_find_the_pack_inside_ds_payload() -> None:
         theo_mkt_31_tg_lines=t31,
         ds_payload={'theo_mkt_31_pack': pack},
     ))
-    assert '未形成' not in text
-    assert '市短矩阵' in text and '市热矩阵' in text
-    assert '胜平负' in text
+    # 判据改成「三段都不是空的」，而不是「全文没有『未形成』」：31 表在没给队名时
+    # 会合法地写「队名未形成（缺主队与客队名）」——那是抬头缺件，不是段落降级。
+    for name in ('31项市均×竞彩对比表', '市短比分矩阵', '市热矩阵'):
+        assert name in text, name
+        assert not pipe_mod.DeepSeekAnalyzer._section_is_empty(text, name), name
+    assert '市短比分矩阵' in text and '市热矩阵' in text
 
 
 def test_tg_sections_emit_pos_over_heat_in_reading_order() -> None:
@@ -2000,7 +1989,7 @@ def test_tg_sections_emit_pos_over_heat_in_reading_order() -> None:
     assert 'DESCMARK' in text
     # reading order: 31表 → 市短 → 市热 → 市热超理论 → heat
     order = [text.find(m) for m in (
-        '31项市均×竞彩对比表', '市短矩阵', '市热矩阵', '市热超理论专表', 'HEATMARK',
+        '31项市均×竞彩对比表', '市短比分矩阵', '市热矩阵', '市热超理论专表', 'HEATMARK',
     )]
     assert order == sorted(order), order
 
@@ -2017,7 +2006,7 @@ def test_production_shaped_tg_has_every_option_exactly_once() -> None:
             mkt_over_theo_tg_lines=['📉【市热超理论专表】', '  条数: n'],
             heat_tg_lines=['HEATMARK'],
         ))
-        for header in ('31项市均×竞彩对比表', '市短矩阵', '市热矩阵', '市热超理论专表'):
+        for header in ('31项市均×竞彩对比表', '市短比分矩阵', '市热矩阵', '市热超理论专表'):
             assert header in text, (mid, header)
         # isolate the 31-row table (everything before 汇总) for the uniqueness check
         cut = t31.index('  汇总') if '  汇总' in t31 else len(t31)
@@ -2032,15 +2021,6 @@ def test_production_shaped_tg_has_every_option_exactly_once() -> None:
         ):
             hits = len(re.findall(r'(?<!\d)' + re.escape(option) + r'(?![\d\-])', table))
             assert hits == 1, f'{mid}: {option} appears {hits} times in the 31-row table'
-
-
-def test_pack_row_counts_match_the_matrix_row_counts() -> None:
-    """pos_count and 市短 rows must both be derivable from the same rows."""
-    pack = _pack_with_market()
-    short = pipe_mod.DeepSeekAnalyzer.build_mkt_short_matrix_from_pack(pack)
-    assert pack['pos_count'] == len(pack['pos_rows'])
-    assert short['available'] is True
-    assert sum(short['counts'].values()) == len(short['rows'])
 
 
 def test_pack_path_and_app_path_agree_row_for_row() -> None:
@@ -2196,74 +2176,6 @@ def test_cs31_provenance_survives_the_merge_into_the_record(
     assert rec['cs31_counts'] == {'desktop_cs': 22, 'jc_official': 9}
 
 
-def test_short_matrix_never_compares_jc_against_jc() -> None:
-    """D13c: a row whose market came from 竞彩 cannot be 市均 > 竞彩.
-
-    On the merged record 市短 returned 22 rows, 9 of them jc-vs-jc with a
-    nonzero gap produced purely by renormalisation noise.
-
-    On real data the 9 jc rows happen to come out with a *negative* gap (the
-    mixed vector halves them), so "no jc rows in the output" alone would pass
-    even with the guard removed — it would be a test that cannot fail. The
-    second half therefore feeds a jc row that DOES have a positive gap, which
-    is exactly the shape the buggy path produced.
-
-    Revert tested: removing the delta_same_source / jc-label skip ->
-    the constructed jc row appears in the matrix and this test fails.
-    """
-    for mid in ('1347776', '1347778', '1347775', '1347780'):
-        pack = _pack_from_record(mid)
-        matrix = pipe_mod.DeepSeekAnalyzer.build_mkt_short_matrix_from_pack(pack)
-        jc_rows = [
-            r for r in matrix['rows']
-            if str(r.get('source') or '') in ('jc_official', 'jc_score_odds')
-        ]
-        assert jc_rows == [], (mid, jc_rows)
-        assert len(matrix['rows']) == sum(matrix['counts'].values())
-
-    # a jc-sourced row with a real positive gap must still be excluded
-    synthetic = {
-        'rows': [
-            {'score': '1-0', 'market': 8.0, 'jc_odds_pct': 5.0,
-             'market_source': 'desktop_cs', 'delta_same_source': False},
-            {'score': '0-5', 'market': 7.0, 'jc_odds_pct': 2.0,
-             'market_source': 'jc_official', 'delta_same_source': True},
-        ],
-    }
-    matrix = pipe_mod.DeepSeekAnalyzer.build_mkt_short_matrix_from_pack(synthetic)
-    scores = [r['score'] for r in matrix['rows']]
-    assert scores == ['1-0'], scores
-
-
-def test_merged_record_short_matrix_matches_the_raw_page_answer() -> None:
-    """D13: the merged record and the raw page must give ONE 市短 answer.
-
-    Raw page (25 keys + jc) has always given 13/11/14/11. The merged record gave
-    22/19/21/19 because the 31-key vector was normalised as if all 31 were 市均.
-    Renormalising the market vector over only the true 市均 keys fixes it.
-
-    Revert tested: removing the `_page_only` restriction -> 市短 goes back to
-    13/10/12/11 (the merged vector diluted over 31) and this fails.
-    """
-    expected = {'1347776': 13, '1347778': 11, '1347775': 14, '1347780': 11}
-    for mid, want in expected.items():
-        rec = _record_shape(mid)
-        with (FIXTURES / 'okooo_desktop_cs_1347776.html').open('rb') as fh:
-            page = okooo._parse_cs_datatable(okooo.decode_okooo_html(fh.read()))
-        raw_pack = pipe_mod.DeepSeekAnalyzer.build_theo_mkt_31_pack(
-            [], lam_home=1.45, lam_away=1.10,
-            jc_score_odds=rec['jc_score_odds'],
-            extra_market_odds=page['page_avg'],
-        )
-        raw_short = pipe_mod.DeepSeekAnalyzer.build_mkt_short_matrix_from_pack(raw_pack)
-        merged_short = pipe_mod.DeepSeekAnalyzer.build_mkt_short_matrix_from_pack(
-            _pack_from_record(mid))
-        assert len(merged_short['rows']) == want, (mid, len(merged_short['rows']))
-        assert len(raw_short['rows']) == len(merged_short['rows']), (
-            mid, len(raw_short['rows']), len(merged_short['rows']))
-        assert raw_short['counts'] == merged_short['counts'], (mid, raw_short['counts'])
-
-
 def test_merged_record_table_renders_22_9_and_keeps_the_extras() -> None:
     """The user-visible deliverable: 汇总 reads 澳比=22 竞比=9.
 
@@ -2333,27 +2245,6 @@ def test_explicit_provenance_beats_the_derivation() -> None:
         old, {'cs31_provenance': inverted})
     assert from_payload['source'] == 'recorded', from_payload['source']
     assert from_payload['provenance'] == inverted
-
-
-def test_old_record_short_matrix_matches_the_raw_page_answer() -> None:
-    """D13d acceptance: on the old shape 市短 must still be 13/11/14/11.
-
-    Before the fallback it was 22/19/21/19 — the whole round-10 fix was
-    invisible on any match scraped by an older build.
-
-    Revert tested: reverting the fallback alone -> 22/19/21/19 and this fails.
-    """
-    expected = {'1347776': 13, '1347778': 11, '1347775': 14, '1347780': 11}
-    for mid, want in expected.items():
-        old = {k: v for k, v in _record_shape(mid).items() if not k.startswith('cs31_')}
-        pack = _pack_from_record(mid, record=old)
-        matrix = pipe_mod.DeepSeekAnalyzer.build_mkt_short_matrix_from_pack(pack)
-        assert len(matrix['rows']) == want, (mid, len(matrix['rows']))
-        jc_rows = [
-            r for r in matrix['rows']
-            if str(r.get('source') or '') in ('jc_official', 'jc_score_odds')
-        ]
-        assert jc_rows == [], (mid, jc_rows)
 
 
 def test_old_record_table_labels_nine_and_says_it_inferred_them() -> None:

@@ -58,15 +58,6 @@ def rec() -> dict[str, Any]:
     }
 
 
-def test_wired_builder_returns_the_matrix_section(app: Any, rec: dict[str, Any]) -> None:
-    lines = app.build_match_data_matrix_tg_lines(rec, {})
-    text = '\n'.join(lines)
-    assert '两源合并数据矩阵' in text
-    assert '5002' in text
-    assert '3.25' in text, '澳客大小球盘口线必须出现在矩阵里'
-    assert '平手/半球' in text, '500 的让球标签必须出现在矩阵里'
-
-
 def test_collector_writes_both_sources_onto_the_record(app: Any, rec: dict[str, Any]) -> None:
     """阶段1 的采集器必须把两源结构写进记录，否则发报阶段永远是「未形成」。"""
     import live500_board as board_mod
@@ -88,9 +79,10 @@ def test_collector_writes_both_sources_onto_the_record(app: Any, rec: dict[str, 
     assert 'live500_detail' in facts['written']
     assert target['live500_match']['fid'] == '1430592'
     assert facts['order'] == '5002'
-    # 采集之后，发报段必须真的带上两侧的数
-    text = '\n'.join(app.build_match_data_matrix_tg_lines(target, {}))
-    assert '3.25' in text and '平手/半球' in text
+    # 「两源合并数据矩阵」这一段已按用户要求整段删除，所以这里只断言**取数**
+    # 仍然落在记录上：缺口横幅（报告里仍在）还要读这份结构。
+    assert target['live500_match'].get('fid') == '1430592'
+    assert target['live500_detail']
 
 
 def test_collector_does_not_refetch_when_the_record_already_has_tabs(app: Any) -> None:
@@ -119,129 +111,9 @@ def test_collector_survives_a_blocked_tab_fetch(
     assert pack['missing'][0]['reason_code'] == 'tab_fetch_failed'
 
 
-def test_emit_calls_the_matrix_section(app: Any) -> None:
-    """守的是**调用点**，不是 helper 本身。
-
-    端到端跑一遍 emit 会被 31 全表 / 六盘口 / 质量门三道硬闸拦住（那是它们
-    该做的事，不能为了测试放松），所以这里做结构断言：`emit_pipeline_deepseek_tg_report`
-    的函数体里必须真的调用了 `append_match_matrix_section`，且结果写回
-    `_final_sections`（唯一喂给 tg_report 的列表）。
-    """
-    source = inspect.getsource(app.emit_pipeline_deepseek_tg_report)
-    assert 'append_match_matrix_section(' in source, '矩阵段没有接进 emit'
-    assert '_final_sections = append_match_matrix_section(' in source, (
-        '矩阵段的返回值没有写回 _final_sections，段会被丢弃'
-    )
-    # tg_report 由 _final_sections 拼出：这条链路不能变
-    assert 'tg_report = "\\n\\n".join(_final_sections)' in source
-
-
-def test_matrix_section_lands_in_the_assembled_sections(app: Any, rec: dict[str, Any]) -> None:
-    """段必须真的被追加进 `_final_sections`（emit 里唯一喂给 tg_report 的列表）。
-
-    这里直接测这个追加动作，而不是跑整条 emit：整条链上有 31 全表、六盘口、
-    质量门三道硬闸，任何一道拒发都会让断言变成「闸门的行为」。
-    """
-    sections = ['📌 标题行', '🧠【DeepSeek 数据分析研判报告】']
-    out = app.append_match_matrix_section(sections, rec, {})
-    assert len(out) == 3
-    assert out[0] == '📌 标题行' and out[1].startswith('🧠')
-    matrix_block = out[2]
-    assert matrix_block.startswith('\x0c'), '矩阵段必须自成一条消息'
-    assert '两源合并数据矩阵' in matrix_block
-    assert '5002' in matrix_block
-    assert '3.25' in matrix_block
-    assert '平手/半球' in matrix_block
-
-
-def test_matrix_append_survives_a_broken_builder(
-    app: Any, rec: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def boom(*a: Any, **k: Any) -> list[str]:
-        raise RuntimeError('builder exploded')
-
-    monkeypatch.setattr(app, 'build_match_data_matrix_tg_lines', boom)
-    out = app.append_match_matrix_section([], rec, {})
-    assert len(out) == 1
-    assert '未形成' in out[0] and 'builder exploded' in out[0]
-
-
-def test_empty_record_still_produces_a_readable_section(app: Any) -> None:
-    """没有任何数据时不能返回 []（段会整段消失），必须给一行说明。"""
-    lines = app.build_match_data_matrix_tg_lines({}, {})
-    assert lines
-    assert '未形成' in '\n'.join(lines) or '矩阵' in '\n'.join(lines)
-
-
-def test_builder_never_raises_when_the_module_is_broken(
-    app: Any, rec: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """矩阵是附加段：它坏了只能降级成一行，不能拖垮整份研判报告。"""
-    def boom(**kwargs: Any) -> dict[str, Any]:
-        raise RuntimeError('matrix exploded')
-
-    monkeypatch.setattr(mdm, 'build_match_matrix', boom)
-    lines = app.build_match_data_matrix_tg_lines(rec, {})
-    assert len(lines) == 1
-    assert '未形成' in lines[0]
-    assert 'matrix exploded' in lines[0]
-
-
-def test_builder_reads_order_from_the_record_not_from_names(app: Any, rec: dict[str, Any]) -> None:
-    """order 必须来自已落盘的 `jc_score_orderid`，不能靠队名或开赛时间去猜。"""
-    lines = app.build_match_data_matrix_tg_lines(rec, {})
-    text = '\n'.join(lines)
-    assert '5002' in text
-    # 故意把队名清空，join 仍必须成立（说明没用队名匹配）
-    broken = dict(rec)
-    broken['live500_match'] = {**rec['live500_match'], 'home': '', 'away': ''}
-    still = '\n'.join(app.build_match_data_matrix_tg_lines(broken, {}))
-    assert '5002' in still
-    assert '3.25' in still
-
-
 # --------------------------------------------------------------------------- #
 # 阶段1 调用点：500 侧必须**通过真实入口**亮起来
 # --------------------------------------------------------------------------- #
-def test_stage1_call_site_lights_up_500_without_a_seeded_match(
-    app: Any, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """不预置 `live500_match`，只给 MatchID，跑真实的阶段1采集入口。
-
-    这是本轮最容易造假的地方：如果测试自己把 `live500_match` 塞进记录，
-    它证明的只是矩阵会读一个已有字段，而不是「阶段1 真的把 500 侧接上」。
-    所以这里：记录里**没有** `live500_match`、没有 `jc_score_orderid`，
-    盘面通过 `_matrix_500_board()` 走真实的 `scrape_500_board`（只打桩 HTTP），
-    然后断言 500 侧的比分/让球标签确实出现在矩阵段里。
-    """
-    import live500_board as board_mod
-
-    raw = (FIXTURES / 'live500_board_20261127.html').read_bytes()
-
-    def fake_fetch(url: str, **kwargs: Any) -> dict[str, Any]:
-        assert url == 'https://live.500.com/'
-        return {'ok': True, 'url': url, 'status': 200, 'bytes': len(raw),
-                'html': board_mod.decode_500_html(raw), 'title': 'board',
-                'origin_blocked': False, 'error': ''}
-
-    monkeypatch.setattr(board_mod, '_fetch_detail', fake_fetch)
-    app.reset_matrix_500_board_cache()
-
-    # 只给 500 的场次号；order 由盘面自己解析出来。
-    rec: dict[str, Any] = {'id': 'x', 'fixture_id_500': '1430592'}
-    facts = app.collect_match_matrix_facts(rec, board=app._matrix_500_board(round_key='2026-11-27'))
-
-    assert 'live500_match' in facts['written']
-    assert rec['live500_match']['fid'] == '1430592'
-    # 记录里原本没有 order，必须由盘面补齐——这就是 join 键被真的解析过。
-    assert rec['jc_score_orderid'] == '5002'
-
-    text = '\n'.join(app.build_match_data_matrix_tg_lines(rec, {}))
-    assert '5002' in text
-    assert '平手/半球' in text, '500 的让球标签没有进矩阵：阶段1 没接上'
-    assert 'HTTP 200/129069B' in text, '盘面出处没有进矩阵'
-
-
 def test_round_board_is_fetched_once_not_once_per_match(
     app: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

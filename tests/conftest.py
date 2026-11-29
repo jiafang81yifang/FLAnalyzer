@@ -10,7 +10,7 @@ test.
    `spec_from_file_location`, and `pytest` does not add the rootdir to
    `sys.path`; it adds the test file's own directory. Without this the suite
    dies at collection with `ModuleNotFoundError: No module named
-   'score_convergence_engine'`.
+   'odds_index_math'`.
 
 2. **No test may leave a live thread behind** — see `_join_stray_threads`.
    `app._start_background_skill` spawns a daemon thread and returns immediately.

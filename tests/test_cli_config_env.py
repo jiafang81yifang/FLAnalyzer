@@ -110,7 +110,7 @@ def _run_diagnose_in(directory: Path) -> subprocess.CompletedProcess:
     for module in ('blade_deepseek_pipeline', 'blade_ml_engine', 'okooo_mobile_cs',
                    'odds_index_math', 'odds_fallback', 'sporttery_jc',
                    'convergence_arbitrator', 'ProductionRunnerBridge',
-                   'blade_monitor_panel', 'score_convergence_engine',
+                   'blade_monitor_panel',
                    'unified_odds_evaluator', 'tg_goal_table', 'score_matrices',
                    'market_guardrails', 'okooo_analysis_tabs', 'live500_board',
                    'match_data_matrix', 'score_books', 'number_text',

@@ -283,9 +283,11 @@ def _e9_shard(drop: str = '', n: int = 12, seed: int = 20261127,
                 out.append('\n'.join(head_lines + tail_lines) or sec)
             return out
         if drop == 'fact_panel':
-            kept = [sec for sec in sections if '六盘口' not in sec]
+            # 六盘口事实板已整段删除，桩改删**市短比分矩阵**：它同样是「一段
+            # 独立事实面板」，删掉它必须让 E9 的重放比对变红。
+            kept = [sec for sec in sections if '市短比分矩阵' not in sec]
             if len(kept) != len(sections) and dropped is not None:
-                dropped.append(f"case={current_case['id']} 六盘口事实板")
+                dropped.append(f"case={current_case['id']} 市短比分矩阵")
             return kept
         return sections
 
@@ -359,14 +361,14 @@ def test_e9_catches_a_dropped_fact_panel() -> None:
         f'the counter-proof removed the fact panel from {len(dropped)} cases '
         f'(expected 11)：\n' + '\n'.join(f'  [{i}] {d}' for i, d in enumerate(dropped))
     )
-    assert all(d.endswith('六盘口事实板') for d in dropped), (
-        '桩删的不止六盘口事实板：\n' + '\n'.join(f'  [{i}] {d}' for i, d in enumerate(dropped))
+    assert all(d.endswith('市短比分矩阵') for d in dropped), (
+        '桩删的不止市短比分矩阵：\n' + '\n'.join(f'  [{i}] {d}' for i, d in enumerate(dropped))
     )
     assert len({d.split(' ')[0] for d in dropped}) == len(dropped), (
         '同一个 case 被删了两次（说明它跑了不止一遍）：\n'
         + '\n'.join(f'  [{i}] {d}' for i, d in enumerate(dropped))
     )
-    assert e9 == 11, f'a lost 六盘口 panel on writeback went unnoticed (E9={e9})'
+    assert e9 == 11, f'a lost fact panel on writeback went unnoticed (E9={e9})'
     assert produced == 1, produced
 
 

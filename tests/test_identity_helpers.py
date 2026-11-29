@@ -200,7 +200,7 @@ def test_title_emphasis_covers_only_the_title_line(
     """兜底渲染器不许把整份报告包成粗体。
 
     `bold_tg_match_title_html` 曾经是 `f'<b>{escape(整段)}</b>'`：渲染器一崩，
-    31 表、矩阵、六盘口事实板全部变粗，`[n/m]` 分页标记也被吞进粗体。
+    31 表、矩阵、真实盘口值全部变粗，`[n/m]` 分页标记也被吞进粗体。
     这条用例驱动真实 emit 的兜底路径，数真正送达的 `<b>` 个数。
     """
     lock = {'locked': True, 'direction': '负', 'scores': ['0-1', '0-2'], 'source': 'operator'}
@@ -223,7 +223,7 @@ def test_title_emphasis_covers_only_the_title_line(
     assert '【31项市均×竞彩对比表】' in after, (
         f'31 表落在粗体里面（或整段丢了）：{body[:400]}'
     )
-    assert '六盘口事实板' in after, f'六盘口事实板落在粗体里面：{body[:400]}'
+    assert '市短比分矩阵' in after, f'市短比分矩阵落在粗体里面：{body[:400]}'
 
 
 def test_strip_judgment_tg_suppressed_sections_removes_the_whole_closed_section(
@@ -285,23 +285,19 @@ def test_no_html_tags_reach_the_plaintext_fallback(
     assert '【31项市均×竞彩对比表】' in body
 
 
-def test_english_hubs_survive_in_the_delivered_report(
+def test_english_hubs_never_reach_the_delivered_report(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    """六盘口事实板里的 `home`/`draw`/`away` 也必须说中文。
+    """正文里不许出现 `home=`/`draw=`/`away=` 这种裸英文字段名。
 
-    这三个是内部字段名，以前原样印成 `胜平负：home=1.91 draw=3.86 away=2.8`。
-    数字必须原样，名字必须是「主队/平局/客队」；英文键不得作为裸文本出现。
+    逐块盘口节已整段删除，原先那个「盘口值用 home/draw/away 印出来」的渲染点
+    也随之下线；这里保留的是**结论**：任何路径都不许把内部字段名当正文发出去。
     """
     _payloads, texts = _emit(monkeypatch, tmp_path, _record())
     body = _text(texts)
-    for label in ('主队=', '平局=', '客队='):
-        assert label in body, f'盘口数值的中文名缺失 {label}：{body[:1200]}'
     for token in ('home=', 'draw=', 'away='):
         assert token not in body, f'{token!r} 作为裸文本出现在正文里：{body[:1200]}'
-    # 数值本身一个都不能改。
-    for value in ('1.91', '3.86', '2.8'):
-        assert value in body, f'盘口数值被改了：{value} 不见了'
+    assert body.strip(), '正文是空的，这条断言会变成假绿'
 
 
 def test_no_html_tags_reach_the_plaintext_fallback_when_send_raises(
@@ -400,7 +396,7 @@ def test_the_gap_banner_survives_without_the_six_market_sanitizer(
 ) -> None:
     """`sanitize_six_market_tg_text` 当年撕的是「缺六盘口」刷屏，现在那是披露横幅。
 
-    #22 之后缺口只剩顶部一条横幅 + 六盘口事实板里每块一行，不是刷屏。
+    #22 之后缺口只剩顶部一条横幅（逐块盘口节已下线），不是刷屏。
     这条用例证明：删掉该函数后，横幅仍然在、且只有一份（不是被撕掉，也不是重复）。
     """
     rec = _record()

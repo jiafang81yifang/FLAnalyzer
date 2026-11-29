@@ -124,10 +124,9 @@ def _sections() -> dict[str, list[str]]:
         '31项市均×竞彩对比表': DSA.format_theo_mkt_31_tg_lines(pack),
         '市均***竞彩对比表': DSA.format_market_vs_jingcai_odds_tg_lines(
             pack, home='海牙', away='乌德勒支'),
-        '市短矩阵': DSA.format_mkt_short_wdl_matrix_tg_lines(
-            DSA.build_mkt_short_matrix_from_pack(pack)),
-        '市热矩阵': DSA.format_mkt_hot_wdl_matrix_tg_lines(pack),
-        '★市短·胜平负比分矩阵': DSA.format_jingcai_short_wdl_matrix_tg_lines(
+        '市短比分矩阵': DSA.format_short_score_matrix_tg_lines(
+            pack, home='海牙', away='乌德勒支'),
+        '市热矩阵': DSA.format_mkt_hot_wdl_matrix_tg_lines(
             pack, home='海牙', away='乌德勒支'),
         '市热·胜平负比分矩阵': DSA.format_jingcai_hot_wdl_matrix_tg_lines(
             pack, home='海牙', away='乌德勒支'),
@@ -146,9 +145,7 @@ def _sections() -> dict[str, list[str]]:
     for index, page in enumerate(
             sm.format_goal_odds_matrix_messages(rec, match_id='M1')[0].split('\x0c'), 1):
         out[f'市均前16·进球赔率矩阵 第{index}页'] = page.splitlines()
-    out['视角7 顺位表'] = _rank7_lines()
     out['市均***竞彩（市热×竞彩合并表）'] = _merged_jc_lines()
-    out['同口径桶比较（定价差 + 结构性差异）'] = _same_caliber_lines()
     return out
 
 
@@ -158,56 +155,6 @@ def _merged_jc_lines() -> list[str]:
     rows = [{'score': score, 'heat': 0.12 - index * 0.01, 'jc_odds': 8.05 + index}
             for index, score in enumerate(['1-1', '0-2', '胜其它', '0-0', '1-0'])]
     return jc_mod.format_merged_heat_jc_tg_lines({'rows': rows})
-
-
-def _same_caliber_lines() -> list[str]:
-    """`🧮【同口径桶比较】`：真实形状（可达桶定价差 + 结构性不可达桶）。
-
-    这一段是**四列空格对齐矩阵**（桶 / 竞彩 / 市场 / 差值）。曾经误判成
-    「散文式差值说明」而留在块外——理由是「测试按行首正则取 Δ」。
-    这个理由不成立：它的列起点本来就对齐，差的只是末列没补齐；把测试改成
-    先剥标记再取值，产品就能按用户口径进等宽块。
-    """
-    matrix = {
-        'same_caliber': {
-            'available': True,
-            'policy_label': '单队5球及以上→方向桶',
-            'per_bucket_lossless': False,
-            'aggregate_lossless': True,
-            'aggregate_sizes': {'market_buckets_union': 234, 'jc_other_union': 234},
-            'rows': [
-                {'bucket': '2:4', 'jc': 0.0323, 'market': 1.40, 'delta': -1.3677},
-                {'bucket': '0:4', 'jc': 0.0323, 'market': 1.20, 'delta': -1.1677},
-                {'bucket': '1:4', 'jc': 0.0323, 'market': 0.90, 'delta': -0.8677},
-                {'bucket': '3:3', 'jc': 0.0323, 'market': 0.55, 'delta': -0.5177},
-            ],
-            'structural_buckets': ['任何其他'],
-            'structural_rows': [
-                {'bucket': '任何其他', 'jc': 0.0, 'market': None, 'delta': None,
-                 'reason': '本口径下竞彩无法在该桶落任何概率'},
-            ],
-            'other_delta': None,
-            'warnings': [],
-        },
-    }
-    return DSA._format_same_caliber_lines(matrix)
-
-
-def _rank7_lines() -> list[str]:
-    """视角7：用测试夹具里的真实 15 池，与 `test_rank_tracking_tg` 同一条取数。"""
-    import okooo_mobile_cs as okooo
-    fixtures = ROOT / 'tests' / 'fixtures'
-    text = okooo.decode_okooo_html((fixtures / 'okooo_jczq_oddsdata_20slots.html').read_bytes())
-    jc = okooo.parse_jczq_score_odds(text, '1347776')['odds']
-    with (fixtures / 'okooo_desktop_cs_1347776.html').open('rb') as fh:
-        page = okooo._parse_cs_datatable(okooo.decode_okooo_html(fh.read()))
-    rows = app.build_pool31_option_rows(
-        [], odds_correct_score=page['page_avg'], jc_score_odds=jc,
-        lam_home=1.45, lam_away=1.10)
-    pool = sorted(rows, key=lambda r: -(r.get('theory') or 0))[:15]
-    rtm = app.RankTrackingMatrix.run(
-        pool, ou_line=2.5, asian_handicap=-0.5, lambda_home=1.45, lambda_away=1.10)
-    return app.RankTrackingMatrix.build_tg_view(rtm, pool15_enriched=pool).splitlines()
 
 
 SECTIONS = _sections()
@@ -365,15 +312,13 @@ def test_pipe_inside_a_cell_never_splits_the_grid() -> None:
 # 4. 平衡：跨消息切块后每块自身平衡，<pre> 不跨块
 # --------------------------------------------------------------------------- #
 def _report_html(limit_rows: int = 0) -> str:
-    """真实装配链路产出的整份报告（含 31 表、各矩阵、0球表两页、视角7）。"""
+    """真实装配链路产出的整份报告（含 31 表、各矩阵、0球表两页）。"""
     pack = _pack()
     sections = DSA.build_deepseek_only_tg_sections(
         title_line=TITLE,
         theo_mkt_31_tg_lines=DSA.format_theo_mkt_31_tg_lines(pack),
         ds_payload={'theo_mkt_31_pack': pack},
         goal_table_tg_lines=tgt.build_goal_table_messages_text(GOAL_SAMPLE),
-        rank_tracking_tg_lines=SECTIONS['视角7 顺位表'],
-        six_market_fact_tg_lines=['🔎【六盘口事实板】', '  亚盘让球：无数据（原因：结构性不可达）'],
         heat_tg_lines=['🔥【市热对照】', '  市热 11 项｜市短 14 项'],
         desc_lines=['🧠【DeepSeek 数据分析研判报告】', '  一、方向：负。'],
         home='海牙', away='乌德勒支',
@@ -431,7 +376,6 @@ def test_long_31_table_still_lands_in_pre_on_every_page() -> None:
         title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
         theo_mkt_31_tg_lines=long31,
         ds_payload={},
-        six_market_fact_tg_lines=['🔎【六盘口事实板】', '  亚盘让球：无数据（原因：结构性不可达）'],
     )
     html = DSA.format_matrix_dual_prejudge_html('\n\n'.join(sections))
     pages = [c for c in pipe.split_tg_html_preserving_pre(html, MAX_TG)
@@ -500,25 +444,6 @@ def test_reverting_the_predicate_to_pipe_only_turns_the_guard_red() -> None:
     assert not _outside(pipe, lines), '正品把 31 表漏在等宽块外'
 
 
-def test_reverting_the_rank7_padding_turns_the_width_guard_red() -> None:
-    """把视角7 的补齐退回逐行 f-string → 行宽不再唯一 → 等宽守卫必须红。"""
-    source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
-    anchor = """            _lines[3] = _fit(_lines[3], _topo_width, 'left')
-            _lines[4] = _fit(_lines[4], _topo_width, 'left')
-            _lines.extend(_fit(text, _topo_width, 'left') for text in _topo_rows)"""
-    assert source.count(anchor) == 1, '反证锚点不唯一，测试已过期'
-    broken = source.replace(anchor, """            _lines[3] = _lines[3].strip()
-            _lines[4] = _lines[4].strip()
-            _lines.extend(text for text in _topo_rows)""")
-    module = _load_app(broken, 'mut_no_rank_pad')
-    lines = _rank7_with(module)
-    body = [ln for ln in lines if re.match(r'^ *(比分|理论顺位|[0-9]-\d) ', ln)]
-    assert len({_w(ln) for ln in body}) > 1, '反证无效：去掉补齐后行宽仍然唯一'
-    # 正品同样输入下必须唯一。
-    assert len({_w(ln) for ln in SECTIONS['视角7 顺位表']
-                if re.match(r'^ *(比分|理论顺位|[0-9]-\d) ', ln)}) == 1
-
-
 def test_removing_pre_escaping_turns_the_purity_guard_red() -> None:
     """把等宽块的 `escape()` 去掉 → 块里出现裸 `<`/`&` → 纯净守卫必须红。"""
     broken = _mutated(
@@ -537,38 +462,3 @@ def test_removing_pre_escaping_turns_the_purity_guard_red() -> None:
     assert '<' in body, '反证无效：去掉 escape 之后块里仍没有裸 `<`'
     assert '&amp;' not in body
 
-
-def _load_app(source: str, name: str) -> types.ModuleType:
-    """把改坏的 app 源码单独 exec 成一个模块（不污染已导入的那个）。
-
-    exec 前必须把模块登记进 `sys.modules`：app 里大量 `@dataclass` 在
-    `__module__` 上回查 `sys.modules`，没登记会 `AttributeError`。
-    """
-    import importlib.util as ilu
-    path = ROOT / 'app_v84_hermes.py'
-    spec = ilu.spec_from_loader(name, loader=None)
-    module = ilu.module_from_spec(spec)
-    module.__file__ = str(path)
-    sys.modules[name] = module
-    try:
-        exec(compile(source, str(path), 'exec'), module.__dict__)  # noqa: S102
-    finally:
-        sys.modules.pop(name, None)
-    return module
-
-
-def _rank7_with(module: types.ModuleType) -> list[str]:
-    import okooo_mobile_cs as okooo
-    fixtures = ROOT / 'tests' / 'fixtures'
-    text = okooo.decode_okooo_html((fixtures / 'okooo_jczq_oddsdata_20slots.html').read_bytes())
-    jc = okooo.parse_jczq_score_odds(text, '1347776')['odds']
-    with (fixtures / 'okooo_desktop_cs_1347776.html').open('rb') as fh:
-        page = okooo._parse_cs_datatable(okooo.decode_okooo_html(fh.read()))
-    rows = module.build_pool31_option_rows(
-        [], odds_correct_score=page['page_avg'], jc_score_odds=jc,
-        lam_home=1.45, lam_away=1.10)
-    pool = sorted(rows, key=lambda r: -(r.get('theory') or 0))[:15]
-    rtm = module.RankTrackingMatrix.run(
-        pool, ou_line=2.5, asian_handicap=-0.5, lambda_home=1.45, lambda_away=1.10)
-    return module.RankTrackingMatrix.build_tg_view(
-        rtm, pool15_enriched=pool).splitlines()

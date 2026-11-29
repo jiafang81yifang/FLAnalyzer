@@ -52,6 +52,11 @@ def _decorator_key(node: ast.AST) -> str:
 
 def stacked_decorators(source: str, name: str = '<src>') -> list[str]:
     """Return one message per definition that carries a duplicated decorator."""
+    # 内嵌 payload 里存的是**片段**（从 `    def ...` 那一行开始），单独 parse
+    # 会撞 IndentationError。这里按原缩进补一个容器再解析，判据（相邻装饰器
+    # 相同）不受影响；文件级调用照旧解析整份源码。
+    if source.startswith((' ', '\t')):
+        source = 'class _Embedded:\n' + source
     tree = ast.parse(source)
     problems: list[str] = []
     for node in ast.walk(tree):

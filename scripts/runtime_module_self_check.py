@@ -65,12 +65,11 @@ def main() -> None:
     target: dict[str, Any] = {}
     require_dict(attach_engine_clearing(target), 'available')
 
-    # score_matrices：31 项 / 15 战术池 / Top-8 三套矩阵自检，热席位全部有值。
+    # score_matrices：31 项 / Top-8 两套矩阵自检（15 战术池已按用户要求删除）。
     market = {score: 10.0 for score in sm.THIRTY_ONE_SCORES}
     jc_scores = {score: {'odds': 9.0, 'heat_seats': 1} for score in sm.THIRTY_ONE_SCORES}
     matrices = sm.build_score_matrices('SELFCHECK_31_15_8', market, jc_scores)
     require(len(matrices.matrix_31) == 31, 'score matrix must carry all 31 scores')
-    require(len(matrices.matrix_tactical_pools) == 15, 'tactical pool matrix must carry 15 pools')
     require(len(matrices.top_8_min_abs_delta) == 8, 'top-8 delta matrix must carry 8 rows')
     require(
         (matrices.channel_summary.win_count, matrices.channel_summary.draw_count,

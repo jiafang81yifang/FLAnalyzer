@@ -65,7 +65,7 @@ def _pad_right_display(text: Any, width: int) -> str:
 
 
 #: 全仓唯一的表格列分隔符（半角 `|`）。
-#: 曾经 ★市短 / 市热 两段用的是全角 `│`，与 市均前15 的半角 `|` 混用，
+#: 曾经市短 / 市热两段用的是全角 `│`，与 市均前15 的半角 `|` 混用，
 #: 同一份报告里两种宽度，列边界永远对不齐。现在只认这一个。
 GRID_SEP = '|'
 
@@ -82,7 +82,7 @@ _LAST_SENTINEL = 10 ** 6
 def score_sort_key(score: Any) -> tuple[int, int, int]:
     """比分的展示序：**总进球升序 → 净胜球升序 → 「XX其它」末位**。
 
-    这是全仓**唯一**一处「组内按什么顺序排」的定义。★市短 / 市热 /
+    这是全仓**唯一**一处「组内按什么顺序排」的定义。市短 / 市热 /
     市均***竞彩对比表 / 冷门窗口都调它，不再各写一份比较器。
 
     规则（用户 2026-11-28 确认，五组样本+排除法验到唯一解）：
@@ -244,8 +244,8 @@ _GRID_PAD_RE = re.compile(r'\|\s{2,}|\s{2,}\|')
 #: 一张表至少要这么多列才算「表格/矩阵」。4 列是下界：报告里的「标签=值」
 #: 两列/三列行（`1-0 市热=X 竞彩=Y`、`主胜 5.57（13/13 有价）`）是散文，
 #: 不是矩阵；把它们包进等宽块只会给一行字加个框，还会把真表格切碎。
-#: 「表格/矩阵」的最小列数。3 列：`| 方向 | 项数 | 比分 |`、视角7 的
-#: `| 顺位 | 比分 | 位移 |` 都是正经三列矩阵。再少的（两列）在报告里几乎
+#: 「表格/矩阵」的最小列数。3 列：`| 方向 | 项数 | 比分 |` 就是正经三列矩阵。
+#: 再少的（两列）在报告里几乎
 #: 总是「标签：值」的散文，包进等宽块只是给一行字加个框。
 TABLE_MIN_COLUMNS = 3
 
@@ -260,7 +260,7 @@ GRID_MIN_COLUMNS = 3
 _PROSE_CELL_RE = re.compile(r'[：，、｜；]')
 
 #: 表格块至少这么多行（表头 + 一行数据）才算表。单行不是表：
-#: `| 顺位 | 比分 | 位移 |` 单独出现时没有数据，包起来也没有意义。
+#: 一行数据套 `<pre>` 只会把下游按行首解析的代码绕进去。
 TABLE_MIN_ROWS = 2
 
 
@@ -295,10 +295,10 @@ def table_row_columns(line: Any) -> tuple[str, ...]:
         `TABLE_MIN_COLUMNS` 列。
       * 空格对齐行：按 ≥2 个空格切开后至少 `TABLE_MIN_COLUMNS` 格，且每一格
         都是「一格数据」（见 `_TABLE_CELL_RE`）而不是散文片段。
-        这是 31 表和视角7 精算表的形态——它们**没有** `|`，只靠空格对齐。
+        这是 31 项市均×竞彩对比表的形态——它**没有** `|`，只靠空格对齐。
 
     这条函数是「哪些行进等宽块」的唯一判据。以前判据是 `GRID_SEP in line`，
-    于是所有空格对齐表（31 项对比表、视角7 顺位表）都被漏在 `<pre>` 外面：
+    于是所有空格对齐表（31 项对比表就是这种）都被漏在 `<pre>` 外面：
     报告在 Telegram 的比例字体里逐列错开，用户看到的是一堆歪掉的数字。
     """
     text = str(line or '').strip()
@@ -327,8 +327,7 @@ def is_table_row(line: Any) -> bool:
     return bool(table_row_columns(line))
 
 
-#: 分组小标题的形态：`  · 定价差（按绝对值排序，同口径可比）`。
-#: 它把**同一张表**分成两组（可达桶 / 结构性不可达桶），本身不是表体行。
+#: 分组小标题的形态：`  · 定价差`——把**同一张表**分成两组的标签，本身不是表体行。
 #: 判据要求「缩进 2 空格 + `·`」，比表体行（缩进 4 空格 + 内容）更靠左——
 #: 靠这个差别区分「表的组标题」与「格子里恰好带 `·` 的值」。
 _TABLE_GROUP_HEADER_RE = re.compile(r'^ {1,3}· \S')
@@ -344,7 +343,7 @@ def _pre_row_flags(lines: Any) -> list[bool]:
         两个分组标签，中间隔着它仍是一张表（否则第二组只剩 1 行，会被
         `TABLE_MIN_ROWS` 判成「不是表」而裸奔在外）；
       * 段内**显示宽度必须一致**——宽度一变就是另一张表（市短矩阵的「逐项表 +
-        同口径差价表」就是这样相邻的两张），各自成块；
+        差价表」就是这样相邻的两张），各自成块；
       * 一段至少 `TABLE_MIN_ROWS` 行才算表。单行不是表：一行数据说明套 `<pre>`
         只会把下游按行首解析的代码绕进去。
 
@@ -413,8 +412,8 @@ def table_blocks(lines: Any) -> list[list[str]]:
     两者都必须存在，不能让一个函数兼两个职责：验等宽的判据变了，包块的判据
     会跟着悄悄变宽或变窄，那是两个缺陷。
 
-    块内**宽度必须一致**：宽度一变就是另一张表（市短矩阵的「逐项表 + 同口径
-    差价表」就是这样相邻的两张）。宽度是分块条件而不是校验条件——一行错位的
+    块内**宽度必须一致**：宽度一变就是另一张表（同一段里两张并列网格就是这样
+    相邻的两张）。宽度是分块条件而不是校验条件——一行错位的
     数据会被切成新块，从而躲过等宽守卫；所以 `assert_grid_aligned` 用的是
     按位置分块的 `grid_blocks`，不是这一个。
     """
@@ -539,7 +538,7 @@ def _pipe_blocks(body: list[str], start: int = 0) -> list[list[int]]:
     """把连续、等宽的 `|` 行切成块；每块是一张网格（表头 + 数据行）。
 
     两条件同时成立才算同一块：**行号相邻**、**显示宽度相同**。宽度条件不可省：
-    市短矩阵里第二张网格（同口径定价差表）紧跟第一张之后，列数不同、宽度不同，
+    同一段里第二张网格紧跟第一张之后，列数不同、宽度不同，
     只按「相邻」并块会把第二张表的数据行配上第一张表的表头。
     长度 1 的块不认作表——一行孤立的 `|` 行没有表头可言。
     """
@@ -593,7 +592,7 @@ def paginate_grid_section(title: Any, lines: Any, *, space_table: bool = False,
       * **每页重挂表头**：表头是**第一张表的第一行**（`|` 网格），或
         `SPACE_TABLE_HEADER_ROWS` 行（31 表那种两行表头的空格表，
         由 `space_table=True` 声明）。每页都重挂，否则第 2 页起列含义就丢了。
-        段内**后续网格**（市短矩阵 = 逐项表 + 同口径差价表）另按「等宽连续
+        段内**后续网格**（同一段里两张并列网格）另按「等宽连续
         `|` 块的首行」认自己的表头：某页从那张网格的数据行开始就把它的表头
         补在页首，不会串到上一张表的表头。
       * **表头之前的行只留在第 1 页**：`输入=… 项数=…` 这类小标题是段的
@@ -639,7 +638,7 @@ def paginate_grid_section(title: Any, lines: Any, *, space_table: bool = False,
     # 表头之后的正文；表头本身由每页自己挂，不再参与装箱（否则第 1 页会印两遍）。
     rest = body[header_start + header_count:]
 
-    # 页内还可能有多张**后续网格**（市短矩阵 = 逐项表 + 同口径差价表）。
+    # 页内还可能有多张**后续网格**（同一段里并列的两张表）。
     # 每张网格的首行是它自己的表头；某一页若从这张网格的数据行开始，就把它的
     # 表头补在页首，否则那一页的数字没有列含义。只认**等宽连续块**：
     # 宽度一变就是另一张表，不会串表头。
@@ -765,25 +764,6 @@ REASON_LABELS: dict[str, str] = {
     'handicap_panel_origin_blocked': '让球面板请求被源站按出口 IP 拦截',
     'handicap_panel_empty_no_company_rows': '让球面板取到但没有公司行',
     'no_company_rows': '取到了页面但没有公司行',
-    # ---- 比分收敛引擎的步骤与字段 ----
-    'step1_direction': '第一步·方向判定',
-    'step2_ou_path': '第二步·大小球路径',
-    'step3_candidate_tree': '第三步·31 项完备树',
-    'step4_linkage': '第四步·盘口联动',
-    'step5_consistency': '第五步·六盘口互洽',
-    'step6_lock': '第六步·锁定比分',
-    'upstream_aborted': '上游步骤中止，本步不产出',
-    'pairwise_tie': '两两投票并列，不构成平局证据',
-    'invalid_handicap_side': '盘口方向取值未识别',
-    'invalid_goal_expect': '进球预期取值未识别',
-    'invalid_handicap_line': '让球盘口线无法归一化到 0.25 刻度',
-    'step1_missing_inputs': '第一步中止：四档方向判定全部无结论',
-    'step2_missing_inputs': '第二步中止：大小球路径所需输入缺失',
-    'step3_missing_inputs': '第三步中止：31 项完备树所需输入缺失或非法',
-    'step4_missing_inputs': '第四步中止：盘口联动与市热/市短所需输入缺失',
-    'step5_missing_inputs': '第五步中止：六盘口维度输入缺失',
-    'step6_missing_inputs': '第六步中止：候选子集不足 2 个比分',
-    'step3_direction_conflict': '第三步自洽断言失败：候选比分与第一/二步结论冲突',
     # ---- 引擎/矩阵字段名 ----
     'odds_1x2': '欧指（胜平负）',
     'odds_1x2_open': '欧指初赔',
@@ -814,7 +794,7 @@ REASON_LABELS: dict[str, str] = {
     'draw': '平局',
     # ---- 总进球盘（竞彩 `total_goals_odds` / API-Football `Exact Goals Number`） ----
     # 这两处字典的键是进球档位本身。以前逐键格式化会把 `0` 印成
-    # 「未登记字段（0）」，一张六盘口事实板里八个格子全是那句废话。
+    # 「未登记字段（0）」，一屏盘口值全是那句废话。
     '0': '0球',
     '1': '1球',
     '2': '2球',
@@ -1826,66 +1806,6 @@ def compare_short_abs_hot(info: Any) -> dict[str, Any]:
     return {'available': False, 'line': '市短市热对照: 本地轻量模块未形成外部热度差。'}
 
 
-def _same_caliber_buckets(pack: Any) -> dict[str, Any]:
-    """把 31 全表按市场盘面的桶重分桶，逐桶比较——比较点接在这里。
-
-    为什么需要它：竞彩的 31 项与市场的 26/25 项不是同一套分桶。竞彩把
-    5:0/5:1/5:2 与 0:5/1:5/2:5 各列为独立格，市场把它们并进主胜其他/客胜其他/
-    任何其他；竞彩拆成 胜其他/平其他/负其他 三桶，市场可能是 3 桶也可能是 4 桶。
-    逐项直减会把「分桶不同」读成「定价错位」。
-
-    这里只做重分桶与差额，不改动调用点原有的逐项行，因此既有数值结论不变。
-    重分桶规则全部来自 `score_books`，本函数不复制任何映射。
-    """
-    import score_books as _sb
-
-    p = pack if isinstance(pack, dict) else {}
-    jc_probs: dict[str, float] = {}
-    market_probs: dict[str, float] = {}
-    for row in (p.get('rows') or []):
-        if not isinstance(row, dict):
-            continue
-        score = _sb.normalize_score_key(row.get('score'))
-        if not score:
-            continue
-        try:
-            jc_pct = float(row.get('jc_odds_pct'))
-        except (TypeError, ValueError):
-            jc_pct = None
-        try:
-            market_pct = float(row.get('market'))
-        except (TypeError, ValueError):
-            market_pct = None
-        if jc_pct is not None:
-            jc_probs[score] = jc_pct / 100.0
-        if market_pct is not None:
-            market_probs[score] = market_pct / 100.0
-    if not jc_probs:
-        return {'available': False, 'reason': '31 全表没有竞彩隐含概率，无法重分桶'}
-
-    # 市场侧那 4 个桶的键不在 31 全表里（31 表是竞彩视角），所以这里只比
-    # 「竞彩聚合出来的桶」与「市场在 31 表里实际报的那些精确格 + 桶」。
-    result = _sb.bucket_deltas(
-        jc_probs, market_probs,
-        policy=_sb.DEFAULT_MARKET_POLICY, book=_sb.MARKET_BOOK_26,
-    )
-    comparable = [r for r in result['rows'] if r['market'] is not None]
-    structural = result.get('structural_rows') or []
-    result.update({
-        'available': bool(comparable),
-        'comparable_buckets': sorted(r['bucket'] for r in comparable),
-        # 不可比现在有两个来源：市场没报价，以及结构性不可达（竞彩落不进）。
-        # 两者混在一个列表里会让读者以为「不可达」只是「缺数据」。
-        'incomparable_buckets': sorted(
-            {r['bucket'] for r in result['rows'] if r['market'] is None}
-            | {r['bucket'] for r in structural}
-        ),
-        'structural_buckets': sorted(r['bucket'] for r in structural),
-        'reason': '' if comparable else '市场侧没有任何一个桶有可比报价',
-    })
-    return result
-
-
 class V1631StandardUnifiedEngine:
     _TEMPLATES: ClassVar[dict[str, str]] = {'胜': '主胜', '平': '平局', '负': '客胜'}
     _TEMPLATE_FALLBACK = '未形成'
@@ -2173,303 +2093,138 @@ class DeepSeekAnalyzer:
         }
 
     @staticmethod
-    def format_mkt_short_wdl_matrix_tg_lines(matrix: Any, home: str = '', away: str = '') -> list[str]:
-        """市短矩阵：市均隐含% > 竞彩隐含% 的选项逐项列出，再按胜平负汇总。
+    def format_short_score_matrix_tg_lines(pack: Any = None, **kwargs: Any) -> list[str]:
+        """`市短比分矩阵`：市短 = 市均赔率 − 竞彩赔率 **为负**的比分，按胜平负分三行。
 
-        末尾追加「同口径桶比较」段：数据**只从 `m['same_caliber']` 取**，
-        本函数不重算任何映射。上面那几行逐项差额是竞彩 31 项对市场的市均，
-        不是同一口径——竞彩的 5 球独立格与「其他」三桶在市场上没有对应的
-        独立格，逐项直减会把分桶差读成定价差。同口径段给的就是修正后的读法。
+        判据**只有一份**：`split_hot_short`（`_raw_odds_rows` 的 `diff` 符号）。
+        本函数不自己比大小，也不再从「归一化隐含概率」里算市短——那是被删掉的
+        旧的「归一化隐含概率差」口径已删除，它与赔率差不是同一把尺子，两套
+        并存时同一场比赛会有两个市短答案。
 
-        没有行的时候也要打印这一段（`available=False` 时说明原因），
-        不许因为「没有市短行」就把整个口径说明跳过。
+        为什么是「赔率为负」：市场给这个比分的赔率比竞彩低 ⇒ 隐含概率更高 ⇒
+        外围市场对它的认可度比竞彩更高。
+
+        版式（用户给定）：标题 → `主队 vs 客队` → 一张三列网格（方向 / 市短/总项 /
+        均市-竞 / 比分）→ 一行解读。表格之外不重复 31 项对比表已经逐项给过的
+        赔率与赔率差。
         """
-        m = matrix if isinstance(matrix, dict) else {}
-        head = '📊【市短矩阵｜市均隐含 > 竞彩隐含】'
-        rows = [r for r in (m.get('rows') or m.get('qualifying') or []) if isinstance(r, dict)]
-        if not rows:
-            lines = [head, f"  未形成（{m.get('reason') or '没有市均高于竞彩的选项'}）"]
-            return lines + DeepSeekAnalyzer._format_same_caliber_lines(m)
-        lines = [head, f"  输入={m.get('source') or '市均×竞彩31比分'} 项数={len(rows)}"]
+        p = pack if isinstance(pack, dict) else {}
+        rows = DeepSeekAnalyzer._raw_odds_rows(p)
+        head = '市短比分矩阵'
+        parts = DeepSeekAnalyzer.split_hot_short(rows)
+        short = parts['short']
+        if not short:
+            return [head, '  未形成（三向均无市短项）']
 
-        def _pct_text(value: Any) -> str:
-            """市均/竞彩两列：缺失写 `—`（与 0球表同一个占位符），绝不写 0。"""
-            try:
-                number = float(value)
-                # float('1e400') 返回 inf 而不是抛异常：只捕异常会把 `inf`
-                # 原样印进制表。非有限值按缺失写 `—`。
-                if not math.isfinite(number):
-                    return GRID_EMPTY
-                return f'{number:.2f}%'
-            except (TypeError, ValueError, OverflowError):
-                return GRID_EMPTY
+        totals = {d: 0 for d in ('胜', '平', '负')}
+        for row in rows:
+            if row['wdl'] in totals:
+                totals[row['wdl']] += 1
+        by_dir: dict[str, list[dict[str, Any]]] = {d: [] for d in ('胜', '平', '负')}
+        for row in short:
+            if row['wdl'] in by_dir:
+                by_dir[row['wdl']].append(row)
 
-        def _gap_text(value: Any) -> str:
-            """差列：缺失写 `—`。单位在列头（`差(pp)`），格子里只放数字。"""
-            try:
-                number = float(value)
-            except (TypeError, ValueError, OverflowError):
-                return GRID_EMPTY
-            if not math.isfinite(number):
-                return GRID_EMPTY
-            return f'{number:+.2f}'
-
-        # 逐项走全仓唯一的网格出口（`build_grid_lines`）：列数固定、宽度按整表
-        # 最长格算一次，`胜其它`（显示宽 6）与 `1-0`（3）在同一列里自动对齐，
-        # 不再靠每行各补各的空格。单位进表头，格子里只有数字。
-        grid_rows = [
-            [
-                str(r.get('score') or '?'),
-                _pct_text(r.get('market_pct')),
-                _pct_text(r.get('jc_pct')),
-                _gap_text(r.get('gap_pct')),
-            ]
-            for r in rows
-        ]
+        lines = [head]
+        lines.extend(DeepSeekAnalyzer._team_pair_lines(kwargs.get('home'), kwargs.get('away')))
+        abs_means: dict[str, float] = {}
+        grid_rows: list[list[str]] = []
+        for d in ('胜', '平', '负'):
+            # 顺序走共用规则（总进球升序 → 净胜球升序 → 其它末位）。
+            items = sorted(by_dir[d], key=lambda r: score_sort_key(r['score']))
+            if not items:
+                grid_rows.append([f'【{d}】', f'0/{totals[d]}', GRID_EMPTY, '（无）'])
+                continue
+            mean = sum(r['diff'] for r in items) / len(items)
+            abs_means[d] = round(abs(mean), 2)
+            # 比分列只列比分：赔率与逐项差已在 31 项对比表里给过。
+            grid_rows.append([
+                f'【{d}】', f'{len(items)}/{totals[d]}', f'{mean:+.2f}',
+                ' / '.join(str(r['score']) for r in items),
+            ])
         grid = build_grid_lines(
-            ['比分', '市均占比', '竞彩占比', '差(pp)'], grid_rows,
-            aligns=['left', 'right', 'right', 'right'],
+            ['方向', '市短/总项', '均市-竞', '比分'], grid_rows,
+            aligns=['center', 'center', 'right', 'left'],
         )
         assert_grid_aligned(head, grid)
         lines.extend(grid)
-        counts = m.get('counts')
-        counts = counts if isinstance(counts, dict) else {}
-        share = m.get('share_pct')
-        share = share if isinstance(share, dict) else {}
-        # 汇总行放在表格**下方**一行：它是三向计数，不是表体里的一列，
-        # 塞进表体会多出一个语义不同的行宽。`%` 是测量，定点 2 位。
-        lines.append(
-            '  胜平负: ' + ' '.join(
-                f"{k}={counts.get(k, 0)}({float(share.get(k, 0) or 0):.2f}%)"
-                for k in ('胜', '平', '负')
+        # 缺赔的比分不进统计、不进球列，但必须点名——否则读者无法区分
+        # 「这一项不是市短」与「这一项根本没取到赔率」。
+        if parts['missing']:
+            lines.append(' 缺赔：' + ' / '.join(str(s) for s in parts['missing']))
+        # 差恰为 0（两家同价）两边都不算：单列一行供读者核对，绝不并进市热或市短。
+        if parts['edge']:
+            lines.append(
+                ' 同价（差为0，不计入市短）：'
+                + ' / '.join(str(r['score']) for r in parts['edge'])
             )
+
+        shape = DeepSeekAnalyzer.decide_market_shape(abs_means, {d: len(by_dir[d]) for d in by_dir})
+        pair = DeepSeekAnalyzer.score_market_pairwise(abs_means)
+        scores = pair['scores']
+        top = max(scores.values()) if scores else 0
+        leaders = [d for d, v in scores.items() if v == top]
+        unique = len(leaders) == 1
+        # 「对抗」= 项数最多的方向 +1、其余 −1；与「两两比对得分」（比绝对值）
+        # 是两把尺子。该规则由用户样本 1/-1/-1 反推，依据见 internal 报告。
+        count_max = max((len(by_dir[d]) for d in by_dir), default=0)
+        confront = {
+            d: (1 if len(by_dir[d]) == count_max and count_max > 0 else -1)
+            for d in ('胜', '平', '负')
+        }
+        ordered = sorted(
+            ((d, abs_means[d]) for d in ('胜', '平', '负') if d in abs_means),
+            key=lambda kv: (kv[1], kv[0]),
         )
-        return lines + DeepSeekAnalyzer._format_same_caliber_lines(m)
-
-    @staticmethod
-    def _format_same_caliber_lines(matrix: Any) -> list[str]:
-        """把 `same_caliber` 渲染成报告段落。只读该 dict，不重算映射。
-
-        必须做到四件事，缺一条这段就没有意义：
-
-        1. 两层无损分开说（逐桶 / 聚合，带并集尺寸）；
-        2. 定价差行按 |Δ| 排序，带 Δ 数字；
-        3. 结构性差异单列，「Δ 不适用」+ 原因，**绝不与定价差混排**；
-        4. 不可用 / 自相矛盾都说清楚，不许静默。
-
-        数字一律不做 `or 0` 兜底：缺失就是「-」，不可比就是「不可比」。
-        """
-        m = matrix if isinstance(matrix, dict) else {}
-        same = m.get('same_caliber') if isinstance(m.get('same_caliber'), dict) else {}
-
-        def _num(value: Any, spec: str = '+.2f') -> str:
-            """原样格式化一个数（**不做单位换算**）。只用于计数这类非分数。"""
-            try:
-                number = float(value)
-            except (TypeError, ValueError):
-                return '-'
-            if not math.isfinite(number):
-                return '-'
-            return format(number, spec)
-
-        def _pct(value: Any) -> str:
-            """0..1 的分数 → `5.00%`。"""
-            try:
-                return f'{float(value) * 100:.2f}%'
-            except (TypeError, ValueError):
-                return '-'
-
-        def _pp(value: Any) -> str:
-            """0..1 的分数 → 百分点数值（`0.02` → `+2.00`）。
-
-            存在的理由：同一行里 `竞彩5.00%` 与 `Δ...pp` 必须是同一个单位。
-            用 `_num` 直接格式化 0..1 的分数会得到 `Δ+0.02pp`，
-            与左边的 `5.00% / 3.00%` 差 100 倍 —— 三个数字互相矛盾。
-            计数（如桶覆盖集大小）不是分数，**不要**过这个函数。
-            """
-            try:
-                return format(float(value) * 100.0, '+.2f')
-            except (TypeError, ValueError):
-                return '-'
-
-        head = '🧮【同口径桶比较｜31项聚合到市场桶】'
-        if not same:
-            return [head, '  不可用（原因：本记录没有同口径桶数据，只有逐项市短）']
-        if same.get('available') is False:
-            return [
-                head,
-                f"  不可用（原因：{same.get('reason') or '同口径比较未形成'}）",
-            ]
-
-        lines = [head]
-        policy_label = str(same.get('policy_label') or '').strip()
-        if policy_label:
-            lines.append(f"  口径：{policy_label}")
-        sizes = same.get('aggregate_sizes') if isinstance(same.get('aggregate_sizes'), dict) else {}
-        per_bucket = same.get('per_bucket_lossless')
-        aggregate = same.get('aggregate_lossless')
-        lines.append(
-            f"  无损性：逐桶={'是' if per_bucket else '否'}"
-            f" · 聚合={'是' if aggregate else '否'}"
-            # 这两个是**计数**（桶覆盖集的比分个数），不是分数，不过 _pp。
-            f"（市场桶并集 {_num(sizes.get('market_buckets_union'), '.0f')}"
-            f" vs 竞彩其他类并集 {_num(sizes.get('jc_other_union'), '.0f')}）"
+        first_dir, first_val = ordered[0]
+        second_val = ordered[1][1] if len(ordered) > 1 else None
+        ratio = (round(second_val / first_val, 2) if second_val and first_val else None)
+        win_loss_ratio = (
+            round(abs_means['胜'] / abs_means['负'], 2)
+            if abs_means.get('胜') and abs_means.get('负') else None
         )
-
-        # 定价差：可达桶，按 |Δ| 排序。
-        priced = [
-            r for r in (same.get('rows') or [])
-            if isinstance(r, dict) and r.get('delta') is not None
+        # 表格之外只留**一行**解读（用户简洁要求第 7 条）。所有数字仍由数据算。
+        form = '未判定' if shape.get('form_no') is None else str(shape['form_no'])
+        bits = [
+            f"形态{form}／落点{'未判定' if shape.get('form_no') is None else shape['hit_direction']}",
+            # 测量值写成 `胜=23.14`（等号）：`胜23.14/` 那种连写在计数守卫里
+            # 会被读成「计数被补成小数」，而这里确实是一个测量值。
+            '绝对均市-竞 ' + ' '.join(
+                f'{d}={abs_means[d]:.2f}' for d in ('胜', '平', '负') if d in abs_means
+            ),
         ]
-        priced.sort(key=lambda r: abs(r['delta']), reverse=True)
-        # 定价差 + 结构性差异：**同一张四列矩阵**的两个分组。列宽必须一起算，
-        # 否则两个分块的 `竞彩` / `市场` 落在不同显示列上（实测 42 vs 47），
-        # 读者看到的是两张互不成列的碎表，而它们讲的是同一把尺子。
-        structural = {str(b) for b in (same.get('structural_buckets') or [])}
-        structural_rows = [
-            row for row in (same.get('structural_rows') or []) if isinstance(row, dict)
-        ]
-        priced_rows = priced[:10]
-        table_rows = priced_rows + structural_rows
-        if table_rows:
-            _bucket_w = max(
-                [_display_width('桶'), *(_display_width(str(r.get('bucket', '?')))
-                                        for r in table_rows)]
-            )
-            _jc_w = max([_display_width('竞彩'), *(_display_width(_pct(r.get('jc')))
-                                                  for r in table_rows)])
-            _market_w = max([_display_width('市场'), *(_display_width(_pct(r.get('market')))
-                                                      for r in table_rows)])
-            _delta_w = max([
-                _display_width('差值'),
-                _display_width('Δ 不适用'),
-                *(_display_width(f"Δ{_pp(r.get('delta'))}pp") for r in table_rows
-                  if r.get('delta') is not None),
-            ])
-
-            def _caliber_row(row: dict[str, Any], delta_text: str) -> str:
-                """一行四列：桶 / 竞彩 / 市场 / 差值。
-
-                列间**固定两个空格**（不是「补位后剩下多少空格」）：补位到 0 时
-                列间只剩 1 个空格，而「≥2 个空格」正是全仓判定空格对齐表列边界的
-                唯一依据（`_TABLE_GAP_RE`）——差一格，这一行就不被认成表体，
-                于是只有宽度对齐、没有等宽块。固定两格让判据与版式同时成立。
-
-                下游解析器（`test_renderer_parity._CALIBER_ROW` 等）用的是
-                `竞彩\\s+\\S+\\s+市场\\s+\\S+\\s+Δ`，多空格同样匹配。
-                """
-                return (
-                    '    ' + _cell_fit(str(row.get('bucket', '?')), _bucket_w, 'left')
-                    + '  竞彩  ' + _cell_fit(_pct(row.get('jc')), _jc_w, 'right')
-                    + '  市场  ' + _cell_fit(_pct(row.get('market')), _market_w, 'right')
-                    + '  ' + _cell_fit(delta_text, _delta_w, 'right')
-                )
-
-            if priced_rows:
-                # 这一行是**散文小标题**，不是表格行：它原本写着 `|Δ|`（绝对值
-                # 记号），`|` 是全仓唯一的列分隔符，那行会被判成表体、等宽守卫
-                # 立刻报「同段行宽不等」。改写成中文「绝对值排序」，语义不变。
-                lines.append('  · 定价差（按绝对值排序，同口径可比）')
-                # 行形态 `桶 竞彩 10.33% 市场 7.36% Δ+2.98pp` 保持**逐字不变**：
-                # 下游解析器（`test_renderer_parity._CALIBER_ROW` 等）按这个形状
-                # 取桶名与 Δ，补的只有列间与行尾的空格。
-                for row in priced_rows:
-                    lines.append(_caliber_row(row, f"Δ{_pp(row.get('delta'))}pp"))
-            if structural_rows:
-                lines.append('  · 结构性差异（不是定价差，Δ 不适用）')
-                for row in structural_rows:
-                    lines.append(_caliber_row(row, 'Δ 不适用'))
-                # 原因逐桶单独一行：它是散文（长度随原因变），塞进格子会把整张
-                # 表撑到手机屏外，也会让「这一行是表体」的判据失效。
-                for row in structural_rows:
-                    lines.append(
-                        f"    · {row.get('bucket', '?')}："
-                        f"{row.get('reason') or '盘面报价，竞彩无法在此桶落概率'}"
-                    )
-
-        other_delta = same.get('other_delta')
-        if other_delta is None:
-            why = '有结构性不可达桶' if structural else '市场侧缺值'
-            lines.append(f"  「其他」合计：Δ 不可比（{why}）")
-        else:
-            lines.append(f"  「其他」合计：Δ{_pp(other_delta)}pp")
-
-        # 26 项 + 单队5球→方向桶 的自相矛盾：原样带出，别让读者以为只是缺数据。
-        for warning in (same.get('warnings') or []):
-            text = str(warning or '').strip()
-            if text:
-                lines.append(f"  ⚠️ {text}")
+        if ratio is not None:
+            bits.append(f'首位{first_dir}对次位{ratio:.2f}')
+        if win_loss_ratio is not None:
+            bits.append(f'胜负比{win_loss_ratio:.2f}')
+        bits.append(
+            '得分' + '/'.join(f'{d}{scores[d]:+d}' for d in ('胜', '平', '负') if d in scores)
+            + ' 对抗' + '/'.join(str(confront[d]) for d in ('胜', '平', '负'))
+        )
+        bits.append(
+            f'对照落点{leaders[0]}' if unique
+            else '对照落点未定（' + '/'.join(leaders) + '并列）'
+        )
+        bits.append('不改方向锁')
+        lines.append(' ' + '｜'.join(bits))
         return lines
 
     @staticmethod
-    def build_mkt_short_matrix_from_pack(pack: Any) -> dict[str, Any]:
-        """从 31 全表算市短矩阵（市场隐含% > 竞彩隐含%）。
-
-        与 `build_theo_mkt_31_pack.pos_rows` 口径不同：那个比的是 市场 vs 理论，
-        这里比的是 市场 vs 竞彩官方，两者各自独立计算。
-
-        逐项差额保留原口径（竞彩 31 项对市场的市均），所以既有数值结论不变；
-        另附 `same_caliber` 一段：把那 31 项先聚合到市场盘面的桶上再比，
-        因为竞彩的 5 球独立格与「其他」三桶在市场上没有对应的独立格，
-        逐项直减会把分桶差当成定价差。
-        """
-        p = pack if isinstance(pack, dict) else {}
-        rows = []
-        counts = {'胜': 0, '平': 0, '负': 0}
-        _jc_labels = {'jc_official', 'jc_score_odds', 'jc', '竞彩'}
-        for row in (p.get('rows') or []):
-            if not isinstance(row, dict):
-                continue
-            market = row.get('market')
-            jc_pct = row.get('jc_odds_pct')
-            try:
-                market_f = float(market) if market is not None else None
-                jc_f = float(jc_pct) if jc_pct is not None else None
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if market_f is None or jc_f is None:
-                continue
-            # 市场本身就取自竞彩的行不能进市短：那是「竞彩 vs 竞彩」，
-            # 差值恒为 0，归一化的小数误差还会变成一条有正 gap 的假信号。
-            if row.get('delta_same_source') or str(row.get('market_source') or '') in _jc_labels:
-                continue
-            gap = market_f - jc_f
-            if gap <= 0:
-                continue
-            label = _score_wdl(row.get('score'))
-            if label in counts:
-                counts[label] += 1
-            rows.append({
-                'score': row.get('score'),
-                'market_pct': round(market_f, 4),
-                'jc_pct': round(jc_f, 4),
-                'gap_pct': round(gap, 4),
-                'source': row.get('market_source') or '',
-            })
-        total = sum(counts.values())
-        return {
-            'available': bool(rows),
-            'rows': rows,
-            'counts': counts,
-            'share_pct': {k: round(v * 100.0 / total, 2) if total else 0.0 for k, v in counts.items()},
-            'source': '市均×竞彩31比分',
-            'same_caliber': _same_caliber_buckets(p),
-            'reason': '' if rows else '没有任何选项的市均隐含%高于竞彩隐含%',
-        }
-
-    @staticmethod
-    def format_mkt_hot_wdl_matrix_tg_lines(payload: Any) -> list[str]:
+    def format_mkt_hot_wdl_matrix_tg_lines(payload: Any, **kwargs: Any) -> list[str]:
         """市热矩阵：Δ>0（市场超理论）的选项逐项列出 + 胜平负汇总。
 
         口径声明：与 build_theo_mkt_31_pack.pos_rows 相同（market > theory），
-        不是「市均 vs 竞彩」——后者是市短矩阵。
+        不是「市均 vs 竞彩」——后者是市短比分矩阵。
         """
         p = payload if isinstance(payload, dict) else {}
-        head = '🔥【市热矩阵｜Δ=市均%−理论%>0，与市热超理论行同口径】'
+        head = '🔥【市热矩阵｜Δ=市均%−理论%>0】'
         pos = [r for r in (p.get('pos_rows') or []) if isinstance(r, dict)]
         if not pos:
             return [head, f"  未形成（{p.get('reason') or '没有市场高于理论的选项'}）"]
-        lines = [head, f"  输入=31全表 项数={len(pos)}"]
+        # 矩阵上方必须能单独看到这一场是谁：抬头行跟在段标题后、网格前。
+        lines = [head]
+        lines.extend(DeepSeekAnalyzer._team_pair_lines(kwargs.get('home'), kwargs.get('away')))
+        lines.append(f"  输入=31全表 项数={len(pos)}")
         counts = {'胜': 0, '平': 0, '负': 0}
 
         def _pct_text(value: Any) -> str:
@@ -2917,7 +2672,7 @@ class DeepSeekAnalyzer:
             for row in full_rows:
                 if _f(row.get('market')) is not None:
                     row['market'] = round(float(row['market']) * 100.0 / _m_total, 4)
-        # 竞彩官方同口径：单独归一，供市短矩阵逐项比较。
+        # 竞彩官方单独归一，供 31 表与市短比分矩阵取同一份概率。
         _jc_total = sum(
             (100.0 / float(r['jc_odds']))
             for r in full_rows
@@ -3158,7 +2913,36 @@ class DeepSeekAnalyzer:
         return DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(p)
 
     @staticmethod
-    def format_theo_mkt_31_tg_lines(pack: Any) -> list[str]:
+    def _theo_mkt_31_caliber_line(cells: Any, source_label: Any, channel_label: Any) -> str:
+        """31 表的口径行：字段与顺序按用户给定形状，一个不多一个不少。
+
+            `口径：胜→平→负排序｜市均=澳客手机｜共22项/31｜源=—｜通道=—｜市均−竞彩为负记市短`
+
+        `共N项/31` 的 N 是**这张表实际有值的项数**（市均与竞彩两侧都取到的行），
+        不是硬编码 31；源与通道按实际取值，缺失写 `—`，绝不编一个来源。
+        市均来源只在真实存在澳客手机报价时才写「澳客手机」，否则写 `—`：
+        全部由竞彩官方填充时写「澳客手机」是假话。
+        """
+        rows = [c for c in (cells or []) if isinstance(c, dict)]
+        priced = [
+            c for c in rows
+            if str(c.get('market_odds') or '-') != '-' and str(c.get('jc_odds') or '-') != '-'
+        ]
+        sources = {str(c.get('source') or '').strip() for c in rows}
+        market_label = (
+            '澳客手机'
+            if sources & {'desktop_cs', 'market_odds', 'okooo_cs'}
+            else '—'
+        )
+        source_text = str(source_label or '').strip() or '—'
+        channel_text = str(channel_label or '').strip() or '—'
+        return (
+            f' 口径：胜→平→负排序｜市均={market_label}｜共{len(priced)}项/{len(rows)}'
+            f'｜源={source_text}｜通道={channel_text}｜市均−竞彩为负记市短'
+        )
+
+    @staticmethod
+    def format_theo_mkt_31_tg_lines(pack: Any, **kwargs: Any) -> list[str]:
         """31 项「市均 × 竞彩」完整对比表（每个选项一行）。
 
         用户明确要求的交付物：31 行齐全（含三个「其它」）。列 =
@@ -3188,6 +2972,10 @@ class DeepSeekAnalyzer:
                 return None
 
         lines = [head]
+        home = str(kwargs.get('home') or '')
+        away = str(kwargs.get('away') or '')
+        source_label = str(kwargs.get('source_label') or '')
+        channel_label = str(kwargs.get('channel_label') or '')
         _prov_raw = p.get('cs31_provenance')
         provenance: dict[str, Any] = _prov_raw if isinstance(_prov_raw, dict) else {}
         # 缺项的逐项原因（审计给的 {比分: 为什么缺}）；没有就退回一句通用原因。
@@ -3312,6 +3100,14 @@ class DeepSeekAnalyzer:
         # 子列行：只有 `市均` / `竞彩` 两组各有两格，其余四列留空占位。
         header_sub = ['', '', '赔率', '占比', '赔率', '占比', '', '']
 
+        # 抬头与会话口径：标题 → `队名 对 队名` → 口径行（三行都在表格之前）。
+        # 它们都是**散文行**（不是表体行），因此 `_pre_row_flags` 的「连续等宽
+        # 表体」判据与 #53 的等宽块归属都不受影响：网格仍从列组行开始。
+        lines.extend(DeepSeekAnalyzer._team_pair_lines(home, away))
+        lines.append(DeepSeekAnalyzer._theo_mkt_31_caliber_line(
+            cells, source_label, channel_label,
+        ))
+
         lines.append(_render_groups())
         lines.append(_render(header_sub))
         for idx, (row, cell) in enumerate(zip(rows, cells), 1):
@@ -3386,16 +3182,14 @@ class DeepSeekAnalyzer:
         return lines
 
     # ------------------------------------------------------------------ #
-    # 市均−竞彩 原始赔率差：四个新段共用同一份取数
+    # 市均−竞彩 原始赔率差：市短比分矩阵与市热/冷门窗口共用同一份取数
     # ------------------------------------------------------------------ #
     @staticmethod
     def _raw_odds_rows(pack: Any) -> list[dict[str, Any]]:
         """31 项按用户给定顺序取出 `(比分, 市均, 竞彩, 差)`。
 
-        **口径**：差 = 市均原始赔率 − 竞彩原始赔率。这与
-        `build_mkt_short_matrix_from_pack` 的「归一化隐含概率差」不是同一把尺子，
-        两者并存、互不覆盖：概率差回答「市场认为它比竞彩更可能吗」，
-        赔率差回答「两家给这个比分标了多少钱」。
+        **口径**：差 = 市均原始赔率 − 竞彩原始赔率。这是全仓唯一的「市短」
+        口径（差 < 0 即市短），`split_hot_short` 在它上面切组。
 
         取数入口就是 31 全表本身（`build_theo_mkt_31_pack` 的行），不另找一份：
         行的 `market` / `jc_odds_pct` 是概率，不能拿来相减；原始赔率由
@@ -3438,10 +3232,23 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def _team_pair_lines(home: Any, away: Any) -> list[str]:
-        """`<主队> 对 <客队>`；任一缺失就整行省略（绝不写「未知 对 未知」）。"""
+        """矩阵上方的队名抬头：`<主队> 对 <客队>`，**永远返回一行**。
+
+        用户要求「所有矩阵图上方都有对战球队名称」。取不到队名时**绝不**回落成
+        赛事号（数字赛事号不能替代比赛）：按现有可用字段写成可读标注，并记一条
+        日志，让排障者知道这一行为什么不是队名。缺一半时保留已知那一半。
+        """
         h = str(home or '').strip()
         a = str(away or '').strip()
-        return [f' {h} 对 {a}'] if h and a else []
+        if h and a:
+            return [f' {h} 对 {a}']
+        if h or a:
+            known = h or a
+            missing = '客队' if h else '主队'
+            print(f'   ⚠️ [矩阵抬头] 缺{missing}名，按已知队名标注：{known}')
+            return [f' {known} 对 未形成（缺{missing}名）']
+        print('   ⚠️ [矩阵抬头] 主客队名均缺失，本段抬头写「队名未形成」而不是赛事号')
+        return [' 队名未形成（缺主队与客队名）']
 
     @staticmethod
     def _src_channel_labels(pack: Any, kwargs: dict[str, Any]) -> tuple[str, str]:
@@ -3607,107 +3414,6 @@ class DeepSeekAnalyzer:
                     score[right] += 1
         return {'scores': score, 'directions': dirs}
 
-    @staticmethod
-    def format_jingcai_short_wdl_matrix_tg_lines(pack: Any = None, **kwargs: Any) -> list[str]:
-        """`★市短·胜平负比分矩阵`：市短项按胜平负分三行，比分列按 `市-竞` 升序。"""
-        p = pack if isinstance(pack, dict) else {}
-        rows = DeepSeekAnalyzer._raw_odds_rows(p)
-        head = '★市短·胜平负比分矩阵'
-        parts = DeepSeekAnalyzer.split_hot_short(rows)
-        short = parts['short']
-        if not short:
-            return [head, '  未形成（三向均无市短项）']
-
-        totals = {d: 0 for d in ('胜', '平', '负')}
-        for row in rows:
-            if row['wdl'] in totals:
-                totals[row['wdl']] += 1
-        by_dir: dict[str, list[dict[str, Any]]] = {d: [] for d in ('胜', '平', '负')}
-        for row in short:
-            if row['wdl'] in by_dir:
-                by_dir[row['wdl']].append(row)
-
-        lines = [head]
-        lines.extend(DeepSeekAnalyzer._team_pair_lines(kwargs.get('home'), kwargs.get('away')))
-        abs_means: dict[str, float] = {}
-        grid_rows: list[list[str]] = []
-        for d in ('胜', '平', '负'):
-            # 顺序走共用规则（总进球升序 → 净胜球升序 → 其它末位）。
-            # 这里曾经各写一份 `sorted(..., r['diff'])`，与 ★市短 / 冷门窗口
-            # 分叉：同一个比分在两段里顺序不同，且「其它」会跑到组首。
-            items = sorted(by_dir[d], key=lambda r: score_sort_key(r['score']))
-            if not items:
-                grid_rows.append([f'【{d}】', f'0/{totals[d]}', GRID_EMPTY, '（无）'])
-                continue
-            mean = sum(r['diff'] for r in items) / len(items)
-            abs_means[d] = round(abs(mean), 2)
-            # 项数列写成 `市短数/该向总数`，取代原来的「计数：胜9/13 …」整行——
-            # 同一组数字在同一段里不再出现两次。
-            # 比分列只列比分：赔率在 `市均***竞彩对比表` 里逐项给了。
-            grid_rows.append([
-                f'【{d}】', f'{len(items)}/{totals[d]}', f'{mean:+.2f}',
-                ' / '.join(str(r['score']) for r in items),
-            ])
-        _star_grid = build_grid_lines(
-            ['方向', '市短/总项', '均市-竞', '比分'], grid_rows,
-            aligns=['center', 'center', 'right', 'left'],
-        )
-        assert_grid_aligned(head, _star_grid)
-        lines.extend(_star_grid)
-        # 缺赔的比分不进统计、不进球列，但必须点名——否则读者无法区分
-        # 「这一项不是市短」与「这一项根本没取到赔率」。
-        missing = [r['score'] for r in rows if r['diff'] is None]
-        if missing:
-            lines.append(' 缺赔：' + ' / '.join(str(s) for s in missing))
-
-        shape = DeepSeekAnalyzer.decide_market_shape(abs_means, {d: len(by_dir[d]) for d in by_dir})
-        pair = DeepSeekAnalyzer.score_market_pairwise(abs_means)
-        scores = pair['scores']
-        top = max(scores.values()) if scores else 0
-        leaders = [d for d, v in scores.items() if v == top]
-        unique = len(leaders) == 1
-        # 「对抗」= 项数最多的方向 +1、其余 −1；与「两两比对得分」（比绝对值）
-        # 是两把尺子。该规则由用户样本 1/-1/-1 反推，依据见 internal 报告。
-        count_max = max((len(by_dir[d]) for d in by_dir), default=0)
-        confront = {
-            d: (1 if len(by_dir[d]) == count_max and count_max > 0 else -1)
-            for d in ('胜', '平', '负')
-        }
-        ordered = sorted(
-            ((d, abs_means[d]) for d in ('胜', '平', '负') if d in abs_means),
-            key=lambda kv: (kv[1], kv[0]),
-        )
-        first_dir, first_val = ordered[0]
-        second_val = ordered[1][1] if len(ordered) > 1 else None
-        ratio = (round(second_val / first_val, 2) if second_val and first_val else None)
-        win_loss_ratio = (
-            round(abs_means['胜'] / abs_means['负'], 2)
-            if abs_means.get('胜') and abs_means.get('负') else None
-        )
-        # 表格之外只留**一行**解读（用户简洁要求第 7 条）。所有数字仍由数据算。
-        form = '未判定' if shape.get('form_no') is None else str(shape['form_no'])
-        bits = [
-            f"形态{form}／落点{'未判定' if shape.get('form_no') is None else shape['hit_direction']}",
-            '绝对均市-竞 ' + '/'.join(
-                f'{d}{abs_means[d]:.2f}' for d in ('胜', '平', '负') if d in abs_means
-            ),
-        ]
-        if ratio is not None:
-            bits.append(f'首位{first_dir}对次位{ratio:.2f}')
-        if win_loss_ratio is not None:
-            bits.append(f'胜负比{win_loss_ratio:.2f}')
-        bits.append(
-            '得分' + '/'.join(f'{d}{scores[d]:+d}' for d in ('胜', '平', '负') if d in scores)
-            + ' 对抗' + '/'.join(str(confront[d]) for d in ('胜', '平', '负'))
-        )
-        bits.append(
-            f'对照落点{leaders[0]}' if unique
-            else '对照落点未定（' + '/'.join(leaders) + '并列）'
-        )
-        bits.append('不改方向锁')
-        lines.append(' ' + '｜'.join(bits))
-        return lines
-
     # ------------------------------------------------------------------ #
     # 市热 / 市短 的唯一判据（三段共用，不许各写一份）
     # ------------------------------------------------------------------ #
@@ -3715,7 +3421,7 @@ class DeepSeekAnalyzer:
     def split_hot_short(rows: list[dict[str, Any]]) -> dict[str, Any]:
         """把 31 项按 `市均 − 竞彩` 的符号切成市热 / 市短 / 边界三组。
 
-        这是全仓库**唯一**一处「市热/市短」判定。★市短段、市热段、
+        这是全仓库**唯一**一处「市热/市短」判定。市短段、市热段、
         冷门窗口段都调它：三处各自写一份 `diff > 0` / `diff < 0`，迟早在
         某一处漏掉 None 或把 0 算进去，同一场比赛就会有两个答案。
 
@@ -3763,6 +3469,272 @@ class DeepSeekAnalyzer:
             'tied': len(leaders) > 1,
             'leaders': leaders,
         }
+
+    # ------------------------------------------------------------------ #
+    # 市短 / 市热 研判：六项对比 + 两个研判比分（首选 / 次选）
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def build_hot_short_research(pack: Any = None) -> dict[str, Any]:
+        """把 31 全表收敛成「市短 vs 市热」的六项研判与两个研判比分。
+
+        判据**只有一份**：`_raw_odds_rows` + `split_hot_short`（short = 市均赔率 −
+        竞彩赔率为负，hot = 正，edge = 恰为 0，missing = 缺赔）。本函数不自己比
+        大小，也不另数一遍方向——六项全部从这三个组 + `leading_direction` 推出。
+
+        六项（用户点名的顺序）：
+          1. 分布项数对比（市短几项 / 市热几项）；
+          2. 胜平负方向占比对比；
+          3. `热而非短` 与 `短而非热` 两个差集；
+          4. 市热头向（并列必须标并列）；
+          5. 市短头向；
+          6. 结论：市短容易胜出 / 市热容易胜出 / 焦灼平局，**三选一**。
+
+        ## 选比分规则（必须可从输入复现）
+
+        1. **优势方**：先比项数（市短项数 vs 市热项数），多的那方是优势方；
+           项数相等时比两侧头向的项数；仍相等则判「焦灼平局」。
+        2. **首选**：取优势方**头向方向**上该方（市短或市热）的比分，按
+           `|差|` 降序（差绝对值越大＝两家分歧越大，是最有信息量的那一项），
+           并列时按 31 项阅读序（`score_sort_key`）。没有该方向的项时，退回该方
+           全部比分里的同一排序取第一项。
+        3. **次选**：优先取**劣势方头向方向**上劣势方的比分（同一排序）。劣势方在
+           该方向没有项时，取优势方的下一个**不同**比分。
+        4. **焦灼平局**（两侧项数相等且头向项数相等）：首选取市短头向方向上的
+           市短比分（市短＝外围更认可），次选取市热在该方向上的比分；任一侧在
+           该方向没有项时，按第 2/3 条的退回规则取。
+        5. **首选 ≠ 次选**：撞了就顺延到下一个可用项（顺序同上），并把
+           `second_shifted` 置真、`second_note` 写明顺延原因。
+        6. 可用项（市短 ∪ 市热）不足 2 个时不编：`judgment_available=False`，
+           `judgment_reason` 写明缺什么，两个比分字段留空串。
+
+        结论三选一的判据（四项一起判，任一缺失就明写缺哪项）：
+          * 市短项数 > 市热项数 且 市短头向项数 ≥ 市热头向项数 → 「市短比分容易胜出」；
+          * 市热项数 > 市短项数 且 市热头向项数 ≥ 市短头向项数 → 「市热比分容易胜出」；
+          * 其余（两侧项数相同、或「项数多的一方头向反而更弱」互相矛盾）→ 「焦灼平局」。
+
+        头向用**项数**而不是占比：两侧基数不同（3 项 vs 4 项）时占比不可比，
+        3/3=100% 与 3/4=75% 比出来的「更集中」是分母差异，不是方向分歧。
+        """
+        p = pack if isinstance(pack, dict) else {}
+        rows = DeepSeekAnalyzer._raw_odds_rows(p)
+        parts = DeepSeekAnalyzer.split_hot_short(rows)
+        hot, short, edge, missing = (
+            parts['hot'], parts['short'], parts['edge'], parts['missing'],
+        )
+        hot_lead = DeepSeekAnalyzer.leading_direction(hot)
+        short_lead = DeepSeekAnalyzer.leading_direction(short)
+        hot_scores = {str(r['score']) for r in hot}
+        short_scores = {str(r['score']) for r in short}
+
+        def _direction_share(lead: dict[str, Any]) -> float:
+            total = int(lead.get('total') or 0)
+            return (float(lead.get('count') or 0) / total) if total else 0.0
+
+        hot_share = _direction_share(hot_lead)
+        short_share = _direction_share(short_lead)
+
+        # ---- 结论：三选一，四项一起判 -------------------------------------
+        gaps: list[str] = []
+        if not short:
+            gaps.append('市短项')
+        if not hot:
+            gaps.append('市热项')
+        if not short_lead.get('direction'):
+            gaps.append('市短头向')
+        if not hot_lead.get('direction'):
+            gaps.append('市热头向')
+
+        verdict = ''
+        short_head_n = int(short_lead.get('count') or 0)
+        hot_head_n = int(hot_lead.get('count') or 0)
+        if not gaps:
+            if len(short) > len(hot) and short_head_n >= hot_head_n:
+                verdict = '市短比分容易胜出'
+            elif len(hot) > len(short) and hot_head_n >= short_head_n:
+                verdict = '市热比分容易胜出'
+            else:
+                verdict = '焦灼平局'
+
+        def _ranked(items: list[dict[str, Any]], direction: str) -> list[dict[str, Any]]:
+            """该方向上的项，按 |差| 降序、并列按阅读序。方向为空时返回全部。"""
+            pool = [r for r in items if not direction or r.get('wdl') == direction]
+            return sorted(
+                pool,
+                key=lambda r: (-abs(float(r.get('diff') or 0.0)), score_sort_key(r['score'])),
+            )
+
+        # ---- 首选 / 次选 ---------------------------------------------------
+        short_dir = str(short_lead.get('direction') or '')
+        hot_dir = str(hot_lead.get('direction') or '')
+        preferred: dict[str, Any] | None = None
+        alternate: dict[str, Any] | None = None
+        second_shifted = False
+        second_note = ''
+        rule = ''
+
+        if len(short) > len(hot):
+            edge_side, edge_items, edge_dir = '市短', short, short_dir
+            weak_side, weak_items, weak_dir = '市热', hot, hot_dir
+            rule = '市短项数多于市热'
+        elif len(hot) > len(short):
+            edge_side, edge_items, edge_dir = '市热', hot, hot_dir
+            weak_side, weak_items, weak_dir = '市短', short, short_dir
+            rule = '市热项数多于市短'
+        elif short_lead.get('count') >= hot_lead.get('count') and short:
+            edge_side, edge_items, edge_dir = '市短', short, short_dir
+            weak_side, weak_items, weak_dir = '市热', hot, hot_dir
+            rule = '项数相同，市短头向项数不少于市热，按焦灼平局取市短头向'
+        elif hot:
+            edge_side, edge_items, edge_dir = '市热', hot, hot_dir
+            weak_side, weak_items, weak_dir = '市短', short, short_dir
+            rule = '项数相同，市热头向项数更多，按焦灼平局取市热头向'
+        else:
+            edge_side = weak_side = ''
+            edge_items = weak_items = []
+            edge_dir = weak_dir = ''
+
+        if edge_items:
+            ranked_edge = _ranked(edge_items, edge_dir)
+            if ranked_edge:
+                preferred = {**ranked_edge[0], 'origin': edge_side}
+        if preferred is not None and weak_items:
+            ranked_weak = _ranked(weak_items, weak_dir)
+            if ranked_weak:
+                alternate = {**ranked_weak[0], 'origin': weak_side}
+        if preferred is not None and alternate is not None and \
+                preferred['score'] == alternate['score']:
+            second_shifted = True
+        if preferred is not None and (alternate is None or preferred['score'] == alternate['score']):
+            # 顺延：在两侧合并后的候选中按同一排序找下一个不同比分。
+            merged = [*_ranked(edge_items, ''), *_ranked(weak_items, '')]
+            for cand in merged:
+                if cand['score'] != preferred['score']:
+                    alternate = {
+                        **cand,
+                        'origin': edge_side if cand in edge_items else weak_side,
+                    }
+                    break
+            if alternate is None:
+                second_note = '除首选外没有第二个可用比分，无法给出次选'
+            else:
+                second_note = (
+                    f"次选原定 {weak_side}{weak_dir or '头向'}的比分与首选相同，"
+                    f'已顺延取下一个可用项'
+                )
+
+        available_scores = [*short, *hot]
+        judgment_available = preferred is not None and alternate is not None
+        judgment_reason = ''
+        if len(available_scores) < 2:
+            judgment_available = False
+            judgment_reason = (
+                f'可用项不足，无法给出 2 个研判比分（市短 {len(short)} 项 + 市热 {len(hot)} 项 '
+                f'= {len(available_scores)} 项，至少需要 2 项）'
+            )
+            preferred = alternate = None
+        elif not judgment_available:
+            judgment_reason = second_note or '只有 1 个可用比分，无法给出 2 个研判比分'
+
+        return {
+            'short_rows': short,
+            'hot_rows': hot,
+            'edge_rows': edge,
+            'missing': missing,
+            'hot_lead': hot_lead,
+            'short_lead': short_lead,
+            'hot_direction_share': round(hot_share * 100.0, 2),
+            'short_direction_share': round(short_share * 100.0, 2),
+            'only_hot': [
+                str(r['score']) for r in hot if str(r['score']) not in short_scores
+            ],
+            'only_short': [
+                str(r['score']) for r in short if str(r['score']) not in hot_scores
+            ],
+            'verdict': verdict,
+            'verdict_gaps': gaps,
+            'rule': rule,
+            'first_score': str(preferred['score']) if preferred else '',
+            'first_origin': str(preferred['origin']) if preferred else '',
+            'first_diff': float(preferred['diff']) if preferred else None,
+            'second_score': str(alternate['score']) if alternate else '',
+            'second_origin': str(alternate['origin']) if alternate else '',
+            'second_diff': float(alternate['diff']) if alternate else None,
+            'second_shifted': second_shifted,
+            'second_note': second_note,
+            'judgment_available': judgment_available,
+            'judgment_reason': judgment_reason,
+        }
+
+    @staticmethod
+    def format_hot_short_research_tg_lines(pack: Any = None, **kwargs: Any) -> list[str]:
+        """把 `build_hot_short_research` 渲染成研判正文（中文、等宽、可发 TG）。
+
+        六项逐条落在正文里，最后一行是结论 + 两个研判比分。缺项时**不编数字**：
+        每一项都写「无数据（原因：缺市短项…）」，研判比分写「无法给出 2 个研判比分」。
+        """
+        research = DeepSeekAnalyzer.build_hot_short_research(pack)
+        lines = ['🧠【市短 / 市热 研判】']
+        lines.extend(DeepSeekAnalyzer._team_pair_lines(kwargs.get('home'), kwargs.get('away')))
+
+        short_lead = research['short_lead']
+        hot_lead = research['hot_lead']
+
+        def _counts(lead: dict[str, Any]) -> str:
+            counts = lead.get('counts') or {}
+            return ' '.join(f'{d}{counts.get(d, 0)}' for d in ('胜', '平', '负'))
+
+        lines.append(
+            f" ① 分布项数：市短 {len(research['short_rows'])} 项，市热 {len(research['hot_rows'])} 项"
+        )
+        lines.append(
+            f" ② 方向占比：市短 {_counts(short_lead)}（头向{short_lead.get('direction') or '无'}"
+            f" {research['short_direction_share']:.2f}%）；"
+            f"市热 {_counts(hot_lead)}（头向{hot_lead.get('direction') or '无'}"
+            f" {research['hot_direction_share']:.2f}%）"
+        )
+        lines.append(
+            ' ③ 差集：热而非短 ' + ('/'.join(research['only_hot']) or '无')
+            + '；短而非热 ' + ('/'.join(research['only_short']) or '无')
+        )
+        tie_note = '（并列）' if hot_lead.get('tied') else ''
+        lines.append(
+            f" ④ 市热头向：{hot_lead.get('direction') or '无数据（缺市热项）'}{tie_note}"
+            f" {hot_lead.get('count', 0)}/{hot_lead.get('total', 0)}"
+        )
+        tie_note_s = '（并列）' if short_lead.get('tied') else ''
+        lines.append(
+            f" ⑤ 市短头向：{short_lead.get('direction') or '无数据（缺市短项）'}{tie_note_s}"
+            f" {short_lead.get('count', 0)}/{short_lead.get('total', 0)}"
+        )
+        if research['missing']:
+            lines.append(' 缺赔（不计入任何一侧）：' + ' / '.join(research['missing']))
+        if research['edge_rows']:
+            lines.append(
+                ' 同价（差为0，不计入任何一侧）：'
+                + ' / '.join(str(r['score']) for r in research['edge_rows'])
+            )
+
+        if research['verdict']:
+            verdict_line = f" ⑥ 结论：{research['verdict']}"
+        else:
+            verdict_line = (
+                ' ⑥ 结论：无法判定（缺 '
+                + '/'.join(research['verdict_gaps']) + '）'
+            )
+        lines.append(verdict_line)
+
+        if research['judgment_available']:
+            lines.append(
+                f" 研判首选 {research['first_score']}（出自{research['first_origin']}"
+                f"，差 {research['first_diff']:+.2f}）"
+                f"｜研判次选 {research['second_score']}（出自{research['second_origin']}"
+                f"，差 {research['second_diff']:+.2f}）"
+                f"｜规则：{research['rule']}"
+                + (f"｜{research['second_note']}" if research['second_note'] else '')
+            )
+        else:
+            lines.append(' 研判比分：' + research['judgment_reason'])
+        return lines
 
     @staticmethod
     def format_hot_short_distribution_tg_lines(pack: Any = None, **kwargs: Any) -> list[str]:
@@ -3816,9 +3788,11 @@ class DeepSeekAnalyzer:
         only_short = [s for s in short_seq if s not in hot_scores]
 
         lines = [head]
+        # 矩阵上方必须能单独看到这一场是谁（用户要求）：抬头行在段标题之后。
+        lines.extend(DeepSeekAnalyzer._team_pair_lines(kwargs.get('home'), kwargs.get('away')))
         lines.append(f' 市热({len(hot)})：{_counts_text(hot_lead)}｜{_head_text(hot_lead)}')
         lines.append(' 市热比分：' + ('/'.join(hot_seq) if hot_seq else '无'))
-        lines.append(f' ★市短({len(short)})：{_counts_text(short_lead)}｜{_head_text(short_lead)}')
+        lines.append(f' 市短({len(short)})：{_counts_text(short_lead)}｜{_head_text(short_lead)}')
         lines.append(' 市短比分：' + ('/'.join(short_seq) if short_seq else '无'))
         # 这两个差集**无条件打印**，即使它恰好等于上面的全集。
         #
@@ -3918,7 +3892,7 @@ class DeepSeekAnalyzer:
     def format_jingcai_hot_wdl_matrix_tg_lines(pack: Any = None, **kwargs: Any) -> list[str]:
         """`市热·胜平负比分矩阵`：市热项按胜平负分三行，比分列按**市均升序**。
 
-        与 `★市短` 的排序是两把不同的尺子（那段按 `市-竞` 升序），
+        与市短比分矩阵的排序是两把不同的尺子（那段按 `市-竞` 升序），
         各自有测试钉住，不许共用一个比较器。
         """
         p = pack if isinstance(pack, dict) else {}
@@ -3946,7 +3920,7 @@ class DeepSeekAnalyzer:
                 # 只列比分：赔率已在 `市均***竞彩对比表` 与 `市均前15` 网格里。
                 ' / '.join(str(r['score']) for r in items),
             ])
-        # 与 ★市短 一样走同一个网格出口：列=方向/项数/比分。
+        # 与市短比分矩阵一样走同一个网格出口（列不同：这里是逐比分一行）。
         _hot_grid = build_grid_lines(
             ['方向', '项数', '比分'], grid_rows,
             aligns=['center', 'right', 'left'],
@@ -3957,7 +3931,7 @@ class DeepSeekAnalyzer:
         # 只有 6 项是市热，而「胜其它/负其它」根本不在前 15 内。所以口径只写
         # 市热的定义与项数，不写「前15」。
         lines.append(
-            f' 口径：市热=市均−竞彩为正，共{len(hot)}项。三向都列出，与★市短对照。'
+            f' 口径：市热=市均−竞彩为正，共{len(hot)}项。三向都列出，与市短比分矩阵对照。'
         )
         return lines
 
@@ -4037,7 +4011,6 @@ class DeepSeekAnalyzer:
         built = DeepSeekAnalyzer.build_market_goal_top_matrix(pack, **kwargs)
         if not built['available']:
             return [head, '  未形成（没有任何一项带市均原始赔率）']
-
         # 两页共用一套列宽：按**两页全部**格子里最长的那个算，这样第 1 页与
         # 第 2 页的 `|` 落在同一组显示列上，滚动换页时列不会跳。
         longest = 0
@@ -4381,7 +4354,13 @@ class DeepSeekAnalyzer:
         # 1) 31 项对比表：优先用调用方已渲染好的行，否则按 pack 现渲染。
         _t31 = _as_lines(kwargs.get('theo_mkt_31_tg_lines'))
         _append_matrix(
-            _t31 or DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack), space_table=True,
+            _t31 or DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(
+                pack,
+                home=kwargs.get('home'), away=kwargs.get('away'),
+                source_label=kwargs.get('source_label'),
+                channel_label=kwargs.get('channel_label'),
+            ),
+            space_table=True,
         )
 
         # 1b) 市均***竞彩对比表：31 项**原始赔率**逐项对照（与上面那张表并存，
@@ -4395,36 +4374,20 @@ class DeepSeekAnalyzer:
             )
         _append_matrix(_raw_diff)
 
-        # 2) 市短矩阵：市均 vs 竞彩（需要 jc_odds_pct，用 pack 现算）
-        # 三层取值，与上面 pack 的三层一致：显式 kwarg → ds_payload 里已算好的
-        # → 按 pack 现算。生产调用点只给 ds_payload，若这里不读第二层，
-        # 就会拿 pack 重算一份，与调用方已经渲染/落盘的那份分叉。
-        short_matrix = kwargs.get('mkt_short_matrix')
-        if not isinstance(short_matrix, dict) and isinstance(payload, dict):
-            short_matrix = payload.get('mkt_short_wdl_matrix')
-        if not isinstance(short_matrix, dict):
-            short_matrix = DeepSeekAnalyzer.build_mkt_short_matrix_from_pack(pack)
-        _append_matrix(DeepSeekAnalyzer.format_mkt_short_wdl_matrix_tg_lines(
-            short_matrix,
+        # 2) 市短比分矩阵：市短 = 市均赔率 − 竞彩赔率为负的比分，按胜平负分三行。
+        #    判据只有 `split_hot_short` 一份；取数就是 31 全表本身，不另算隐含概率。
+        _append_matrix(DeepSeekAnalyzer.format_short_score_matrix_tg_lines(
+            pack,
             home=str(kwargs.get('home') or ''),
             away=str(kwargs.get('away') or ''),
         ))
 
-        # 3) 市热矩阵：市均 vs 理论（pos_rows 同口径）
-        _append_matrix(DeepSeekAnalyzer.format_mkt_hot_wdl_matrix_tg_lines(pack))
+        # 3) 市热矩阵：市均 vs 理论（pos_rows 就是这份口径）
+        _append_matrix(DeepSeekAnalyzer.format_mkt_hot_wdl_matrix_tg_lines(
+            pack, home=kwargs.get('home'), away=kwargs.get('away'),
+        ))
 
-        # 3b) ★市短·胜平负比分矩阵：市短项按三向分列，比分列按市-竞升序。
-        #     与上面第 2 段（归一化概率差）不是同一口径，两者并存。
-        _star_short = _as_lines(kwargs.get('jingcai_short_wdl_tg_lines'))
-        if not _star_short and isinstance(payload, dict):
-            _star_short = _as_lines(payload.get('jingcai_short_wdl_tg_lines'))
-        if not _star_short:
-            _star_short = DeepSeekAnalyzer.format_jingcai_short_wdl_matrix_tg_lines(
-                pack, home=kwargs.get('home'), away=kwargs.get('away'),
-            )
-        _append_matrix(_star_short)
-
-        # 3c) 市热·胜平负比分矩阵：市热项（原始赔率差 > 0），比分列按市均升序。
+        # 3b) 市热·胜平负比分矩阵：市热项（原始赔率差 > 0），比分列按市均升序。
         _hot_wdl = _as_lines(kwargs.get('jingcai_hot_wdl_tg_lines'))
         if not _hot_wdl and isinstance(payload, dict):
             _hot_wdl = _as_lines(payload.get('jingcai_hot_wdl_tg_lines'))
@@ -4435,7 +4398,7 @@ class DeepSeekAnalyzer:
         _append_matrix(_hot_wdl)
 
         # 3d) 【市热·市短分布｜冷门窗口】：市热/市短两组、两个真差集、冷门候选。
-        #     判据与 3b/3c 是同一份（`split_hot_short`），段与段之间不可能分叉。
+        #     判据与市短比分矩阵、市热矩阵是同一份（`split_hot_short`），段与段之间不可能分叉。
         _dist = _as_lines(kwargs.get('hot_short_distribution_tg_lines'))
         if not _dist and isinstance(payload, dict):
             _dist = _as_lines(payload.get('hot_short_distribution_tg_lines'))
@@ -4444,6 +4407,13 @@ class DeepSeekAnalyzer:
                 pack, home=kwargs.get('home'), away=kwargs.get('away'),
             )
         sections.append('\n'.join(_dist))
+
+        # 3e) 市短 / 市热 研判：六项对比 + 结论三选一 + 两个研判比分（首选/次选）。
+        #     与上面各段同判据；这一段是研判正文的骨架，放在它前面。
+        _research = DeepSeekAnalyzer.format_hot_short_research_tg_lines(
+            pack, home=kwargs.get('home'), away=kwargs.get('away'),
+        )
+        sections.append('\n'.join(_research))
 
         # 4) 市热超理论专表（生产传 mkt_over_theo_tg_lines；以前没读，整段消失）
         _pos_lines = _as_lines(kwargs.get('mkt_over_theo_tg_lines'))
@@ -4480,25 +4450,10 @@ class DeepSeekAnalyzer:
             )
         sections.append('\n'.join(_goal_top))
 
-        # 4b3) 视角7：顺位追踪矩阵与拓扑过滤器。
-        #      信息与上面各段正交（四维顺位 / 位移极差 / 拓扑角色 /
-        #      马尔可夫稳态 / Fisher 权重），不含任何赔率，不重复任何数字。
-        #      自成一条消息：前 15 行是一张等宽表，与相邻的网格挤在同一条里
-        #      读者分不清表头属于谁；`\x0c` 是强制分页符，与三套矩阵、市均前16
-        #      同款写法。计算在调用方（app），这里只负责装配，取不到就不出这一段。
-        _rank7 = _as_lines(kwargs.get('rank_tracking_tg_lines'))
-        if not _rank7 and isinstance(payload, dict):
-            _rank7 = _as_lines(payload.get('rank_tracking_tg_lines'))
-        if _rank7:
-            sections.append('\x0c' + '\n'.join(_rank7))
-
-        # 4c) 六盘口事实板：六块盘口逐行给值或「无数据（原因：…）」。
-        #     紧贴在研判正文之前，读者先看到缺什么，再读结论。
-        _six_fact = _as_lines(kwargs.get('six_market_fact_tg_lines'))
-        if not _six_fact and isinstance(payload, dict):
-            _six_fact = _as_lines(payload.get('six_market_fact_tg_lines'))
-        if _six_fact:
-            sections.append('\n'.join(_six_fact))
+        # 4b3) 六盘口事实板已按用户要求整段删除（不是隐藏开关）：那一段的
+        #      渲染器、API-Football 附注行与专属取数一并删除，报告里不再出现这个段落。
+        #      六盘口互洽仍在六步收敛之外独立校验（见 score_convergence_engine 的
+        #      step5），但它的结果不再渲染进 TG 报告。
 
         # 5) heat 段与 6) desc 段，按读取顺序放在最后。
         for extra_key in (
@@ -4511,7 +4466,7 @@ class DeepSeekAnalyzer:
                 extra = _as_lines(payload.get(extra_key))
             if not extra:
                 continue
-            if extra_key == 'wdl_matrix_tg_lines' and any('市短矩阵' in ln for ln in extra):
+            if extra_key == 'wdl_matrix_tg_lines' and any('市短比分矩阵' in ln for ln in extra):
                 continue
             sections.append('\n'.join(extra))
         if title_pending:
@@ -4524,7 +4479,7 @@ class DeepSeekAnalyzer:
     def compact_payload(payload: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
         return dict(payload) if isinstance(payload, dict) else {}
 
-    # 六盘口：与 app `_ensure_mobile_six` 的 `_core_ok` 同口径。
+    # 六盘口：与 app `_ensure_mobile_six` 的 `_core_ok` 同一判据。
     # 顺序即报告展示顺序；第二项是它在六盘口包里的键名。
     SIX_MARKET_BOARDS: ClassVar[tuple[tuple[str, str], ...]] = (
         ('亚盘让球', 'asian_handicap'),
@@ -4541,7 +4496,7 @@ class DeepSeekAnalyzer:
     # 新增的四段**刻意不进来**：它们描述的是「市均−竞彩」这一种关系，
     # 一场比赛可以合法地既无市短也无市热，把它列为必备会让正常报告被判残缺。
     REQUIRED_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
-        '31项市均×竞彩对比表', '市短矩阵', '市热矩阵', 'DeepSeek 数据分析研判报告',
+        '31项市均×竞彩对比表', '市短比分矩阵', '市热矩阵', 'DeepSeek 数据分析研判报告',
     )
 
     # 所有**已登记**的段名（必备 + 可选）。两件事都读它：
@@ -4550,14 +4505,10 @@ class DeepSeekAnalyzer:
     # 新段必须登记在这里，否则它会被当成上一段正文的一部分，边界永远算错。
     OPTIONAL_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
         '市均***竞彩对比表',
-        '★市短·胜平负比分矩阵',
         '市热·胜平负比分矩阵',
         '市均前15·进球赔率矩阵',
         '【市热·市短分布｜冷门窗口】',
-        # 视角7 顺位追踪矩阵：独立成条，且可以合法地整段不存在（15池凑不齐、
-        # 或上游没算），所以是可选段。登记进来是为了让 `_section_is_empty`
-        # 在它后面能正确切出段边界，不被当成上一段正文。
-        '【视角7：顺位追踪矩阵与拓扑过滤器】',
+        '【市短 / 市热 研判】',
     )
     REGISTERED_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
         REQUIRED_TG_SECTIONS + OPTIONAL_TG_SECTIONS
@@ -4821,7 +4772,7 @@ class DeepSeekAnalyzer:
                         matrix: Any = None) -> dict[str, Any]:
         """把「到底缺什么」整理成一份可复用的降级说明。
 
-        这是缺口信息的**唯一**来源：报告顶部横幅、六盘口事实板、31 表缺项行、
+        这是缺口信息的**唯一**来源：报告顶部横幅、31 表缺项行、
         以及送进模型提示词的缺失数据块，全部读这一份，所以三者不可能互相矛盾。
 
         返回值（全部是数据，不含结论）：
@@ -4893,107 +4844,6 @@ class DeepSeekAnalyzer:
         }
 
     @staticmethod
-    def format_six_market_fact_lines(source: Any = None, gaps: Any = None) -> list[str]:
-        """六盘口事实板：每块盘口恰好一行，有值写值，没值写 `无数据（原因：…）`。
-
-        以前缺口只在门禁的拒发原因里出现过一次，正文里既没有这一节、
-        也没有任何一行说「这块没有」。现在它是一节固定内容：
-        六块全在就六行真值，缺几块就有几行点名的 `无数据`，绝不省略。
-
-        另外：**API-Football 抓到的三项市场必须看得见**。波胆走 31 表与 0球~7+ 表，
-        1x2 / 亚盘 / 大小球原本抓到了却只在日志里——这里给它们在对应盘口行下面
-        各挂一行 `外盘` 标注（`api_football_boards`），澳客那一行照旧，两者不混。
-        总进球（`Exact Goals Number`）同样挂一行，因为它是 0球~7+ 表均赔的主源。
-        """
-        src: dict[str, Any] = source if isinstance(source, dict) else {}
-        gap_info = gaps if isinstance(gaps, dict) else DeepSeekAnalyzer.data_gap_report()
-        missing = set(gap_info.get('boards') or [])
-        # 外盘那几行可能挂在顶层（`six_market_union` 的并集结果），也可能只在
-        # `six_market_mobile` 里（直接拿记录/包调本函数时）。两处都认，
-        # 免得「抓到了但这一层没并上来」又变回不显示。
-        af_boards = src.get('api_football_boards')
-        if not isinstance(af_boards, dict) or not af_boards:
-            inner = src.get('six_market_mobile')
-            af_boards = inner.get('api_football_boards') if isinstance(inner, dict) else None
-        af_boards = af_boards if isinstance(af_boards, dict) else {}
-        af_lines = DeepSeekAnalyzer._format_api_football_board_lines(af_boards)
-        lines = ['🔎【六盘口事实板】']
-        for label, key in DeepSeekAnalyzer.SIX_MARKET_BOARDS:
-            value = src.get(key)
-            if label in missing or value in (None, '', {}, []):
-                if label in DeepSeekAnalyzer.STRUCTURAL_BOARDS:
-                    why = '结构性不可达——博彩公司盘口线，不在竞彩赔率源'
-                else:
-                    why = '本次未解析出——竞彩 oddsData 里有，属解析/抓取问题'
-                lines.append(f'  {label}：' + DeepSeekAnalyzer.unavailable_line(why))
-                # 澳客这一块缺、但 API-Football 有：把外盘那行接在后面，
-                # 读者至少知道「这块不是没数据，是澳客没给」。
-                lines.extend(af_lines.get(key) or [])
-                continue
-            lines.append(f'  {label}：{DeepSeekAnalyzer._format_board_value(value)}')
-            lines.extend(af_lines.get(key) or [])
-        return lines
-
-    @staticmethod
-    def _format_api_football_board_lines(af_boards: Any) -> dict[str, list[str]]:
-        """API-Football 三项市场 → 六盘口事实板里的附加行（键与六盘口同）。
-
-        只列**真拿到报价**的项；一家都没有时返回空 dict（调用方不追加任何行）。
-        文案统一 `外盘（公司名）`，与澳客那一行分开写——两套盘口不能混成一行，
-        否则读者分不清这个数字是谁家的。
-        """
-        boards = af_boards if isinstance(af_boards, dict) else {}
-        bookmaker = str(boards.get('bookmaker') or '').strip()
-        tag = f'外盘（{bookmaker}）' if bookmaker else '外盘'
-        out: dict[str, list[str]] = {}
-        winner = boards.get('match_winner')
-        if isinstance(winner, dict) and winner:
-            parts = []
-            for side, cn in (('Home', '主胜'), ('Draw', '平'), ('Away', '客胜')):
-                if winner.get(side) is not None:
-                    parts.append(f'{cn}={winner[side]:g}')
-            if parts:
-                out.setdefault('odds_1x2', []).append(f'    {tag}：' + ' '.join(parts))
-        if boards.get('asian_handicap') is not None:
-            label = str(boards.get('asian_handicap_label') or boards.get('asian_handicap'))
-            out.setdefault('asian_handicap', []).append(f'    {tag}：让球 {label}')
-        if boards.get('ou_line') is not None:
-            out.setdefault('ou_line', []).append(
-                f"    {tag}：大 {boards.get('ou_line'):g}"
-                f"（{boards.get('ou_over') if boards.get('ou_over') is not None else '—'}）"
-                f" / 小 {boards.get('ou_line'):g}"
-                f"（{boards.get('ou_under') if boards.get('ou_under') is not None else '—'}）"
-            )
-        total_goals = boards.get('total_goals')
-        if isinstance(total_goals, dict) and total_goals:
-            out.setdefault('total_goals_odds', []).append(
-                f'    {tag}：' + ' '.join(f'{k}={v:g}' for k, v in total_goals.items())
-            )
-        return out
-
-    @staticmethod
-    def _format_board_value(value: Any) -> str:
-        """把一块盘口的值渲染成一行文字；只读已有值，绝不补造。
-
-        字典的键可能是 `home`/`draw`/`away`（英文内部键）——正文只印中文名，
-        原键留在括号里，读者读得懂、排障时也对得上。字典的值一律原样格式化
-        （赔率、水位、进球数都是数据，不是语言）。
-        """
-        if isinstance(value, dict):
-            if all(isinstance(v, (int, float)) or v is None for v in value.values()):
-                bits = [
-                    f'{field_label(k)}={v:g}' if isinstance(v, (int, float)) else f'{field_label(k)}=—'
-                    for k, v in value.items()
-                ]
-                return ' '.join(bits) if bits else DeepSeekAnalyzer.unavailable_line()
-            return f'{len(value)} 项'
-        if isinstance(value, (list, tuple, set)):
-            return f'{len(value)} 项'
-        if isinstance(value, (int, float)):
-            return f'{value:g}'
-        return str(value)
-
-    @staticmethod
     def ensure_judgment_standard_sections(
         text: Any,
         payload: Any = None,
@@ -5008,7 +4858,7 @@ class DeepSeekAnalyzer:
 
         政策的反转点（用户明确要求）：以前缺六盘口或缺 DeepSeek 外壳会 `reject`，
         整份报告被换成一条「暂不分析 / 质量门拒发」的告警，用户什么都看不到。
-        现在这两件事都是**披露标签**：正文照发，缺口在顶部横幅、六盘口事实板、
+        现在这两件事都是**披露标签**：正文照发，缺口在顶部横幅、
         31 表缺项行里逐条点名。检测逻辑一点没变（三层并集、结构性 vs 本次未解析），
         变的只有结论：`reject` 恒为 False。
 
@@ -5323,7 +5173,35 @@ class DeepSeekAnalyzer:
             'betfair_data': facts.get('betfair_data') or {},
             'water_gaps': facts.get('water_gaps') or [],
         }
-        task = '给出本场竞彩研判：方向锁依据、①②比分、数据缺口。不得编造外部数据。'
+        # 研判正文只围绕市短比分与市热比分展开：用户明确要求「其余分析可以省略」。
+        # 六项逐条写死在这里，模型不可能「自由发挥」成一堆无关段落；两个研判比分
+        # 也由这一段要求给出，并且**必须与事实数据里的首选/次选逐字一致**——那两个
+        # 值是 `build_hot_short_research` 用同一份判据算出来的，不是模型自己挑的。
+        key_facts['市短市热研判'] = DeepSeekAnalyzer.build_hot_short_research(
+            facts.get('theo_mkt_31_pack') if isinstance(facts.get('theo_mkt_31_pack'), dict)
+            else {'rows': key_facts.get('theo_mkt_31_pack') or []}
+        )
+        task = (
+            '本场研判只围绕「市短比分」与「市热比分」展开，其余分析一律省略。'
+            '术语固定：市短=市均赔率减竞彩赔率为负（外围市场更认可），'
+            '市热=市均赔率减竞彩赔率为正；两者都相对竞彩，不是相对理论概率。'
+            '必须逐条写出下面六项，每项都要引用事实数据里的数字，不得改写、不得编造：\n'
+            '一、市短比分与市热比分的分布项数对比；\n'
+            '二、两者在胜平负方向上的对比占比；\n'
+            '三、热而非短与短而非热的比分对比（两个差集各列出全部比分）；\n'
+            '四、市热比分的头向（并列必须写「并列」并列出并列方向）；\n'
+            '五、市短比分的头向（并列必须写「并列」并列出并列方向）；\n'
+            '六、由以上五项得出的结论：市短比分容易胜出、市热比分容易胜出、焦灼平局，'
+            '三选一，必须明确给出一个，禁止写「综合判断」「视情况而定」；'
+            '结论必须与事实数据里「市短市热研判」的 verdict 逐字一致。\n'
+            '结论之后必须写「研判首选比分」与「研判次选比分」两行，'
+            '比分必须带具体数字（例如 2-1），只写方向、区间或胜平负都不算；'
+            '两个比分必须与事实数据里的 first_score / second_score 逐字一致，'
+            '并各自标明出自市热还是市短（对应 first_origin / second_origin）。'
+            '首选与次选不得相同；事实数据若写「无法给出 2 个研判比分」，'
+            '就原样写明缺什么，绝不编一个比分出来。'
+            '事实数据里的首选/次选为空时同样不许编造。不得编造外部数据。'
+        )
         # 两套比分盘的口径必须随提示词一起给模型：它写「其他」比较时容易把
         # 竞彩与市场的桶当同义词，从而报出一条并不存在的定价错位。
         task += '\n\n' + SCORE_BOOK_TERMINOLOGY_NOTE
@@ -5455,7 +5333,7 @@ class DeepSeekAnalyzer:
         判据是「这一段是**表格/矩阵**」，由 `table_row_columns` 定：网格行
         （`| a | b | c | d |`）与**空格对齐表**（≥4 列、列间 ≥2 个空格）
         都算，且必须**连续 ≥ `TABLE_MIN_ROWS` 行**。以前判据是「这一行含 `|`」，
-        于是 31 项对比表、视角7 顺位表这类空格对齐表一行都没进 `<pre>`，
+        于是 31 项对比表这类空格对齐表一行都没进 `<pre>`，
         在用户手机的比例字体里逐列错开。
 
         段标题行（`📈【…】` 那种带 emoji 的）留在块外——emoji 宽度不可靠，
@@ -5823,6 +5701,115 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def summarize_hot_top8_hit_rate(items: Any) -> dict[str, Any]:
+        """统计「赛果落在市热全列」的比例。
+
+        这是复盘报告、学习报告、Streamlit 指标三处读的**唯一**统计口。
+
+        **分母只算有矩阵的场次**：没有市热榜单的场次不进分母（这是口径，
+        不是容错）——把它们算进去等于把「没数据」当成「没命中」。
+
+        键名同时给两套，因为三个调用点历史上一半读这一套、一半读那一套：
+          hit / eligible / hit_rate_pct   ← 三个调用点实际读的（`_hot8_sum.get('hit')`）
+          hits / total / hit_rate         ← 旧键，保留给既有调用点不炸
+        `hit_rate_pct` 是**百分数**（0~100），`hit_rate` 是**小数**（0~1）。
+        """
+        rows = list(items or []) if not isinstance(items, dict) else list(items.values())
+        annotated = [
+            r for r in rows
+            if isinstance(r, dict)
+            and isinstance(r.get('hot_top8_result'), dict)
+            and r['hot_top8_result'].get('available')
+        ]
+        hits = sum(1 for r in annotated if r['hot_top8_result'].get('in_hot8'))
+        total = len(rows)
+        eligible = len(annotated)
+        return {
+            'hit': hits,
+            'eligible': eligible,
+            'hit_rate_pct': (hits / eligible * 100.0) if eligible else None,
+            'hits': hits,
+            'total': total,
+            'hit_rate': (hits / eligible) if eligible else 0.0,
+        }
+
+    @staticmethod
+    def summarize_hot_short_hit_groups(items: Any) -> dict[str, Any]:
+        """按「市短 / 市热 / 热而非短 / 短而非热 / 头向」分组统计赛果兑现。
+
+        用户要求：机器学习复盘不能只做整体准确率，必须针对市短比分与市热比分的
+        打出情况分开复盘——命中的是市短还是市热、哪个头向兑现、两个差集各自兑现率。
+
+        每一场记录按 `theo_mkt_31_pack`（或 `correct_score_page_avg` 等）重建 31 项
+        赔率差，再用**唯一判据** `split_hot_short` 分组。赛果（`actual_score`）落在
+        哪一组就记该组一次命中。
+
+        组（互斥，分母是该场该组的项数）：
+          * `市短` / `市热` —— 两组的比分集合；
+          * `热而非短` / `短而非热` —— 两个差集；
+          * `市短头向` / `市热头向` —— 该组头向方向上的比分。
+
+        **分母只算「有 31 项赔率差」的场次**：没有 pack 的场次不进分母（那是
+        「没数据」，不是「没命中」）。缺赔的比分不进任何一组。
+        """
+        rows = list(items or []) if not isinstance(items, dict) else list(items.values())
+        groups = ('市短', '市热', '热而非短', '短而非热', '市短头向', '市热头向')
+        stats: dict[str, dict[str, int]] = {
+            name: {'hit': 0, 'denominator': 0, 'matched_matches': 0} for name in groups
+        }
+        eligible = 0
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            actual = str(row.get('actual_score') or '').replace(':', '-').replace(' ', '').strip()
+            if not actual or actual in ('➖', '⟖', '?', '无'):
+                continue
+            pack = row.get('theo_mkt_31_pack')
+            if not isinstance(pack, dict) or not pack.get('rows'):
+                # 从记录上重建一份只够分组的 31 项（不抓取、不造数）。
+                pack = {'rows': [
+                    {
+                        'score': score,
+                        'market_odds_raw': (row.get('correct_score_page_avg') or {}).get(score)
+                        if isinstance(row.get('correct_score_page_avg'), dict) else None,
+                        'jc_odds_raw': (row.get('jc_score_odds') or {}).get(score)
+                        if isinstance(row.get('jc_score_odds'), dict) else None,
+                    }
+                    for score in JCZQ_ODDS_ORDER
+                ]}
+            rows31 = DeepSeekAnalyzer._raw_odds_rows(pack)
+            if not any(r.get('diff') is not None for r in rows31):
+                continue
+            eligible += 1
+            parts = DeepSeekAnalyzer.split_hot_short(rows31)
+            short = {str(r['score']) for r in parts['short']}
+            hot = {str(r['score']) for r in parts['hot']}
+            only_hot = hot - short
+            only_short = short - hot
+            short_dir = DeepSeekAnalyzer.leading_direction(parts['short']).get('direction') or ''
+            hot_dir = DeepSeekAnalyzer.leading_direction(parts['hot']).get('direction') or ''
+            buckets = {
+                '市短': short,
+                '市热': hot,
+                '热而非短': only_hot,
+                '短而非热': only_short,
+                '市短头向': {s for s in short if _score_wdl(s) == short_dir},
+                '市热头向': {s for s in hot if _score_wdl(s) == hot_dir},
+            }
+            for name, members in buckets.items():
+                stats[name]['denominator'] += len(members)
+                if actual in members:
+                    stats[name]['hit'] += 1
+                    stats[name]['matched_matches'] += 1
+        out: dict[str, Any] = {'eligible': eligible, 'groups': {}}
+        for name in groups:
+            entry = stats[name]
+            denominator = entry['denominator']
+            out['groups'][name] = {
+                'hit': entry['hit'],
+                'denominator': denominator,
+                'hit_rate_pct': (entry['hit'] / denominator * 100.0) if denominator else None,
+            }
+        return out
         """统计「赛果落在市热全列」的比例。
 
         这是复盘报告、学习报告、Streamlit 指标三处读的**唯一**统计口。

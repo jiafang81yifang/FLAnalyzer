@@ -1,20 +1,15 @@
-"""Exact-score matrices: 31 scores, 15 tactical pools, and the minimum-|delta| top 8.
+"""Exact-score matrices: 31 scores and the minimum-|delta| top 8.
 
-命名警告（必读）：本模块的 15 个「战术池」按比分组合与战术语义把 31 项全集
-切成 15 个固定桶（互斥、无遗漏、永不截断），每个池是一条聚合行。
+用户 2026-11-29 要求关闭 TG 报告里的「15 战术池矩阵」段，并把数据层一并删除：
+「战术池」是 31 项全集的固定 15 桶聚合，它唯一的用途就是那一张表，报告下线后
+没有任何用户可见的消费点（TG 渲染、Markdown 渲染、CLI 都不再输出它）。因此
+``TacticalPoolRow`` / ``build_tactical_pools`` / ``TACTICAL_POOL_DEFINITIONS`` /
+``matrix_tactical_pools`` 全部删除，不留「以后可能用」的死代码。
 
-它 **不是** app_v84_hermes 里的 ``pool15_enriched``：后者是
-``ranked_scores[:15]`` 按模型概率取出的逐比分候选清单，元素是
-``score / theory / market / ibi / delta`` 的单比分 dict，会被截断。
+剩下两套矩阵：31 项逐项矩阵、最低前 8 均差矩阵。
 
-一句话区别：**战术池是 31 项全集的固定 15 桶聚合，pool15_enriched 是概率
-Top-15 的比分清单**。两者元素类型、基数、语义都不同，禁止互相赋值、禁止
-zip、禁止把它们喂给任何以「概率 Top-15 清单」为形参的函数（例如
-``run_ventropy_pipeline`` 的第二个参数、``evaluate_pool15_battle`` 的入参）。
-
-本模块的公开标识一律使用 ``tactical_pool`` / ``matrix_tactical_pools``，
-刻意不含 ``pool15`` 字样；``THIRTY_ONE_SCORES`` / ``CANONICAL_PIPELINE_ORDER`` /
-``PIPELINE_POSITION`` 三者关系见各自 docstring。
+``THIRTY_ONE_SCORES`` / ``CANONICAL_PIPELINE_ORDER`` / ``PIPELINE_POSITION``
+三者关系见各自 docstring。
 """
 from __future__ import annotations
 
@@ -30,7 +25,7 @@ from blade_deepseek_pipeline import assert_grid_aligned, build_grid_lines
 
 
 class MatrixIntegrityError(ValueError):
-    """31 比分矩阵、15 战术池矩阵或最低前 8 均差矩阵构建时因缺失/非法数据抛出的熔断异常。"""
+    """31 比分矩阵或最低前 8 均差矩阵构建时因缺失/非法数据抛出的熔断异常。"""
 
 
 # 标准 31 个精确比分全集（顺序与竞彩/澳客 31 项保持一致，用户指定，勿改）。
@@ -89,28 +84,6 @@ EXPECTED_DIRECTION_COUNTS: dict[str, int] = {"WIN": 13, "DRAW": 5, "LOSS": 13}
 # 第 1 名与第 2 名比值 <= 该阈值即判为均势（1.35 均势检测）。
 EQUAL_MATCH_RATIO_THRESHOLD: float = 1.35
 
-# 15 战术池定义（覆盖全部 31 个比分，互斥无遗漏）。
-# 注意：这不是「概率 Top-15 比分清单」，见模块 docstring。
-TACTICAL_POOL_DEFINITIONS: list[tuple[str, str, tuple[str, ...]]] = [
-    ("P01_WIN_LOW_LOCK", "主胜零封一球池", ("1-0",)),
-    ("P02_WIN_TWO_LOCK", "主胜零封两球池", ("2-0",)),
-    ("P03_WIN_TIGHT_MID", "主胜一球胶着池", ("2-1", "3-2")),
-    ("P04_WIN_THREE_PLUS", "主胜三球优势池", ("3-0", "3-1")),
-    ("P05_WIN_HEAVY_BLOWOUT", "主胜四球及以上穿盘池", ("4-0", "4-1", "4-2", "5-0", "5-1", "5-2")),
-    ("P06_WIN_OVERKILL", "主胜极端杀穿尾部池", ("胜其它",)),
-    ("P07_DRAW_ZERO", "闷平零球防线池", ("0-0",)),
-    ("P08_DRAW_ONE", "一球对攻平局池", ("1-1",)),
-    ("P09_DRAW_HIGH", "多球激战平局池", ("2-2", "3-3", "平其它")),
-    ("P10_LOSS_LOW_LOCK", "客胜零封一球池", ("0-1",)),
-    ("P11_LOSS_TWO_LOCK", "客胜零封两球池", ("0-2",)),
-    ("P12_LOSS_TIGHT_MID", "客胜一球胶着池", ("1-2", "2-3")),
-    ("P13_LOSS_THREE_PLUS", "客胜三球优势池", ("0-3", "1-3")),
-    ("P14_LOSS_HEAVY_BLOWOUT", "客胜四球及以上穿盘池", ("0-4", "1-4", "2-4", "0-5", "1-5", "2-5")),
-    ("P15_LOSS_OVERKILL", "客胜极端杀穿尾部池", ("负其它",)),
-]
-
-TACTICAL_POOL_COUNT: int = 15
-
 
 @dataclass(frozen=True)
 class ScoreMatrixRow:
@@ -134,39 +107,6 @@ class ScoreMatrixRow:
     is_core_protected: bool
     is_overkill_tail: bool
     has_market_price: bool = True
-
-
-@dataclass(frozen=True)
-class TacticalPoolRow:
-    """15 战术池矩阵单行条目（固定分桶聚合，不是概率 Top-15 清单）。
-
-    ``core_ratio`` 与 ``core_heat_ratio`` 的分工：
-      - ``core_ratio = core_count / len(scores)``：核心比分在池内的**个数**占比。
-        在本模块固定的 15 池定义下，5 个核心比分各自独占一个单比分池，
-        因此它只会取 0.0 或 1.0，等价于「这个池是不是核心池」的布尔量，
-        不携带任何富集度信息。保留它只为满足需求原文，请勿当作连续指标。
-      - ``core_heat_ratio = core_heat_seats / total_heat_seats``：核心比分的
-        **热度席位**占池内全部热度的比例，是真正连续的富集度指标。
-        分母为 0（池内无人下注）时返回 ``None`` —— 无定义就是无定义，
-        绝不兜底成 0.0。
-    """
-
-    pool_id: str
-    pool_name: str
-    scores: tuple[str, ...]
-    avg_market_odds: float | None
-    avg_lottery_odds: float
-    avg_delta: float | None
-    abs_avg_delta: float | None
-    total_heat_seats: int
-    core_count: int
-    core_ratio: float
-    overkill_count: int
-    core_heat_seats: int
-    core_heat_ratio: float | None
-    priced_count: int = 0
-    """池内**有真实市均报价**的比分个数。池均市均/池均差只对这些比分求值；
-    为 0 时 ``avg_market_odds`` / ``avg_delta`` / ``abs_avg_delta`` 均为 ``None``。"""
 
 
 @dataclass(frozen=True)
@@ -213,7 +153,6 @@ class CompleteScoreMatrices:
 
     match_id: str
     matrix_31: list[ScoreMatrixRow]
-    matrix_tactical_pools: list[TacticalPoolRow]
     top_8_min_abs_delta: list[Top8DeltaRow]
     rank1_rank2_ratio: float | None
     is_even_match: bool | None
@@ -330,40 +269,6 @@ def _mean(values: Sequence[float], label: str) -> float:
     return statistics.mean(values)
 
 
-def _validate_tactical_pool_definitions(
-    definitions: Sequence[tuple[str, str, tuple[str, ...]]],
-) -> None:
-    """入口自校验 15 战术池定义表：覆盖 31 项、无重复、每池非空、池 id 唯一。"""
-    if len(definitions) != TACTICAL_POOL_COUNT:
-        raise MatrixIntegrityError(
-            f"[矩阵熔断] 战术池定义表应有 {TACTICAL_POOL_COUNT} 个池，实际 {len(definitions)} 个"
-        )
-    expected = set(THIRTY_ONE_SCORES)
-    seen: dict[str, str] = {}
-    pool_ids: set[str] = set()
-    for pool_id, _pool_name, pool_scores in definitions:
-        if pool_id in pool_ids:
-            raise MatrixIntegrityError(f"[矩阵熔断] 战术池编号重复: {pool_id}")
-        pool_ids.add(pool_id)
-        if not pool_scores:
-            raise MatrixIntegrityError(f"[矩阵熔断] 战术池 {pool_id} 为空，未包含任何比分")
-        for score in pool_scores:
-            if score not in expected:
-                raise MatrixIntegrityError(
-                    f"[矩阵熔断] 战术池 {pool_id} 含未知比分 {score}，不在 31 项全集内"
-                )
-            if score in seen:
-                raise MatrixIntegrityError(
-                    f"[矩阵熔断] 比分 {score} 同时出现在 {seen[score]} 与 {pool_id} 两个战术池，违反互斥"
-                )
-            seen[score] = pool_id
-    missing = [score for score in THIRTY_ONE_SCORES if score not in seen]
-    if missing:
-        raise MatrixIntegrityError(
-            f"[矩阵熔断] 战术池定义表漏项，未覆盖比分: {missing}"
-        )
-
-
 def _top8_sort_key(row: ScoreMatrixRow) -> tuple[float, int, int, int, float, int]:
     """最低前 8 的确定性排序键（并列时逐级打破平手）。
 
@@ -391,71 +296,6 @@ def _top8_sort_key(row: ScoreMatrixRow) -> tuple[float, int, int, int, float, in
     )
 
 
-def build_tactical_pools(
-    row_by_score: Mapping[str, ScoreMatrixRow],
-    definitions: Sequence[tuple[str, str, tuple[str, ...]]] | None = None,
-) -> list[TacticalPoolRow]:
-    """把 31 个比分行聚成 15 个战术池行。
-
-    池级 ``avg_delta`` 由 ``avg_market_odds - avg_lottery_odds`` **派生**（不再二次
-    round），这是唯一真相：读者自己减一遍永远逐位对得上，不再与「每行 delta 先
-    round 再平均」的另一条舍入路径并存。展示层统一用 ``:.4f`` 格式化。
-
-    **分母只数有真实市均报价的行**（``has_market_price``）。竞彩填充项市均为
-    ``None``，若按 0 参与平均会静默拉低池均；这里直接把它们排除在
-    ``avg_market_odds`` / ``avg_delta`` 之外，并记 ``priced_count``。整池没有
-    任何有价行时三个字段均为 ``None``——「没有可比价」不等于「均差为 0」。
-    ``avg_lottery_odds`` 仍按池内全部行求值（竞彩赔率对这 31 项都有值）。
-    """
-    defs = TACTICAL_POOL_DEFINITIONS if definitions is None else definitions
-    _validate_tactical_pool_definitions(defs)
-
-    pools: list[TacticalPoolRow] = []
-    for pool_id, pool_name, pool_scores in defs:
-        pool_rows = [row_by_score[score] for score in pool_scores]
-        priced = [r for r in pool_rows if r.has_market_price]
-        label = f"战术池 {pool_id}"
-        if priced:
-            # priced 只含 has_market_price 的行，其 market_avg_odds 必然非 None
-            priced_odds = [
-                r.market_avg_odds for r in priced if r.market_avg_odds is not None
-            ]
-            avg_m: float | None = round(
-                _mean(priced_odds, f"{label} avg_market_odds"), 4
-            )
-        else:
-            avg_m = None
-        avg_j = round(_mean([r.lottery_odds for r in pool_rows], f"{label} avg_lottery_odds"), 4)
-        if avg_m is None:
-            avg_d: float | None = None
-            abs_d: float | None = None
-        else:
-            avg_d = avg_m - avg_j
-            abs_d = abs(avg_d)
-        total_heat = sum(r.heat_seats for r in pool_rows)
-        core_rows = [r for r in pool_rows if r.is_core_protected]
-        core_heat = sum(r.heat_seats for r in core_rows)
-        pools.append(
-            TacticalPoolRow(
-                pool_id=pool_id,
-                pool_name=pool_name,
-                scores=tuple(pool_scores),
-                avg_market_odds=avg_m,
-                avg_lottery_odds=avg_j,
-                avg_delta=avg_d,
-                abs_avg_delta=abs_d,
-                total_heat_seats=total_heat,
-                core_count=len(core_rows),
-                core_ratio=len(core_rows) / len(pool_rows),
-                overkill_count=sum(1 for r in pool_rows if r.is_overkill_tail),
-                core_heat_seats=core_heat,
-                core_heat_ratio=(core_heat / total_heat) if total_heat else None,
-                priced_count=len(priced),
-            )
-        )
-    return pools
-
-
 def build_score_matrices(
     match_id: str,
     market_avg_scores: dict[str, Any],
@@ -465,8 +305,7 @@ def build_score_matrices(
 ) -> CompleteScoreMatrices:
     """基于完整 31 项比分数据构建：
     1) 31 个比分矩阵
-    2) 15 战术池比分矩阵
-    3) 最低前 8 均差矩阵
+    2) 最低前 8 均差矩阵
 
     严格要求 31 项比分全部齐备，缺失任何一项立即抛错，禁止默认值兜底。
 
@@ -489,9 +328,6 @@ def build_score_matrices(
         raise MatrixIntegrityError(
             f"[矩阵熔断] 无市均报价项列表（unpriced_scores）含未知比分: {unknown_unpriced}"
         )
-
-    # 入口先校验 15 战术池定义表，避免漏项/重复/未知比分拖到中途才炸。
-    _validate_tactical_pool_definitions(TACTICAL_POOL_DEFINITIONS)
 
     # 严格校验 31 个比分全集无缺失、无多余未知项
     expected_set = set(THIRTY_ONE_SCORES)
@@ -558,10 +394,7 @@ def build_score_matrices(
             "[矩阵熔断] 31 项全部无市均报价，三套矩阵无可比价（拒绝全 None 出表）"
         )
 
-    # 2. 构建 15 战术池矩阵
-    matrix_tactical_pools = build_tactical_pools(row_by_score, TACTICAL_POOL_DEFINITIONS)
-
-    # 3. 构建最低前 8 均差矩阵（按 abs_delta 升序取前 8，并列时逐级打破平手）。
+    # 2. 构建最低前 8 均差矩阵（按 abs_delta 升序取前 8，并列时逐级打破平手）。
     #    只在有市均报价的行里选：竞彩填充项的 Δ 是恒等式，混进来会占满 Top-8。
     sorted_by_abs = sorted(priced_rows, key=_top8_sort_key)
     top8_raw = sorted_by_abs[:8]
@@ -660,7 +493,6 @@ def build_score_matrices(
     return CompleteScoreMatrices(
         match_id=clean_match_id,
         matrix_31=matrix_31,
-        matrix_tactical_pools=matrix_tactical_pools,
         top_8_min_abs_delta=top_8_min_abs_delta,
         rank1_rank2_ratio=rank1_rank2_ratio,
         is_even_match=is_even_match,
@@ -727,19 +559,6 @@ def _direction_cn_label(direction: Any) -> str:
     return _DIRECTION_CN_LABELS.get(token, token)
 
 
-def _pool_label(pool: Any) -> str:
-    """战术池 → `中文池名（英文池 id）`。
-
-    池 id 是代码里的稳定标识，删掉它读者与排障者就都追不回是哪一桶；
-    保留在括号里，中文名在前面承担「给人读」的职责。
-    """
-    name = str(getattr(pool, 'pool_name', '') or '').strip()
-    pid = str(getattr(pool, 'pool_id', '') or '').strip()
-    if name and pid:
-        return f'{name}（{pid}）'
-    return name or pid or '未命名战术池'
-
-
 def format_matrices_markdown(bundle: CompleteScoreMatrices) -> str:
     """将三套矩阵格式化为清晰的 Markdown 表格输出。
 
@@ -759,26 +578,7 @@ def format_matrices_markdown(bundle: CompleteScoreMatrices) -> str:
             f"{'是' if r.is_core_protected else '否'} | {'是' if r.is_overkill_tail else '否'} |"
         )
 
-    lines.append("\n## 二、 15 战术池比分矩阵\n")
-    lines.append(
-        "| 池编号 | 池名称 | 包含比分 | 池均市均 | 池均竞彩 | 池均差(Δ) | 绝对池均差 | "
-        "合计热度 | 核心数 | 核心占比 | 尾部数 | 核心热度 | 核心热占比 | 有价项 |"
-    )
-    lines.append(
-        "| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | "
-        ":---: | :---: | :---: | :---: | :---: | :---: |"
-    )
-    for p in bundle.matrix_tactical_pools:
-        heat_ratio = "无定义(池内零热度)" if p.core_heat_ratio is None else f"{p.core_heat_ratio:.4f}"
-        lines.append(
-            f"| {_cell(p.pool_id)} | {_cell(p.pool_name)} | {_cell(', '.join(p.scores))} | "
-            f"{_fmt_odds(p.avg_market_odds)} | {p.avg_lottery_odds:.2f} | "
-            f"{_fmt_delta(p.avg_delta)} | {_fmt_abs(p.abs_avg_delta)} | {p.total_heat_seats} | "
-            f"{p.core_count} | {p.core_ratio:.4f} | {p.overkill_count} | "
-            f"{p.core_heat_seats} | {heat_ratio} | {p.priced_count}/{len(p.scores)} |"
-        )
-
-    lines.append("\n## 三、 最低前 8 均差矩阵（按 |Δ| 升序）\n")
+    lines.append("\n## 二、 最低前 8 均差矩阵（按 |Δ| 升序）\n")
     lines.append("| 排名 | 比分 | 方向 | 均差(Δ) | 最小均差 | 竞彩赔率 | 热度席位 | 第1名倍数 |")
     lines.append("| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
     for t in bundle.top_8_min_abs_delta:
@@ -873,8 +673,7 @@ def format_matrices_telegram(bundle: CompleteScoreMatrices, max_len: int = 4096)
 
     市均无报价的行显示 ``—``，不显示 0.00；池均差同理。
 
-    正文只说中文：方向列、战术池名、三向摘要标签全部走中文；战术池的英文 id
-    仍留在括号里（`P01_WIN_LOW_LOCK`），排障时照旧能追回代码。
+    正文只说中文：方向列、三向摘要标签全部走中文。
 
     **三张表的表体一律走 `build_grid_lines`**（全仓唯一的网格出口）：
     用户 2026-11-29 要求「所有矩阵统一采用等宽对齐」。改前这里用
@@ -900,17 +699,6 @@ def format_matrices_telegram(bundle: CompleteScoreMatrices, max_len: int = 4096)
             ) if tag) or NO_PRICE_MARK,
         ]
         for r in bundle.matrix_31
-    ]
-    pool_rows = [
-        [
-            _pool_label(p),
-            _fmt_delta(p.avg_delta),
-            str(p.total_heat_seats),
-            f'{p.core_count}/{len(p.scores)}',
-            f'{p.priced_count}/{len(p.scores)}',
-            '无定义' if p.core_heat_ratio is None else format(p.core_heat_ratio, '.2f'),
-        ]
-        for p in bundle.matrix_tactical_pools
     ]
     top8_rows = [
         [
@@ -953,19 +741,16 @@ def format_matrices_telegram(bundle: CompleteScoreMatrices, max_len: int = 4096)
             + f"（其余 {31 - bundle.market_priced_count} 项市均无报价，为竞彩填充）"
         ],
     ]
-    # 四段各自成一张网格；表头行 = 段的第二个元素（段名那一行）。
+    # 每段各自成一张网格；表头行 = 段的第二个元素（段名那一行）。
     # 摘要段是「标签：值」而非列表，保持原样（不是矩阵，见报告）。
+    # 15 战术池那一张已按用户要求删除，原【三】顺延为【二】、原【四】为【三】。
     grids = [
         (f"📊 赛事 {bundle.match_id} 三套比分矩阵",
          '【一、31 项比分矩阵】',
          ['比分', '向', '市均赔率', '竞彩赔率', 'Δ', '热', '标记'],
          m31_rows,
          ['left', 'center', 'right', 'right', 'right', 'right', 'left']),
-        (None, '【二、15 战术池矩阵】',
-         ['战术池', '均Δ', '热', '核', '有价', '核热'],
-         pool_rows,
-         ['left', 'right', 'right', 'center', 'center', 'right']),
-        (None, '【三、最低前 8 均差矩阵】',
+        (None, '【二、最低前 8 均差矩阵】',
          ['名次', '比分', '向', '均差绝对值', '竞彩赔率', '热', '相对第1'],
          top8_rows,
          ['center', 'left', 'center', 'right', 'right', 'right', 'right']),
@@ -976,14 +761,13 @@ def format_matrices_telegram(bundle: CompleteScoreMatrices, max_len: int = 4096)
         assert_grid_aligned(section_title, rows)
         prefix = f"{page_title}\n{section_title}" if page_title else section_title
         out.append(f"{prefix}\n" + '\n'.join(rows))
-    out.append("【四、三向 |Δ| 摘要】\n" + '\n'.join(row[0] for row in summary_rows))
+    out.append("【三、三向 |Δ| 摘要】\n" + '\n'.join(row[0] for row in summary_rows))
     # 分页仍走既有的 `paginate_tg_sections`（按行切、每页重挂小节表头），
     # 与 0球表/市均前16 同一套：矩阵段的分页由页宽决定，不另写一份。
     sections = [
         ([out[0].splitlines()[0], out[0].splitlines()[1]], out[0].splitlines()[2:]),
         ([out[1].splitlines()[0]], out[1].splitlines()[1:]),
         ([out[2].splitlines()[0]], out[2].splitlines()[1:]),
-        ([out[3].splitlines()[0]], out[3].splitlines()[1:]),
     ]
     return paginate_tg_sections(sections, max_len=max_len)
 
@@ -1026,7 +810,7 @@ def _provenance_of(rec: Mapping[str, Any] | None) -> dict[str, str]:
 def _jc_filled_scores(rec: Mapping[str, Any] | None) -> list[str]:
     """记录里「市均其实来自竞彩官方」的比分（merge_cs31 的填充项）。
 
-    出处来源三层，与 ``blade_deepseek_pipeline.resolve_cs31_provenance`` 同口径：
+    出处来源三层，与 ``blade_deepseek_pipeline.resolve_cs31_provenance`` 同一判据：
       1. ``rec['cs31_provenance']`` 显式出处（新记录）；
       2. 没有出处表时从 ``rec['correct_score_books_avg']``（原始市均页的键集）
          反推：在键集里 = desktop_cs，不在 = jc_official（老记录）；

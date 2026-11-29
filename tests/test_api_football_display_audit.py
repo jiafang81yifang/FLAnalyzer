@@ -12,7 +12,8 @@
 本文件把结论钉成可执行断言：
 
   * 抓取点只留一处（重复的那次已删）；
-  * 三项市场在六盘口事实板里各出现一行 `外盘（公司名）`，且**不覆盖**澳客那行；
+  * 三项市场的「外盘」附注行随六盘口事实板一起删除（该段已整段下线）；
+    抓取点、总进球 8 档进 0球~7+ 表、记录→payload 折叠这三条仍然成立；
   * 总进球 8 档出现在 0球~7+ 表的均赔行与出处行；
   * 死参数（`api_football_odds_response`，一直是 `{'response': []}`）已删除。
 """
@@ -86,53 +87,25 @@ def test_odds_res_placeholder_is_gone_from_the_realtime_path() -> None:
 # --------------------------------------------------------------------------- #
 # 2. 三项市场 + 总进球：真的出现在报告段落里
 # --------------------------------------------------------------------------- #
-def test_six_market_board_shows_every_api_football_board_it_has() -> None:
-    """1x2 / 亚盘 / 大小球 / 总进球 各有一行 `外盘（Bet365）`，数值逐项可核对。"""
-    src = {'six_market_mobile': {'api_football_boards': dict(AF_BOARDS)}}
-    lines = DA.format_six_market_fact_lines(src, {'boards': []})
-    text = '\n'.join(lines)
-    assert '外盘（Bet365）：主胜=2.1 平=3.4 客胜=3.6' in text
-    assert '外盘（Bet365）：让球 -0.25' in text
-    assert '外盘（Bet365）：大 2.5（1.95） / 小 2.5（1.85）' in text
-    assert '外盘（Bet365）：0球=15 1球=6.5 2球=4 3球=4 4球=5 5球=8 6球=15 7+=17' in text
+def test_six_market_fact_board_is_gone_from_the_report_surface() -> None:
+    """六盘口事实板已按用户要求整段删除（删代码，不是隐藏开关）。
 
+    原来那 5 条守卫断言的是这一节的逐行渲染（外盘附注、六行固定内容、
+    总进球档位中文名）。功能删除后它们只能断言一个不存在的函数，所以连同功能
+    一起删除；**没有**因此放宽任何仍然有效的断言——API-Football 抓取点、
+    总进球 8 档进 0球~7+ 表、记录→payload 折叠这三组守卫都原样保留在上面与下面。
+    """
+    assert not hasattr(DA, 'format_six_market_fact_lines')
+    assert not hasattr(DA, '_format_api_football_board_lines')
+    assert 'format_six_market_fact_lines' not in APP_SOURCE
+    # 只允许剩下「已删除」这类迁移说明；功能性的段名与函数名一律不许出现。
+    residue = [
+        ln for ln in APP_SOURCE.splitlines()
+        if '六盘口事实板' in ln and '已按用户要求整段删除' not in ln
+    ]
+    assert not residue, residue
+    assert 'format_six_market_fact_lines' not in APP_SOURCE
 
-def test_api_football_rows_do_not_overwrite_the_okooo_rows() -> None:
-    """澳客那行照旧，外盘另起一行：两套盘口不混成一行。"""
-    src = {
-        'asian_handicap': -0.5,
-        'six_market_mobile': {'api_football_boards': dict(AF_BOARDS)},
-    }
-    lines = DA.format_six_market_fact_lines(src, {'boards': []})
-    idx_okooo = next(i for i, ln in enumerate(lines) if ln.startswith('  亚盘让球：'))
-    assert '-0.5' in lines[idx_okooo]
-    assert '外盘（Bet365）：让球 -0.25' in lines[idx_okooo + 1]
-
-
-def test_api_football_boards_help_when_only_the_market_side_has_data() -> None:
-    """澳客那块缺、API-Football 有：`无数据` 行后面紧跟外盘行，不是一片空白。"""
-    src = {'six_market_mobile': {'api_football_boards': dict(AF_BOARDS)}}
-    lines = DA.format_six_market_fact_lines(src, {'boards': []})
-    idx = next(i for i, ln in enumerate(lines) if ln.startswith('  大小球：'))
-    assert '无数据（原因：' in lines[idx]
-    assert '外盘（Bet365）：大 2.5' in lines[idx + 1]
-
-
-def test_no_api_football_boards_means_no_extra_lines() -> None:
-    """一家都没有时不追加任何行（六盘口仍恰好六行）。"""
-    lines = DA.format_six_market_fact_lines({'six_market_mobile': {}}, {'boards': []})
-    assert len(lines) == 1 + len(DA.SIX_MARKET_BOARDS)
-    assert not any('外盘' in ln for ln in lines)
-
-
-def test_total_goals_board_keys_are_not_rendered_as_unknown_fields() -> None:
-    """总进球盘的键是进球档位，不许印成「未登记字段（0）」。"""
-    lines = DA.format_six_market_fact_lines(
-        {'total_goals_odds': {'0': 3.1, '7+': 22.0}}, {'boards': []},
-    )
-    text = '\n'.join(lines)
-    assert '未登记字段' not in text
-    assert '0球=3.1' in text and '7+=22' in text
 
 
 # --------------------------------------------------------------------------- #

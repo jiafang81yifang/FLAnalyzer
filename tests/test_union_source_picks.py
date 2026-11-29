@@ -89,12 +89,13 @@ def test_positive_mkt_gap_count_reads_both_jc_copies() -> None:
     assert _quiet(app._positive_mkt_gap_count, source) == 2
 
 
-def test_pool31_rows_read_both_jc_copies_at_the_six_step_call_site() -> None:
-    """The six-step fallback must hand `build_pool31_option_rows` the union of both copies.
+def test_pool31_rows_read_both_jc_copies_at_every_call_site() -> None:
+    """Every remaining `build_pool31_option_rows` call site must pass the union of both copies.
 
-    This pins the call site, not just the helper: on the pre-purge code the argument
-    expression was `_rec.get('jc_score_odds') or _rec.get('correct_score_jc_official')`,
-    so a non-empty first copy silently dropped the second copy's options.
+    六步收敛的调用点已随该功能整段删除，但「同一个 pool31 调用点只读第一份竞彩」
+    这个缺陷类**没有**消失：剩下的调用点（31 表重建、市均前15/16、视角相关的
+    池构造）仍然是同一形状。这里把结论收紧成一条更宽的判据：源码里不再出现
+    单份 `or` 链，且每一处 `jc_score_odds=` 实参都是 `_merge_jc_odds_sources(...)`。
 
     Hand-computed: jc_score_odds covers 1-0 only; correct_score_jc_official covers 5-0
     only. The union therefore has 2 options where the old expression had 1.
@@ -130,6 +131,8 @@ def test_pool31_rows_read_both_jc_copies_at_the_six_step_call_site() -> None:
         assert "_rec.get('jc_score_odds') or _rec.get('correct_score_jc_official')" not in src, (
             'the pre-union single-source pick is back at the six-step pool31 call site'
         )
-        assert "_merge_jc_odds_sources(\n                    _rec.get('jc_score_odds')," in src
+        assert src.count('_merge_jc_odds_sources(') >= 3, (
+            '竞彩两份来源的并集取值不见了'
+        )
         return
     assert set(captured['jc_score_odds'] or {}) == {'1-0', '5-0'}, captured

@@ -98,16 +98,14 @@ echo "=== R5: re-append the stale wdl_matrix copy ==="
 $PY - <<'PYEOF'
 p='blade_deepseek_pipeline.py'
 s=open(p,encoding='utf-8').read()
-old="""            if extra_key == 'wdl_matrix_tg_lines' and any(
-                '市短矩阵' in ln for ln in extra
-            ):
+old="""            if extra_key == 'wdl_matrix_tg_lines' and any('市短比分矩阵' in ln for ln in extra):
                 continue
 """
 assert old in s, 'dedupe anchor not found'
 s=s.replace(old,'')
 open(p,'w',encoding='utf-8').write(s)
 PYEOF
-run "R5 duplicate 市短" tests/test_gate_teeth.py -k "two_short_matrices or repaired_pack"
+run "R5 duplicate 市短比分矩阵" tests/test_gate_teeth.py -k "two_short_matrices or repaired_pack"
 git checkout -- .
 
 echo

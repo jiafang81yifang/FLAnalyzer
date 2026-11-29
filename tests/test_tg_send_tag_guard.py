@@ -162,20 +162,13 @@ def _wrap_31_in_pre(html: str) -> str:
 
 
 def _report_html(pre_31: bool = False) -> str:
-    """抬头 + 31 表 + 市均/市短/市热各矩阵 + 0球表两页 + 视角7 + 研判正文，走真装配与真渲染。"""
+    """抬头 + 31 表 + 市均/市短/市热各矩阵 + 0球表两页 + 研判正文，走真装配与真渲染。"""
     pack = _pack()
     sections = DSA.build_deepseek_only_tg_sections(
         title_line=TITLE,
         theo_mkt_31_tg_lines=DSA.format_theo_mkt_31_tg_lines(pack),
         ds_payload={'theo_mkt_31_pack': pack},
         goal_table_tg_lines=tgt.build_goal_table_messages_text(GOAL_SAMPLE),
-        rank_tracking_tg_lines=[
-            '🧭【视角7：顺位追踪矩阵与拓扑过滤器】',
-            '| 顺位 | 比分 | 位移 |',
-            '|  1   | 1-1  |  +2  |',
-            '|  2   | 2-1  |  -1  |',
-        ],
-        six_market_fact_tg_lines=['🔎【六盘口事实板】', '  亚盘让球：无数据（原因：结构性不可达）'],
         heat_tg_lines=['🔥【市热对照】', '  市热 11 项｜市短 14 项'],
         desc_lines=DESC,
         home='海牙', away='乌德勒支',

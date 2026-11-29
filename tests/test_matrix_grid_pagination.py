@@ -106,11 +106,9 @@ def _pack() -> dict:
 MATRIX_SECTIONS: dict[str, object] = {
     '市均***竞彩对比表': lambda p: DSA.format_market_vs_jingcai_odds_tg_lines(
         p, home='曼城', away='阿森纳'),
-    '市短矩阵': lambda p: DSA.format_mkt_short_wdl_matrix_tg_lines(
-        DSA.build_mkt_short_matrix_from_pack(p), home='曼城', away='阿森纳'),
-    '市热矩阵': lambda p: DSA.format_mkt_hot_wdl_matrix_tg_lines(p),
-    '★市短·胜平负比分矩阵': lambda p: DSA.format_jingcai_short_wdl_matrix_tg_lines(
+    '市短比分矩阵': lambda p: DSA.format_short_score_matrix_tg_lines(
         p, home='曼城', away='阿森纳'),
+    '市热矩阵': lambda p: DSA.format_mkt_hot_wdl_matrix_tg_lines(p),
     '市热·胜平负比分矩阵': lambda p: DSA.format_jingcai_hot_wdl_matrix_tg_lines(
         p, home='曼城', away='阿森纳'),
     '市均前15·进球赔率矩阵': lambda p: DSA.format_market_goal_top_matrix_tg_lines(
@@ -172,11 +170,13 @@ def test_short_and_hot_matrices_are_real_grids_not_space_padded() -> None:
     但列边界会随每个字的宽度漂，读者看到的仍然是歪表。
     """
     pack = _pack()
-    for name, render in (('市短矩阵', MATRIX_SECTIONS['市短矩阵']),
+    for name, render in (('市短比分矩阵', MATRIX_SECTIONS['市短比分矩阵']),
                          ('市热矩阵', MATRIX_SECTIONS['市热矩阵'])):
         lines = render(pack)
         data_rows = [ln for ln in lines if ln.startswith('|') and '比分' not in ln]
-        assert len(data_rows) >= 5, f'{name}: 网格数据行太少 {len(data_rows)}'
+        # 市短比分矩阵是「三向各一行」（胜/平/负），市热矩阵是逐比分一行；
+        # 两种形状的数据行数不同，这里只要求「至少三行 + 行宽唯一」。
+        assert len(data_rows) >= 3, f'{name}: 网格数据行太少 {len(data_rows)}'
         assert len({_w(ln) for ln in data_rows}) == 1, f'{name}: 数据行宽不等'
 
 
@@ -186,24 +186,26 @@ def test_missing_values_render_as_the_shared_placeholder() -> None:
     `-` 是「这一列没有」的歧义写法；全仓约定只有一个占位符，与 0球表一致。
     """
     lines = DSA.format_mkt_hot_wdl_matrix_tg_lines(
-        {'pos_rows': [{'score': '1-1', 'market': None, 'theory': None}]}
+        {'pos_rows': [{'score': '1-1', 'market': None, 'theory': None}]},
+        home='曼城', away='阿森纳',
     )
     row = next(ln for ln in lines if ln.startswith('|') and '1-1' in ln)
     assert row.count(pipe.GRID_EMPTY) == 3, row
     assert ' -' not in row and '|-' not in row, row
 
 
-def test_short_matrix_missing_gap_is_the_shared_placeholder() -> None:
-    matrix = {
-        'available': True,
-        'rows': [{'score': '1-0', 'market_pct': 5.21, 'jc_pct': None, 'gap_pct': None}],
-        'counts': {'胜': 1, '平': 0, '负': 0},
-        'share_pct': {'胜': 100.0, '平': 0.0, '负': 0.0},
-        'same_caliber': {},
-    }
-    lines = DSA.format_mkt_short_wdl_matrix_tg_lines(matrix)
-    row = next(ln for ln in lines if ln.startswith('|') and '1-0' in ln)
-    assert row.count(pipe.GRID_EMPTY) == 2, row
+def test_short_matrix_missing_odds_are_named_not_zeroed() -> None:
+    """缺赔的比分不进表体，只在「缺赔」行逐项点名——绝不写成 0 或 0.00。"""
+    pack = {'rows': [
+        {'score': '1-0', 'market_odds_raw': 6.0, 'jc_odds_raw': 8.0},
+        {'score': '2-0', 'market_odds_raw': None, 'jc_odds_raw': 8.0},
+    ]}
+    lines = DSA.format_short_score_matrix_tg_lines(pack)
+    missing_line = next(ln for ln in lines if '缺赔' in ln)
+    assert '2-0' in missing_line, missing_line
+    body = '\n'.join(ln for ln in lines if ln.startswith('|'))
+    assert '2-0' not in body, body
+    assert '0.00' not in body, body
 
 
 # --------------------------------------------------------------------------- #
@@ -216,7 +218,7 @@ def _long_matrix(rows: int = 200) -> list[str]:
     200 行 ≈ 6.8k 字符，必然跨过 3900 阈值分成多页。用它而不是 100 行：
     100 行只有 3.4k，刚好在阈值下面（那正是一条「不该分页」的样本）。
     """
-    lines = ['📊【市短矩阵｜市均隐含 > 竞彩隐含】', f'  输入=市均×竞彩31比分 项数={rows}']
+    lines = ['市短比分矩阵', ' 曼城 对 阿森纳', f' 输入=31全表 项数={rows}']
     body = [[f'{i % 10}-{i % 7}', f'{i / 100:.2f}%', f'{i / 50:.2f}%', f'+{i / 1000:.2f}']
             for i in range(rows)]
     lines.extend(pipe.build_grid_lines(
@@ -251,7 +253,7 @@ def test_every_page_carries_its_page_number() -> None:
     for index, page in enumerate(pages, 1):
         head = page.splitlines()[0]
         assert f'（{index}/{total}）' in head, head
-        assert head.startswith('📊【市短矩阵'), head
+        assert head.startswith('市短比分矩阵'), head
 
 
 def test_pages_join_back_to_the_original_content() -> None:
@@ -280,7 +282,7 @@ def test_no_page_is_blank_and_no_row_is_cut() -> None:
     for page in pages:
         assert page.strip(), '出现空白页'
         for row in page.splitlines()[1:]:
-            if row.startswith('📊【市短矩阵') or '（' in row[:20] and row.startswith('  输入='):
+            if row.startswith('市短比分矩阵') or '（' in row[:20] and row.startswith('  输入='):
                 continue
             seen.append(row)
     # 每个原始行都完整出现过（表头可能重复，但内容行必须逐字在场）。
@@ -295,7 +297,7 @@ def test_no_page_is_blank_and_no_row_is_cut() -> None:
 # --------------------------------------------------------------------------- #
 def test_short_matrix_stays_one_page() -> None:
     """正常长度的矩阵仍是 1 页——防「无脑分页」。"""
-    lines = MATRIX_SECTIONS['市短矩阵'](_pack())
+    lines = MATRIX_SECTIONS['市短比分矩阵'](_pack())
     pages = pipe.paginate_grid_section(lines[0], lines[1:])
     assert len(pages) == 1, [len(p) for p in pages]
     assert '（1/' not in pages[0], '单页矩阵不该带页码'
@@ -466,15 +468,15 @@ def test_variable_width_column_turns_the_grid_guard_red() -> None:
         'mut_var_width',
     )
     with pytest.raises(ValueError, match='行宽不唯一'):
-        module.DeepSeekAnalyzer.format_mkt_short_wdl_matrix_tg_lines(
-            module.DeepSeekAnalyzer.build_mkt_short_matrix_from_pack(_pack())
+        module.DeepSeekAnalyzer.format_short_score_matrix_tg_lines(
+            _pack(), home='曼城', away='阿森纳'
         )
     # 测试自己的独立判据也要抓住同样的坏表（产品守卫若被绕过，这条仍然红）。
     broken = ['|比分|市均占比|', '|1-0|4.60%|', '|胜其它|1.42%|']
     with pytest.raises(AssertionError):
         _assert_every_grid_is_aligned(broken, 'synthetic')
     # 正品在同样输入上不抛：证明上面那条红来自改坏点，不是夹具本身有问题。
-    DSA.format_mkt_short_wdl_matrix_tg_lines(DSA.build_mkt_short_matrix_from_pack(_pack()))
+    DSA.format_short_score_matrix_tg_lines(_pack(), home='曼城', away='阿森纳')
 
 
 def test_cell_padding_removed_turns_the_31_table_guard_red() -> None:
@@ -631,8 +633,12 @@ def _score_matrix_bundle():
     return sm, sm.build_score_matrices('M1', market, jc)
 
 
-def test_score_matrices_telegram_three_tables_are_equal_width() -> None:
-    """【三套比分矩阵】的三张表各自等宽。
+def test_score_matrices_telegram_tables_are_equal_width() -> None:
+    """【三套比分矩阵】现在只剩两张表（31 项 / 最低前 8），各自等宽。
+
+    15 战术池那张已按用户要求删除，原断言 `checked >= 3` 随之改 2——
+    这不是放宽：仍然逐表验「同一张表只有一个行宽」。
+    
 
     改前 `f"{score:<5s} … {odds:>7.2f}"` 逐行补空格：`胜其它`（宽 6）与
     `1-0`（3）、`Δ +36.0000` 与 `Δ +0.5000` 把同一张表切成 46/49/52/56
@@ -660,7 +666,7 @@ def test_score_matrices_telegram_three_tables_are_equal_width() -> None:
     if current:
         assert len({_w(r) for r in current}) == 1
         checked += 1
-    assert checked >= 3, f'只验到 {checked} 张表'
+    assert checked >= 2, f'只验到 {checked} 张表'
 
 
 def test_score_matrices_grid_has_no_pipe_inside_a_header() -> None:

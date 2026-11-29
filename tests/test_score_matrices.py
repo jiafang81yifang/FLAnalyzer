@@ -5,9 +5,7 @@
 from __future__ import annotations
 
 import ast
-import random
 import re
-import statistics
 import sys
 from pathlib import Path
 from typing import Any
@@ -131,78 +129,6 @@ def test_is_even_match_just_above_threshold_is_false() -> None:
 # --------------------------------------------------------------------------- #
 # 0.1 池内核心占比 / core_heat_ratio
 # --------------------------------------------------------------------------- #
-def test_tactical_pool_core_columns_hand_computed() -> None:
-    """P03=(2-1,3-2) 无核心；P08=(1-1) 是核心；P01=(1-0) 池内零热度。"""
-    bundle = canon_bundle()
-    pools = {p.pool_id: p for p in bundle.matrix_tactical_pools}
-    assert len(bundle.matrix_tactical_pools) == 15
-
-    p03 = pools['P03_WIN_TIGHT_MID']
-    assert p03.scores == ('2-1', '3-2')
-    assert p03.avg_market_odds == 7.5          # (5.0 + 10.0) / 2
-    assert p03.avg_lottery_odds == 4.25        # (4.5 + 4.0) / 2
-    assert p03.avg_delta == 3.25               # 7.5 - 4.25
-    assert p03.total_heat_seats == 3           # 3 + 0
-    assert (p03.core_count, p03.core_heat_seats, p03.overkill_count) == (0, 0, 0)
-    assert p03.core_ratio == 0.0
-    assert p03.core_heat_ratio == 0.0          # 分母 3 != 0 → 真 0.0，不是 None
-
-    p08 = pools['P08_DRAW_ONE']
-    assert (p08.core_count, p08.core_ratio, p08.core_heat_seats) == (1, 1.0, 2)
-    assert p08.core_heat_ratio == 1.0
-
-    p06 = pools['P06_WIN_OVERKILL']
-    assert p06.scores == ('胜其它',)
-    assert (p06.overkill_count, p06.core_count) == (1, 0)
-
-
-def test_core_heat_ratio_is_none_not_zero_when_pool_heat_is_zero() -> None:
-    """分母 0 → None。返回 0.0 即失败（零默认值兜底）。"""
-    bundle = canon_bundle()
-    pools = {p.pool_id: p for p in bundle.matrix_tactical_pools}
-    p01 = pools['P01_WIN_LOW_LOCK']
-    assert p01.total_heat_seats == 0
-    assert p01.core_heat_seats == 0
-    assert p01.core_heat_ratio is None, '池内零热度时 core_heat_ratio 必须是 None，不能兜底成 0.0'
-    assert p01.core_heat_ratio != 0.0
-
-
-def test_core_ratio_is_degenerate_under_current_definitions() -> None:
-    """把 addendum 0.1 的实测结论固化成断言：现有定义下 core_ratio 只取 0.0/1.0。"""
-    bundle = canon_bundle()
-    values = {p.core_ratio for p in bundle.matrix_tactical_pools}
-    assert values == {0.0, 1.0}
-    multi_with_core = [
-        p.pool_id for p in bundle.matrix_tactical_pools
-        if len(p.scores) > 1 and p.core_count > 0
-    ]
-    assert multi_with_core == []
-
-
-def test_pool_heat_ratio_is_continuous_in_multi_score_pool() -> None:
-    """P03 里让 3-2 带热度：核心热度占比应给出真正的比例 0.0 与分母一起变化。"""
-    jc = {k: dict(v) for k, v in CANON_JC.items()}
-    jc['3-2'] = {'odds': 4.0, 'heat_seats': 6}
-    bundle = sm.build_score_matrices('M_HEAT', dict(CANON_MARKET), jc)
-    p03 = {p.pool_id: p for p in bundle.matrix_tactical_pools}['P03_WIN_TIGHT_MID']
-    assert p03.total_heat_seats == 9      # 3 + 6
-    assert p03.core_heat_seats == 0       # 2-1 非核心
-    assert p03.core_heat_ratio == 0.0
-
-
-def test_pool_core_heat_ratio_reflects_enrichment() -> None:
-    """P09=(2-2,3-3,平其它) 全非核心；P08 核心独占 → 1.0 与 0.0 同时可辨。"""
-    jc = {k: dict(v) for k, v in CANON_JC.items()}
-    jc['2-2'] = {'odds': 4.0, 'heat_seats': 1}
-    jc['3-3'] = {'odds': 4.0, 'heat_seats': 1}
-    jc['平其它'] = {'odds': 4.0, 'heat_seats': 2}
-    bundle = sm.build_score_matrices('M_P09', dict(CANON_MARKET), jc)
-    pools = {p.pool_id: p for p in bundle.matrix_tactical_pools}
-    assert pools['P09_DRAW_HIGH'].total_heat_seats == 4
-    assert pools['P09_DRAW_HIGH'].core_heat_ratio == 0.0
-    assert pools['P08_DRAW_ONE'].core_heat_ratio == 1.0
-
-
 # --------------------------------------------------------------------------- #
 # D1 rank1 为 0 时禁止 1e-9 兜底
 # --------------------------------------------------------------------------- #
@@ -259,8 +185,9 @@ def test_d2_every_table_row_has_same_column_count_as_header() -> None:
     bundle = canon_bundle()
     text = sm.format_matrices_markdown(bundle)
     blocks = _markdown_table_blocks(text)
-    assert len(blocks) == 3, f'期望三张表，实际 {len(blocks)}'
-    expected_columns = [9, 14, 8]
+    # 15 战术池那张已按用户要求删除，Markdown 侧只剩两张表。
+    assert len(blocks) == 2, f'期望两张表，实际 {len(blocks)}'
+    expected_columns = [9, 8]
     for block, expected in zip(blocks, expected_columns):
         header = block[0]
         assert _column_count(header) == expected
@@ -285,13 +212,12 @@ def test_d2_header_rows_contain_no_bare_pipe() -> None:
             assert '|' not in part.replace(r'\|', '')
 
 
-def test_d2_markdown_contains_all_31_rows_and_15_pools() -> None:
+def test_d2_markdown_contains_all_31_rows_and_top8() -> None:
     bundle = canon_bundle()
     text = sm.format_matrices_markdown(bundle)
     blocks = _markdown_table_blocks(text)
     assert len(blocks[0]) == 2 + 31
-    assert len(blocks[1]) == 2 + 15
-    assert len(blocks[2]) == 2 + 8
+    assert len(blocks[1]) == 2 + 8
 
 
 # --------------------------------------------------------------------------- #
@@ -502,141 +428,12 @@ def test_d6_ordering_is_deterministic_across_insertion_orders() -> None:
 # --------------------------------------------------------------------------- #
 # D7 空样本均值：MatrixIntegrityError 而不是 StatisticsError
 # --------------------------------------------------------------------------- #
-def test_d7_empty_pool_raises_matrix_error_naming_the_pool() -> None:
-    definitions = list(sm.TACTICAL_POOL_DEFINITIONS)
-    definitions[6] = ('P07_DRAW_ZERO', '闷平零球防线池', ())
-    with pytest.raises(sm.MatrixIntegrityError) as excinfo:
-        sm.build_tactical_pools(
-            {r.score: r for r in canon_bundle().matrix_31}, definitions
-        )
-    assert 'P07_DRAW_ZERO' in str(excinfo.value)
-
-
-def test_d7_statistics_error_never_escapes() -> None:
-    definitions = list(sm.TACTICAL_POOL_DEFINITIONS)
-    definitions[0] = ('P01_WIN_LOW_LOCK', '主胜零封一球池', ())
-    with pytest.raises(sm.MatrixIntegrityError) as excinfo:
-        sm.build_tactical_pools(
-            {r.score: r for r in canon_bundle().matrix_31}, definitions
-        )
-    assert not isinstance(excinfo.value, statistics.StatisticsError)
-
-
 # --------------------------------------------------------------------------- #
 # D8 战术池定义表自校验
 # --------------------------------------------------------------------------- #
-def _defs_without(score: str) -> list[tuple[str, str, tuple[str, ...]]]:
-    out = []
-    for pool_id, name, scores in sm.TACTICAL_POOL_DEFINITIONS:
-        kept = tuple(s for s in scores if s != score)
-        out.append((pool_id, name, kept))
-    return out
-
-
-def test_d8_missing_score_raises_and_names_the_score() -> None:
-    definitions = _defs_without('平其它')
-    with pytest.raises(sm.MatrixIntegrityError) as excinfo:
-        sm._validate_tactical_pool_definitions(definitions)
-    assert '平其它' in str(excinfo.value)
-
-
-def test_d8_missing_score_via_build_path_raises_matrix_error() -> None:
-    definitions = _defs_without('平其它')
-    with pytest.raises(sm.MatrixIntegrityError) as excinfo:
-        sm.build_tactical_pools({r.score: r for r in canon_bundle().matrix_31}, definitions)
-    assert '平其它' in str(excinfo.value)
-
-
-def test_d8_duplicate_score_across_pools_raises() -> None:
-    definitions = list(sm.TACTICAL_POOL_DEFINITIONS)
-    definitions[1] = ('P02_WIN_TWO_LOCK', '主胜零封两球池', ('2-0', '1-0'))
-    with pytest.raises(sm.MatrixIntegrityError, match='互斥'):
-        sm._validate_tactical_pool_definitions(definitions)
-
-
-def test_d8_duplicate_pool_id_raises() -> None:
-    definitions = list(sm.TACTICAL_POOL_DEFINITIONS)
-    definitions[1] = ('P01_WIN_LOW_LOCK', '重名池', ('2-0',))
-    with pytest.raises(sm.MatrixIntegrityError, match='重复'):
-        sm._validate_tactical_pool_definitions(definitions)
-
-
-def test_d8_unknown_score_raises() -> None:
-    definitions = list(sm.TACTICAL_POOL_DEFINITIONS)
-    definitions[-1] = ('P15_LOSS_OVERKILL', '客胜极端杀穿尾部池', ('负其它', '9-9'))
-    with pytest.raises(sm.MatrixIntegrityError, match='9-9'):
-        sm._validate_tactical_pool_definitions(definitions)
-
-
-def test_d8_wrong_pool_count_raises() -> None:
-    with pytest.raises(sm.MatrixIntegrityError, match='15'):
-        sm._validate_tactical_pool_definitions(list(sm.TACTICAL_POOL_DEFINITIONS)[:-1])
-
-
-def test_d8_shipped_definitions_cover_all_31_once() -> None:
-    covered = [sc for _pid, _name, scores in sm.TACTICAL_POOL_DEFINITIONS for sc in scores]
-    assert len(covered) == 31
-    assert set(covered) == set(sm.THIRTY_ONE_SCORES)
-    assert len(set(covered)) == 31
-    sm._validate_tactical_pool_definitions(sm.TACTICAL_POOL_DEFINITIONS)
-
-
 # --------------------------------------------------------------------------- #
 # D9 池 avg_delta 与 avg_market - avg_lottery 逐位一致（400 组固定种子）
 # --------------------------------------------------------------------------- #
-def test_d9_400_random_trials_pool_delta_identity() -> None:
-    """400 组固定种子随机赔率，15 个池的 avg_delta 必须逐位等于 avg_m - avg_j。
-
-    注意：随机 2dp 赔率会以约 1/6 的概率撞出某个比分 Δ 恰好为 0，此时 rank1
-    为 0，D1 的规则要求抛错 —— 那是正确行为，不是 D9 的失败。所以这里刻意
-    让竞彩赔率永远不等于市均赔率（+0.01 的偏移），确保 D9 只测一致性。
-    """
-    rng = random.Random(20261126)
-    worst = 0.0
-    trials = 0
-    for _trial in range(400):
-        market = {sc: round(rng.uniform(1.01, 60.0), 2) for sc in sm.THIRTY_ONE_SCORES}
-        jc = {}
-        for sc in sm.THIRTY_ONE_SCORES:
-            market_odd = market[sc]
-            # 与市均至少差 0.01，避免制造 |Δ|=0 触发 D1（那是另一条契约）。
-            delta = round(rng.uniform(0.01, 30.0), 2)
-            jc_odd = round(market_odd - delta, 2)
-            if jc_odd <= 1.0:
-                jc_odd = round(market_odd + delta, 2)
-            jc[sc] = {'odds': jc_odd, 'heat_seats': rng.randint(0, 9)}
-        bundle = sm.build_score_matrices('M_RND', market, jc)
-        trials += 1
-        assert len(bundle.matrix_tactical_pools) == 15
-        for pool in bundle.matrix_tactical_pools:
-            gap = abs(pool.avg_delta - (pool.avg_market_odds - pool.avg_lottery_odds))
-            worst = max(worst, gap)
-            assert gap < 1e-9, (
-                f'{pool.pool_id}: avg_delta={pool.avg_delta!r} '
-                f'avg_m-avg_j={pool.avg_market_odds - pool.avg_lottery_odds!r}'
-            )
-    assert trials == 400
-    assert worst < 1e-9
-
-
-def test_d9_pool_delta_is_derived_not_averaged() -> None:
-    """反证：若 avg_delta 取「每行 delta 先 round 再平均」，P05 会得到不同的值。"""
-    market = {sc: 10.0 for sc in sm.THIRTY_ONE_SCORES}
-    jc = {sc: {'odds': 3.0, 'heat_seats': 0} for sc in sm.THIRTY_ONE_SCORES}
-    # 构造 P05 六项里每行 delta 都是 6.6667 (10 - 3.3333) 之外的舍入组合
-    p05 = ('4-0', '4-1', '4-2', '5-0', '5-1', '5-2')
-    values = [4.7, 4.8, 4.9, 5.1, 5.2, 5.3]
-    for score, odd in zip(p05, values):
-        jc[score] = {'odds': odd, 'heat_seats': 0}
-    bundle = sm.build_score_matrices('M_DERIVED', market, jc)
-    pool = {p.pool_id: p for p in bundle.matrix_tactical_pools}['P05_WIN_HEAVY_BLOWOUT']
-    # 手算：avg_m = 10.0；avg_j = (4.7+4.8+4.9+5.1+5.2+5.3)/6 = 30.0/6 = 5.0
-    assert pool.avg_market_odds == 10.0
-    assert pool.avg_lottery_odds == 5.0
-    assert pool.avg_delta == 5.0
-    assert pool.abs_avg_delta == 5.0
-
-
 # --------------------------------------------------------------------------- #
 # D10 全集顺序：保留用户顺序，同时给出与流水线的双射
 # --------------------------------------------------------------------------- #
@@ -708,12 +505,17 @@ def test_naming_module_body_never_mentions_pool15() -> None:
     assert hits == [], f'模块正文出现 pool15 命名撞车: {hits[:5]}'
 
 
-def test_naming_docstring_states_the_difference_explicitly() -> None:
-    """豁免不是放水：docstring 必须点名 pool15_enriched 并说清区别。"""
+def test_naming_docstring_records_the_pool_removal() -> None:
+    """15 战术池数据层删除后，docstring 必须写明「删了什么、为什么」。
+
+    原先这条断言要求 docstring 点名 `pool15_enriched` 并解释「战术池 ≠ 概率
+    Top-15 清单」。那个混淆的来源（同一模块里并存两套 15）随数据层一起消失，
+    所以断言改成守「删除理由被记录下来」，避免以后有人以为它从没存在过。
+    """
     docstring, _ = _module_docstring_and_body()
-    assert 'pool15_enriched' in docstring
-    assert '不是' in docstring or 'not' in docstring
-    assert 'ranked_scores[:15]' in docstring or '概率' in docstring
+    assert '战术池' in docstring
+    assert '删除' in docstring
+    assert '战术池' not in _module_docstring_and_body()[1].split('"""')[2]
 
 
 def test_naming_public_api_has_no_bare_pool15_symbol() -> None:
@@ -732,16 +534,6 @@ def test_naming_public_api_has_no_bare_pool15_symbol() -> None:
             names.append(node.arg)
     offenders = [n for n in names if 'pool15' in n.lower()]
     assert offenders == []
-
-
-def test_naming_bundle_field_is_matrix_tactical_pools() -> None:
-    bundle = canon_bundle()
-    assert hasattr(bundle, 'matrix_tactical_pools')
-    assert not hasattr(bundle, 'matrix_15_pools')
-    assert sm.TACTICAL_POOL_COUNT == 15
-    assert len(sm.TACTICAL_POOL_DEFINITIONS) == 15
-    assert 'TACTICAL_POOL_DEFINITIONS' in dir(sm)
-    assert 'TacticalPoolRow' in dir(sm)
 
 
 # --------------------------------------------------------------------------- #
@@ -808,18 +600,6 @@ def test_telegram_pages_respect_limit_and_repeat_header() -> None:
     for page in pages:
         first = page.splitlines()[0]
         assert first.startswith(('📊', '【'))
-
-
-def test_telegram_all_rows_survive_pagination() -> None:
-    bundle = canon_bundle()
-    pages = sm.format_matrices_telegram(bundle, max_len=400)
-    joined = '\n'.join(pages)
-    # 31 项表已是 `|` 网格（2026-11-29 统一等宽）：比分在**第一列**，
-    # 判据改成「单元格边界上的比分」，不再是「左对齐补到 5 列的比分」。
-    for score in sm.THIRTY_ONE_SCORES:
-        assert f'|{score}' in joined or f'| {score}' in joined, score
-    for pool in bundle.matrix_tactical_pools:
-        assert pool.pool_id in joined
 
 
 def test_telegram_oversized_single_line_raises_instead_of_truncating() -> None:
@@ -890,66 +670,6 @@ def test_real_record_fixture_is_complete_31() -> None:
     assert rec['cs31_counts'] == {'desktop_cs': 22, 'jc_official': 9}
 
 
-def test_real_record_builds_three_matrices() -> None:
-    """真实记录 -> 31 项 / 15 池 / Top-8 三段全部成型。"""
-    rec = _real_rec()
-    bundle = sm.build_matrices_from_rec(rec)
-
-    assert len(bundle.matrix_31) == 31
-    assert len(bundle.matrix_tactical_pools) == 15
-    assert len(bundle.top_8_min_abs_delta) == 8
-    assert tuple(r.score for r in bundle.matrix_31) == sm.THIRTY_ONE_SCORES
-
-    # 方向树 13/5/13，且每行方向与手写的集合一致
-    assert (bundle.channel_summary.win_count, bundle.channel_summary.draw_count,
-            bundle.channel_summary.loss_count) == (13, 5, 13)
-    core = {r.score for r in bundle.matrix_31 if r.is_core_protected}
-    assert core == {'1-0', '2-0', '0-1', '0-2', '1-1'}
-    tail = {r.score for r in bundle.matrix_31 if r.is_overkill_tail}
-    assert tail == {'胜其它', '负其它'}
-
-    # Top-8 按 |Δ| 升序，且 rank1 <= rank2 <= ... <= rank8
-    abs_deltas = [r.abs_delta for r in bundle.top_8_min_abs_delta]
-    assert abs_deltas == sorted(abs_deltas)
-    assert bundle.rank1_rank2_ratio >= 1.0
-
-    # 15 池覆盖 31 项，avg_delta 与两个均值逐位一致
-    covered = [s for p in bundle.matrix_tactical_pools for s in p.scores]
-    assert len(covered) == 31 and len(set(covered)) == 31
-    for pool in bundle.matrix_tactical_pools:
-        if pool.priced_count == 0:
-            # 整池都是竞彩填充项：没有可比价，均值/均差必须是 None，不是 0
-            assert pool.avg_market_odds is None
-            assert pool.avg_delta is None
-            assert pool.abs_avg_delta is None
-        else:
-            assert pool.avg_delta == pool.avg_market_odds - pool.avg_lottery_odds
-
-
-def test_real_record_markdown_and_telegram_are_well_formed() -> None:
-    """真实记录渲染出的 Markdown 三张表列数自洽；TG 分页每页都带表头。"""
-    rec = _real_rec()
-    bundle = sm.build_matrices_from_rec(rec)
-    text = sm.format_matrices_markdown(bundle)
-    blocks = _markdown_table_blocks(text)
-    assert len(blocks) == 3
-    for block in blocks:
-        want = _column_count(block[0])
-        for row in block:
-            assert _column_count(row) == want
-
-    pages = sm.format_matrices_tg_messages(rec)
-    assert len(pages) >= 1
-    for page in pages:
-        assert len(page) <= 4096
-        assert sm.HEAT_SEATS_DEFINITION_NOTE in page
-    joined = '\n'.join(pages)
-    for score in sm.THIRTY_ONE_SCORES:
-        assert score in joined
-    for pool in bundle.matrix_tactical_pools:
-        assert pool.pool_id in page or pool.pool_id in joined
-
-
 # --------------------------------------------------------------------------- #
 # heat_seats 访问器：三种情形各一条
 # --------------------------------------------------------------------------- #
@@ -1011,49 +731,6 @@ def test_ranked_score_absent_from_list_gets_zero_without_fusing() -> None:
     # 0 是真实观测（第 9 名及以后），不是兜底
     bundle = sm.build_matrices_from_rec(rec)
     assert sum(r.heat_seats for r in bundle.matrix_31) == 8
-
-
-def test_core_heat_ratio_is_structurally_binary_but_seats_carry_the_signal() -> None:
-    """core_heat_ratio 在现有 15 池定义下**必然**只取 0.0/1.0——这不是热度口径问题。
-
-    5 个核心比分（1-0/2-0/0-1/0-2/1-1）各自独占一个单比分池，
-    所以任何一个池要么整池是核心（ratio=1.0），要么整池无核心（ratio=0.0），
-    要么整池零热度（ratio=None）。把 heat_seats 从 presence 改成位次**改变不了**
-    这一点——它只改变分子的数值，不改变「池里有没有核心」这个二分。
-
-    真正的信息量落在 core_heat_seats / total_heat_seats 这两个**整数**上：
-    位次口径下它们不再等于 1 和池内项数，取值有分布。
-    """
-    # 结构前提：每个核心比分都独占单比分池
-    core = sm.CORE_PROTECTED_SET
-    core_pools = [
-        (pid, scores) for pid, _n, scores in sm.TACTICAL_POOL_DEFINITIONS
-        if any(sc in core for sc in scores)
-    ]
-    assert len(core_pools) == 5
-    assert all(len(scores) == 1 for _pid, scores in core_pools)
-    assert not any(
-        any(sc in core for sc in scores) and len(scores) > 1
-        for _pid, _n, scores in sm.TACTICAL_POOL_DEFINITIONS
-    )
-
-    rec = _real_rec()
-    bundle = sm.build_matrices_from_rec(rec)
-    ratios = {p.core_heat_ratio for p in bundle.matrix_tactical_pools if p.core_heat_ratio is not None}
-    assert ratios <= {0.0, 1.0}, ratios          # 恒二值，已固化
-    # 位次口径下，携带信息的是席位整数，不是这个比值
-    assert len({p.core_heat_seats for p in bundle.matrix_tactical_pools}) >= 2
-    assert sorted({p.core_heat_seats for p in bundle.matrix_tactical_pools}) == [0, 4, 6, 7, 8]
-
-
-def test_fixed_heat_seats_stop_equalling_pool_size() -> None:
-    """位次口径下 total_heat_seats 不再恒等于池内项数（presence 口径的退化特征）。"""
-    rec = _real_rec()
-    bundle = sm.build_matrices_from_rec(rec)
-    assert any(
-        p.total_heat_seats != len(p.scores) for p in bundle.matrix_tactical_pools
-    ), 'total_heat_seats 全部等于池内项数，说明退回了 presence 口径'
-    assert sum(p.total_heat_seats for p in bundle.matrix_tactical_pools) == 36
 
 
 def test_heat_seats_missing_heat_block_fuses_not_zero() -> None:
@@ -1210,34 +887,6 @@ def test_top8_contains_no_jc_filled_row() -> None:
     assert len(bundle.top_8_min_abs_delta) == 8
     assert top8 & unpriced == set()
     assert all(t.abs_delta is not None for t in bundle.top_8_min_abs_delta)
-
-
-def test_pool_means_exclude_unpriced_rows_from_denominator() -> None:
-    """池均差分母只数有市均的项；整池无价则均值与均差均为 None。"""
-    rec = _real_rec()
-    bundle = sm.build_matrices_from_rec(rec)
-    by_score = {r.score: r for r in bundle.matrix_31}
-
-    for pool in bundle.matrix_tactical_pools:
-        priced = [by_score[s] for s in pool.scores if by_score[s].has_market_price]
-        assert pool.priced_count == len(priced)
-        if not priced:
-            assert pool.avg_market_odds is None
-            assert pool.avg_delta is None
-            continue
-        # 手算：只对 priced 行求均值
-        expect_m = round(sum(r.market_avg_odds for r in priced) / len(priced), 4)
-        expect_j = round(sum(by_score[s].lottery_odds for s in pool.scores) / len(pool.scores), 4)
-        assert pool.avg_market_odds == expect_m, pool.pool_id
-        assert pool.avg_lottery_odds == expect_j, pool.pool_id
-        assert pool.avg_delta == expect_m - expect_j, pool.pool_id
-
-    # 全由竞彩填充构成的池：P06(胜其它) / P15(负其它) 在这个夹具上必然是 None
-    pools = {p.pool_id: p for p in bundle.matrix_tactical_pools}
-    assert pools['P06_WIN_OVERKILL'].priced_count == 0
-    assert pools['P06_WIN_OVERKILL'].avg_delta is None
-    assert pools['P15_LOSS_OVERKILL'].priced_count == 0
-    assert pools['P15_LOSS_OVERKILL'].avg_delta is None
 
 
 def test_channel_summary_denominators_reflect_priced_rows() -> None:

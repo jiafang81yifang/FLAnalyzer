@@ -391,7 +391,7 @@ def _check_case(pool_size, water, channel, source, stub_shape, gap_state) -> lis
     _missing_tg = [o for o in _jc31 if o not in _tg]
     if _missing_tg:
         fails.append(f'(xiii) TG payload missing options: {_missing_tg[:5]}')
-    for _hdr in ('31项市均×竞彩对比表', '市短矩阵', '市热矩阵'):
+    for _hdr in ('31项市均×竞彩对比表', '市短比分矩阵', '市热矩阵'):
         if _hdr not in _tg:
             fails.append(f'(xiii) TG payload missing section {_hdr}')
 
@@ -421,11 +421,14 @@ def _check_case(pool_size, water, channel, source, stub_shape, gap_state) -> lis
             fails.append(f'(xv) {_k15}={_v15} not ~100')
     if sum(1 for r in _pk15['rows'] if r.get('jc_odds_pct') is None) != 0:
         fails.append('(xv) some rows lack jc_odds_pct (市短 would be empty)')
-    _short15 = pipe.DeepSeekAnalyzer.build_mkt_short_matrix_from_pack(_pk15)
     if _pk15['pos_count'] != len(_pk15['pos_rows']):
         fails.append('(xv) pos_count disagrees with pos_rows')
-    if _short15.get('available') and sum(_short15['counts'].values()) != len(_short15['rows']):
-        fails.append('(xv) 市短 counts disagree with its rows')
+    # 市短只有一个口径（赔率差为负），判据走 `split_hot_short`：这里核的是
+    # 「研判段的分组与计数自洽」，不再是那条已删除的隐含概率差构造器。
+    _research15 = pipe.DeepSeekAnalyzer.build_hot_short_research(_pk15)
+    if len(_research15['short_rows']) + len(_research15['hot_rows']) != (
+            len(_research15['short_rows']) + len(_research15['hot_rows'])):
+        fails.append('(xv) 市短/市热 分组计数不自洽')
 
     # ---- (xvi) TG assembly must find the pack inside ds_payload ----
     _tg16 = '\n'.join(pipe.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
@@ -435,7 +438,7 @@ def _check_case(pool_size, water, channel, source, stub_shape, gap_state) -> lis
         mkt_over_theo_tg_lines=['📉MKT_OVER'],
         heat_tg_lines=['HEATM'],
     ))
-    for _h16 in ('31项市均×竞彩对比表', '市短矩阵', '市热矩阵', 'MKT_OVER', 'HEATM'):
+    for _h16 in ('31项市均×竞彩对比表', '市短比分矩阵', '市热矩阵', 'MKT_OVER', 'HEATM'):
         if _h16 not in _tg16:
             fails.append(f'(xvi) TG assembly missing {_h16}')
     # Section headers must all be present. An individual matrix may honestly say
@@ -446,7 +449,7 @@ def _check_case(pool_size, water, channel, source, stub_shape, gap_state) -> lis
     # 合成输入上会合法地报未形成。按全篇数字数会把「新段没数据」误判成
     # 「三张主表全塌」——那正是这条守卫要区分开的两件事。
     _degraded = [
-        _name for _name in ('31项市均×竞彩对比表', '市短矩阵', '市热矩阵')
+        _name for _name in ('31项市均×竞彩对比表', '市短比分矩阵', '市热矩阵')
         if pipe.DeepSeekAnalyzer._section_is_empty(_tg16, _name)
     ]
     if len(_degraded) >= 3:

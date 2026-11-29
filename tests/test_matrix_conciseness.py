@@ -52,12 +52,13 @@ SHORT = ['1-0', '2-0', '2-1', '3-0', '3-1', '4-0', '4-1', '4-2', '胜其它',
 #: 逼着改动者显式承认「这一段变长了」。
 MAX_LINES = {
     '市均***竞彩对比表': 40,        # 标题+队名+口径+列头+31行+市短清单
-    '★市短·胜平负比分矩阵': 8,       # 标题+队名+列头+3行+解读
+    '市短比分矩阵': 10,              # 标题+队名+列头+3行+缺赔/同价+解读
     '市热·胜平负比分矩阵': 8,        # 标题+队名+计数+列头+3行+口径
     '市均前15·进球赔率矩阵': 30,     # 两页各 10 行网格 + 汇总/口径
-    # 9 行：标题+市热行+市热比分+市短行+市短比分+热而非短+短而非热+候选+解读。
-    # 比「最简」多两行，是**刻意豁免**：见 CONCISE_EXEMPT_LINES。
-    '【市热·市短分布｜冷门窗口】': 9,
+    # 10 行：标题+队名抬头+市热行+市热比分+市短行+市短比分+热而非短+短而非热+候选+解读。
+    # 比「最简」多三行，两行是**刻意豁免**（见 CONCISE_EXEMPT_LINES），
+    # 一行是用户 2026-11-29 要求的「矩阵上方必须有对战球队名称」。
+    '【市热·市短分布｜冷门窗口】': 10,
 }
 
 #: 豁免于「冗余/长句」判据的行，每条必须写明为什么不是冗余。
@@ -95,7 +96,7 @@ def _pack() -> dict:
 SECTIONS = {
     '市均***竞彩对比表': lambda p: DSA.format_market_vs_jingcai_odds_tg_lines(
         p, home='曼城', away='阿森纳'),
-    '★市短·胜平负比分矩阵': lambda p: DSA.format_jingcai_short_wdl_matrix_tg_lines(
+    '市短比分矩阵': lambda p: DSA.format_short_score_matrix_tg_lines(
         p, home='曼城', away='阿森纳'),
     '市热·胜平负比分矩阵': lambda p: DSA.format_jingcai_hot_wdl_matrix_tg_lines(
         p, home='曼城', away='阿森纳'),
@@ -128,7 +129,7 @@ def test_no_consecutive_blank_lines(name: str) -> None:
 # --------------------------------------------------------------------------- #
 # 2. 同一比分不重复
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize('name', ['★市短·胜平负比分矩阵', '市热·胜平负比分矩阵', '市均***竞彩对比表'])
+@pytest.mark.parametrize('name', ['市短比分矩阵', '市热·胜平负比分矩阵', '市均***竞彩对比表'])
 def test_no_score_appears_twice(name: str) -> None:
     lines = SECTIONS[name](_pack())
     seen: list[str] = []
@@ -224,7 +225,7 @@ def test_goal_grid_does_not_repeat_the_mean_unit_per_cell() -> None:
 
 
 def test_short_and_hot_grids_do_not_repeat_odds_per_score() -> None:
-    for renderer in ('format_jingcai_short_wdl_matrix_tg_lines',
+    for renderer in ('format_short_score_matrix_tg_lines',
                      'format_jingcai_hot_wdl_matrix_tg_lines'):
         text = '\n'.join(getattr(DSA, renderer)(_pack(), home='曼城', away='阿森纳'))
         assert '@' not in text, f'{renderer}: 比分后仍带 @赔率（31 项表已给过）'
