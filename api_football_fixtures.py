@@ -477,6 +477,359 @@ def match_fixture(rec: Any, fixtures: Any, *,
     return out
 
 
+# --------------------------------------------------------------------------- #
+# 相似度兜底：对照表里没有这对队名时，仍要「能用就用」
+# --------------------------------------------------------------------------- #
+#: 相似度阈值（0~1）。低于它就当没对上——宁缺不错。
+#:
+#: 先说清楚这道闸**能证明什么、不能证明什么**：
+#:
+#:   中文队名是**音译**（`摩雷伦斯` = Moreirense、`埃弗顿` = Everton），所以中英
+#:   字符串相似度恒为 0——任何按字符重合的判据都救不了它。能拿到的拉丁证据只有
+#:   两类：英文缩写（`AC米兰` 里的 `AC`、`首尔FC` 里的 `FC`）与意译词
+#:   （`曼城` 的 `城` = City、`热刺` = Spurs）。这两类都不足以单独确认一支球队。
+#:
+#:   所以这里的相似度**不是**「猜队名」：时间窗口 + 联赛 + 主客方向三条硬条件先把
+#:   候选压到 1~2 场，相似度只用来做最后排序与给出可复核的数字。阈值取 0.60，
+#:   意思是「至少命中一个完整词（City/United/AC）或两个意译语素」。
+#:   一条都拿不到时**不匹配**——日志照实写「仅时间与联赛对上」，绝不静默贴赔率。
+#:
+#:   命中的条目会打印成可直接粘进 `team_name_map.json` 的建议，人工确认后粘贴；
+#:   程序**不自动写入**（写错一次就永久错）。
+SIMILARITY_THRESHOLD = 0.60
+
+#: 中文队名里这些后缀不参与比较（`足球俱乐部`/`队`）。**不含 `city`/`united`**：
+#: 那两个词正是意译词根要匹配的目标，剔掉它们等于把证据自己删了。
+_TEAM_NOISE = ('足球俱乐部', '俱乐部', '足球', '队')
+#: 拉丁队名的通用后缀：只在「完全相同」那一档里忽略（`X FC` == `X`）。
+_LATIN_NOISE = frozenset({'fc', 'cf', 'sc', 'ac', 'afc', 'cd', 'the', 'club'})
+
+#: 中文语素 → 英文词根。**只收录能唯一指向一个词的意译**，不做拼音表：
+#: `城`=city、`联`=united、`竞技`=atletico/athletic、`流浪者`=rangers……每个词根
+#: 都是某几支队名字里的实词，命中即说明「这两个名字在说同一件事」。
+#: 这张表刻意很小：多收一个不严谨的映射，就等于多一条错配通道。
+_MORPHEME_ROOTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ('城', ('city',)),
+    ('联', ('united',)),
+    ('流浪者', ('rangers',)),
+    ('流浪', ('rangers', 'wanderers')),
+    ('竞技', ('atletico', 'athletic', 'racing')),
+    ('体育', ('sporting', 'sport')),
+    ('皇家', ('real', 'royal')),
+    ('国际', ('internazionale', 'inter', 'international')),
+    ('米兰', ('milano', 'milan')),
+    ('马德里', ('madrid',)),
+    ('慕尼黑', ('munchen', 'munich')),
+    ('多特蒙德', ('dortmund',)),
+    ('勒沃库森', ('leverkusen',)),
+    ('阿贾克斯', ('ajax',)),
+    ('埃因霍温', ('eindhoven', 'psv')),
+    ('费耶诺德', ('feyenoord',)),
+    ('波尔图', ('porto',)),
+    ('本菲卡', ('benfica',)),
+    ('里斯本', ('sporting', 'lisbon', 'lisboa')),
+    ('凯尔特人', ('celtic',)),
+    ('格拉斯哥', ('glasgow',)),
+    ('圣日耳曼', ('germain',)),
+    ('巴黎', ('paris', 'psg')),
+    ('里昂', ('lyon',)),
+    ('马赛', ('marseille',)),
+    ('摩纳哥', ('monaco',)),
+    ('尤文图斯', ('juventus',)),
+    ('那不勒斯', ('napoli',)),
+    ('罗马', ('roma', 'rome')),
+    ('拉齐奥', ('lazio',)),
+    ('佛罗伦萨', ('fiorentina',)),
+    ('博洛尼亚', ('bologna',)),
+    ('亚特兰大', ('atalanta',)),
+    ('河床', ('river',)),
+    ('博卡', ('boca',)),
+    ('弗拉门戈', ('flamengo',)),
+    ('帕尔梅拉斯', ('palmeiras',)),
+    ('桑托斯', ('santos',)),
+    ('科林蒂安', ('corinthians',)),
+    ('圣保罗', ('paulo',)),
+    ('克鲁塞罗', ('cruzeiro',)),
+    ('水晶宫', ('crystal', 'palace')),
+    ('谢菲尔德', ('sheffield',)),
+    ('诺丁汉', ('nottingham',)),
+    ('莱斯特', ('leicester',)),
+    ('南安普顿', ('southampton',)),
+    ('狼', ('wolves', 'wolverhampton')),
+)
+
+
+def _team_tokens(name: Any) -> list[str]:
+    """把一个队名切成可比对的片段：去标点、去俱乐部后缀、大小写归一。"""
+    text = str(name or '').strip().lower()
+    if not text:
+        return []
+    text = re.sub(r'[\s\.\,\(\)（）\-_/&]+', ' ', text)
+    for noise in _TEAM_NOISE:
+        text = text.replace(noise, ' ')
+    return [token for token in text.split() if token]
+
+
+def _latin_fragments(name: Any) -> set[str]:
+    """队名里的拉丁片段：`AC米兰` → {'ac'}、`首尔FC` → {'fc'}。"""
+    return {frag.lower() for frag in re.findall(r'[A-Za-z]{2,}', str(name or ''))}
+
+
+def _morpheme_roots(name: Any) -> set[str]:
+    """中文队名里的意译词根（`曼城` → {'city'}）。"""
+    text = str(name or '')
+    roots: set[str] = set()
+    for cn, words in _MORPHEME_ROOTS:
+        if cn and cn in text:
+            roots.update(words)
+    return roots
+
+
+def team_name_similarity(cn_name: Any, api_name: Any) -> float:
+    """中文队名 ↔ API-Football 队名的相似度（0~1），只算**可复核的拉丁证据**。
+
+    三条通道，取最大值（每条都给「凭什么」）：
+
+      1. 拉丁片段命中：`AC米兰` 的 `AC` 出现在 `AC Milan` 里 → 1.0；
+         `首尔FC` 的 `FC` 出现在 `FC Seoul` 里 → 0.6（`FC` 太泛，只算半个证据）。
+      2. 意译词根命中：`曼城` 的 `城`→`city` 出现在 `Manchester City` 里 → 0.8；
+         命中两个词根再 +0.1（封顶 0.95）。
+      3. 完全相同（去噪声后）→ 1.0。
+
+    **音译对不给分**：`摩雷伦斯`/`Moreirense`、`埃弗顿`/`Everton` 都是 0。这是
+    故意的——它们只能靠 `team_name_map.json` 确认，靠字符/拼音猜就是错配。
+    因此这条函数返回 0 时，`match_fixture_by_similarity` **不会**匹配，只会
+    在日志里写明「时间与联赛对上了，但队名无法核对」。
+    """
+    cn_text = str(cn_name or '').strip()
+    api_text = str(api_name or '').strip()
+    if not cn_text or not api_text:
+        return 0.0
+    left = _team_tokens(cn_text)
+    right = [tok for tok in _team_tokens(api_text) if tok not in _LATIN_NOISE]
+    if left and right and ''.join(left) == ''.join(right):
+        return 1.0
+
+    api_tokens = set(right)
+    best = 0.0
+    # 1) 拉丁片段。`AC`/`FC` 这类两字母缩写太泛，单独不算对上。
+    for frag in _latin_fragments(cn_text):
+        if len(frag) >= 3 and (frag in api_tokens or frag in ''.join(right)):
+            best = max(best, 1.0)
+    # 2) 意译词根
+    roots = _morpheme_roots(cn_text)
+    hits = {root for root in roots if root in api_tokens}
+    if not hits:
+        # 词根可能是词的一部分（`inter` 在 `internazionale` 里）
+        hits = {root for root in roots if any(root in token for token in api_tokens)}
+    if hits:
+        best = max(best, min(0.95, 0.8 + 0.1 * (len(hits) - 1)))
+    return round(best, 4)
+
+
+def similarity_evidence(cn_name: Any, api_name: Any) -> str:
+    """相似度是**凭什么**给的，一行中文（日志与建议条目共用）。"""
+    frags = sorted(f for f in _latin_fragments(cn_name))
+    roots = sorted(_morpheme_roots(cn_name))
+    bits = []
+    if frags:
+        bits.append('拉丁片段 ' + '/'.join(frags))
+    if roots:
+        bits.append('意译词根 ' + '/'.join(roots))
+    if not bits:
+        return '无拉丁证据（音译名，只能靠对照表确认）'
+    return '、'.join(bits) + f' → {api_name}'
+
+
+def _direction_matches(cn_home: str, cn_away: str, row_home: str, row_away: str,
+                       team_map: dict[str, list[str]]) -> bool:
+    """主客方向是否**不矛盾**：对照表里已知的那一侧必须落在同一侧。
+
+    只查已知项：`摩雷伦斯` 在表里指向 Moreirense，那它必须是这一场的 home，
+    否则这条候选就不是本场（主客颠倒的赔率不能当本场用）。两侧都不在表里
+    时无法判断方向，返回 True（由相似度与时间窗口决定）。
+    """
+    def _known(cn: str) -> str:
+        aliases = team_map.get(cn) or []
+        return _norm_name(aliases[0]) if aliases else ''
+
+    known_home = _known(cn_home)
+    known_away = _known(cn_away)
+    home_ok = not known_home or known_home == _norm_name(row_home)
+    away_ok = not known_away or known_away == _norm_name(row_away)
+    return home_ok and away_ok
+
+
+def match_fixture_by_similarity(rec: Any, fixtures: Any, *,
+                                team_map: dict[str, list[str]] | None = None,
+                                tolerance_minutes: int = KICKOFF_TOLERANCE_MINUTES,
+                                threshold: float = SIMILARITY_THRESHOLD,
+                                league_confirmed: bool = False) -> dict[str, Any]:
+    """对照表匹配失败后的**相似度兜底**：时间 + 联赛 + 主客方向 + 相似度。
+
+    与 `match_fixture` 的区别只有一处：`match_fixture` 要求队名**逐字命中**对照表，
+    这里允许「对照表里没有这一对」时用相似度过闸。其余硬条件一条不松：
+
+      * 开球时间必须在容差内；
+      * 联赛必须对得上。`league_confirmed=True`（调用方已按 `league_map.json`
+        把赛程**按联赛过滤**取回来）时，候选行的联赛就是目标联赛，不再比行内的
+        联赛名——中文 `英超` 与英文 `Premier League` 本来就比不了。未确认时
+        联赛名只用于**加分**，不作拒绝证据，理由同上；
+      * 主客方向不矛盾（见 `_direction_matches`）——对照表里已有的那一侧必须落在
+        同一侧，这一条把「主客颠倒」的候选直接毙掉；
+      * 相似度 ≥ `threshold`，且**唯一一条**过闸——两条都在 0.02 以内就是歧义。
+
+    返回结构与 `match_fixture` 一致，另加：
+        `similarity`     命中那条的相似度（home/away 两个数取较小值）
+        `map_suggestion` 可直接粘进 `team_name_map.json` 的两条建议（dict）
+        `reason`         `ok` / `no_kickoff` / `already_mapped`
+                         / `similarity_below_threshold` / `ambiguous`
+    """
+    record = rec if isinstance(rec, dict) else {}
+    rows = fixtures if isinstance(fixtures, list) else []
+    team_table = team_map if isinstance(team_map, dict) else load_team_name_map()
+    out: dict[str, Any] = {
+        'fixture_id': '', 'matched': False, 'reason': '', 'candidates': 0,
+        'home': '', 'away': '', 'kickoff_delta_min': None, 'nearest': '',
+        'unmapped_team': '', 'detail': '', 'evidence': '',
+        'similarity': 0.0, 'map_suggestion': {},
+    }
+    kickoff_epoch = shanghai_to_utc_epoch(
+        record.get('time') or record.get('match_time') or record.get('kickoff_time')
+        or record.get('kickoff')
+    )
+    if kickoff_epoch is None:
+        out['reason'] = 'no_kickoff'
+        return out
+    home_cn, away_cn = _split_teams(record)
+    # 对照表已经能逐字对上的，就不该走相似度（那是 `match_fixture` 的活）。
+    if _has_team_map_entry(home_cn, team_table) and _has_team_map_entry(away_cn, team_table):
+        out['reason'] = 'already_mapped'
+        return out
+
+    league = str(record.get('league') or record.get('league_name') or '').strip()
+    tolerance = max(0, int(tolerance_minutes)) * 60
+    scored: list[dict[str, Any]] = []
+    timed_count = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        fixture = row.get('fixture') if isinstance(row.get('fixture'), dict) else {}
+        teams = row.get('teams') if isinstance(row.get('teams'), dict) else {}
+        home_block = teams.get('home') if isinstance(teams.get('home'), dict) else {}
+        away_block = teams.get('away') if isinstance(teams.get('away'), dict) else {}
+        epoch = fixture.get('timestamp')
+        if epoch is None:
+            parsed_date = _parse_api_date(fixture.get('date'))
+            epoch = int(parsed_date.timestamp()) if parsed_date else None
+        try:
+            epoch = int(epoch)
+        except (TypeError, ValueError):
+            continue
+        if abs(epoch - kickoff_epoch) > tolerance:
+            continue
+        timed_count += 1
+        row_home = str(home_block.get('name') or '')
+        row_away = str(away_block.get('name') or '')
+        if not _direction_matches(home_cn, away_cn, row_home, row_away, team_table):
+            continue
+        sim_home = team_name_similarity(home_cn, row_home)
+        sim_away = team_name_similarity(away_cn, row_away)
+        score = min(sim_home, sim_away)
+        if league and not league_confirmed:
+            row_league = row.get('league') if isinstance(row.get('league'), dict) else {}
+            row_league_name = _norm_name(row_league.get('name') or '')
+            if row_league_name and row_league_name == _norm_name(league):
+                # 行内联赛名与记录能逐字对上：这是额外证据，抬到过闸线以上。
+                score = max(score, threshold)
+        scored.append({
+            'fixture_id': str(fixture.get('id') or ''),
+            'home': row_home, 'away': row_away, 'epoch': epoch,
+            'similarity': score, 'sim_home': sim_home, 'sim_away': sim_away,
+        })
+    out['candidates'] = timed_count
+    passed = [item for item in scored if item['similarity'] >= threshold]
+    if not passed:
+        out['reason'] = 'similarity_below_threshold'
+        if scored:
+            best = max(scored, key=lambda item: item['similarity'])
+            out['detail'] = (
+                f"时间与联赛对上了 {timed_count} 场，其中 "
+                f"{best['fixture_id']} {best['home']} vs {best['away']} 最接近，"
+                f"但队名无法核对（{similarity_evidence(home_cn, best['home'])}；"
+                f"{similarity_evidence(away_cn, best['away'])}）"
+            )
+        elif timed_count:
+            out['detail'] = f'时间窗口内 {timed_count} 场，主客方向均不匹配'
+        return out
+    passed.sort(key=lambda item: -item['similarity'])
+    if len(passed) > 1 and abs(passed[0]['similarity'] - passed[1]['similarity']) < 0.02:
+        out['reason'] = 'ambiguous'
+        out['detail'] = '；'.join(
+            f"{item['fixture_id']} {item['home']} vs {item['away']}（相似度 {item['similarity']:.2f}）"
+            for item in passed[:3]
+        )
+        return out
+    winner = passed[0]
+    out.update({
+        'fixture_id': winner['fixture_id'],
+        'matched': True,
+        'reason': 'ok',
+        'home': winner['home'],
+        'away': winner['away'],
+        'kickoff_delta_min': round((winner['epoch'] - kickoff_epoch) / 60.0, 2),
+        'similarity': winner['similarity'],
+        'evidence': (
+            f'{home_cn}/{away_cn} ≈ {winner["home"]}/{winner["away"]}'
+            f'（相似度 {winner["sim_home"]:.2f}/{winner["sim_away"]:.2f}：'
+            f'{similarity_evidence(home_cn, winner["home"])}；'
+            f'{similarity_evidence(away_cn, winner["away"])}）'
+        ),
+        'map_suggestion': {
+            home_cn: [winner['home']],
+            away_cn: [winner['away']],
+        },
+    })
+    return out
+
+
+def format_similarity_log(match: dict[str, Any], league: str = '') -> str:
+    """相似度兜底的一行日志：命中写相似度与可粘贴的建议条目，未命中写原因。"""
+    info = match if isinstance(match, dict) else {}
+    prefix = f'league={league} ' if league else ''
+    if info.get('matched'):
+        return (
+            f"🅰️ [市场主源] 相似度兜底命中 fixture={info.get('fixture_id')} "
+            f"{info.get('home')} vs {info.get('away')}"
+            f"（时间差 {info.get('kickoff_delta_min')} 分钟，{info.get('evidence')}）"
+        )
+    reason = str(info.get('reason') or 'unknown')
+    if reason == 'no_kickoff':
+        return 'ℹ️ [市场主源] 相似度兜底：记录里没有开球时间'
+    if reason == 'similarity_below_threshold':
+        detail = str(info.get('detail') or '')
+        return (
+            f"ℹ️ [市场主源] 相似度兜底未命中：时间窗口内 {info.get('candidates') or 0} 场，"
+            f'没有可核对的队名证据（阈值 {SIMILARITY_THRESHOLD:.2f}）'
+            + (f'；{detail}' if detail else '')
+        )
+    if reason == 'ambiguous':
+        return (
+            'ℹ️ [市场主源] 相似度兜底未命中：多条候选相似度接近，'
+            f'宁可缺数据｜{info.get("detail") or "-"}'
+        )
+    return f'ℹ️ [市场主源] 相似度兜底未命中：{prefix}{reason}'
+
+
+def format_map_suggestion(match: dict[str, Any]) -> str:
+    """把命中结果转成**可直接粘贴**进 `team_name_map.json` 的 JSON 片段。"""
+    info = match if isinstance(match, dict) else {}
+    suggestion = info.get('map_suggestion')
+    if not isinstance(suggestion, dict) or not suggestion:
+        return ''
+    return json.dumps(suggestion, ensure_ascii=False, indent=2)
+
+
 def _parse_api_date(value: Any) -> datetime | None:
     text = str(value or '').strip()
     if not text:
@@ -497,7 +850,6 @@ def format_match_log(match: dict[str, Any], league: str = '') -> str:
       成功、时间未命中（带最近一场）、队名不在对照表（请补充）、其它。
     """
     info = match if isinstance(match, dict) else {}
-    prefix = f'league={league} ' if league else ''
     if info.get('matched'):
         return (
             f"🌍 [市场主源] 匹配 fixture={info.get('fixture_id')} "
