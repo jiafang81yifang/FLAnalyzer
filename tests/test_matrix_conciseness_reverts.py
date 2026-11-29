@@ -242,8 +242,14 @@ def test_half_fullwidth_separator_turns_the_guard_red() -> None:
 # 对齐 5：把表挪出等宽块
 # --------------------------------------------------------------------------- #
 def test_table_outside_pre_block_turns_the_guard_red() -> None:
+    """把渲染器的「进等宽块」判据改成永远假 → 表体裸奔 → 守卫必须红。
+
+    锚点是渲染器里那唯一的 `pre_flags[index][0]` 分支，**不是**旧的
+    「`if GRID_SEP in line`」——判据已换成结构判据（空格对齐表也算表），
+    旧锚点随本次修复消失；反证要钉的是「判据还在起作用」这件事本身。
+    """
     module = _mutated(
-        [("            if GRID_SEP in line and line.strip():\n"
+        [("            if pre_flags[index][0] and line.strip():\n"
           "                block.append(line)\n"
           "                continue",
           "            if False:\n"

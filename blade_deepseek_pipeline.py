@@ -229,6 +229,200 @@ def grid_aligns_report(lines: Any) -> dict[str, Any]:
     }
 
 
+#: 空格对齐表的列起点判据：一段**连续 ≥ 2 个空格**就是列边界。
+#: 用正则切而不是 `str.split()`：`split()` 会把单空格也当列边界，于是
+#: 「`1-0 市热=X 竞彩=Y`」这种「标签=值」行被数成 3 列，与真正的表格混判。
+_TABLE_GAP_RE = re.compile(r' {2,}')
+
+#: 网格行的判据：≥ `TABLE_MIN_COLUMNS - 1` 个 `|`，且这些 `|` 是**分隔符**。
+#: 两件事一起看：行首/行尾是 `|`（`build_grid_lines` 的出口），或 `|` 旁边有
+#: ≥2 个空格的补位（`市均前16` 那张表的行头是 `  进球|`，行首不是 `|`）。
+#: 只按「含 `|`」判会把散文当成表——`理论50.00% | 市场7.36%` 这种行用的是
+#: 单个空格，它不是表格。
+_GRID_PAD_RE = re.compile(r'\|\s{2,}|\s{2,}\|')
+
+#: 一张表至少要这么多列才算「表格/矩阵」。4 列是下界：报告里的「标签=值」
+#: 两列/三列行（`1-0 市热=X 竞彩=Y`、`主胜 5.57（13/13 有价）`）是散文，
+#: 不是矩阵；把它们包进等宽块只会给一行字加个框，还会把真表格切碎。
+#: 「表格/矩阵」的最小列数。3 列：`| 方向 | 项数 | 比分 |`、视角7 的
+#: `| 顺位 | 比分 | 位移 |` 都是正经三列矩阵。再少的（两列）在报告里几乎
+#: 总是「标签：值」的散文，包进等宽块只是给一行字加个框。
+TABLE_MIN_COLUMNS = 3
+
+#: 网格行的最小列数（与 `TABLE_MIN_COLUMNS` 同值，单独命名是因为两者判据不同：
+#: 网格行靠 `|` 定列，空格对齐行靠 ≥2 个空格定列）。
+GRID_MIN_COLUMNS = 3
+
+#: 空格对齐表里「散文片段」的标记：一格里出现中文句读（`：`、`，`、`、`、
+#: 全角竖线 `｜`）就说明这行是**一句话被多个空格切开**，不是表格。
+#: 判据要宽松：真表格的格子是 `1-0`、`14.55`、`4.60%`、`#10`、`+2`、`—`、
+#: `1/13`、`胜其它`、`四维收敛·稳定引力通道(铁锚)`——都不含这些标点。
+_PROSE_CELL_RE = re.compile(r'[：，、｜；]')
+
+#: 表格块至少这么多行（表头 + 一行数据）才算表。单行不是表：
+#: `| 顺位 | 比分 | 位移 |` 单独出现时没有数据，包起来也没有意义。
+TABLE_MIN_ROWS = 2
+
+
+def _table_cells(line: Any) -> tuple[str, ...]:
+    """把一行按**单元格**切开：网格行按 `|`，空格对齐行按 ≥2 个空格。"""
+    text = str(line or '').strip()
+    if not text:
+        return ()
+    if GRID_SEP in text:
+        return tuple(part.strip() for part in text.strip(GRID_SEP).split(GRID_SEP))
+    return tuple(part.strip() for part in _TABLE_GAP_RE.split(text))
+
+
+def _is_grid_line(text: str) -> bool:
+    """网格行：`|` 确实是**列分隔符**，不是散文里夹着的竖线。
+
+    两条充分条件之一：
+      * 行首与行尾都是 `|`（`build_grid_lines` 的出口都长这样）；
+      * 有至少一处 `|` 旁边带 ≥2 个空格补位（`市均前16` 的行头 `  进球|  0球…`）。
+    """
+    if not (text.startswith(GRID_SEP) and text.endswith(GRID_SEP)):
+        return bool(_GRID_PAD_RE.search(text))
+    return True
+
+
+def table_row_columns(line: Any) -> tuple[str, ...]:
+    """这一行若是**表格行**，返回它的单元格；否则返回空元组。
+
+    判据只看**结构**，不看这一行里恰好有什么字符：
+
+      * 网格行：见 `_is_grid_line`，且切出来的每一格都非空、至少
+        `TABLE_MIN_COLUMNS` 列。
+      * 空格对齐行：按 ≥2 个空格切开后至少 `TABLE_MIN_COLUMNS` 格，且每一格
+        都是「一格数据」（见 `_TABLE_CELL_RE`）而不是散文片段。
+        这是 31 表和视角7 精算表的形态——它们**没有** `|`，只靠空格对齐。
+
+    这条函数是「哪些行进等宽块」的唯一判据。以前判据是 `GRID_SEP in line`，
+    于是所有空格对齐表（31 项对比表、视角7 顺位表）都被漏在 `<pre>` 外面：
+    报告在 Telegram 的比例字体里逐列错开，用户看到的是一堆歪掉的数字。
+    """
+    text = str(line or '').strip()
+    if not text:
+        return ()
+    if GRID_SEP in text:
+        if not _is_grid_line(text):
+            return ()
+        cells = _table_cells(text)
+        if len(cells) < GRID_MIN_COLUMNS:
+            return ()
+        return cells
+    cells = _table_cells(text)
+    if len(cells) < TABLE_MIN_COLUMNS:
+        return ()
+    # 空格切出来的每一格都得像「一格」而不是「一句话的后半截」：散文单元格里
+    # 带中文标点（`：`、`，`、`、`、全角竖线），或本身就是一整句。
+    for cell in cells:
+        if _PROSE_CELL_RE.search(cell):
+            return ()
+    return cells
+
+
+def is_table_row(line: Any) -> bool:
+    """这一行是不是表格/矩阵的表体行（网格行或空格对齐行）。"""
+    return bool(table_row_columns(line))
+
+
+def _pre_row_flags(lines: Any) -> list[bool]:
+    """逐行标出「这一行属于一个**成块的**表格」，供渲染器决定包不包 `<pre>`。
+
+    判据是「这一段是表格/矩阵」，不是「这一行恰好是表格行」：
+
+      * 连续的表格行算一段，段与段之间由散文行（段标题、口径句、脚注）切开；
+      * 段内**显示宽度必须一致**——宽度一变就是另一张表（市短矩阵的「逐项表 +
+        同口径差价表」就是这样相邻的两张），各自成块；
+      * 一段至少 `TABLE_MIN_ROWS` 行才算表。单行不是表：`任何其他 竞彩0.00%
+        市场- Δ 不适用` 是一行数据说明，给它套 `<pre>` 只会把下游按行首解析
+        的代码绕进去。
+
+    返回与 `lines` 等长的布尔表。这是渲染器唯一的包块判据；`table_blocks` 用它
+    的同一套规则切块，两者不会分叉。
+    """
+    items = [str(ln) for ln in (lines or [])]
+    flags = [False] * len(items)
+    start = 0
+    while start < len(items):
+        if not is_table_row(items[start]):
+            start += 1
+            continue
+        end = start
+        width = _display_width(items[start])
+        while (
+            end + 1 < len(items)
+            and is_table_row(items[end + 1])
+            and _display_width(items[end + 1]) == width
+        ):
+            end += 1
+        if end - start + 1 >= TABLE_MIN_ROWS:
+            for index in range(start, end + 1):
+                flags[index] = True
+        start = end + 1
+    return flags
+
+
+def _pre_row_flags_by_slice(lines: Any) -> list[list[bool]]:
+    """`_pre_row_flags` 的**分页符感知**版本：逐行返回每个切片的包块标记。
+
+    装配侧把 `\\x0c` 挂在上一行行尾，所以一个原始行里可能是「上一页最后一行表体
+    + 分页符 + 下一页段标题」。按原始行判会把前半截当成「一行里有两格东西」的
+    散文，它于是裸奔在 `<pre>` 外——线上表现是「每页最后一行对不齐」。
+    这里先把每一行按 `\\x0c` 切开、把切片摊平成一维流，判定后再原样搬回来。
+    """
+    items = [str(ln) for ln in (lines or [])]
+    flat: list[str] = []
+    #: 每个切片对应 `(行号, 该行内的切片序号)`。
+    origin: list[tuple[int, int]] = []
+    for row_index, text in enumerate(items):
+        for piece_index, piece in enumerate(text.split('\x0c')):
+            flat.append(piece)
+            origin.append((row_index, piece_index))
+    flat_flags = _pre_row_flags(flat)
+    flags: list[list[bool]] = [[False] * len(text.split('\x0c')) for text in items]
+    for (row_index, piece_index), flag in zip(origin, flat_flags):
+        flags[row_index][piece_index] = flag
+    return flags
+
+
+def table_blocks(lines: Any) -> list[list[str]]:
+    """把一串行切成**连续的表格块**，每块本身是一张完整的表。
+
+    与 `grid_blocks` 的区别：`grid_blocks` 只认 `|`（用于验等宽），这里认
+    「表格行」的两种形态（网格 / 空格对齐），用于决定**哪些行进等宽块**。
+    两者都必须存在，不能让一个函数兼两个职责：验等宽的判据变了，包块的判据
+    会跟着悄悄变宽或变窄，那是两个缺陷。
+
+    块内**宽度必须一致**：宽度一变就是另一张表（市短矩阵的「逐项表 + 同口径
+    差价表」就是这样相邻的两张）。宽度是分块条件而不是校验条件——一行错位的
+    数据会被切成新块，从而躲过等宽守卫；所以 `assert_grid_aligned` 用的是
+    按位置分块的 `grid_blocks`，不是这一个。
+    """
+    blocks: list[list[str]] = []
+    current: list[str] = []
+    width: int | None = None
+    for line in (lines or []):
+        text = str(line)
+        if not is_table_row(text):
+            if current:
+                blocks.append(current)
+            current, width = [], None
+            continue
+        # 宽度按**原样行**算（不 strip）：空格对齐表的第二行表头是靠补位把列
+        # 推到同一组显示列上的，`strip()` 之后它只剩内容部分的宽度。
+        line_width = _display_width(text)
+        if current and width is not None and line_width != width:
+            blocks.append(current)
+            current = []
+        current.append(text)
+        width = line_width
+    if current:
+        blocks.append(current)
+    return [block for block in blocks if len(block) >= TABLE_MIN_ROWS]
+
+
 def grid_widths(lines: Any) -> set[int]:
     """所有**含竖线**的行的显示宽度集合。
 
@@ -2117,23 +2311,49 @@ class DeepSeekAnalyzer:
             # 立刻报「同段行宽不等」。改写成中文「绝对值排序」，语义不变，
             # 也不再和列分隔符撞字符。
             lines.append('  · 定价差（按绝对值排序，同口径可比）')
-            for row in priced[:10]:
+            # 表体**保持原本的「标签 + 值」文本形态**（`竞彩 xx% 市场 xx% Δ±x.xxpp`）：
+            # 多处解析器按这个形状取 Δ，换成网格会打断它们。但列宽必须一次算全
+            # 再补位——以前每行 `{bucket!s:<6}` 各自补，`胜其它`（显示宽 6）与
+            # `3球`（4）把后面每一列推歪，同一张表出现 45/46/48 三种行宽。
+            priced_rows = priced[:10]
+            _bucket_w = max(
+                [_display_width('桶'), *(_display_width(str(r.get('bucket', '?')))
+                                        for r in priced_rows)]
+            )
+            _jc_w = max([_display_width('竞彩'), *(_display_width(_pct(r.get('jc')))
+                                                  for r in priced_rows)])
+            _market_w = max([_display_width('市场'), *(_display_width(_pct(r.get('market')))
+                                                      for r in priced_rows)])
+            for row in priced_rows:
                 lines.append(
-                    f"    {row.get('bucket', '?')!s:<6} 竞彩{_pct(row.get('jc')):>8} "
-                    f"市场{_pct(row.get('market')):>8} Δ{_pp(row.get('delta'))}pp"
+                    '    ' + _cell_fit(str(row.get('bucket', '?')), _bucket_w, 'left')
+                    + ' 竞彩 ' + _cell_fit(_pct(row.get('jc')), _jc_w, 'right')
+                    + ' 市场 ' + _cell_fit(_pct(row.get('market')), _market_w, 'right')
+                    + f" Δ{_pp(row.get('delta'))}pp"
                 )
 
         # 结构性差异：盘面报了价、竞彩落不进任何键。不进上面那段，也不出 Δ 数字。
         structural = {str(b) for b in (same.get('structural_buckets') or [])}
         if structural:
             lines.append('  · 结构性差异（不是定价差，Δ 不适用）')
-            for row in (same.get('structural_rows') or []):
-                if not isinstance(row, dict):
-                    continue
+            structural_rows = [
+                row for row in (same.get('structural_rows') or [])
+                if isinstance(row, dict)
+            ]
+            _sb_w = max(
+                [_display_width('桶'), *(_display_width(str(r.get('bucket', '?')))
+                                       for r in structural_rows)]
+            )
+            _sjc_w = max([_display_width('竞彩'), *(_display_width(_pct(r.get('jc')))
+                                                  for r in structural_rows)])
+            _smk_w = max([_display_width('市场'), *(_display_width(_pct(r.get('market')))
+                                                  for r in structural_rows)])
+            for row in structural_rows:
                 lines.append(
-                    f"    {row.get('bucket', '?')!s:<6} 竞彩{_pct(row.get('jc')):>8} "
-                    f"市场{_pct(row.get('market')):>8} Δ 不适用"
-                    f" — {row.get('reason') or '盘面报价，竞彩无法在此桶落概率'}"
+                    '    ' + _cell_fit(str(row.get('bucket', '?')), _sb_w, 'left')
+                    + ' 竞彩 ' + _cell_fit(_pct(row.get('jc')), _sjc_w, 'right')
+                    + ' 市场 ' + _cell_fit(_pct(row.get('market')), _smk_w, 'right')
+                    + f" Δ 不适用 — {row.get('reason') or '盘面报价，竞彩无法在此桶落概率'}"
                 )
 
         other_delta = same.get('other_delta')
@@ -5201,9 +5421,15 @@ class DeepSeekAnalyzer:
         本函数曾经是 `return ''` 的空桩，于是每一场都渲染成功、发送失败、记为已推。
 
         **等宽块**：Telegram 的比例字体会把空格宽度吃掉，对齐了也看不出来。
-        所以凡是「同一段里连续两行及以上都带 `|`」的表格体，包进 `<pre>`；
+        判据是「这一段是**表格/矩阵**」，由 `table_row_columns` 定：网格行
+        （`| a | b | c | d |`）与**空格对齐表**（≥4 列、列间 ≥2 个空格）
+        都算，且必须**连续 ≥ `TABLE_MIN_ROWS` 行**。以前判据是「这一行含 `|`」，
+        于是 31 项对比表、视角7 顺位表这类空格对齐表一行都没进 `<pre>`，
+        在用户手机的比例字体里逐列错开。
+
         段标题行（`📈【…】` 那种带 emoji 的）留在块外——emoji 宽度不可靠，
-        让它参与列宽计算只会把整块推歪。
+        让它参与列宽计算只会把整块推歪。块内**不做任何高亮**：Telegram 的
+        `<pre>` 里其它标签会被当字面量印出来，所以加粗只可能落在块外的标题行。
         """
         raw = str(text if text is not None else '')
         if not raw.strip():
@@ -5224,6 +5450,17 @@ class DeepSeekAnalyzer:
             if block:
                 out.append('<pre>' + escape('\n'.join(block)) + '</pre>')
                 block.clear()
+
+        # 只有**成块的**表才进 `<pre>`：连续 ≥ `TABLE_MIN_ROWS` 行、同一显示宽度。
+        # 单行不包——一行三格的东西在报告里是「一行数据」而不是「一张表」，
+        # 给它套 `<pre>` 反而把解析器和读者都绕进去（`<pre>` 会紧贴首行，
+        # 下游按行首正则在散文里就取不到这一行了）。
+        #
+        # 判据跑在**切片流**上，不是原始行上：装配侧把 `\x0c` 直接挂在上一行
+        # 行尾（`…澳比\x0c📈【…】（2/3）`），原始行里那是「一行里有两个东西」，
+        # 按行判会把分页符前最后一个表体判成散文，它于是裸奔在 `<pre>` 外——
+        # 线上表现正好是「每页最后一行对不齐」。
+        pre_flags = _pre_row_flags_by_slice(lines)
 
         for index, line in enumerate(lines):
             # `\x0c`（强制分页符）**永远不许落进 `<pre>` 内部**。
@@ -5246,7 +5483,7 @@ class DeepSeekAnalyzer:
                         out.append('\x0c')
                     if not _piece:
                         continue
-                    if GRID_SEP in _piece and _piece.strip():
+                    if pre_flags[index][_piece_index] and _piece.strip():
                         block.append(_piece)
                     elif bold_line and index == first_content:
                         _flush()
@@ -5255,7 +5492,7 @@ class DeepSeekAnalyzer:
                         _flush()
                         out.append(escape(_piece))
                 continue
-            if GRID_SEP in line and line.strip():
+            if pre_flags[index][0] and line.strip():
                 block.append(line)
                 continue
             _flush()

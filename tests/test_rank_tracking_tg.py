@@ -23,7 +23,9 @@
 """
 from __future__ import annotations
 
+import re
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -124,9 +126,31 @@ def rtm(pool15: list[dict[str, Any]]) -> dict[str, Any]:
 # 1. 26 行逐行比对
 # --------------------------------------------------------------------------- #
 def test_perspective7_renders_the_expected_lines(rtm, pool15) -> None:
-    """逐行比对字面量。只比长度是假绿：删错行、换顺序都测不出来。"""
+    """逐行比对字面量。只比长度是假绿：删错行、换顺序都测不出来。
+
+    比对时两侧都 `rstrip()`：精算表是**空格对齐表**，每行尾部补齐到同一
+    显示宽度（用户硬约束：每一行显示宽度相等），补齐用的空格不是内容。
+    正文内容仍逐字比对；等宽由下面 `test_rank_table_rows_are_equal_width`
+    单独钉住。
+    """
     lines = app.RankTrackingMatrix.build_tg_view(rtm, pool15_enriched=pool15).splitlines()
-    assert lines == EXPECTED.splitlines()
+    assert [ln.rstrip() for ln in lines] == [ln.rstrip() for ln in EXPECTED.splitlines()]
+
+
+def test_rank_table_rows_are_equal_width(rtm, pool15) -> None:
+    """精算表每一行（两行表头 + 15 行数据）显示宽度必须完全相同。
+
+    判据是显示宽度（中文/全角 2 列），**不是** `len`：`#10` 比 `#4` 宽 1 列，
+    `轻度形变·局部偏移` 比 `四维撕裂·数据投毒焦点(诱饵)` 窄 6 列，按各自内容
+    拼的话同一张表会出现两种行宽（实测 71 / 81），`|` 之外的空格列全散。
+
+    反向：把 `build_tg_view` 的补齐去掉（改回逐行 f-string）→ 本守卫变红。
+    """
+    lines = app.RankTrackingMatrix.build_tg_view(rtm, pool15_enriched=pool15).splitlines()
+    body = [ln for ln in lines if _rank_table_row(ln)]
+    assert len(body) == 17, f'表体行数不是 2 行表头 + 15 行数据: {len(body)}'
+    widths = {_display_width(ln) for ln in body}
+    assert len(widths) == 1, f'精算表行宽不唯一: {sorted(widths)}'
 
 
 def test_rendered_block_is_exactly_26_lines(rtm, pool15) -> None:
@@ -341,6 +365,23 @@ def test_emit_side_computes_its_own_rank_tracking_lines() -> None:
 # --------------------------------------------------------------------------- #
 # helpers
 # --------------------------------------------------------------------------- #
+#: 精算表的表体行：两行表头（`比分`/`理论顺位` 打头）与 `比分 #N #N #N #N` 数据行。
+_RANK_ROW_RE = re.compile(r'^ *((比分|理论顺位)(\s|$)|[0-9]-\d(\s|$)|(胜|平|负)其它(\s|$))')
+
+
+def _rank_table_row(line: str) -> bool:
+    """精算表的一行（表头两行 + 数据行），不含段标题与表尾汇总。"""
+    text = str(line)
+    if not text.strip():
+        return False
+    return bool(_RANK_ROW_RE.match(text))
+
+
+def _display_width(text: str) -> int:
+    """独立实现的显示宽度：CJK 全角 2 列。**不使用**被测模块的宽度函数。"""
+    return sum(2 if unicodedata.east_asian_width(ch) in 'WF' else 1 for ch in str(text))
+
+
 def _function_body(source: str, def_line: str) -> str:
     """按缩进切出一个顶层函数的正文，避免整份 5 万行源码里做子串断言。"""
     start = source.index(def_line)

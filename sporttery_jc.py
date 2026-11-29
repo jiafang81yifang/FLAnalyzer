@@ -98,16 +98,42 @@ def format_merged_heat_jc_tg_lines(table: Any) -> list[str]:
     lines=['📊【市均***竞彩对比表】']
     if not rows:
         lines.append('  暂无可以合并的比分数据（市均榜与竞彩比分赔率都不为空时才成表）')
-    else:
-        for row in rows[:10]:
-            if not isinstance(row, dict):
-                continue
-            score = _merged_score_text(row.get('score'))
-            if not score:
-                continue
-            lines.append(
-                f"  {score} 市热={_merged_scalar(row.get('heat'))} 竞彩={_merged_scalar(row.get('jc_odds'))}"
-            )
+        return lines
+    # 这是一张三列矩阵（比分 / 市热 / 竞彩），**空格对齐**：列宽按显示宽度
+    # 一次算全再补位。以前每行 f-string 直接拼，`胜其它`（显示宽 6）与
+    # `1-1`（3）、`0.126904` 与 `8.05` 三列各自到底，同一张表三种行宽。
+    # 宽度统一走 `blade_deepseek_pipeline` 的唯一实现（中文/全角 2 列）。
+    from blade_deepseek_pipeline import _cell_fit, _display_width
+
+    cells: list[tuple[str, str, str]] = []
+    for row in rows[:10]:
+        if not isinstance(row, dict):
+            continue
+        score = _merged_score_text(row.get('score'))
+        if not score:
+            continue
+        cells.append((score, _merged_scalar(row.get('heat')),
+                      _merged_scalar(row.get('jc_odds'))))
+    if not cells:
+        lines.append('  暂无可以合并的比分数据（市均榜与竞彩比分赔率都不为空时才成表）')
+        return lines
+    widths = [
+        max([len('比分'), *(_display_width(c[0]) for c in cells)]),
+        max([len('市热'), *(_display_width(c[1]) for c in cells)]),
+        max([len('竞彩'), *(_display_width(c[2]) for c in cells)]),
+    ]
+    # 列头带单位（`市热`/`竞彩` 已经是单位本身），格子里只放值。
+    lines.append(
+        '  ' + _cell_fit('比分', widths[0], 'left')
+        + '  ' + _cell_fit('市热', widths[1], 'right')
+        + '  ' + _cell_fit('竞彩', widths[2], 'right')
+    )
+    for score, heat, jc in cells:
+        lines.append(
+            '  ' + _cell_fit(score, widths[0], 'left')
+            + '  ' + _cell_fit(heat, widths[1], 'right')
+            + '  ' + _cell_fit(jc, widths[2], 'right')
+        )
     return lines
 
 

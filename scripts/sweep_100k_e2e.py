@@ -1100,7 +1100,7 @@ def _check_render_fallback_html(case: dict[str, Any],
         # matrix for plain text, it does not truncate the body.
         if '31项市均×竞彩对比表' not in joined:
             out.append(('E14', 'empty_fallback_lost_31_table'))
-        rows = [ln for ln in joined.splitlines() if re.match(r'^  \d{2} ', ln)]
+        rows = _31_table_row_lines(joined)
         if len(rows) != 31:
             out.append(('E14', f'empty_fallback_31_rows={len(rows)}'))
     return out
@@ -1244,6 +1244,19 @@ def _check_refusal_only(text: str) -> list[tuple[str, str]]:
     return out
 
 
+def _31_table_row_lines(table: str) -> list[str]:
+    """31 表里的数据行（`  01 …` 那种），**先剥掉等宽块标记**。
+
+    表体现在包在 `<pre>` 里（用户硬约束：表格必须在等宽块内发送），
+    而 `<pre>` 挂在表体**首行行首**、`</pre>` 挂在末行行尾。不剥标记的话，
+    `^  \\d{2} ` 会漏掉第 1 行、末行还会粘着 `</pre>`——实测 E4 报
+    `row_count=30` 与 `unparsable_row`，看起来像「表丢了一行」，其实是
+    解析器没跟上版式。
+    """
+    stripped = table.replace('<pre>', '').replace('</pre>', '')
+    return [ln for ln in stripped.splitlines() if re.match(r'^  \d{2} ', ln)]
+
+
 def _check_31_rows(text: str, sections: dict[str, str],
                    case: dict[str, Any] | None = None,
                    ) -> list[tuple[str, str]]:
@@ -1252,7 +1265,7 @@ def _check_31_rows(text: str, sections: dict[str, str],
     if table is None:
         out.append(('E4', 'no_31_table'))
         return out
-    rows = [ln for ln in table.splitlines() if re.match(r'^  \d{2} ', ln)]
+    rows = _31_table_row_lines(table)
     if len(rows) != 31:
         out.append(('E4', f'row_count={len(rows)}'))
     seen: list[str] = []
