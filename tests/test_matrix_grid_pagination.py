@@ -412,17 +412,23 @@ def test_split_pages_are_balanced_and_non_empty() -> None:
 
 
 def test_second_page_of_a_split_matrix_starts_with_the_header() -> None:
-    """第 2 页必须从表头起——列含义丢了读者就不知道那些数字是什么。"""
+    """第 2 页必须从表头起——列含义丢了读者就不知道那些数字是什么。
+
+    页标题（`📈【…】（2/3）`）带 emoji，宽度不可靠，必须留在等宽块**外**；
+    表头两行在块**内**的第一、二行。31 表是空格对齐表，同样在等宽块内
+    （判据是「这一段是表格」，不是「这一行含 `|`」）。
+    """
     html = DSA.format_matrix_dual_prejudge_html(_assemble_long_report())
     chunks = pipe.split_tg_html_preserving_pre(html, 4096)
     page2 = next((c for c in chunks if '（2/' in c and '31项市均' in c), None)
     assert page2 is not None, [_first_meaningful_line(c)[:40] for c in chunks]
-    body = page2.split('<pre>', 1)[1] if '<pre>' in page2 else page2
-    first_rows = [ln for ln in body.replace('</pre>', '').splitlines() if ln.strip()]
-    # 第 1 行是页标题（`📈【…】（2/3）`），之后两行必须是那两行表头。
-    assert '（2/' in first_rows[0], first_rows[:3]
-    assert '序' in first_rows[1] and '比分' in first_rows[1], first_rows[:3]
-    assert '赔率' in first_rows[2] or '占比' in first_rows[2], first_rows[:3]
+    outside, sep, inside = page2.partition('<pre>')
+    assert sep, f'第 2 页的表体不在等宽块里: {page2[:120]!r}'
+    first_outside = [ln for ln in outside.splitlines() if ln.strip()]
+    assert '（2/' in first_outside[0], first_outside[:3]
+    inside_rows = [ln for ln in inside.replace('</pre>', '').splitlines() if ln.strip()]
+    assert '序' in inside_rows[0] and '比分' in inside_rows[0], inside_rows[:3]
+    assert '赔率' in inside_rows[1] or '占比' in inside_rows[1], inside_rows[:3]
 
 
 # --------------------------------------------------------------------------- #

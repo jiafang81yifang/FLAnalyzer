@@ -255,15 +255,21 @@ def test_short_matrix_structural_bucket_never_renders_a_numeric_delta() -> None:
     assert structural == {'任何其他'}
 
     text = _sections_text(pack, matrix)
-    # 结构性桶只允许出现在两类行里：结构性差异小节、以及 ⚠️ 告警。
+    # 结构性桶只允许出现在三类行里：结构性差异小节的分组标题、该组的表体行
+    # （`Δ 不适用`）、该组逐桶的原因说明行（`    · <桶>：…`），以及 ⚠️ 告警。
     # 出现在任何别处（尤其定价差行）都说明它被塞回了数字比较。
     for line in text.splitlines():
         if not any(bucket in line for bucket in structural):
             continue
         if '结构性差异' in line or '⚠️' in line or '结构性不可达' in line:
             continue
-        # 结构性小节里的行必须写「Δ 不适用」，且不许带数字 Δ。
+        # 结构性小节里的表体行必须写「Δ 不适用」，且不许带数字 Δ。
         if 'Δ 不适用' in line:
+            assert not re.search(r'Δ[+-]\d+\.\d{2}pp', line), line
+            continue
+        # 该组的逐桶原因行：`    · 任何其他：本口径下竞彩无法…`。
+        # 它属于同一张表的分组说明，不是「被塞回数字比较」。
+        if re.match(r'^ {4}· ', line):
             assert not re.search(r'Δ[+-]\d+\.\d{2}pp', line), line
             continue
         raise AssertionError(f'结构性桶出现在非结构性行里: {line!r}')

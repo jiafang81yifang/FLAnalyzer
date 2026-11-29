@@ -179,8 +179,17 @@ _CALIBER_TOTAL = re.compile(r'「其他」合计.*?Δ([+-]\d+\.\d{2})pp')
 
 
 def _caliber_extract(text: str) -> dict[str, float]:
+    """从同口径段取 `{桶: Δ}`。
+
+    **先剥等宽块标记再逐行取值**：这一段是等宽对齐矩阵，表体在 `<pre>` 里
+    （用户口径：表格必须在等宽块内发送），`<pre>` 挂在首行行首、`</pre>` 挂在
+    末行行尾。不剥的话首个桶名会带 `<pre>` 前缀、末行的 Δ 后粘 `</pre>`，
+    对账就少两个桶——那是取值方式的问题，不是渲染格式的问题，所以修在这里，
+    不改产品去迁就解析器。
+    """
     out: dict[str, float] = {}
-    for line in text.splitlines():
+    plain = text.replace('<pre>', '').replace('</pre>', '')
+    for line in plain.splitlines():
         if 'Δ 不适用' in line:
             continue
         total = _CALIBER_TOTAL.search(line)
