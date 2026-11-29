@@ -193,8 +193,75 @@ def test_thread_join_runs_before_the_cwd_snapshot() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 4. `reports/` 只被点名一次（归因不是「文件存在时正在跑的那个测试」）
+# 4. 归因必须指向**写入者**，不是之后恰好正在跑的测试
 # --------------------------------------------------------------------------- #
+def test_debris_attribution_names_the_writer_not_a_later_test(tmp_path: Path) -> None:
+    """核心守卫：被点名的必须是写 `reports/x.json` 的那个测试，不是它后面的测试。
+
+    为什么这条是核心：`_isolate_cwd_writes` 抓到的一切红都要靠它的归因可信。
+    如果它把残留算到「文件可见时正在跑的那个测试」头上，那么一次
+    `.ruff_cache` / `reports` 残留就会让若干无辜测试变红——这正是本单前几轮
+    反复出现的误报形态（`test_always_send_policy` 的两个用例被点名，而单跑
+    它们是干净的）。
+
+    做法：在一个子进程里放三个测试——第 1 个写 `reports/x.json` 且**不清理**，
+    第 2、3 个什么都不做。断言：
+      * 报错信息**只**点名 test_a（写入者）；
+      * test_b / test_c 完全不出现在报错里；
+      * `reports/x.json` 已被 fixture 清理掉（不留给后面的测试）。
+
+    反向验证：把两个 fixture 的声明顺序调换（`_join_stray_threads` 放到
+    `_isolate_cwd_writes` **之前**）→ 本断言必须红，因为 cwd 快照会在
+    「残留已存在」之后才取，`before` 与 `after` 都含它，`after - before` 为空，
+    于是没人被点名。`test_thread_join_runs_before_the_cwd_snapshot` 另有一条
+    源码顺序断言；这里测的是**行为后果**。
+    """
+    probe = tmp_path / 'test_attribution_probe.py'
+    probe.write_text(
+        'from pathlib import Path\n'
+        '\n'
+        'ROOT = Path(__file__).resolve().parents[1]\n'
+        '\n'
+        'def test_a_writes_debris_and_leaves_it():\n'
+        '    (ROOT / "reports").mkdir(exist_ok=True)\n'
+        '    (ROOT / "reports" / "x.json").write_text("{}", encoding="utf-8")\n'
+        '\n'
+        'def test_b_does_nothing():\n'
+        '    pass\n'
+        '\n'
+        'def test_c_does_nothing():\n'
+        '    pass\n',
+        encoding='utf-8',
+    )
+    staged = ROOT / 'tests' / probe.name
+    staged.write_text(probe.read_text(encoding='utf-8'), encoding='utf-8')
+    try:
+        proc = subprocess.run(
+            [sys.executable, '-m', 'pytest', '-q', str(staged),
+             '-p', 'no:cacheprovider', '--tb=line'],
+            cwd=str(ROOT), text=True, capture_output=True, timeout=180, check=False,
+        )
+    finally:
+        staged.unlink(missing_ok=True)
+        import shutil
+        shutil.rmtree(ROOT / 'reports', ignore_errors=True)
+
+    out = proc.stdout + proc.stderr
+    assert proc.returncode != 0, f'写了残留却没报红：{out[-1500:]}'
+    assert '留下了文件' in out, f'报错信息不对：{out[-1500:]}'
+    assert 'test_a_writes_debris_and_leaves_it' in out, (
+        f'写入者没有被点名（归因错）：{out[-1500:]}'
+    )
+    for innocent in ('test_b_does_nothing', 'test_c_does_nothing'):
+        assert innocent not in out, (
+            f'无辜测试 {innocent} 被点名了——归因把残留算到了后续测试头上：'
+            f'{out[-1500:]}'
+        )
+    assert not (ROOT / 'reports' / 'x.json').exists(), (
+        'fixture 报红后没有清理残留，后续测试仍会踩到它'
+    )
+
+
 def test_reports_dir_is_blamed_at_most_once(tmp_path: Path) -> None:
     """反证 + 自查：让一个测试建 `reports/`，后续测试不得再被点名。
 

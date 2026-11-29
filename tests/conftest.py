@@ -105,6 +105,11 @@ _ALLOWED_ROOT_WRITES: frozenset[str] = frozenset()
 _RUNTIME_CACHE_ENV: tuple[tuple[str, str], ...] = (
     ('OKOOO_CACHE_DIR', 'okooo_cache'),
     ('OKOOO_STORE_PATH', 'six_market_contradictions.json'),
+    # ruff 的缓存目录。`scripts/audit_module_api.py` 与 `scripts/check_all.py`
+    # 都会跑 `python -m ruff check`，不加这项 ruff 就在**当前工作目录**建
+    # `.ruff_cache/`。那些脚本是被子进程调用的，同进程的 mock 到不了，
+    # 但 env 会随 `subprocess` 继承 —— 所以这一条必须走 env。
+    ('RUFF_CACHE_DIR', 'ruff_cache'),
 )
 
 #: `(module name, attribute, tmp filename)` — module globals patched for the
