@@ -334,3 +334,133 @@ def test_app_measurements_are_padded_to_two_places_not_trimmed() -> None:
         '统一报告里出现了没有小数位的百分比：'
         + str(sorted(set(re.findall(r'(?<![\d.])\d+%', text)))[:10])
     )
+
+
+# ===========================================================================
+# LLM 提示词里的数值
+#
+# 一条独立的泄漏路径：提示词本身不发 TG，但模型的回复直接发 TG。
+# 于是 `融合强度: 0.0%` 写进 `messages=[...]` 之后，模型会把它照抄进正文
+# （实测 `game_theory_analysis` / `ai_furnace` 的日志就是这样一路走到 TG 的）。
+# 所以这里对**构造出来的提示词**做同样的 2 位断言——它不是"日志"，它会出这个程序。
+# ===========================================================================
+
+_PROMPT_ONE_DECIMAL = re.compile(r'\d+\.\d(?!\d)')
+_PROMPT_LONG_FLOAT = re.compile(r'\d+\.\d{3,}')
+
+#: 提示词里的文案常量：模型版本号 `V4.1`。
+_PROMPT_LABEL_TOKENS = re.compile(r'V\d+\.\d|A\d+\.\d')
+
+
+def _prompt_history(status: str) -> dict:
+    """复盘的 history 形状：数字都取「不整齐」的值，好让精度问题暴露。"""
+    return {
+        f'c{k}': {
+            'status': status, 'match': f'A{k} vs B{k}',
+            'time': '2026-11-28 20:00', 'match_time': '2026-11-28 20:00',
+            'predicted_score': '2-1', 'second_score': '1-0', 'actual_score': '2-1',
+            'predicted_result': '胜', 'big_small': '大', 'confidence': '高',
+            'dti': 0.5123, 'cup_mode': '常规',
+            'top15_scores': [('2-1', {'prob': 0.2137}), ('1-0', {'prob': 0.1045})],
+            # 真实池里的 theory/market/ibi/delta 都是长尾浮点。夹具若写成
+            # `21.37` 这种"整齐"值，`str()` 泄漏会被掩盖成合法 2 位——守卫就假绿了。
+            'pool15_enriched': [
+                {'score': '2-1', 'theory': 21.372481, 'market': 19.405513,
+                 'ibi': 0.9238471, 'delta': -1.966968},
+            ],
+            'hot_top8_result': {'available': True, 'in_hot8': True, 'rank': 2},
+            'return_rate_avg': 92.35, 'ah_trajectory': 'home_strengthen',
+            'ah_change_magnitude': 0.2513, 'fund_concentration': 'high',
+            'fund_anomaly': True,
+            'lam_h': 1.8523, 'lam_a': 0.5534, 'cold_score': 63.4,
+            'game_theory_note': 'note', 'full_report': 'R',
+        }
+        for k in range(2)
+    }
+
+
+def _captured_prompts() -> dict[str, str]:
+    """驱动所有会问 LLM 的入口，把每条提示词按入口收起来。"""
+    captured: dict[str, str] = {}
+
+    class _Msg:
+        def __init__(self, content: str) -> None:
+            self.content = content
+
+    class _Choice:
+        def __init__(self, content: str) -> None:
+            self.message = _Msg(content)
+
+    class _Resp:
+        def __init__(self, content: str) -> None:
+            self.choices = [_Choice(content)]
+
+    def _record(label: str, messages) -> None:
+        blob = '\n'.join(
+            str(m.get('content')) if isinstance(m, dict) else str(m)
+            for m in (messages or [])
+        )
+        if blob.strip():
+            captured[label] = captured.get(label, '') + '\n' + blob
+
+    def _spy(messages=None, **kwargs):
+        _record('app', messages)
+        return _Resp('结论：按要求输出。')
+
+    completed = _prompt_history('completed')
+    pending = {k: dict(v, status='pending', actual_score='') for k, v in completed.items()}
+
+    def _run(fn, *args, history=None):
+        with mock.patch.object(app, 'load_json', return_value=history or completed), \
+             mock.patch.object(app, 'HISTORY_FILE', '/tmp/unused-history.json'), \
+             mock.patch.object(app, 'send_tg', side_effect=lambda *a, **k: True), \
+             mock.patch.object(app, 'send_judgment_report_tg', side_effect=lambda *a, **k: True), \
+             mock.patch.object(app, 'save_brain_rules', side_effect=lambda *a, **k: None), \
+             contextlib.redirect_stdout(io.StringIO()), \
+             contextlib.redirect_stderr(io.StringIO()):
+            try:
+                return fn(*args)
+            except Exception:  # noqa: BLE001 - 一个入口崩了不该让守卫变成假绿
+                return None
+
+    with mock.patch.object(app, 'llm_call_with_retry', side_effect=_spy):
+        # `game_theory_analysis` 只扫 pending 场次，`ai_furnace` / 复盘只扫完赛，
+        # 两个形状都要喂，否则其中一条提示词根本不会被构造（守卫会假绿）。
+        _run(app.game_theory_analysis, history=pending)
+        _run(app.institutional_harvest_scan, history=pending)
+        _run(app.ai_furnace, history=completed)
+        _run(app.daily_result_learning_report, history=completed)
+        # `handle_tg_command('复盘')` 只负责起一个后台线程，真正的提示词在
+        # `post_match_review` 里——直接调它，避免留下存活线程污染后续测试。
+        _run(app.post_match_review, history=completed)
+        for cmd in ('熔炉', '冷门', '研判', '详情'):
+            _run(app.handle_tg_command, cmd,
+                 history=pending if cmd in ('冷门', '研判', '详情') else completed)
+    return captured
+
+
+def test_llm_prompts_carry_no_one_decimal_numbers() -> None:
+    """提示词里的数值也必须定点 2 位：模型会把它们照抄进发到 TG 的正文。
+
+    反向：把 `game_theory_analysis` 的 `融合强度` 改回 `.1f`
+    → `0.0%` 出现在提示词里 → 红。
+    """
+    captured = _captured_prompts()
+    assert captured, '一条提示词都没抓到，本守卫会变成假绿'
+    for label, raw in captured.items():
+        text = _PROMPT_LABEL_TOKENS.sub('', raw)
+        one = sorted(set(_PROMPT_ONE_DECIMAL.findall(text)))
+        assert not one, f'{label}: 提示词里有 1 位小数 {one[:10]}\n{text[:700]}'
+
+
+def test_llm_prompts_carry_no_long_floats() -> None:
+    """提示词里不能出现未格式化的浮点：`str(0.5123…)` 会带出 15 位。
+
+    反向：把 `_review_match_facts` 的 `比分池` 改回直接插 `row.get('theory')`
+    → `21.37` 之外的 17 位小数出现 → 红。
+    """
+    captured = _captured_prompts()
+    for label, raw in captured.items():
+        text = _PROMPT_LABEL_TOKENS.sub('', raw)
+        long_float = sorted(set(_PROMPT_LONG_FLOAT.findall(text)))
+        assert not long_float, f'{label}: 提示词里有 3 位以上小数 {long_float[:10]}\n{text[:700]}'
