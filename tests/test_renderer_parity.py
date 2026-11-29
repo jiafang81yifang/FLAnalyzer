@@ -229,8 +229,21 @@ def _pack_source_render() -> dict[str, Callable[[], str]]:
 _THEO_31_ROW = re.compile(
     r'^\s+\d\d\s+(\S+)\s+(\S+)\s+([\d.]+%)\s+(\S+)\s+([\d.]+%)\s+([+-][\d.]+)\s+(\S+)\s*$'
 )
-_HOT_ROW = re.compile(r'^\s+(\S+)\s+市均([\d.]+)%\s+理论([\d.]+)%\s+Δ([+-][\d.]+)pp')
-_SHORT_ROW = re.compile(r'^\s+(\S+)\s+市均([\d.]+)%\s+竞彩([\d.]+)%\s+差([+-][\d.]+)pp')
+
+#: 市短 / 市热两段现在是真网格（`|` 分隔，用户 2026-11-29 统一等宽要求）：
+#:   `|3-2   |   3.98%|   2.40%|+1.58|`
+#: 列：1 比分 / 2 市均占比 / 3 竞彩|理论占比 / 4 差|Δ（单位在表头，格子里是数字）。
+_GRID_ROW = re.compile(
+    r'^\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|$'
+)
+
+
+def _grid_cells(line: str) -> list[str] | None:
+    """`|a | b | c |` → `['a', 'b', 'c']` 去掉首尾空白；不是网格行返回 None。"""
+    match = _GRID_ROW.match(line)
+    if not match:
+        return None
+    return [cell.strip() for cell in match.groups()]
 
 
 def _market_minus_theory_extract(text: str) -> dict[str, float]:
@@ -241,9 +254,10 @@ def _market_minus_theory_extract(text: str) -> dict[str, float]:
             # Δ 是第 6 组（第 4 组现在是竞彩赔率，不是 Δ）。
             out[row.group(1)] = float(row.group(6))
             continue
-        row = _HOT_ROW.match(line)
-        if row:
-            out[row.group(1)] = float(row.group(4))
+        cells = _grid_cells(line)
+        if cells and 'Δ(pp)' not in line and cells[3] not in ('', '—'):
+            # 市热矩阵的网格行：比分 / 市均占比 / 理论占比 / Δ(pp)。
+            out[cells[0]] = float(cells[3])
     return out
 
 
@@ -274,10 +288,12 @@ def _pack_pct_extract(text: str) -> dict[str, float]:
             out[f'{row.group(1)}.market_pct'] = float(row.group(3).rstrip('%'))
             out[f'{row.group(1)}.jc_pct'] = float(row.group(5).rstrip('%'))
             continue
-        row = _SHORT_ROW.match(line)
-        if row:
-            out[f'{row.group(1)}.market_pct'] = float(row.group(2))
-            out[f'{row.group(1)}.jc_pct'] = float(row.group(3))
+        cells = _grid_cells(line)
+        if cells and '差(pp)' not in line and cells[1] not in ('', '—'):
+            # 市短矩阵的网格行：比分 / 市均占比 / 竞彩占比 / 差(pp)。
+            out[f'{cells[0]}.market_pct'] = float(cells[1].rstrip('%'))
+            if cells[2] not in ('', '—'):
+                out[f'{cells[0]}.jc_pct'] = float(cells[2].rstrip('%'))
     return out
 
 

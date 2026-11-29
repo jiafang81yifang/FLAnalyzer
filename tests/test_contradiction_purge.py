@@ -493,8 +493,10 @@ def test_market_matrix_renders_missing_as_dash_not_zero() -> None:
         {'pos_rows': [{'score': '1-1', 'market': None, 'theory': None}], 'reason': ''}
     )
     row = next(line for line in lines if '1-1' in line)
-    assert '市均-％' in row.replace('%', '％') or '市均-' in row
-    assert '市均0.00' not in row and '理论0.00' not in row
+    # 段已是 `|` 网格（2026-11-29 统一等宽）：三个数据格都必须是 GRID_EMPTY，
+    # 一个 0.00 都不许出现——那会被读成「市均确实是 0%」这个真实结论。
+    assert row.count(pipe.GRID_EMPTY) == 3, row
+    assert '0.00' not in row, row
 
 
 def test_market_short_matrix_leaves_missing_gap_out_of_the_vector() -> None:

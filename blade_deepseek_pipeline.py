@@ -229,6 +229,273 @@ def grid_aligns_report(lines: Any) -> dict[str, Any]:
     }
 
 
+def grid_widths(lines: Any) -> set[int]:
+    """所有**含竖线**的行的显示宽度集合。
+
+    「等宽」的判据就是这个集合恰好只有一个元素。按显示宽度（中文/全角
+    算 2 列）算，**不是** `len`——按 `len` 算的话 `| 胜其它 |` 与 `| 1-0 |`
+    会被判成差 3 列，而终端里它们差 6 列。
+
+    只数含 `|` 的行：段标题、`输入=… 项数=…` 小标题、表尾汇总句都是自然长度
+    的散文，把它们算进来等于要求「散文和表格一样宽」。
+    """
+    return {
+        _display_width(str(ln)) for ln in (lines or [])
+        if str(ln).strip() and GRID_SEP in str(ln)
+    }
+
+
+def grid_blocks(lines: Any) -> list[list[str]]:
+    """把一段行切成「表格块」：**连续的**含 `|` 行。
+
+    块边界只看「散文行插入」（段标题、`输入=…` 小标题、`· 定价差` 子标题、
+    `胜平负: …` 表尾汇总）。同一块里的所有行必须显示宽度相同——这正是
+    「表头与数据行错位」的判据：一行 `|胜其它|1.42%|` 与一行 `|1-0|4.60%|`
+    连在一起，宽度不同，块内就红了。
+
+    曾经按「相邻且等宽」并块，结果**把错位行切成了另一个块**：错位的那一行
+    自己独处一块，两块各自等宽，守卫反而全绿（实测：把补位去掉之后
+    `assert_grid_aligned` 不抛错）。判据必须让「同一张表」的范围由**位置**
+    决定，而不是由宽度决定——用宽度定义表，等于用待验证的性质去划分验证范围。
+    """
+    blocks: list[list[str]] = []
+    for line in (lines or []):
+        text = str(line)
+        if not text.strip() or GRID_SEP not in text:
+            blocks.append([])
+            continue
+        if blocks and blocks[-1]:
+            blocks[-1].append(text)
+        else:
+            blocks.append([text])
+    return [block for block in blocks if block]
+
+
+def assert_grid_aligned(name: Any, lines: Any) -> int:
+    """守卫：`name` 这一段里的**每一张**网格都必须严格等宽。返回首张表的宽度。
+
+    判据是逐块验（见 `grid_blocks`）：一段里可以有不止一张表，每张表自己
+    必须宽一致；两张列数不同的表不该被强行拉成同一宽度。至少要有**一张
+    长度 ≥ 2 的表**，否则这一段根本不是矩阵。
+
+    不满足就抛 `ValueError`，而不是返回 False——渲染器在返回前调它，要的是
+    「没对齐就当场炸在这张表上」，而不是发出去之后靠读者肉眼看出来。
+    错误文案带上分段名、宽度集合与每个宽度的样本行：调宽度的现场需要样本，
+    只报一个数字还得回头去复现。
+    """
+    label = str(name or '未命名矩阵')
+    tables = grid_blocks(lines)
+    if not tables:
+        raise ValueError(f'{label}: 段内没有任何含 {GRID_SEP!r} 的网格行，等宽无从判起')
+    if not any(len(table) >= 2 for table in tables):
+        raise ValueError(f'{label}: 段内没有任何含 {GRID_SEP!r} 的网格行，等宽无从判起')
+    for index, table in enumerate(tables, 1):
+        widths = grid_widths(table)
+        if len(widths) > 1:
+            samples = {}
+            for line in table:
+                samples.setdefault(_display_width(line), line)
+            detail = '；'.join(f'宽度 {w} 如 {samples[w]!r}' for w in sorted(samples))
+            raise ValueError(
+                f'{label}: 第 {index} 张网格行宽不唯一 {sorted(widths)}（{detail}）'
+            )
+    return _display_width(tables[0][0])
+
+
+#: 段名 → 该段的页码标题格式。`{title}` 是段标题行，`{i}`/`{n}` 是页码/页数。
+#:
+#: 页码**贴着段标题**写（`（1/3）` 那种），不加空格、不加换行：段标题在 HTML
+#: 渲染里是等宽块外的一行，页码跟着它，读者在 Telegram 里滑到任意一页都能
+#: 一眼看出「这是哪一段的第几页」，而不是只看得到一个孤零零的 `（2/3）`。
+PAGE_TITLE_TEMPLATE = '{title}（{i}/{n}）'
+
+#: 自动分页的字符阈值。Telegram 单条上限 4096，留 196 给 HTML 标签
+#: （`<pre>`/`</pre>` 与转义 `&amp;` 一类）与可能追加的脚注。
+#:
+#: 不取 4096 是因为判据比较的是**纯文本长度**，而真正发出去的是转成 HTML
+#: 之后的长度：转义 `&`/`<`/`>` 与包一层 `<pre>` 都会让它变长。3900 是
+#: 两者之间留出的余量，也是 `split_tg_html_preserving_pre` 的默认上限
+#: （那条兜底按 HTML 长度切，两条判据用同一个数才不会出现「自动分页算出
+#: 1 页、下游又切了一刀」）。
+AUTO_PAGE_CHAR_LIMIT = 3900
+
+#: 空格分隔表（31 表）的表头行数：列组行 + `赔率/占比` 子列行。
+SPACE_TABLE_HEADER_ROWS = 2
+
+
+def _pipe_blocks(body: list[str], start: int = 0) -> list[list[int]]:
+    """把连续、等宽的 `|` 行切成块；每块是一张网格（表头 + 数据行）。
+
+    两条件同时成立才算同一块：**行号相邻**、**显示宽度相同**。宽度条件不可省：
+    市短矩阵里第二张网格（同口径定价差表）紧跟第一张之后，列数不同、宽度不同，
+    只按「相邻」并块会把第二张表的数据行配上第一张表的表头。
+    长度 1 的块不认作表——一行孤立的 `|` 行没有表头可言。
+    """
+    blocks: list[list[int]] = []
+    for index in range(start, len(body)):
+        text = body[index]
+        if not text.strip() or GRID_SEP not in text:
+            continue
+        same_as_prev = (
+            blocks and blocks[-1][-1] == index - 1
+            and _display_width(body[blocks[-1][0]]) == _display_width(text)
+        )
+        if same_as_prev:
+            blocks[-1].append(index)
+        else:
+            blocks.append([index])
+    return [block for block in blocks if len(block) >= 2]
+
+
+def _body_units(rest: list[str], block_head_of: dict[int, str]) -> list[tuple[str, str | None]]:
+    """给表头之后每一行标上「若它开启新页，页首要补哪一行表头」。
+
+    散文行与每张表自己的表头行标 `None`；表的数据行标它所属表的表头。
+    """
+    units: list[tuple[str, str | None]] = []
+    current_head: str | None = None
+    for index, line in enumerate(rest):
+        if index in block_head_of:
+            current_head = block_head_of[index]
+            units.append((line, None))
+            continue
+        if not (line.strip() and GRID_SEP in line):
+            current_head = None
+            units.append((line, None))
+            continue
+        units.append((line, current_head))
+    return units
+
+
+def paginate_grid_section(title: Any, lines: Any, *, space_table: bool = False,
+                          first_page_prefix: Any = '',
+                          limit: int = AUTO_PAGE_CHAR_LIMIT) -> list[str]:
+    """把一段矩阵（段标题之后的全部行）按**整行**切成若干页，每页重挂表头与页码。
+
+    全仓唯一的自动分页实现。契约：
+
+      * **超长才分**：整段不超过 `limit` 时原样返回一个元素。短矩阵分两条
+        是浪费，也会让 Telegram 里每条都短得莫名其妙。
+      * **只按整行切**：切点永远落在两行之间，绝不切断一行——表格行被劈成
+        两半就没法读。
+      * **每页重挂表头**：表头是**第一张表的第一行**（`|` 网格），或
+        `SPACE_TABLE_HEADER_ROWS` 行（31 表那种两行表头的空格表，
+        由 `space_table=True` 声明）。每页都重挂，否则第 2 页起列含义就丢了。
+        段内**后续网格**（市短矩阵 = 逐项表 + 同口径差价表）另按「等宽连续
+        `|` 块的首行」认自己的表头：某页从那张网格的数据行开始就把它的表头
+        补在页首，不会串到上一张表的表头。
+      * **表头之前的行只留在第 1 页**：`输入=… 项数=…` 这类小标题是段的
+        开场说明，重复印在每页上是噪音。表头之后、表体之外的散文（`胜平负: …`
+        这类表尾汇总）跟它前面的表体走。
+      * **每页自带页码**：`PAGE_TITLE_TEMPLATE`，即原段标题 + `（i/n）`。
+        只有一页时**不加页码**——一页的表加 `（1/1）` 是噪音。
+
+    返回值**不含** `\\x0c`：分页符由装配侧按「段首段尾各一个」挂上去，
+    交给既有的 `_carry_page_breaks` + `split_tg_html_preserving_pre`。
+    本函数只回答「切成哪几页、每页什么内容」，分页符的位置仍只有一处定义。
+    """
+    title_text = str(title if title is not None else '').rstrip('\n')
+    body = [str(ln) for ln in (lines or [])]
+    cap = max(200, int(limit or AUTO_PAGE_CHAR_LIMIT))
+    # 抬头（比赛那一行）挂在本段第 1 页最前面：它属于这一条消息的开头，
+    # 单独成条只剩一行字。这里按行拆开逐行处理。
+    prefix = [str(ln) for ln in str(first_page_prefix or '').split('\n') if str(ln).strip()]
+
+    def _page_text(page_title: str, rows: list[str]) -> str:
+        return '\n'.join([page_title, *rows])
+
+    full = _page_text(title_text, body)
+    # 短段：原样一条。抬头跟着它一起回去，免得调用方以为已经处理过。
+    if len(full) <= cap or not body:
+        text = '\n\n'.join([*prefix, full]) if prefix else full
+        return [text] if text.strip() else []
+
+    if space_table:
+        header_start, header_count = 0, min(SPACE_TABLE_HEADER_ROWS, len(body) - 1)
+        if header_count <= 0:
+            return [full]
+    else:
+        header_start = next(
+            (index for index, line in enumerate(body) if line.strip() and GRID_SEP in line),
+            None,
+        )
+        if header_start is None:
+            return [full]
+        header_count = 1
+    header = body[header_start:header_start + header_count]
+    preamble = body[:header_start]
+    # 表头之后的正文；表头本身由每页自己挂，不再参与装箱（否则第 1 页会印两遍）。
+    rest = body[header_start + header_count:]
+
+    # 页内还可能有多张**后续网格**（市短矩阵 = 逐项表 + 同口径差价表）。
+    # 每张网格的首行是它自己的表头；某一页若从这张网格的数据行开始，就把它的
+    # 表头补在页首，否则那一页的数字没有列含义。只认**等宽连续块**：
+    # 宽度一变就是另一张表，不会串表头。
+    block_head_of: dict[int, str] = {}
+    for block in _pipe_blocks(rest):
+        if block[0] == 0:
+            # `rest` 的首块紧接段首表头，它的「首行」是数据行——表头已经由
+            # `header` 承担，再把它当表头会在翻页时把一条数据重复印在页首。
+            continue
+        block_head_of[block[0]] = rest[block[0]]
+
+    units: list[tuple[str, str | None]] = _body_units(rest, block_head_of)
+
+    chunks: list[list[tuple[str, str | None]]] = []
+    current: list[tuple[str, str | None]] = []
+    for unit in units:
+        if not current:
+            current = [unit]
+            continue
+        # 页码位数、重挂的表头、以及第 1 页独有的开场说明都会吃掉预算，
+        # 装箱时按最坏情况先估一遍（`（99/99）` + 表头 + 前置说明），
+        # 装出来的页才保证不超限。
+        trial_rows = [
+            *([] if chunks else preamble),
+            *header,
+            *[text for text, _head in current],
+        ]
+        if unit[1] is not None:
+            trial_rows.append(unit[1])
+        trial_rows.append(unit[0])
+        trial = _page_text(
+            PAGE_TITLE_TEMPLATE.format(title=title_text, i=99, n=99), trial_rows,
+        )
+        if len(trial) > cap:
+            chunks.append(current)
+            current = [unit]
+        else:
+            current.append(unit)
+    if current:
+        chunks.append(current)
+
+    total = len(chunks)
+    pages: list[str] = []
+    for index, chunk in enumerate(chunks, 1):
+        # 每页都要有列表头。第 1 页的表头原文里就在（`header`），第 2 页起要重挂。
+        # 但若这页第一行是「某张表的数据行」，它自己带的 `block_head` 就是那张表
+        # 的表头，这时不能再补一次，否则同一行表头在一页里印两遍。
+        first_head = chunk[0][1] if chunk else None
+        rows: list[str] = [] if first_head is not None else list(header)
+        for position, (text, block_head) in enumerate(chunk):
+            if position == 0 and block_head is not None:
+                rows.append(block_head)
+            rows.append(text)
+        # 第 1 页保留表头前的开场说明（`输入=… 项数=…`）；它只在开头说一次，
+        # 重复印在每页上是噪音。
+        if index == 1 and preamble:
+            rows = [*preamble, *(list(header) if first_head is not None else []), *rows]
+        page_text = _page_text(
+            PAGE_TITLE_TEMPLATE.format(title=title_text, i=index, n=total), rows,
+        )
+        if index == 1 and prefix:
+            # 抬头挂第 1 页**最前面**（段标题之前）：它是这条消息的第一段，
+            # 与「抬头 → 段标题 → 表」的阅读顺序一致；空一行与段间排版一致。
+            page_text = '\n\n'.join([*prefix, page_text])
+        pages.append(page_text)
+    return pages
+
+
 def _goal_bucket_of(score: Any) -> str | None:
     """比分 -> '0球' … '6球' / '7+'；无法归类返回 None。"""
     text = _norm_score(score)
@@ -1511,38 +1778,55 @@ class DeepSeekAnalyzer:
         lines = [head, f"  输入={m.get('source') or '市均×竞彩31比分'} 项数={len(rows)}"]
 
         def _pct_text(value: Any) -> str:
-            """市均/竞彩/差三列都不许把缺失写成 0：缺失就写「-」。"""
+            """市均/竞彩两列：缺失写 `—`（与 0球表同一个占位符），绝不写 0。"""
             try:
                 number = float(value)
                 # float('1e400') 返回 inf 而不是抛异常：只捕异常会把 `inf`
-                # 原样印进制表。非有限值按缺失写「-」。
+                # 原样印进制表。非有限值按缺失写 `—`。
                 if not math.isfinite(number):
-                    return '-'
-                return f'{number:.2f}'
+                    return GRID_EMPTY
+                return f'{number:.2f}%'
             except (TypeError, ValueError, OverflowError):
-                return '-'
+                return GRID_EMPTY
 
         def _gap_text(value: Any) -> str:
+            """差列：缺失写 `—`。单位在列头（`差(pp)`），格子里只放数字。"""
             try:
-                return f'{float(value):+.2f}'
+                number = float(value)
             except (TypeError, ValueError, OverflowError):
-                return '-'
+                return GRID_EMPTY
+            if not math.isfinite(number):
+                return GRID_EMPTY
+            return f'{number:+.2f}'
 
-        # 比分列宽 = 整表最宽比分的显示宽度；按固定 5 会在 `胜其它`(显示6) 上抛错，
-        # 而按 `len` 补则会让 1-0 与 胜其它 两行差 3 列。
-        score_w = max([_display_width(str(r.get('score') or '')) for r in rows] or [3])
-        for r in rows:
-            lines.append(
-                f"  {_cell_fit(r.get('score', '?'), score_w, 'left')} 市均{_pct_text(r.get('market_pct'))}% "
-                f"竞彩{_pct_text(r.get('jc_pct'))}% 差{_gap_text(r.get('gap_pct'))}pp"
-            )
+        # 逐项走全仓唯一的网格出口（`build_grid_lines`）：列数固定、宽度按整表
+        # 最长格算一次，`胜其它`（显示宽 6）与 `1-0`（3）在同一列里自动对齐，
+        # 不再靠每行各补各的空格。单位进表头，格子里只有数字。
+        grid_rows = [
+            [
+                str(r.get('score') or '?'),
+                _pct_text(r.get('market_pct')),
+                _pct_text(r.get('jc_pct')),
+                _gap_text(r.get('gap_pct')),
+            ]
+            for r in rows
+        ]
+        grid = build_grid_lines(
+            ['比分', '市均占比', '竞彩占比', '差(pp)'], grid_rows,
+            aligns=['left', 'right', 'right', 'right'],
+        )
+        assert_grid_aligned(head, grid)
+        lines.extend(grid)
         counts = m.get('counts')
         counts = counts if isinstance(counts, dict) else {}
         share = m.get('share_pct')
         share = share if isinstance(share, dict) else {}
+        # 汇总行放在表格**下方**一行：它是三向计数，不是表体里的一列，
+        # 塞进表体会多出一个语义不同的行宽。`%` 是测量，定点 2 位。
         lines.append(
             '  胜平负: ' + ' '.join(
-                f"{k}={counts.get(k, 0)}({share.get(k, 0):.2f}%)" for k in ('胜', '平', '负')
+                f"{k}={counts.get(k, 0)}({float(share.get(k, 0) or 0):.2f}%)"
+                for k in ('胜', '平', '负')
             )
         )
         return lines + DeepSeekAnalyzer._format_same_caliber_lines(m)
@@ -1624,7 +1908,12 @@ class DeepSeekAnalyzer:
         ]
         priced.sort(key=lambda r: abs(r['delta']), reverse=True)
         if priced:
-            lines.append('  · 定价差（|Δ| 排序，同口径可比）')
+            # 这一行是**散文小标题**，不是表格行。它里面原本写着 `|Δ|`（绝对值
+            # 记号），而 `|` 正是全仓唯一的列分隔符——一行散文因此被下游
+            # 的「这一行含 `|` 所以它是表格行」判据当成了表体，等宽守卫
+            # 立刻报「同段行宽不等」。改写成中文「绝对值排序」，语义不变，
+            # 也不再和列分隔符撞字符。
+            lines.append('  · 定价差（按绝对值排序，同口径可比）')
             for row in priced[:10]:
                 lines.append(
                     f"    {row.get('bucket', '?')!s:<6} 竞彩{_pct(row.get('jc')):>8} "
@@ -1728,34 +2017,48 @@ class DeepSeekAnalyzer:
             return [head, f"  未形成（{p.get('reason') or '没有市场高于理论的选项'}）"]
         lines = [head, f"  输入=31全表 项数={len(pos)}"]
         counts = {'胜': 0, '平': 0, '负': 0}
-        # 比分列宽按整表最宽比分算，不用 `{score:<5s}`（`胜其它` 显示宽度 6）。
-        score_w = max([_display_width(str(r.get('score') or '')) for r in pos] or [3])
+
+        def _pct_text(value: Any) -> str:
+            """市均/理论两列：缺失写 `—`，绝不写 0.00（那是一个真实读数）。"""
+            if value is None:
+                return GRID_EMPTY
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return GRID_EMPTY
+            if not math.isfinite(number):
+                return GRID_EMPTY
+            return f'{number:.2f}%'
+
+        def _delta_text(row: dict[str, Any]) -> str:
+            """Δ 列：市均 − 理论，单位在列头（`Δ(pp)`）。缺任一侧写 `—`。"""
+            market_v, theory_v = row.get('market'), row.get('theory')
+            if market_v is None or theory_v is None:
+                return GRID_EMPTY
+            try:
+                return f'{float(market_v) - float(theory_v):+.2f}'
+            except (TypeError, ValueError, OverflowError):
+                return GRID_EMPTY
+
+        grid_rows: list[list[str]] = []
         for r in pos:
-            score = r.get('score')
-            label = _score_wdl(score)
+            label = _score_wdl(r.get('score'))
             if label in counts:
                 counts[label] += 1
-
-            def _num_text(value: Any, fmt: str) -> str:
-                """缺失就是缺失：不再把 None 写成 0.00 / +0.00。"""
-                try:
-                    return format(float(value), fmt)
-                except (TypeError, ValueError, OverflowError):
-                    return '-'
-
-            market_txt = _num_text(r.get('market'), '.2f')
-            theory_txt = _num_text(r.get('theory'), '.2f')
-            _market_v = r.get('market')
-            _theory_v = r.get('theory')
-            try:
-                if _market_v is None or _theory_v is None:
-                    raise TypeError('missing market/theory')
-                delta_txt = f"{float(_market_v) - float(_theory_v):+.2f}pp"
-            except (TypeError, ValueError, OverflowError):
-                delta_txt = '-'
-            lines.append(
-                f"  {_cell_fit(score, score_w, 'left')} 市均{market_txt}% 理论{theory_txt}% Δ{delta_txt}"
-            )
+            grid_rows.append([
+                str(r.get('score') or '?'),
+                _pct_text(r.get('market')),
+                _pct_text(r.get('theory')),
+                _delta_text(r),
+            ])
+        # 与市短矩阵同一个网格出口、同一套列语义（比分 / 两个占比 / 差），
+        # 差别只在中间那列换成理论占比、差的口径是 市均−理论。
+        grid = build_grid_lines(
+            ['比分', '市均占比', '理论占比', 'Δ(pp)'], grid_rows,
+            aligns=['left', 'right', 'right', 'right'],
+        )
+        assert_grid_aligned(head, grid)
+        lines.extend(grid)
         total = sum(counts.values()) or 1
         lines.append(
             '  胜平负: ' + ' '.join(
@@ -2616,6 +2919,16 @@ class DeepSeekAnalyzer:
                 '  附注（不属31项，未计入上表）：'
                 + '、'.join(f'{k}={float(v):.2f}' for k, v in sorted(extras.items()) if _f(v))
             )
+        # 等宽守卫（空格对齐表专用：本段没有 `|`，`assert_grid_aligned` 不适用）。
+        # 只验**表体行**：两行表头 + 31 行数据。缺项行是整句中文说明
+        # （`03 2-1 理论9.03% 无数据（原因：…）`），宽度天然不同，把它算进来
+        # 就等于要求「散文和表格一样宽」。
+        body_rows = [ln for ln in lines if re.match(r'^  \d{2} ', ln) and '无数据（原因' not in ln]
+        head_rows = [ln for ln in lines if _display_width(ln) and ln.startswith('  ')][:2]
+        body_rows.extend(head_rows)
+        widths = {_display_width(ln) for ln in body_rows}
+        if len(widths) > 1:
+            raise ValueError(f'{head}: 31 表行宽不唯一 {sorted(widths)}')
         return lines
 
     # ------------------------------------------------------------------ #
@@ -2744,9 +3057,11 @@ class DeepSeekAnalyzer:
                 if diff < 0:
                     short_items.append(str(row['score']))
         cols = ['比分', '市均赔率', '竞彩赔率', '市-竞差']
-        lines.extend(build_grid_lines(
+        grid = build_grid_lines(
             cols, grid_rows, aligns=['center', 'right', 'right', 'right'],
-        ))
+        )
+        assert_grid_aligned(head, grid)
+        lines.extend(grid)
         if short_items:
             lines.append(f' 市短共{len(short_items)}项：' + ' / '.join(short_items))
         else:
@@ -2879,10 +3194,12 @@ class DeepSeekAnalyzer:
                 f'【{d}】', f'{len(items)}/{totals[d]}', f'{mean:+.2f}',
                 ' / '.join(str(r['score']) for r in items),
             ])
-        lines.extend(build_grid_lines(
+        _star_grid = build_grid_lines(
             ['方向', '市短/总项', '均市-竞', '比分'], grid_rows,
             aligns=['center', 'center', 'right', 'left'],
-        ))
+        )
+        assert_grid_aligned(head, _star_grid)
+        lines.extend(_star_grid)
         # 缺赔的比分不进统计、不进球列，但必须点名——否则读者无法区分
         # 「这一项不是市短」与「这一项根本没取到赔率」。
         missing = [r['score'] for r in rows if r['diff'] is None]
@@ -3176,10 +3493,12 @@ class DeepSeekAnalyzer:
                 ' / '.join(str(r['score']) for r in items),
             ])
         # 与 ★市短 一样走同一个网格出口：列=方向/项数/比分。
-        lines.extend(build_grid_lines(
+        _hot_grid = build_grid_lines(
             ['方向', '项数', '比分'], grid_rows,
             aligns=['center', 'right', 'left'],
-        ))
+        )
+        assert_grid_aligned(head, _hot_grid)
+        lines.extend(_hot_grid)
         # 样本那句「计数为市均最低前15」与数据自相矛盾：真正市均最低的 15 项里
         # 只有 6 项是市热，而「胜其它/负其它」根本不在前 15 内。所以口径只写
         # 市热的定义与项数，不写「前15」。
@@ -3314,9 +3633,10 @@ class DeepSeekAnalyzer:
                 min_widths=[head_width, *col_widths],
             )
             lines.extend(out)
-            report = grid_aligns_report(out)
-            if not report['aligned']:  # pragma: no cover - 结构守卫，正常不可达
-                raise ValueError(f'市均前15 第{page["page_no"]}页未对齐: {report}')
+            # 统一等宽守卫（与市短/市热同一份 `assert_grid_aligned`）：
+            # 两页共用一套列宽是本段的设计，但「共用」不等于「对齐」——
+            # 任一页的 `|` 错位都要当场炸，而不是发出去让读者看见歪表。
+            assert_grid_aligned(f'市均前15 第{page["page_no"]}页', out)
 
         selected = built['selected']
         counts = built['counts']
@@ -3547,21 +3867,68 @@ class DeepSeekAnalyzer:
             return list(value or [])
 
         sections: list[str] = []
+
+        def _matrix_section(lines: Any, space_table: bool = False,
+                            prefix: str = '') -> str:
+            """一段矩阵（段标题 + 正文行）→ 一段报告文本，超长时自动分页。
+
+            统一走 `paginate_grid_section`：超长才分、按整行切、每页重挂表头、
+            每页带页码。`space_table=True` 表示这是 31 表那种**两行表头的空格
+            表**（没有 `|`，表头行数无法从行内容判断）。分页符按 #40 的实测
+            结论**段首段尾各一个**挂上——只在页间放不够：第 2 页会和后续段
+            粘在同一条消息里（实测过）。只有一页时不挂任何分页符：短段不该
+            为了「统一」而多出一条消息。
+
+            `prefix`（比赛抬头）挂在本段第 1 页最前面：这一节分页时抬头跟着
+            第 1 页走，不单独成一条只剩一行字的消息。
+            """
+            rows = [str(ln) for ln in (lines or [])]
+            if not rows or not ''.join(rows).strip():
+                if prefix:
+                    # 没有矩阵可渲染时抬头仍要出现——调用方靠它开头。
+                    return prefix
+                return ''
+            pages = paginate_grid_section(
+                rows[0], rows[1:], space_table=space_table, first_page_prefix=prefix,
+            )
+            if len(pages) <= 1:
+                return pages[0] if pages else ''
+            return '\x0c' + '\x0c'.join(pages) + '\x0c'
+
+        def _append_matrix(lines: Any, space_table: bool = False) -> None:
+            nonlocal title_pending
+            text = _matrix_section(
+                lines, space_table=space_table,
+                prefix=(title_text if title_pending else ''),
+            )
+            if not text:
+                return
+            title_pending = False
+            sections.append(text)
+
+
         # 抬头由本模块的唯一实现组：调用点给的 title_line 可能是裸队名、
         # 也可能是历史落盘的旧 `📌…` 成品，这里统一规整成
         # `[周X NNN] 队名 vs 队名 年-月-日 时间`，缺件写成「未形成（…）」。
+        #
+        # 抬头**不单独成段**：它挂进第一节矩阵第 1 页的最前面。单独成段时，
+        # 那一节一旦分页，抬头就会独占一条只剩一行字的消息。取不到任何矩阵时，
+        # 循环末尾再把抬头单独补回去（绝不丢掉抬头）。
         _title_src = str(kwargs.get('title_line') or '').strip()
         _title_kick = kwargs.get('kickoff') or ''
         _title_no = kwargs.get('match_no') or ''
+        title_text = ''
         if _title_src or _title_kick or _title_no:
-            title = format_tg_match_header(
+            title_text = format_tg_match_header(
                 _title_src, kickoff=_title_kick, match_no=_title_no,
             )
-            sections.append(title)
+        title_pending = bool(title_text)
 
         # 1) 31 项对比表：优先用调用方已渲染好的行，否则按 pack 现渲染。
         _t31 = _as_lines(kwargs.get('theo_mkt_31_tg_lines'))
-        sections.append('\n'.join(_t31 or DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack)))
+        _append_matrix(
+            _t31 or DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack), space_table=True,
+        )
 
         # 1b) 市均***竞彩对比表：31 项**原始赔率**逐项对照（与上面那张表并存，
         #     但列不同 —— 那段给概率与来源，这段给市均/竞彩/市-竞）。取数同为 31 全表。
@@ -3572,7 +3939,7 @@ class DeepSeekAnalyzer:
             _raw_diff = DeepSeekAnalyzer.format_market_vs_jingcai_odds_tg_lines(
                 pack, home=kwargs.get('home'), away=kwargs.get('away'),
             )
-        sections.append('\n'.join(_raw_diff))
+        _append_matrix(_raw_diff)
 
         # 2) 市短矩阵：市均 vs 竞彩（需要 jc_odds_pct，用 pack 现算）
         # 三层取值，与上面 pack 的三层一致：显式 kwarg → ds_payload 里已算好的
@@ -3583,14 +3950,14 @@ class DeepSeekAnalyzer:
             short_matrix = payload.get('mkt_short_wdl_matrix')
         if not isinstance(short_matrix, dict):
             short_matrix = DeepSeekAnalyzer.build_mkt_short_matrix_from_pack(pack)
-        sections.append('\n'.join(DeepSeekAnalyzer.format_mkt_short_wdl_matrix_tg_lines(
+        _append_matrix(DeepSeekAnalyzer.format_mkt_short_wdl_matrix_tg_lines(
             short_matrix,
             home=str(kwargs.get('home') or ''),
             away=str(kwargs.get('away') or ''),
-        )))
+        ))
 
         # 3) 市热矩阵：市均 vs 理论（pos_rows 同口径）
-        sections.append('\n'.join(DeepSeekAnalyzer.format_mkt_hot_wdl_matrix_tg_lines(pack)))
+        _append_matrix(DeepSeekAnalyzer.format_mkt_hot_wdl_matrix_tg_lines(pack))
 
         # 3b) ★市短·胜平负比分矩阵：市短项按三向分列，比分列按市-竞升序。
         #     与上面第 2 段（归一化概率差）不是同一口径，两者并存。
@@ -3601,7 +3968,7 @@ class DeepSeekAnalyzer:
             _star_short = DeepSeekAnalyzer.format_jingcai_short_wdl_matrix_tg_lines(
                 pack, home=kwargs.get('home'), away=kwargs.get('away'),
             )
-        sections.append('\n'.join(_star_short))
+        _append_matrix(_star_short)
 
         # 3c) 市热·胜平负比分矩阵：市热项（原始赔率差 > 0），比分列按市均升序。
         _hot_wdl = _as_lines(kwargs.get('jingcai_hot_wdl_tg_lines'))
@@ -3611,7 +3978,7 @@ class DeepSeekAnalyzer:
             _hot_wdl = DeepSeekAnalyzer.format_jingcai_hot_wdl_matrix_tg_lines(
                 pack, home=kwargs.get('home'), away=kwargs.get('away'),
             )
-        sections.append('\n'.join(_hot_wdl))
+        _append_matrix(_hot_wdl)
 
         # 3d) 【市热·市短分布｜冷门窗口】：市热/市短两组、两个真差集、冷门候选。
         #     判据与 3b/3c 是同一份（`split_hot_short`），段与段之间不可能分叉。
@@ -3693,6 +4060,10 @@ class DeepSeekAnalyzer:
             if extra_key == 'wdl_matrix_tg_lines' and any('市短矩阵' in ln for ln in extra):
                 continue
             sections.append('\n'.join(extra))
+        if title_pending:
+            # 一份矩阵都没渲染出来（全缺数据）时，抬头仍必须出现：它是读者
+            # 确认「这条消息是哪一场」的唯一依据。挂在最前面，与有矩阵时同位置。
+            sections.insert(0, title_text)
         return _carry_page_breaks(sections)
 
     @staticmethod

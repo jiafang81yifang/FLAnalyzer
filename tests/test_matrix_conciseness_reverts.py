@@ -75,10 +75,10 @@ def _run(module: types.ModuleType, test_module: str, test_name: str,
 # --------------------------------------------------------------------------- #
 def test_decorative_separator_lines_turn_the_guard_red() -> None:
     module = _mutated(
-        [("        lines.extend(build_grid_lines(\n"
+        [("        _hot_grid = build_grid_lines(\n"
           "            ['方向', '项数', '比分'], grid_rows,",
           "        lines.extend([' ───────────────', ' ===============', ' ───────────────'])\n"
-          "        lines.extend(build_grid_lines(\n"
+          "        _hot_grid = build_grid_lines(\n"
           "            ['方向', '项数', '比分'], grid_rows,")],
         'mut_decor',
     )

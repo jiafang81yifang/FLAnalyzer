@@ -149,12 +149,15 @@ def test_hot_short_distribution_is_uniform_width_lines() -> None:
 # 2. 旧段：横向等宽（空格分隔段没有 `|`，纵向判据退化）
 # --------------------------------------------------------------------------- #
 #: 空格分隔段 → 为什么不做 `|` 判据。
-#: 这些段是已上线格式，43 处测试与 6 个正则解析器钉住它们的形状；
+#: 这些段是已上线格式，多处测试与正则解析器钉住它们的形状；
 #: 它们内部每行已经等宽，改成 `|` 网格会同时打断解析器与既有守卫。
+#:
+#: 注意：`市短矩阵` / `市热矩阵` 已经从这张表里**挪出去**了——用户 2026-11-29
+#: 要求「所有矩阵统一等宽对齐」，那两段现在是真网格（`|` 分隔），由
+#: `NEW_SECTIONS` 的三条判据逐行验。留在本表里会让它们「名义上仍是非网格」，
+#: 那条豁免就变成了掩盖回归的挡箭牌。
 SPACE_TABLE_SECTIONS = {
-    '31项市均×竞彩对比表': '已上线空格格式，43 处守卫 + parity 正则钉住',
-    '市短矩阵': '已上线空格格式，含同口径子段',
-    '市热矩阵': '已上线空格格式',
+    '31项市均×竞彩对比表': '已上线空格格式（两行表头），守卫与 parity 正则钉住',
     '六盘口事实板': '已上线「标签：值」格式，不是列表',
 }
 
@@ -168,20 +171,22 @@ def test_31_table_rows_are_equal_width() -> None:
 
 
 def test_short_matrix_rows_are_equal_width() -> None:
+    """市短矩阵已是真网格（`|` 分隔）：每行显示宽度唯一、`|` 同列。
+
+    用户 2026-11-29：所有矩阵统一等宽对齐。这一段原先按空格补位，
+    `胜其它`（显示宽 6）与 `1-0`（3）把后面整段推歪；现在走
+    `build_grid_lines`，判据回到「网格行显示宽度集合恰好一个元素」。
+    """
     pack = _pack()
     lines = DSA.format_mkt_short_wdl_matrix_tg_lines(
         DSA.build_mkt_short_matrix_from_pack(pack))
-    rows = [ln for ln in lines if '市均' in ln and '差' in ln]
-    assert rows, lines
-    assert len({_w(ln) for ln in rows}) == 1, sorted({_w(ln) for ln in rows})
+    assert_grid_aligned(lines, '市短矩阵')
 
 
 def test_hot_matrix_rows_are_equal_width() -> None:
+    """市热矩阵同样已是真网格：判据与市短一致。"""
     lines = DSA.format_mkt_hot_wdl_matrix_tg_lines(_pack())
-    # 只取数据行（以两空格 + 比分打头），标题行里也含「市均/理论」两个词。
-    rows = [ln for ln in lines if re.match(r'^  \S+\s+市均', ln)]
-    assert rows, lines
-    assert len({_w(ln) for ln in rows}) == 1, sorted({_w(ln) for ln in rows})
+    assert_grid_aligned(lines, '市热矩阵')
 
 
 # --------------------------------------------------------------------------- #
