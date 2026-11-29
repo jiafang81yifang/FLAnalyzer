@@ -33,6 +33,8 @@ MODULES = [
     'match_data_matrix',
     'score_books',
     'number_text',
+    'api_football_fixtures',
+    'fixture_id_map',
 
 ]
 START = '# >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>'

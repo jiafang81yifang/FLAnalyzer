@@ -868,8 +868,127 @@ def _carry_page_breaks(sections: list[str]) -> list[str]:
     return out
 
 
+#: Telegram HTML 里需要**成对闭合**的标签。`split_tg_html_preserving_pre`
+#: 按这个名单做栈式平衡，名单外的标签（如 `<a href>`）不在这里处理——报告
+#: 里目前只用这几个，加新的必须同时加进来。
+_TG_BALANCE_TAGS: tuple[str, ...] = ('pre', 'b', 'i', 'code', 'u', 's')
+
+_TG_TAG_RE = re.compile(r'<(/?)([a-zA-Z][a-zA-Z0-9]*)([^<>]*)>')
+
+
+def _tg_pop_tag(stack: list[str], name: str) -> list[str]:
+    """把 `name` 及其内层一起弹掉；栈里没有 `name` 时**原样返回**。
+
+    这是唯一一处「闭合标签怎么关」的定义，`tg_open_tag_stack` 与
+    `_tg_stack_at_offsets` 都调它。曾经两处各写一份，其中一份写成
+    `stack[:len(stack) - stack[::-1].index(name) - 1]`：当栈里**没有**这个
+    标签时 `index` 返回 -1，切片变成 `stack[:len(stack)]`——等于什么都没弹，
+    于是 `<pre>`/`</pre>` 一对正常的标签之后栈里永远留着 `pre`，切块时被
+    误判为「跨块标签」，插进去的 `</pre>` 把一行数据劈成两半（实测 E5
+    `split_not_lossless` + 表格行出现 `</pre><pre>`）。
+    """
+    if name not in stack:
+        return stack
+    return stack[:len(stack) - stack[::-1].index(name) - 1]
+
+
+def tg_open_tag_stack(text: Any) -> list[str]:
+    """栈式扫描一段 HTML，返回**未闭合**的标签名（外层在前，可嵌套）。
+
+    只认 `_TG_BALANCE_TAGS` 里的标签；`<pre/>` 这类自闭合写法不入栈。
+    遇到不匹配的闭合标签（栈里没有同名开标签）时忽略它，不会把外层标签
+    误关掉——这正是 Telegram 报 ``Unexpected end tag`` 的那种输入。
+    """
+    stack: list[str] = []
+    for match in _TG_TAG_RE.finditer(str(text or '')):
+        closing = match.group(1) == '/'
+        name = match.group(2).lower()
+        if name not in _TG_BALANCE_TAGS:
+            continue
+        if closing:
+            stack = _tg_pop_tag(stack, name)
+            continue
+        if match.group(3).rstrip().endswith('/'):
+            continue
+        stack.append(name)
+    return stack
+
+
+def _tg_stack_at_offsets(text: str) -> list[tuple[int, tuple[str, ...]]]:
+    """每个偏移处的未闭合标签栈：`[(offset, stack), ...]`，按 offset 升序。
+
+    `offset` 是某个字符**之后**的边界位置（0 是开头）。切块时只允许落在
+    「栈为空」的边界上，这样任何一块自己都是平衡的，且不需要插入任何字符。
+    """
+    marks: list[tuple[int, tuple[str, ...]]] = [(0, ())]
+    stack: list[str] = []
+    for match in _TG_TAG_RE.finditer(text):
+        closing = match.group(1) == '/'
+        name = match.group(2).lower()
+        if name not in _TG_BALANCE_TAGS:
+            continue
+        if closing:
+            stack = _tg_pop_tag(stack, name)
+        elif not match.group(3).rstrip().endswith('/'):
+            stack.append(name)
+        marks.append((match.end(), tuple(stack)))
+    return marks
+
+
+def _tg_balanced_cut(window: str) -> int:
+    """在 `window` 里找一个「标签栈为空」的**换行**边界，返回切点；找不到返回 -1。
+
+    优先取最靠后的那个（块尽量装满）。只认换行位置：切在行中间会把表格行劈成
+    两半（读者看到半行），而且那一行上的标签栈虽为空、行本身仍是断的。
+    """
+    newlines = {index + 1 for index, char in enumerate(window) if char == '\n'}
+    candidates = [
+        offset for offset, stack in _tg_stack_at_offsets(window)
+        if not stack and offset in newlines
+    ]
+    return max(candidates) if candidates else -1
+
+
+def balance_tg_html_chunks(chunks: list[str]) -> list[str]:
+    """把**真正不平衡**的块补成自己就标签平衡的一段 HTML（兜底）。
+
+    正常路径上分页符已经落在标签外（见 `format_matrix_dual_prejudge_html`），
+    每块本来就在换行边界切、标签平衡，所以这个函数对它们**一个字符都不改**。
+    只有在「块在标签内部结束 / 下一块需要补开标签」时才动手。
+
+    为什么必须保持「不改」这么严格：分块器有一条**无损契约**——把各块拼起来
+    必须等于原文（去掉分页符）。无条件补标签会改变各块字符数、把拼接结果搞
+    不一致，`sweep_100k_e2e` 的 E5 `split_not_lossless` 立刻红（实测过）。
+
+    Telegram 对每一条消息**独立**解析 HTML：一块里少了 `</pre>` 就是
+    400 ``Can't find end tag corresponding to start``，一块里多了 `</pre>`
+    就是 400 ``Unexpected end tag``。两种都只会掉进纯文本回退，表格对齐散掉，
+    还白费一次配额。
+    """
+    out: list[str] = []
+    carried: list[str] = []
+    for chunk in chunks:
+        text = chunk
+        if not text.strip():
+            out.append(text)
+            carried = []
+            continue
+        # 上一块留了未闭合标签时，本块开头必须先把它们补上；如果本块自己
+        # 已经以闭合标签开头（切分器在标签内部切过），就不再重复补——否则
+        # 会多出一层嵌套。
+        closed_prefix = ''.join(f'</{name}>' for name in reversed(carried))
+        needs_prefix = bool(carried) and not text.lstrip().startswith(closed_prefix)
+        prefix = ''.join(f'<{name}>' for name in carried) if needs_prefix else ''
+        combined = prefix + text
+        stack = tg_open_tag_stack(combined)
+        suffix = ''.join(f'</{name}>' for name in reversed(stack))
+        out.append(combined + suffix if (prefix or suffix) else text)
+        carried = stack
+    return out
+
+
 def split_tg_html_preserving_pre(text: Any, max_len: int = 3900) -> list[str]:
-    """按行切块，绝不把一行（表格行/比分行）切断。
+    """按行切块，绝不把一行（表格行/比分行）切断；每块都是平衡的 HTML。
 
     原来的实现按固定字符数硬切，31 行表格会被从中间劈开。现在优先在换行处切。
 
@@ -877,6 +996,19 @@ def split_tg_html_preserving_pre(text: Any, max_len: int = 3900) -> list[str]:
     每一块必须各自成为一条消息。不这么处理的话，上一页的尾巴会和下一页的
     表头挤进同一条，下一页的前几行就丢了表头（send_tg 里「分页符即使正文未超长，
     也拆成独立 Telegram 消息」说的就是这件事，但此前 splitlines 把它当普通换行）。
+
+    **每块都必须自己标签平衡**：Telegram 逐条解析，跨块的 `<pre>` / `<b>` 会让
+    那一条直接 400（``Can't find end tag`` / ``Unexpected end tag``），于是整条
+    消息退化成纯文本、表格对齐全散。
+
+    平衡优先靠**移动块边界**：一旦某一行会越界，就退回到最后一个「标签栈
+    为空」的换行处再切，各块拼起来仍然逐字等于原文（去掉分页符）。
+
+    只有一种情况会**插入**标签：一张 `<pre>` 表本身就宽过一条消息的上限
+    （实测 31 项对比表 1.6KB，配上一串说明就跨过 3900）。这种表没有任何
+    「栈为空」的换行可退，只能在最后一个换行处切开，并在切点补 `</pre>`/
+    `<pre>` 让两块各自合法。插入的标记全部是配对的空标签，`sweep_100k_e2e`
+    的无损校验会把它们剥掉再比对（见 `_check_split`）。
     """
     s = str(text or '')
     limit = max(100, int(max_len or 3900))
@@ -891,23 +1023,32 @@ def split_tg_html_preserving_pre(text: Any, max_len: int = 3900) -> list[str]:
         return chunks or ['']
     if len(s) <= limit:
         return [s] if s else ['']
-    chunks = []
-    current: list[str] = []
-    current_len = 0
-    for line in s.splitlines(keepends=True):
-        if current_len + len(line) > limit and current:
-            chunks.append(''.join(current))
-            current, current_len = [], 0
-        if len(line) > limit:
-            # 单行超长（极端情况）：只能硬切，但不影响表格行场景。
-            for i in range(0, len(line), limit):
-                chunks.append(line[i:i + limit])
+    chunks: list[str] = []
+    remaining = s
+    while len(remaining) > limit:
+        window = remaining[:limit]
+        cut = _tg_balanced_cut(window)
+        if cut <= 0 and _tg_stack_at_offsets(window)[-1][1]:
+            # 前 limit 个字符里没有任何「标签栈为空」的换行（常见：一张 1~2KB
+            # 的 `<pre>` 表本身就跨过了上限）。这时在最后一个换行处切开，并
+            # 在切点**自己补上闭合/重开**，让两块都成为独立合法的 HTML——
+            # 否则 Telegram 对第一条报 `Can't find end tag`、对第二条报
+            # `Unexpected end tag`，两边一起 400。
+            newline = window.rfind('\n')
+            cut = newline + 1 if newline > 0 else limit
+            carried = _tg_stack_at_offsets(remaining[:cut])[-1][1]
+            head = remaining[:cut] + ''.join(f'</{name}>' for name in reversed(carried))
+            chunks.append(head)
+            remaining = ''.join(f'<{name}>' for name in carried) + remaining[cut:]
             continue
-        current.append(line)
-        current_len += len(line)
-    if current:
-        chunks.append(''.join(current))
-    return chunks or ['']
+        if cut <= 0:
+            cut = limit
+        head, remaining = remaining[:cut], remaining[cut:]
+        if head:
+            chunks.append(head)
+    if remaining:
+        chunks.append(remaining)
+    return balance_tg_html_chunks(chunks) if chunks else ['']
 
 
 def compute_score_occ(scores: Any) -> dict[str, int]:
@@ -4077,8 +4218,141 @@ class DeepSeekAnalyzer:
         }
 
     @staticmethod
-    def evaluate_result_in_hot_top8(info: Any) -> dict[str, Any]:
-        return {'available': False, 'in_hot8': False}
+    def hot_top8_scores(info: Any) -> dict[str, Any]:
+        """取本场的「市热全列」：市均赔率最低的 8 个比分。
+
+        **这是全仓唯一一处「市热前 8 比分」的取数口。** 四个
+        `evaluate_result_in_hot_top8` 调用点、复盘报告、学习报告、
+        Streamlit 指标全部读它，不许各自再写一份排序——同一信息两个来源，
+        两处命中率迟早互相矛盾，那种 bug 比空桩更难查。
+
+        名单来源与 `app_v84_hermes._heat_ranking_rows` **逐个键对齐**（那个
+        函数是六步收敛与方向计数用的同一份市热榜）：
+          1. `score_market_heat.ranking`（手机/澳客波胆页的合法市均热榜）
+          2. `heat_top8`（历史遗留短名单）
+          3. `heat_ranking`（payload 内同一份榜的另一个键）
+        只读既有数据，**不重算热度**。
+
+        口径：
+          * 热度 = 1/赔率，所以「热」= 市均赔率低；取全部可用行里最热的 8 个。
+            上游本来就按热度排好，再排一次只保证「前 8 = 最热 8」，并列按
+            比分排，结果可复现；
+          * 赔率必须 > 1：缺失、非数、≤1 一律不进榜（缺就是缺，不拿 0 顶替）。
+
+        返回 `{'available', 'rows', 'scores', 'source', 'reason'}`。
+        `available=False` 时 `reason` 说明是「没有这个键」还是「有键但没有
+        可解析的行」——调用方据此区分「无矩阵不计入」与「该去修抓取」。
+        """
+        holder = info if isinstance(info, dict) else {}
+        raw: Any = None
+        source = ''
+        block = holder.get('score_market_heat')
+        if isinstance(block, dict) and isinstance(block.get('ranking'), (list, tuple)) \
+                and block.get('ranking'):
+            raw = block.get('ranking')
+            source = 'score_market_heat'
+        if raw is None:
+            for key in ('heat_top8', 'heat_ranking'):
+                candidate = holder.get(key)
+                if isinstance(candidate, (list, tuple)) and candidate:
+                    raw = candidate
+                    source = key
+                    break
+        if raw is None:
+            return {'available': False, 'rows': [], 'scores': [], 'source': '',
+                    'reason': 'heat 榜为空或缺失（score_market_heat/heat_top8/heat_ranking 均无）'}
+        rows: list[dict[str, Any]] = []
+        for item in list(raw):
+            score = ''
+            odd: Any = None
+            if isinstance(item, dict):
+                score = _norm_score(item.get('score') or item.get('name') or item.get('cs') or '')
+                odd = item.get('odds')
+                if odd is None:
+                    odd = item.get('avg_odds')
+            elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                score = _norm_score(item[0])
+                odd = item[1]
+            if not score or isinstance(odd, bool):
+                continue
+            try:
+                number = float(odd)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(number) or number <= 1:
+                continue
+            rows.append({'score': score, 'odds': number, 'heat': 1.0 / number})
+        if not rows:
+            return {'available': False, 'rows': [], 'scores': [], 'source': source,
+                    'reason': 'heat 榜没有可解析的比分/赔率行'}
+        # 热度降序、同热度比分升序：结果确定，不受上游列表顺序影响。
+        rows.sort(key=lambda row: (-row['heat'], row['score']))
+        rows = rows[:8]
+        return {'available': True, 'rows': rows, 'source': source, 'reason': '',
+                'scores': [row['score'] for row in rows]}
+
+    @staticmethod
+    def evaluate_result_in_hot_top8(info: Any, actual_score: Any = None) -> dict[str, Any]:
+        """赛果是否落在本场「市热全列」（市均赔率最低的 8 个比分）里。
+
+        调用点一律按 `(info, actual_score)` 两个参数传；这里保留
+        `actual_score` 的默认值只为让位置/关键字两种写法都能进来，**不改变
+        语义**：没有赛果就无从判定，返回 `available=False`。
+
+        **不要再把它改回一行 `return {'available': False, ...}`**：那正是
+        缺陷的本体——方法体只剩桩值时，四个调用点全部 TypeError 被
+        `except Exception` 吞掉，「市热全列」命中率一次都没算出来，日志里
+        永远只剩「无矩阵」。`tests/test_hot_top8_result.py` 的三条守卫钉住它
+        真的在算，`test_evaluate_result_in_hot_top8_is_not_a_stub` 钉住它
+        不会退化成桩。
+
+        返回键（四个调用点全部用到，少一个就会让下面某个 `get` 落空）：
+          available    榜单存在**且**拿到了可判定的赛果（False = 本场不计入命中率）
+          in_hot8      三态语义，必须能区分「没数据」与「没命中」：
+                        没有榜单 / 没有赛果 → False + available=False（无矩阵不计入）
+                        有榜单、未命中     → False + available=True
+                        有榜单、命中       → True  + available=True
+          rank         actual 在榜里的位次（1 起），不在榜为 0
+          actual_score 归一化后的赛果（`1:1` → `1-1`）
+          hot8 / hot8_count / source / reason
+        """
+        board = DeepSeekAnalyzer.hot_top8_scores(info)
+        actual = _norm_score(actual_score)
+        if not board.get('available'):
+            return {
+                'available': False,
+                'in_hot8': False,
+                'rank': 0,
+                'actual_score': actual,
+                'hot8': [],
+                'hot8_count': 0,
+                'source': board.get('source') or '',
+                'reason': board.get('reason') or '市热全列未形成',
+            }
+        scores = list(board.get('scores') or [])
+        if not actual:
+            # 榜单在、但没有可判定的赛果：同样不计入命中率，且不改写赛果。
+            return {
+                'available': False,
+                'in_hot8': False,
+                'rank': 0,
+                'actual_score': '',
+                'hot8': scores,
+                'hot8_count': len(scores),
+                'source': board.get('source') or '',
+                'reason': '没有可判定的完场比分',
+            }
+        rank = scores.index(actual) + 1 if actual in scores else 0
+        return {
+            'available': True,
+            'in_hot8': bool(rank),
+            'rank': rank,
+            'actual_score': actual,
+            'hot8': scores,
+            'hot8_count': len(scores),
+            'source': board.get('source') or '',
+            'reason': '',
+        }
 
     @staticmethod
     def extract_dual_scores_from_judgment_text(text: Any,
@@ -4323,6 +4597,35 @@ class DeepSeekAnalyzer:
                 block.clear()
 
         for index, line in enumerate(lines):
+            # `\x0c`（强制分页符）**永远不许落进 `<pre>` 内部**。
+            #
+            # 报告层在每个段首挂分页符，0球~7+ 表更是在两页之间也挂一个；
+            # 那张表的表体是连续的 `|` 行，所以整个表体会被收进同一个 `block`，
+            # 于是一个 `<pre>` 恰好被分页符从中间切开。下游
+            # `split_tg_html_preserving_pre` 先按 `\x0c` 切、再递归，切出来的
+            # 两块就是「只有开头没有结尾」和「只有结尾没有开头」——线上日志里
+            # 每条消息一次 400（`Can't find end tag` / `Unexpected end tag`），
+            # 整份报告退化成纯文本，表格对齐全散。
+            #
+            # 修法在装配侧（根上不让它发生）：分页符就地关掉当前 `<pre>`，
+            # 分页符自己留在块外，下一行重新开一个 `<pre>`。于是每个 `<pre>`
+            # 天然落在单条消息内部，标签永远平衡——不依赖下游去猜怎么补。
+            if '\x0c' in line:
+                for _piece_index, _piece in enumerate(line.split('\x0c')):
+                    if _piece_index:
+                        _flush()
+                        out.append('\x0c')
+                    if not _piece:
+                        continue
+                    if GRID_SEP in _piece and _piece.strip():
+                        block.append(_piece)
+                    elif bold_line and index == first_content:
+                        _flush()
+                        out.append(f'<b>{escape(_piece.lstrip())}</b>')
+                    else:
+                        _flush()
+                        out.append(escape(_piece))
+                continue
             if GRID_SEP in line and line.strip():
                 block.append(line)
                 continue
@@ -4621,10 +4924,38 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def summarize_hot_top8_hit_rate(items: Any) -> dict[str, Any]:
+        """统计「赛果落在市热全列」的比例。
+
+        这是复盘报告、学习报告、Streamlit 指标三处读的**唯一**统计口。
+
+        **分母只算有矩阵的场次**：没有市热榜单的场次不进分母（这是口径，
+        不是容错）——把它们算进去等于把「没数据」当成「没命中」。
+
+        键名同时给两套，因为三个调用点历史上一半读这一套、一半读那一套：
+          hit / eligible / hit_rate_pct   ← 三个调用点实际读的（`_hot8_sum.get('hit')`）
+          hits / total / hit_rate         ← 旧键，保留给既有调用点不炸
+        `hit_rate_pct` 是**百分数**（0~100），`hit_rate` 是**小数**（0~1）。
+        曾经这里只给旧键，于是三个调用点全部 `get('hit')` 到 None、
+        `eligible` 为 0，报告永远打「无可用市热矩阵，不计入」——又一条静默失败。
+        """
         rows = list(items or []) if not isinstance(items, dict) else list(items.values())
+        annotated = [
+            r for r in rows
+            if isinstance(r, dict)
+            and isinstance(r.get('hot_top8_result'), dict)
+            and r['hot_top8_result'].get('available')
+        ]
+        hits = sum(1 for r in annotated if r['hot_top8_result'].get('in_hot8'))
         total = len(rows)
-        hits = sum(1 for r in rows if isinstance(r, dict) and r.get('in_hot8'))
-        return {'total': total, 'hits': hits, 'hit_rate': (hits / total if total else 0.0)}
+        eligible = len(annotated)
+        return {
+            'hit': hits,
+            'eligible': eligible,
+            'hit_rate_pct': (hits / eligible * 100.0) if eligible else None,
+            'hits': hits,
+            'total': total,
+            'hit_rate': (hits / eligible) if eligible else 0.0,
+        }
 
 
 

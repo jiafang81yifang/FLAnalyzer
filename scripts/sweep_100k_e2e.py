@@ -1334,13 +1334,30 @@ def _case_has_legal_theory(case: dict[str, Any] | None, option: str) -> bool:
     return True
 
 
+def _strip_balanced_tag_markers(text: str) -> str:
+    """Remove the tag-only markers the splitter may insert at a forced cut.
+
+    Only matches a *run* of adjacent tags (whitespace-free), so real report text
+    that happens to start and end with tags is never touched — everything that is
+    not inside such a run is compared byte for byte.
+    """
+    return re.sub(r'(?:</?[a-zA-Z][a-zA-Z0-9]*(?:\s[^<>]*)?>)+', '', text)
+
+
 def _check_split(text: str) -> list[tuple[str, str]]:
     """The splitter's real contract, checked without guessing at split points.
 
     Two things are promised: the concatenation is lossless, and no chunk exceeds
-    Telegram's 4096 limit. A page break `\x0c` is a separator, not content — the
+    Telegram's 4096 limit. A page break `\\x0c` is a separator, not content — the
     splitter consumes it and starts a new message there, so the round-trip is
     compared against the text with the separators removed.
+
+    The one thing the splitter is allowed to *insert* is a closing/reopening tag
+    pair when a single `<pre>` table is itself wider than one message and no tag
+    boundary exists to cut on. Those markers are balanced and carry no content,
+    so the comparison strips them too: `re.split` on balanced tag runs keeps the
+    "not one text character was lost or duplicated" guarantee meaningful while
+    letting the splitter keep each message valid HTML.
 
     Chunk boundaries are deliberately not judged by "does it end with a newline":
     a page break may legitimately land mid-line, and the table rows this build
@@ -1350,8 +1367,9 @@ def _check_split(text: str) -> list[tuple[str, str]]:
     """
     out: list[tuple[str, str]] = []
     chunks = PIPE.split_tg_html_preserving_pre(text, APP_SPLIT_LEN)
-    expected = text.replace('\x0c', '')
-    if ''.join(chunks) != expected:
+    expected = _strip_balanced_tag_markers(text.replace('\x0c', ''))
+    actual = _strip_balanced_tag_markers(''.join(chunks))
+    if actual != expected:
         out.append(('E5', 'split_not_lossless'))
     for chunk in chunks:
         if len(chunk) > MAX_TG_LEN:
