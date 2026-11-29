@@ -60,7 +60,7 @@ BANNED = [
     (r'ready=None', 'ready=None'),
     (r'mobile_cs_entered=None', 'mobile_cs_entered=None'),
     (r'重复抓取后仍无', '水位重复抓取'),
-    (r'RankTrackingMatrix\.run失败: 未知', '视角7 空原因'),
+    (r'RankTrackingMatrix\.run失败: 未知', '名单过滤 空原因'),
     (r'数据可能异常', 'DTI 暗示市场异动'),
 ]
 
@@ -251,7 +251,7 @@ def run() -> tuple[int, str, dict[str, Any]]:
                 'water_gaps': list(rec.get('water_gaps') or []),
             }}
             stage2_results.append(_stage2(bundle['ds_payload']))
-            # 6) 31池图谱 + 视角7 + DTI 文案
+            # 6) 31池图谱 + 名单过滤 + DTI 文案
             from app_v84_hermes import generate_31pool_theory_vs_market_chart
             chart = generate_31pool_theory_vs_market_chart(
                 {'lam_h': None, 'lam_a': None, 'prob_dict': None, 'odds_correct_score': {}}

@@ -633,8 +633,12 @@ def _score_matrix_bundle():
     return sm, sm.build_score_matrices('M1', market, jc)
 
 
-def test_score_matrices_telegram_three_tables_are_equal_width() -> None:
-    """【三套比分矩阵】的三张表各自等宽。
+def test_score_matrices_telegram_tables_are_equal_width() -> None:
+    """【三套比分矩阵】现在只剩两张表（31 项 / 最低前 8），各自等宽。
+
+    15 战术池那张已按用户要求删除，原断言 `checked >= 3` 随之改 2——
+    这不是放宽：仍然逐表验「同一张表只有一个行宽」。
+    
 
     改前 `f"{score:<5s} … {odds:>7.2f}"` 逐行补空格：`胜其它`（宽 6）与
     `1-0`（3）、`Δ +36.0000` 与 `Δ +0.5000` 把同一张表切成 46/49/52/56
@@ -662,7 +666,7 @@ def test_score_matrices_telegram_three_tables_are_equal_width() -> None:
     if current:
         assert len({_w(r) for r in current}) == 1
         checked += 1
-    assert checked >= 3, f'只验到 {checked} 张表'
+    assert checked >= 2, f'只验到 {checked} 张表'
 
 
 def test_score_matrices_grid_has_no_pipe_inside_a_header() -> None:

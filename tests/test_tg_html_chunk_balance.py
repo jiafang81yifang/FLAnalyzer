@@ -70,14 +70,7 @@ def _real_report_html() -> str:
     sections = pipe.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
         title_line='[竞彩-周六014] 摩雷伦斯 vs 圣克拉拉 2026-11-28 23:00',
         goal_table_tg_lines=pages,
-        rank_tracking_tg_lines=[
-            '🧭【视角7：顺位追踪矩阵与拓扑过滤器】',
-            '| 顺位 | 比分 | 位移 |',
-            '|  1   | 1-1  |  +2  |',
-            '|  2   | 2-1  |  -1  |',
-        ],
         mkt_over_theo_tg_lines=['📉【市热超理论专表】', '  条数: 22'],
-        six_market_fact_tg_lines=['🔎【六盘口事实板】', '  亚盘让球：无数据（原因：结构性不可达）'],
         heat_tg_lines=['🔥【市热对照】', '  市热 6 项｜市短 19 项'],
         desc_lines=['DeepSeek 数据分析研判报告', '  正文一段。'],
     )

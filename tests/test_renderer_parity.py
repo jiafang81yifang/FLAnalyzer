@@ -231,9 +231,6 @@ def _matrix_source() -> dict[str, Any]:
         reference[f'{row.score}.jc_odds'] = row.lottery_odds
         if row.delta is not None:
             reference[f'{row.score}.delta'] = row.delta
-    for pool in bundle.matrix_tactical_pools:
-        if pool.avg_delta is not None:
-            reference[f'{pool.pool_id}.avg_delta'] = pool.avg_delta
     return {
         'render': {
             ('score_matrices', 'format_matrices_markdown'):
@@ -249,8 +246,6 @@ _MD_SCORE_ROW = re.compile(
     r'^\|\s*(\d-\d)\s*\|\s*\S+\s*\|\s*(\S+)\s*\|\s*([\d.]+)\s*\|\s*([+-][\d.]+)\s*\|')
 _TG_SCORE_ROW = re.compile(
     r'^(\d-\d)\s+\S+\s+市均\s*(\S+)\s+竞彩\s*([\d.]+)\s+Δ\s*([+-][\d.]+)')
-_MD_POOL_ROW = re.compile(r'^\|\s*(P\d+_\S+)\s*\|.*?\|\s*([+-][\d.]+)\s*\|')
-_TG_POOL_ROW = re.compile(r'^(P\d+_\S+)\s+均Δ\s*([+-][\d.]+)')
 
 
 def _matrix_extract(text: str) -> dict[str, float]:
@@ -264,9 +259,6 @@ def _matrix_extract(text: str) -> dict[str, float]:
             out[f'{score}.jc_odds'] = float(row.group(3))
             out[f'{score}.delta'] = float(row.group(4))
             continue
-        row = _MD_POOL_ROW.match(line) or _TG_POOL_ROW.match(line)
-        if row:
-            out[f'{row.group(1)}.avg_delta'] = float(row.group(2))
     return out
 
 
@@ -337,7 +329,7 @@ FAMILIES: tuple[Family, ...] = (
     ),
     Family(
         name='matrix_odds_and_delta',
-        quantity='每个比分的市均赔率 / 竞彩赔率 / 均差，与战术池均差',
+        quantity='每个比分的市均赔率 / 竞彩赔率 / 均差',
         unit='odds',
         tolerance=ODDS_2DP,
         renderers=(
