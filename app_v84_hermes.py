@@ -7651,7 +7651,7 @@ class DeviationDrivenEngine:
                         boost = 1.0 + 0.25 * max(0.0, dd_strength)
                         score *= boost
                         dd_note = (dd_note + ('；' if dd_note else '')
-                                   + f'阻吓强度{dd_strength:.1f}→得分加权×{boost:.2f}')
+                                   + f'阻吓强度{dd_strength:.2f}→得分加权×{boost:.2f}')
                     elif item.get('draw_decoy') and tier == 'TIER_1_KILL':
                         # 声东击西中被机构放任炒热的诱饵平局：击杀层得分打折，
                         # 避免追高机构制造的虚假热度。
@@ -8330,10 +8330,10 @@ class OverUnderEngine:
             warning_text = ''
             if over_dev > OverUnderEngine.DEVIATION_WARNING_THRESHOLD:
                 direction = 'market_underestimates_over'
-                warning_text = f'\u26a0\ufe0f市场低估大球(偏差{abs_dev:.1%})'
+                warning_text = f'\u26a0\ufe0f市场低估大球(偏差{abs_dev:.2%})'
             elif over_dev < -OverUnderEngine.DEVIATION_WARNING_THRESHOLD:
                 direction = 'market_overestimates_over'
-                warning_text = f'\u26a0\ufe0f市场高估大球(偏差{abs_dev:.1%})'
+                warning_text = f'\u26a0\ufe0f市场高估大球(偏差{abs_dev:.2%})'
             else:
                 direction = 'aligned'
 
@@ -9085,7 +9085,7 @@ class GameTheoryBattleEngine:
                 r2_data = next((r for r in battle_results if r['score'] == s2), battle_results[1] if len(battle_results) > 1 else {})
                 lines.append(
                     f"博弈比分①: {s1}"
-                    f"(评分{r1.get('battle_score', 0):.1f} "
+                    f"(评分{r1.get('battle_score', 0):.0f} "
                     f"T{r1.get('dim_scores', {}).get('theory', 0):.0f}/"
                     f"M{r1.get('dim_scores', {}).get('market', 0):.0f}/"
                     f"D{r1.get('dim_scores', {}).get('deviation', 0):.0f}/"
@@ -9094,7 +9094,7 @@ class GameTheoryBattleEngine:
                 if s2:
                     lines.append(
                         f"博弈比分②: {s2}"
-                        f"(评分{r2_data.get('battle_score', 0):.1f} "
+                        f"(评分{r2_data.get('battle_score', 0):.0f} "
                         f"T{r2_data.get('dim_scores', {}).get('theory', 0):.0f}/"
                         f"M{r2_data.get('dim_scores', {}).get('market', 0):.0f}/"
                         f"D{r2_data.get('dim_scores', {}).get('deviation', 0):.0f}/"
@@ -9110,7 +9110,7 @@ class GameTheoryBattleEngine:
                 lines.append(
                     f"博弈大小球: {ou_pred['verdict']}"
                     f"(置信{ou_pred.get('confidence', 0)*100:.0f}% "
-                    f"加权均球{ou_pred.get('weighted_avg_goals', 0):.1f})"
+                    f"加权均球{ou_pred.get('weighted_avg_goals', 0):.2f})"
                 )
 
             # 亚盘预判
@@ -9118,7 +9118,7 @@ class GameTheoryBattleEngine:
                 lines.append(
                     f"博弈亚盘: {ah_pred['verdict']}"
                     f"(置信{ah_pred.get('confidence', 0)*100:.0f}% "
-                    f"加权净胜{ah_pred.get('avg_net_goals', 0):+.1f})"
+                    f"加权净胜{ah_pred.get('avg_net_goals', 0):+.2f})"
                 )
 
             # 一致性检查结果
@@ -10241,10 +10241,10 @@ class TelegramReportFormatter:
         """偏差视觉锚点：极性判定"""
         dev_pct = dev * 100
         if dev_pct > 0.5:
-            return f"+{dev_pct:.1f}% 📈"
+            return f"+{dev_pct:.2f}% 📈"
         elif dev_pct < -0.5:
-            return f"{dev_pct:.1f}% 📉"
-        return f"{dev_pct:.1f}% ⟖"
+            return f"{dev_pct:.2f}% 📉"
+        return f"{dev_pct:.2f}% ⟖"
 
     @staticmethod
     def _format_ibi(ibi: float) -> str:
@@ -10366,7 +10366,7 @@ class TelegramReportFormatter:
                 th = nd['theory']
                 mk = nd['market']
                 ib = nd['ibi']
-                score_parts.append(f"{sc}(理论{th:.1f}%/市场{mk:.1f}%/IBI {ib:.2f})")
+                score_parts.append(f"{sc}(理论{th:.2f}%/市场{mk:.2f}%/IBI {ib:.2f})")
 
             scores_str = ", ".join(score_parts)
             lines.append(f"{diff_label}: {scores_str}")
@@ -10517,11 +10517,11 @@ def _ur_divergence_items(info: dict[str, Any]) -> list[dict[str, Any]]:
             direction = '模型更看好' if model_p > market_p else '市场更看好'
             items.append({
                 'topic': f'胜平负·{label}',
-                'model': f'{model_p:.1%}',
-                'market': f'{market_p:.1%}',
-                'magnitude_pp': round(gap * 100, 1),
-                'magnitude_text': f'{gap * 100:.1f}pp',
-                'note': f'{direction}{label}，模型与市场相差 {gap * 100:.1f} 个百分点',
+                'model': f'{model_p:.2%}',
+                'market': f'{market_p:.2%}',
+                'magnitude_pp': round(gap * 100, 2),
+                'magnitude_text': f'{gap * 100:.2f}pp',
+                'note': f'{direction}{label}，模型与市场相差 {gap * 100:.2f} 个百分点',
             })
 
     ou = _ur_mapping(markets.get('ou'))
@@ -10535,11 +10535,11 @@ def _ur_divergence_items(info: dict[str, Any]) -> list[dict[str, Any]]:
                 side = '模型更看大' if model_over > market_over else '模型更看小'
                 items.append({
                     'topic': f'大小球·{line if line is not None else 2.5}',
-                    'model': f'大球 {model_over:.1%}',
-                    'market': f'大球 {market_over:.1%}',
-                    'magnitude_pp': round(gap * 100, 1),
-                    'magnitude_text': f'{gap * 100:.1f}pp',
-                    'note': f'{side}，与市场隐含相差 {gap * 100:.1f} 个百分点',
+                    'model': f'大球 {model_over:.2%}',
+                    'market': f'大球 {market_over:.2%}',
+                    'magnitude_pp': round(gap * 100, 2),
+                    'magnitude_text': f'{gap * 100:.2f}pp',
+                    'note': f'{side}，与市场隐含相差 {gap * 100:.2f} 个百分点',
                 })
 
     ml = _ur_mapping(info.get('ml_prediction'))
@@ -10592,7 +10592,7 @@ def _ur_risk_items(info: dict[str, Any]) -> list[dict[str, Any]]:
         risks.append({
             'level': '中',
             'title': '大小球高度边缘',
-            'trigger': f'盘口线 {ou_line if ou_line is not None else "未知"}，模型大球概率 {over_p:.1%}',
+            'trigger': f'盘口线 {ou_line if ou_line is not None else "未知"}，模型大球概率 {over_p:.2%}',
             'detail': '边缘盘建议同时保留反向预案，不要单边重仓。',
         })
     if info.get('dti_protected'):
@@ -10638,7 +10638,7 @@ def _ur_risk_items(info: dict[str, Any]) -> list[dict[str, Any]]:
         risks.append({
             'level': '低',
             'title': '特征完整度偏低',
-            'trigger': f'特征完整度 {completeness:.0%} < 60%',
+            'trigger': f'特征完整度 {completeness:.2%} < 60%',
             'detail': '缺失特征由先验填补，结论稳定性弱于常规场次。',
         })
     # 数据不足场次：把“缺的是哪个源”写进风险段，报告里能直接看出为什么没比分。
@@ -10856,12 +10856,12 @@ def build_unified_analysis_report(
                 f"候选A {primary}｜候选B {secondary}｜"
                 f"⚠️ 两候选方向不一致（{primary}为{primary_dir}，{secondary}为{secondary_dir}），"
                 f"不能作为同一注的两个候选；此处不给出单一候选"
-                f"｜置信度 {confidence}（{confidence_score:.1f}%）"
+                f"｜置信度 {confidence}（{confidence_score:.2f}%）"
             )
         else:
             verdict = (
                 f"候选A {primary}｜候选B {secondary or '未形成'}｜方向 {direction or '未形成'}"
-                f"｜置信度 {confidence}（{confidence_score:.1f}%）"
+                f"｜置信度 {confidence}（{confidence_score:.2f}%）"
             )
             if direction_conflict:
                 # 锁方向与候选方向冲突：候选服从其自身方向，冲突如实写明，
@@ -10875,12 +10875,12 @@ def build_unified_analysis_report(
     markets = _ur_mapping(data.get('derived_markets'))
     ou = _ur_mapping(markets.get('ou'))
     metrics = [
-        {'label': '融合强度', 'value': f'{_ur_float(get_prediction_strength(data) if callable(globals().get("get_prediction_strength")) else 0.0):.1f}%', 'hint': '模型比分概率峰值'},
+        {'label': '融合强度', 'value': f'{_ur_float(get_prediction_strength(data) if callable(globals().get("get_prediction_strength")) else 0.0):.2f}%', 'hint': '模型比分概率峰值'},
         {'label': '冷门分', 'value': f'{_ur_float(data.get("cold_score")):.0f}', 'hint': '≥50 触发冷门预警'},
         {'label': 'DTI', 'value': f'{_ur_float(data.get("dti")):.3f}', 'hint': '离散度张力指标'},
         {'label': '大小球', 'value': str(data.get('big_small') or '未形成'), 'hint': f'盘口线 {data.get("ou_line") if data.get("ou_line") is not None else (ou.get("line") if ou.get("line") is not None else "未知")}'},
         {'label': 'λ 主/客', 'value': _ur_lambda_text(data), 'hint': '泊松期望进球（未形成时不补默认值）'},
-        {'label': '特征完整度', 'value': f'{_ur_float(data.get("feature_completeness")):.0%}', 'hint': '低于 60% 需降权'},
+        {'label': '特征完整度', 'value': f'{_ur_float(data.get("feature_completeness")):.2%}', 'hint': '低于 60% 需降权'},
     ]
     # 数据不足时，把已经到手的赔率/1x2 事实单独列出来，别让“缺 λ”吞掉真数据。
     if data_insufficient:
@@ -10949,9 +10949,9 @@ def _ur_arrived_market_metrics(data: dict[str, Any]) -> list[dict[str, Any]]:
         rows.append({
             'label': '去水隐含',
             'value': (
-                f"主{implied['home']:.1%}/平{implied['draw']:.1%}/客{implied['away']:.1%}"
+                f"主{implied['home']:.2%}/平{implied['draw']:.2%}/客{implied['away']:.2%}"
             ),
-            'hint': f"返还率 {implied['return_rate']:.1%}，仅记市场事实",
+            'hint': f"返还率 {implied['return_rate']:.2%}，仅记市场事实",
         })
     line = data.get('ou_line')
     if line is None:
@@ -10984,7 +10984,7 @@ def _ur_magnitude_text(item: dict[str, Any]) -> str:
     text = str(item.get('magnitude_text') or '').strip()
     if text:
         return text
-    return f"{_ur_float(item.get('magnitude_pp')):.1f}pp"
+    return f"{_ur_float(item.get('magnitude_pp')):.2f}pp"
 
 
 def _ur_divergence_line(item: dict[str, Any]) -> str:
@@ -11168,7 +11168,7 @@ def render_unified_report_streamlit(report: dict[str, Any]) -> None:
         return
     verdict = _ur_section(report, 'verdict')
     confidence = str(verdict.get('confidence') or '低')
-    st.markdown(f"#### 🎯 结论 · {confidence}置信度（{_ur_float(verdict.get('confidence_score')):.1f}%）")
+    st.markdown(f"#### 🎯 结论 · {confidence}置信度（{_ur_float(verdict.get('confidence_score')):.2f}%）")
     st.success(str(verdict.get('verdict') or '尚未形成结论'))
 
     key_data = _ur_section(report, 'key_data')
@@ -11714,7 +11714,7 @@ def generate_31pool_theory_vs_market_chart(match_data):
             _opt_disp = _row['option'].replace('-', ':') if '其它' not in _row['option'] else _row['option']
             lines.append(
                 f"{_idx:02d} | {_opt_disp:<4s} | {_row['direction']} | "
-                f"{_row['theory']:.1f}% | {_row['market']:.1f}% | {_row['deviation']:+.1f}%"
+                f"{_row['theory']:.2f}% | {_row['market']:.2f}% | {_row['deviation']:+.2f}%"
             )
         lines.append("━━━━━━━━━━━━━━━━━━━━━━")
         if not _market_available:
@@ -11727,12 +11727,12 @@ def generate_31pool_theory_vs_market_chart(match_data):
             if _top_under:
                 lines.append(
                     "💎 市场低估(正偏差·可能有价值): "
-                    + "、".join(f"{r['option'].replace('-', ':') if '其它' not in r['option'] else r['option']}({r['deviation']:+.1f}%)" for r in _top_under)
+                    + "、".join(f"{r['option'].replace('-', ':') if '其它' not in r['option'] else r['option']}({r['deviation']:+.2f}%)" for r in _top_under)
                 )
             if _top_over:
                 lines.append(
                     "🔥 市场高估(负偏差·热度虚高): "
-                    + "、".join(f"{r['option'].replace('-', ':') if '其它' not in r['option'] else r['option']}({r['deviation']:+.1f}%)" for r in _top_over)
+                    + "、".join(f"{r['option'].replace('-', ':') if '其它' not in r['option'] else r['option']}({r['deviation']:+.2f}%)" for r in _top_over)
                 )
             # 三方向合计对照
             _dir_sum = {}
@@ -11743,7 +11743,7 @@ def generate_31pool_theory_vs_market_chart(match_data):
             _dir_line_parts = []
             for _dn in ('主胜', '平局', '客胜'):
                 _dv = _dir_sum.get(_dn, {'t': 0.0, 'm': 0.0})
-                _dir_line_parts.append(f"{_dn} 理论{_dv['t']:.1f}%/市场{_dv['m']:.1f}%")
+                _dir_line_parts.append(f"{_dn} 理论{_dv['t']:.2f}%/市场{_dv['m']:.2f}%")
             lines.append("📐 方向合计: " + " | ".join(_dir_line_parts))
         return "\n".join(lines)
     except Exception as _chart31_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
@@ -13908,8 +13908,8 @@ def detect_draw_deterrence(pool15_enriched, odds_correct_score=None, lam_h=None,
             )
             if f1:
                 features_hit.append(
-                    f"特征1·反向挤压：理论{it['theory']:.1f}%高企但市场仅{it['market']:.1f}%，"
-                    f"负偏差{it['delta']:+.1f}%（机构刻意做局压低市场占比）"
+                    f"特征1·反向挤压：理论{it['theory']:.2f}%高企但市场仅{it['market']:.2f}%，"
+                    f"负偏差{it['delta']:+.2f}%（机构刻意做局压低市场占比）"
                 )
             # 特征2【冰点陷阱】夹在中间的平局IBI暴跌至冷门冰冻区/断层式断代
             f2 = False
@@ -13937,7 +13937,7 @@ def detect_draw_deterrence(pool15_enriched, odds_correct_score=None, lam_h=None,
                 features_hit.append(
                     f"特征3·声东击西：{sc}资金逆势缩水（IBI={it['ibi']:.2f}仅为平局链均值"
                     f"{avg_draw_ibi:.2f}的{(it['ibi']/max(avg_draw_ibi,eps))*100:.0f}%，"
-                    f"偏差{it['delta']:+.1f}%远低于链均{avg_draw_delta:+.1f}%）"
+                    f"偏差{it['delta']:+.2f}%远低于链均{avg_draw_delta:+.2f}%）"
                 )
             # 诱饵侧识别（供声东击西交叉对比）：被放任炒热的平局
             is_decoy = bool(it['delta'] >= 1.0 and it['ibi'] >= max(1.2, avg_draw_ibi * 1.3))
@@ -14029,7 +14029,7 @@ def detect_draw_deterrence(pool15_enriched, odds_correct_score=None, lam_h=None,
                     _hot_end = _high_sc if _cold_end == _low_sc else _low_sc
                     _pair_verdict = (
                         f"配对背离：{_cold_end}被压制而{_hot_end}被抬升"
-                        f"（偏差差距{abs(_lo['delta']-_hi['delta']):.1f}%），"
+                        f"（偏差差距{abs(_lo['delta']-_hi['delta']):.2f}%），"
                         f"机构在两极端间定向搬运注意力，被压制端{_cold_end}更具防范价值"
                     )
                 else:
@@ -14108,7 +14108,7 @@ def detect_draw_deterrence(pool15_enriched, odds_correct_score=None, lam_h=None,
 
         # ── 中文报告行（TG/AI直接使用，全部中文） ──
         report_lines = ['🧊【平局形态阻吓识别 · 0-0→1-1→2-2→3-3专项】']
-        report_lines.append(f"  平局链: {'→'.join(chain)} | 链均IBI={avg_draw_ibi:.2f} | 链均偏差={avg_draw_delta:+.1f}%")
+        report_lines.append(f"  平局链: {'→'.join(chain)} | 链均IBI={avg_draw_ibi:.2f} | 链均偏差={avg_draw_delta:+.2f}%")
         for st in decay_analysis:
             td = f"{st['theory_decay']:.2f}倍" if st['theory_decay'] is not None else '∞'
             md = f"{st['market_decay']:.2f}倍" if st['market_decay'] is not None else '∞'
@@ -14120,9 +14120,9 @@ def detect_draw_deterrence(pool15_enriched, odds_correct_score=None, lam_h=None,
             report_lines.append('  ── 阻吓目标（机构暗中掩护·真实防范价值） ──')
             for tgt in deterrence_targets:
                 report_lines.append(
-                    f"  🎯 {tgt['score']} [{tgt['deterrence_level']}·强度{tgt['deterrence_strength']:.1f}] "
-                    f"理论{tgt['theory']:.1f}% 市场{tgt['market']:.1f}% "
-                    f"偏差{tgt['delta']:+.1f}% IBI={tgt['ibi']:.2f}"
+                    f"  🎯 {tgt['score']} [{tgt['deterrence_level']}·强度{tgt['deterrence_strength']:.2f}] "
+                    f"理论{tgt['theory']:.2f}% 市场{tgt['market']:.2f}% "
+                    f"偏差{tgt['delta']:+.2f}% IBI={tgt['ibi']:.2f}"
                 )
                 for ft in tgt['features_hit']:
                     report_lines.append(f"     · {ft}")
@@ -14130,7 +14130,7 @@ def detect_draw_deterrence(pool15_enriched, odds_correct_score=None, lam_h=None,
             report_lines.append('  ✅ 平局链衰减平滑，未发现机构阻吓痕迹。')
         if decoy_draws:
             decoy_txt = ', '.join(
-                f"{d['score']}(偏差{d['delta']:+.1f}%/IBI={d['ibi']:.2f})" for d in decoy_draws
+                f"{d['score']}(偏差{d['delta']:+.2f}%/IBI={d['ibi']:.2f})" for d in decoy_draws
             )
             report_lines.append(f"  🎭 诱饵平局(机构放任炒热·声东击西对照): {decoy_txt}")
 
@@ -14141,8 +14141,8 @@ def detect_draw_deterrence(pool15_enriched, odds_correct_score=None, lam_h=None,
                 _lo_d, _hi_d = cp['low_end'], cp['high_end']
                 report_lines.append(
                     f"  🔗 {cp['pair'][0]}×{cp['pair'][1]}（{cp['pair_type']}）: "
-                    f"{cp['pair'][0]}[理论{_lo_d['theory']:.1f}%/市场{_lo_d['market']:.1f}%/偏差{_lo_d['delta']:+.1f}%/IBI={_lo_d['ibi']:.2f}] vs "
-                    f"{cp['pair'][1]}[理论{_hi_d['theory']:.1f}%/市场{_hi_d['market']:.1f}%/偏差{_hi_d['delta']:+.1f}%/IBI={_hi_d['ibi']:.2f}]"
+                    f"{cp['pair'][0]}[理论{_lo_d['theory']:.2f}%/市场{_lo_d['market']:.2f}%/偏差{_lo_d['delta']:+.2f}%/IBI={_lo_d['ibi']:.2f}] vs "
+                    f"{cp['pair'][1]}[理论{_hi_d['theory']:.2f}%/市场{_hi_d['market']:.2f}%/偏差{_hi_d['delta']:+.2f}%/IBI={_hi_d['ibi']:.2f}]"
                 )
                 report_lines.append(f"     → {cp['verdict']}")
 
@@ -14544,11 +14544,11 @@ class CrossValidationAnalysisEngine:
                 _top_dir = _score_dir(_consensus[0][0])
                 if _top_dir and _top_dir == _gb_dir[0]:
                     agreements.append(
-                        f"共识首选 {_consensus[0][0]} 与V85·GBDT融合方向一致（{_gb_dir[0]} {_gb_dir[1]*100:.0f}%）"
+                        f"共识首选 {_consensus[0][0]} 与V85·GBDT融合方向一致（{_gb_dir[0]} {_gb_dir[1]*100:.2f}%）"
                     )
                 elif _top_dir:
                     conflicts.append(
-                        f"共识首选 {_consensus[0][0]}（{_top_dir}）与V85·GBDT融合方向（{_gb_dir[0]} {_gb_dir[1]*100:.0f}%）存在方向分歧"
+                        f"共识首选 {_consensus[0][0]}（{_top_dir}）与V85·GBDT融合方向（{_gb_dir[0]} {_gb_dir[1]*100:.2f}%）存在方向分歧"
                     )
             # 冲突：平局阻吓识别判定为诱饵的候选比分
             for _s, _n, _srcs in _consensus:
@@ -14608,7 +14608,7 @@ class CrossValidationAnalysisEngine:
                     f"{float(_mle.get('lambda_away', 0) or 0):.2f} "
                     f"ρ={float(_mle.get('rho_covariance', 0) or 0):.2f}"
                     + (f" | D_KL={float(_kl.get('kl_divergence', 0) or 0):.4f}" if _kl.get('available') else '')
-                    + (f" | GBDT主方向={_gb_dir[0]}{_gb_dir[1]*100:.0f}%" if _gb_dir else '')
+                    + (f" | GBDT主方向={_gb_dir[0]}{_gb_dir[1]*100:.2f}%" if _gb_dir else '')
                 )
             if agreements:
                 rl.append('━ 一致性发现:')
@@ -14629,7 +14629,7 @@ class CrossValidationAnalysisEngine:
                     _tf_best = _tf_nodes[0]['score'] if _tf_nodes else '?'
                     rl.append(
                         f"━ ⚡ 张量裂缝引擎: 触发！宏观={_tf_res.get('macro_direction', '?')} "
-                        f"反向暗桩={_tf_best}(理论{_tf_nodes[0].get('theory', 0):.1f}%/IBI={_tf_nodes[0].get('ibi', 0):.2f}) "
+                        f"反向暗桩={_tf_best}(理论{_tf_nodes[0].get('theory', 0):.2f}%/IBI={_tf_nodes[0].get('ibi', 0):.2f}) "
                         f"共{len(_tf_nodes)}个四低暗桩"
                     )
                     if _tf_reb.get('new_top2'):
@@ -14836,9 +14836,9 @@ def compute_full_dimension_smoothness(pool15_enriched, ah_signal=None, direction
             # 报告行
             dims_status = []
             dims_status.append(f"IBI{'✅' if ibi_smooth else '❌'}({ibi_grad:+.2f})")
-            dims_status.append(f"理论{'✅' if theory_smooth else '❌'}({theory_grad:+.1f}%)")
-            dims_status.append(f"市场{'✅' if market_smooth else '❌'}({market_grad:+.1f}%)")
-            dims_status.append(f"偏差{'✅' if delta_smooth else '❌'}({delta_grad:+.1f}%)")
+            dims_status.append(f"理论{'✅' if theory_smooth else '❌'}({theory_grad:+.2f}%)")
+            dims_status.append(f"市场{'✅' if market_smooth else '❌'}({market_grad:+.2f}%)")
+            dims_status.append(f"偏差{'✅' if delta_smooth else '❌'}({delta_grad:+.2f}%)")
             report_lines.append(f"│ {it['score']:5s} {' '.join(dims_status)} → {focus_level}")
 
         report_lines.append("└─")
@@ -15103,10 +15103,10 @@ def unified_account_checklist(first_score, second_score, match_context):
                 ou_val = float(ou_line)
                 avg_total = (total1 + total2) / 2
                 if abs(avg_total - ou_val) > 1.5:
-                    result['checklist_items'].append(f"⚠️ 大小球红线：均总进球{avg_total:.1f}偏离OU线{ou_val}超1.5球")
+                    result['checklist_items'].append(f"⚠️ 大小球红线：均总进球{avg_total:.2f}偏离OU线{ou_val}超1.5球")
                     result['passed'] = False
                 else:
-                    result['checklist_items'].append(f"✅ 大小球对账：均总进球{avg_total:.1f} vs OU线{ou_val}（偏差{abs(avg_total-ou_val):.1f}）")
+                    result['checklist_items'].append(f"✅ 大小球对账：均总进球{avg_total:.2f} vs OU线{ou_val}（偏差{abs(avg_total-ou_val):.2f}）")
             except (ValueError, TypeError):
                 pass
 
@@ -15117,13 +15117,13 @@ def unified_account_checklist(first_score, second_score, match_context):
                 margin1, margin2 = h1 - a1, h2 - a2
                 avg_margin = (margin1 + margin2) / 2
                 if ah_val > 0 and avg_margin < -1:
-                    result['checklist_items'].append(f"⚠️ 让球红线：主让{ah_val}但均净胜{avg_margin:.1f}（方向严重反向）")
+                    result['checklist_items'].append(f"⚠️ 让球红线：主让{ah_val}但均净胜{avg_margin:.2f}（方向严重反向）")
                     result['passed'] = False
                 elif ah_val < 0 and avg_margin > 1:
-                    result['checklist_items'].append(f"⚠️ 让球红线：客让{abs(ah_val)}但均净胜{avg_margin:.1f}（方向严重反向）")
+                    result['checklist_items'].append(f"⚠️ 让球红线：客让{abs(ah_val)}但均净胜{avg_margin:.2f}（方向严重反向）")
                     result['passed'] = False
                 else:
-                    result['checklist_items'].append(f"✅ 让球对账：AH={ah_val} vs 均净胜{avg_margin:.1f}（方向一致）")
+                    result['checklist_items'].append(f"✅ 让球对账：AH={ah_val} vs 均净胜{avg_margin:.2f}（方向一致）")
             except (ValueError, TypeError):
                 pass
 
@@ -15201,7 +15201,7 @@ def unified_account_checklist(first_score, second_score, match_context):
                 )
             else:
                 result['checklist_items'].append(
-                    f"⚖️ 纳什均衡未达成: 存在{_violation_cnt}个偏离项(收敛度={_nash_convergence*100:.0f}%)，该比分组合非稳定均衡点"
+                    f"⚖️ 纳什均衡未达成: 存在{_violation_cnt}个偏离项(收敛度={_nash_convergence*100:.2f}%)，该比分组合非稳定均衡点"
                 )
         except Exception as _nash_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             try:
@@ -18237,7 +18237,7 @@ RUNTIME_FLAGS = {'refresh_ts': 0.0}
 # 当日已分析场次的 (lam_h, lam_a) 模式计数，用于同模式 γ=0.8 同质化惩罚
 LAMBDA_PATTERN_DAY = {
     'date': '',
-    'patterns': {},  # key: "%.1f-%.1f" -> count
+    'patterns': {},  # key: "%.2f-%.2f" -> count
 }
 
 #  数学改进核心常量
@@ -18260,9 +18260,9 @@ def _v85_today_key():
 
 
 def _v85_lambda_pattern_key(lam_h, lam_a):
-    """将 (λ_home, λ_away) 四舍五入到一位小数，作为同质化模式键。"""
+    """将 (λ_home, λ_away) 四舍五入到两位小数，作为同质化模式键。"""
     try:
-        return f"{round(float(lam_h), 1):.1f}-{round(float(lam_a), 1):.1f}"
+        return f"{round(float(lam_h), 2):.2f}-{round(float(lam_a), 2):.2f}"
     except Exception as _silent_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
         print(f"   ⚠️ [异常已捕获·return ''降级 L12742] {_silent_err}")
         return ''
@@ -19315,7 +19315,7 @@ def apply_bayesian_pruning(prob_dict, asian_handicap=None,
                 log['trap_flag'] = False
                 log['squeeze_exempt'] = True
                 log['notes'].append(
-                    f'返还率冰点({squeeze_return_rate:.1f}%)且顺势升盘，判定为机构真实风控(逼空)，解除陷阱警报'
+                    f'返还率冰点({squeeze_return_rate:.2f}%)且顺势升盘，判定为机构真实风控(逼空)，解除陷阱警报'
                 )
                 log['notes'].append('逼空只解除陷阱，不按预置比分提权')
             except Exception as _sq_exc:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
@@ -19794,7 +19794,7 @@ def v10_anti_reverse_engineering_engine(pool15_data, kelly_variance_data=None,
 
     # 热度陷阱
     if heat_traps:
-        ht_str = '/'.join(f"{ht['score']}(IBI={ht['ibi']:.1f})" for ht in heat_traps[:3])
+        ht_str = '/'.join(f"{ht['score']}(IBI={ht['ibi']:.2f})" for ht in heat_traps[:3])
         report_lines.append(f"  🔥 热度陷阱: {ht_str}")
 
     # 真实结算点
@@ -20136,7 +20136,7 @@ class BetfairSqueezeAnalyzer:
                 # 赔率下压 + 放量 → 负弹性 → 主力吸筹（真实方向）
                 result['verdict_tag'] = 'SMART_MONEY_ACCUMULATION'
                 result['verdict_text'] = (
-                    f"主力吸筹：赔率下压Δ={_delta_odds:+.3f} + 放量Δ={_delta_vol:+.1f}万，"
+                    f"主力吸筹：赔率下压Δ={_delta_odds:+.3f} + 放量Δ={_delta_vol:+.2f}万，"
                     f"β={_beta:.4f}<0（负弹性=真实方向，庄家悄悄进货）"
                 )
             elif _delta_odds >= -0.005 and _vol_surge and _beta >= 0:
@@ -20144,13 +20144,13 @@ class BetfairSqueezeAnalyzer:
                 result['verdict_tag'] = 'PUBLIC_TRAP_DISTRIBUTION'
                 _explo = '指数级爆发' if _vol_explosion else '异常放大'
                 result['verdict_text'] = (
-                    f"诱多派发：量{_explo}Δ={_delta_vol:+.1f}万 + 赔率僵尸化/逆势Δ={_delta_odds:+.3f}，"
+                    f"诱多派发：量{_explo}Δ={_delta_vol:+.2f}万 + 赔率僵尸化/逆势Δ={_delta_odds:+.3f}，"
                     f"β={_beta:.4f}≈0/>0（大热必死，触发反向避风港特赦协议）"
                 )
             else:
                 result['verdict_tag'] = 'NEUTRAL'
                 result['verdict_text'] = (
-                    f"量价关系中性：Δodds={_delta_odds:+.3f} / Δvol={_delta_vol:+.1f}万 / β={_beta:.4f}"
+                    f"量价关系中性：Δodds={_delta_odds:+.3f} / Δvol={_delta_vol:+.2f}万 / β={_beta:.4f}"
                 )
         except Exception as _vpd_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             try:
@@ -20821,7 +20821,7 @@ class RankTrackingMatrix:
                 )
             # 统计汇总
             _avg_delta_pos = sum(r['Delta_Pos'] for r in _matrix) / len(_matrix)
-            _lines.append(f"  平均位移极差={_avg_delta_pos:.1f} | "
+            _lines.append(f"  平均位移极差={_avg_delta_pos:.2f} | "
                           f"铁锚{len(_anchor_set)}个 | 诱饵{len(_bait_set)}个 | "
                           f"奇点{len(_singularity_set)}个")
             # 铁锚与诱饵合一行：`比分@位移极差`，两个名单互斥，箭头/括号省掉。
@@ -20949,7 +20949,7 @@ class RankTrackingMatrix:
                         _wdisp = sum(_fi_weights[k] * abs(_ranks[k] - _mean_rank) for k in _dim_keys)
                         r['Fisher_Weighted_Disp'] = round(_wdisp, 4)
                     _fi_str = "/".join(
-                        f"{('理论' if k=='Rank_T' else '市场' if k=='Rank_M' else '偏差' if k=='Rank_Delta' else 'IBI')}{_fi_weights[k]*100:.0f}%"
+                        f"{('理论' if k=='Rank_T' else '市场' if k=='Rank_M' else '偏差' if k=='Rank_Delta' else 'IBI')}{_fi_weights[k]*100:.2f}%"
                         for k in _dim_keys)
                     # Fisher 压成一行附注：权重与加权最稳序并列，排序信息不丢。
                     _fi_sorted = sorted([r for r in _fi_rows if 'Fisher_Weighted_Disp' in r],
@@ -21227,9 +21227,9 @@ class BettingStrategyExpertSystem:
                 if not _overload_relaxed:
                     results.append({
                         'score': score, 'verdict': 'ABORT:聰明钱超载反噬',
-                        'utility': 0.0, 'details': f'Δ%={delta_pct:+.1f} IBI={ibi:.2f} 超载反噬'
+                        'utility': 0.0, 'details': f'Δ%={delta_pct:+.2f} IBI={ibi:.2f} 超载反噬'
                     })
-                    warnings.append(f"{score}: 聰明钱超载反噬(Δ%={delta_pct:+.1f},IBI={ibi:.2f})")
+                    warnings.append(f"{score}: 聰明钱超载反噬(Δ%={delta_pct:+.2f},IBI={ibi:.2f})")
                     continue
                 else:
                     _dyn_prob_v = _wp_home if side == 'Home' else _wp_away
@@ -21287,7 +21287,7 @@ class BettingStrategyExpertSystem:
                 results.append({
                     'score': score, 'verdict': '✅ OPPORTUNITY（极速逸空通道）',
                     'utility': final_utility,
-                    'details': f'动态超载阈值放宽至+1000% | Δ%={delta_pct:+.1f} IBI={ibi:.2f} '
+                    'details': f'动态超载阈值放宽至+1000% | Δ%={delta_pct:+.2f} IBI={ibi:.2f} '
                                f'位移极差={delta_pos} | 深盘穿盘大球脱离熔断'
                 })
                 continue
@@ -21312,8 +21312,8 @@ class BettingStrategyExpertSystem:
                 warnings.append(f"{score}: RTM诱饵比分(高位移降权)")
 
             verdict = '机会' if final_utility > 0.1 else '低价值'
-            details = (f"位移极差={delta_pos} IBI={ibi:.2f} Δ%={delta_pct:+.1f} "
-                       f"粘滞权重={viscosity_weight:.1f}({viscosity_source}) 账本={ledger_status}{_rtm_tag}")
+            details = (f"位移极差={delta_pos} IBI={ibi:.2f} Δ%={delta_pct:+.2f} "
+                       f"粘滞权重={viscosity_weight:.2f}({viscosity_source}) 账本={ledger_status}{_rtm_tag}")
             if _ledger_warning:
                 details += f" | {_ledger_warning}"
 
@@ -21365,7 +21365,7 @@ class BettingStrategyExpertSystem:
                     # 均衡主策略(混合概率最高)
                     _ne_best = max(_ne_valid, key=lambda r: r.get('nash_mixed_prob', 0))
                     summary += (f" | ⚖️混合策略纳什均衡: 主策略={_ne_best.get('score','')}"
-                                f"(p={_ne_best.get('nash_mixed_prob',0)*100:.1f}%, 均衡值={_eq_value:.3f})")
+                                f"(p={_ne_best.get('nash_mixed_prob',0)*100:.2f}%, 均衡值={_eq_value:.3f})")
         except Exception as _ne_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             warnings.append(f"混合策略纳什均衡求解异常(已降级): {_ne_err}")
 
@@ -21413,7 +21413,7 @@ class BettingStrategyExpertSystem:
                     prob = float(row.get('nash_mixed_prob') or 0.0)
                     lines.append(
                         f"    {i}. {row.get('score') or '-'}｜{row.get('verdict') or '-'}｜"
-                        f"效用{float(row.get('utility') or 0.0):.3f}｜均衡{prob * 100:.1f}%"
+                        f"效用{float(row.get('utility') or 0.0):.3f}｜均衡{prob * 100:.2f}%"
                     )
             aborts = [r for r in rows if str(r.get('verdict') or '').startswith('ABORT')]
             if aborts:
@@ -22390,7 +22390,7 @@ class SkillMatchingEngine:
                         _bp_top = max(_all_nodes, key=lambda s: s.get('posterior_confidence', 0))
                         _result['summary'] += (
                             f" | 🔗贝叶斯置信传播: 最高后验置信技能「{_bp_top.get('name','')}」"
-                            f"(置信={_bp_top.get('posterior_confidence',0)*100:.0f}%)"
+                            f"(置信={_bp_top.get('posterior_confidence',0)*100:.2f}%)"
                         )
             except Exception as _bp_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
                 try:
@@ -24014,15 +24014,15 @@ def detect_adaptive_squeeze(ai_fund_signal, ai_handicap_signal, league_name):
             drop = base_threshold - return_rate
             rr_score = min(50.0, drop * 15.0)  # 跌 1% 加 15 分
             squeeze_score += rr_score
-            log_parts.append(f"RR下杀({return_rate:.1f}%<基准{base_threshold}, 得分{rr_score:.1f})")
+            log_parts.append(f"RR下杀({return_rate:.2f}%<基准{base_threshold}, 得分{rr_score:.2f})")
         else:
-            return False, '', 0.0, f"RR正常({return_rate:.1f}%>=基准{base_threshold})"
+            return False, '', 0.0, f"RR正常({return_rate:.2f}%>=基准{base_threshold})"
 
         # 4. 维度 B：亚盘位移动能 (权重 30%)
         if ah_mag > 0:
             mag_score = min(30.0, ah_mag * 50.0)
             squeeze_score += mag_score
-            log_parts.append(f"盘口动能(变动{ah_mag:.2f}, 得分{mag_score:.1f})")
+            log_parts.append(f"盘口动能(变动{ah_mag:.2f}, 得分{mag_score:.2f})")
 
         # 5. 维度 C：资金烈度预警 (权重 20%)
         if fund_anomaly or fund_concentration == 'high':
@@ -24043,7 +24043,7 @@ def detect_adaptive_squeeze(ai_fund_signal, ai_handicap_signal, league_name):
         activation_threshold = 60.0
         is_squeeze = is_directional_squeeze and (squeeze_score >= activation_threshold)
 
-        reason_log = " | ".join(log_parts) + f" => 总逼空分:{squeeze_score:.1f}"
+        reason_log = " | ".join(log_parts) + f" => 总逼空分:{squeeze_score:.2f}"
         if not is_directional_squeeze:
             reason_log += f" | 方向不合规(exposure={exposure_dir}/ah={ah_traj})"
         return is_squeeze, squeeze_dir, squeeze_score, reason_log
@@ -24253,7 +24253,7 @@ def build_probability_cluster(prob_dict, first_score, second_score,
                     _d02_v2 = _cf.get('Delta_02', 0)
                     _v2_display = (
                         f"🎯【概率簇输出 · BQV2拓扑变形·{'高方差簇' if _v2_type == 'high_variance' else '冰封簇'}】{_v2_label}\n"
-                        f"簇成员: {' / '.join(f'{s}({p*100:.1f}%)' for s, p in _v2_members) or '未形成'} | 簇总概率: {_v2_prob*100:.1f}%\n"
+                        f"簇成员: {' / '.join(f'{s}({p*100:.2f}%)' for s, p in _v2_members) or '未形成'} | 簇总概率: {_v2_prob*100:.2f}%\n"
                         f"⚡ 剪切力陷阱警报触发(Δ_02={_d02_v2:+.3f})："
                         + ('拓扑矩阵压制低分、提振高分，不另定比分' if _d02_v2 > 0
                            else '拓扑矩阵冰封低分区，不另定比分')
@@ -24332,10 +24332,10 @@ def build_probability_cluster(prob_dict, first_score, second_score,
             'draw_anchor': '平局锚簇', 'regular': '常规主簇',
             'high_variance': '高方差簇', 'freeze': '冰封簇',
         }
-        _mem_text = ' / '.join(f"{s}({p*100:.1f}%)" for s, p in members)
+        _mem_text = ' / '.join(f"{s}({p*100:.2f}%)" for s, p in members)
         display = (
             f"🎯【概率簇输出 · {_type_cn.get(cluster_type, cluster_type)}】{cluster_label}\n"
-            f"簇成员: {_mem_text} | 簇总概率: {cluster_prob*100:.1f}%\n"
+            f"簇成员: {_mem_text} | 簇总概率: {cluster_prob*100:.2f}%\n"
             f"簇内最优: {best_in_cluster}（保留传统双比分 {first_score}/{second_score} 作为簇内最优）"
             + ("\n⚡ KL散度高阈值触发：直接输出高概率比分集群，以分布空间抵抗单点风险" if kl_high else "")
         )
@@ -24577,7 +24577,7 @@ def run_structured_parsing_order(prob_dict, odds_correct_score, odds_1x2_dict,
                         cover_flags.append(_flag)
                         rl.append(
                             f"  ②胜平负：{_dir_cn.get(_max_gap_dir, _max_gap_dir)}方向 1x2 定价与高维矩阵反推"
-                            f"差距{_wdl_gap[_max_gap_dir]*100:+.1f}% → 疑似{_flag_type}"
+                            f"差距{_wdl_gap[_max_gap_dir]*100:+.2f}% → 疑似{_flag_type}"
                             f"{'（矩阵方向佐证）' if _flag['matrix_support'] else ''}"
                         )
                     else:
@@ -24909,7 +24909,7 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
     try:
         if _ano_summary.get('squeeze_exempt'):
             log_steps.append(
-                "A0.5Squeeze豁免:返还率{:.1f}%+顺势升盘，陷阱警报已解除，顺势波胆提权{}个".format(
+                "A0.5Squeeze豁免:返还率{:.2f}%+顺势升盘，陷阱警报已解除，顺势波胆提权{}个".format(
                     float(_ano_summary.get('squeeze_return_rate', 0.0)),
                     int(_ano_summary.get('boosted_score_count', 0)),
                 )
@@ -25314,9 +25314,9 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
                 if imp and imp > 0:
                     odds_val = 1.0 / imp
                     imp_pct = imp * 100
-                    odds_tag = f"/赔{odds_val:.1f}/隐{imp_pct:.1f}%"
+                    odds_tag = f"/赔{odds_val:.2f}/隐{imp_pct:.2f}%"
             _, _, _gap, dir_label = _score_gap_dir(s)
-            parts.append(f"{s}({p*100:.1f}%{odds_tag}分差:{dir_label}{tag}{sup_tag})")
+            parts.append(f"{s}({p*100:.2f}%{odds_tag}分差:{dir_label}{tag}{sup_tag})")
         return ' / '.join(parts) if parts else '无'
 
     def _build_gap_analysis(grp, group_name):
@@ -25324,14 +25324,14 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
         for s, p, sig, is_sup in grp:
             _h2, _a2, gap, dir_label = _score_gap_dir(s)
             imp = _get_implied_prob(s)
-            imp_str = f"{imp*100:.1f}%" if imp else '无数据'
+            imp_str = f"{imp*100:.2f}%" if imp else '无数据'
             if imp:
                 bias = p - imp
-                bias_str = f"偏高{bias*100:.1f}%" if bias > 0.005 else (f"偏低{abs(bias)*100:.1f}%" if bias < -0.005 else '居中')
+                bias_str = f"偏高{bias*100:.2f}%" if bias > 0.005 else (f"偏低{abs(bias)*100:.2f}%" if bias < -0.005 else '居中')
             else:
                 bias_str = '无对比'
             lines.append(
-                f"  {s}: 波松概率{p*100:.1f}% | 隐含概率{imp_str} | 偏差:{bias_str} | 分差:{dir_label}({gap:+d}) | 信号支持:{sig}"
+                f"  {s}: 波松概率{p*100:.2f}% | 隐含概率{imp_str} | 偏差:{bias_str} | 分差:{dir_label}({gap:+d}) | 信号支持:{float(sig):.2f}"
             )
         return "\n".join(lines)
 
@@ -25934,14 +25934,14 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
         if is_squeeze:
             if trap_activated:
                 log_steps.append(
-                    f"V9.5Squeeze引擎强制解除陷阱:dir={squeeze_dir}/score={squeeze_score:.1f}"
+                    f"V9.5Squeeze引擎强制解除陷阱:dir={squeeze_dir}/score={squeeze_score:.2f}"
                 )
             trap_activated = False
             cond_a = False
             cond_b = False
             print(
                 f"   🚨 [风控纠偏·] 发现庄家关门逼空 (Squeeze)！方向={squeeze_dir}，"
-                f"逼空分={squeeze_score:.1f}，强制解除陷阱预警，启动顺势穿盘提权！"
+                f"逼空分={squeeze_score:.2f}，强制解除陷阱预警，启动顺势穿盘提权！"
             )
             print(f"   🚨 [逼空细节] {squeeze_reason}")
         else:
@@ -26102,9 +26102,9 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
 
     # 陷阱类型判断（多维组合描述）
     # 陷阱类型描述：三维核心判断结果展示
-    rr_label = (f'返还率偏高({return_rate_avg:.1f}%)' if rr_anomaly_high
-                else (f'返还率偏低({return_rate_avg:.1f}%)' if rr_anomaly_low
-                      else f'返还率正常({return_rate_avg:.1f}%)'))
+    rr_label = (f'返还率偏高({return_rate_avg:.2f}%)' if rr_anomaly_high
+                else (f'返还率偏低({return_rate_avg:.2f}%)' if rr_anomaly_low
+                      else f'返还率正常({return_rate_avg:.2f}%)'))
     trap_type_parts = [
         f'庄家敎口方向={exposure_direction}',
         f'盈亏偏向={profit_bias}{"(与敎口矛盾)" if profit_exposure_conflict else ""}',
@@ -26247,7 +26247,7 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
 
         # 庄家目标比分展示字符串
         target_display = ' / '.join(
-            f"{s}({prob*100:.1f}%)"
+            f"{s}({prob*100:.2f}%)"
             for s, prob, gap, total in bookie_target_scores[:3]
         ) or '无匹配比分'
 
@@ -26334,7 +26334,7 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
                 _sq_dir_label = {'home': '主队', 'away': '客队', 'draw': '平局'}.get(squeeze_dir, squeeze_dir)
                 _sq_pick = ' / '.join(_sq_lock_scores[:3]) if _sq_lock_scores else '未形成'
                 _sq_rr_text = f"{_v92_rr:.2f}%" if isinstance(_v92_rr, (int, float)) else 'N/A'
-                _sq_score_text = f"{squeeze_score:.1f}" if isinstance(squeeze_score, (int, float)) else 'N/A'
+                _sq_score_text = f"{squeeze_score:.2f}" if isinstance(squeeze_score, (int, float)) else 'N/A'
                 _sq_reason_text = squeeze_reason if squeeze_reason else 'N/A'
                 reverse_display = (
                     f"🚨【Adaptive Squeeze 弹性逼空引擎】庄家关门拒载，陷阱预警被迫解除！\n"
@@ -26343,7 +26343,7 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
                     f"顺势策略：庄家越怕大热打穿，我们越要重仓{_sq_dir_label}方向的比分 ({_sq_pick}) ！"
                 )
                 log_steps.append(
-                    f"A4Squeeze逼空引擎激活:方向={squeeze_dir}/score={squeeze_score:.1f}/rr={_v92_rr:.2f}/ah={ah_trajectory}"
+                    f"A4Squeeze逼空引擎激活:方向={squeeze_dir}/score={squeeze_score:.2f}/rr={_v92_rr:.2f}/ah={ah_trajectory}"
                 )
         except Exception as _v95_report_exc:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             print(f"   ⚠️ [Adaptive Squeeze] 报告展示异常，安全降级: {_v95_report_exc}")
@@ -26377,7 +26377,7 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
             if _prob_cluster:
                 log_steps.append(
                     f"A7概率簇:{_prob_cluster.get('cluster_label', '')}"
-                    f"(总概率{_prob_cluster.get('cluster_prob', 0)*100:.1f}%)"
+                    f"(总概率{_prob_cluster.get('cluster_prob', 0)*100:.2f}%)"
                 )
                 group_display = group_display + "\n" + str(_prob_cluster.get('display', ''))
         except Exception as _pc_exc:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
@@ -26665,18 +26665,18 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
         if _dd:
             _bs = _dd.get('bookie_side', {}) or {}
             _rs = _dd.get('reverse_side', {}) or {}
-            _bs_top = ' / '.join(f"{s}({p*100:.1f}%)" for s, p in _bs.get('top_scores', []))
-            _rs_top = ' / '.join(f"{s}({p*100:.1f}%)" for s, p in _rs.get('top_scores', []))
+            _bs_top = ' / '.join(f"{s}({p*100:.2f}%)" for s, p in _bs.get('top_scores', []))
+            _rs_top = ' / '.join(f"{s}({p*100:.2f}%)" for s, p in _rs.get('top_scores', []))
             _dual_text = (
                 f"\n『双侧概率分布』\n"
-                f"  · 庄家目标侧总概率：{float(_bs.get('total_prob', 0))*100:.1f}% Top: {_bs_top or '无'}\n"
-                f"  · 反向侧总概率：{float(_rs.get('total_prob', 0))*100:.1f}% Top: {_rs_top or '无'}"
+                f"  · 庄家目标侧总概率：{float(_bs.get('total_prob', 0))*100:.2f}% Top: {_bs_top or '无'}\n"
+                f"  · 反向侧总概率：{float(_rs.get('total_prob', 0))*100:.2f}% Top: {_rs_top or '无'}"
             )
         final_display = (
             f"{ra['display']}\n\n"
             f"『最终2个波胆』（陷阱预警只记录，不替换这一对）\n"
-            f"① {first_score}（{f1_group}组，概率{f1_prob*100:.1f}%，陷阱置信度:{ra['confidence']}）\n"
-            f"② {second_score}（{f2_group}组，概率{f2_prob*100:.1f}%）"
+            f"① {first_score}（{f1_group}组，概率{f1_prob*100:.2f}%，陷阱置信度:{ra['confidence']}）\n"
+            f"② {second_score}（{f2_group}组，概率{f2_prob*100:.2f}%）"
             f"{_dual_text}"
         )
         if trap_note:
@@ -26684,8 +26684,8 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
     else:
         final_display = (
             f"『最终2个波胆』（从15个可能比分波胆中研判）\n"
-            f"① {first_score}（{f1_group}，概率{f1_prob*100:.1f}%，综合分{f1_info.get('composite', 0):.2f}）\n"
-            f"② {second_score}（{f2_group}，概率{f2_prob*100:.1f}%，综合分{f2_info.get('composite', 0):.2f}）"
+            f"① {first_score}（{f1_group}，概率{f1_prob*100:.2f}%，综合分{f1_info.get('composite', 0):.2f}）\n"
+            f"② {second_score}（{f2_group}，概率{f2_prob*100:.2f}%，综合分{f2_info.get('composite', 0):.2f}）"
         )
 
     # =====================================================
@@ -26723,11 +26723,11 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
             print(
                 f"   🛡️ [战术僵局安全阀] 触发保护：λ_total={_bp1_lam_total:.2f}≥3.0 但双方火力接近"
                 f"(Δλ={_bp1_lam_gap:.2f}<0.8) + OU轨迹=under_strengthen + "
-                f"0球EV={_bp1_ev_0_goal:.1f}%>30%，保留低比分选项"
+                f"0球EV={_bp1_ev_0_goal:.2f}%>30%，保留低比分选项"
             )
             log_steps.append(
                 f"A6战术僵局安全阀:λ_total={_bp1_lam_total:.2f}/Δλ={_bp1_lam_gap:.2f}/"
-                f"OU=under/0球EV={_bp1_ev_0_goal:.1f}%，允许低比分首选"
+                f"OU=under/0球EV={_bp1_ev_0_goal:.2f}%，允许低比分首选"
             )
     except Exception as _bp1_exc:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
         print(f"   ⚠️ [止血补丁一] 基本面否决权异常，安全降级: {_bp1_exc}")
@@ -26781,7 +26781,7 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
         if _prob_cluster:
             log_steps.append(
                 f"A7概率簇:{_prob_cluster.get('cluster_label', '')}"
-                f"(总概率{_prob_cluster.get('cluster_prob', 0)*100:.1f}%"
+                f"(总概率{_prob_cluster.get('cluster_prob', 0)*100:.2f}%"
                 f"{'/KL高阈值触发' if _prob_cluster.get('kl_triggered') else ''})"
             )
             final_display = final_display + "\n\n" + str(_prob_cluster.get('display', ''))
@@ -31551,7 +31551,7 @@ def lock_probability_cluster(cluster, payload):
     out['best_in_cluster'] = best
     out['cluster_label'] = '方向外成员已退出，不另定比分簇'
     out['cluster_prob'] = round(sum(float(p or 0) for _, p in kept), 4)
-    _mem_text = ' / '.join(f"{s}({float(p or 0)*100:.1f}%)" for s, p in kept)
+    _mem_text = ' / '.join(f"{s}({float(p or 0)*100:.2f}%)" for s, p in kept)
     out['display'] = (
         f"🎯【概率簇输出 · 方向锁】{out.get('cluster_label')}\n"
         f"簇成员: {_mem_text}\n"
@@ -35265,7 +35265,7 @@ def analyze_match(m_obj, i=0, total=0, first_leg_score=None, all_first_scores=No
                             tg_prob = tg_implied_probs.get(f'prob_{tg_key}')
                             if tg_odd is not None or tg_prob is not None:
                                 tg_parts.append(
-                                    f"{tg_name}:{tg_odd if tg_odd is not None else '-'} / {tg_prob:.1%}" if tg_prob is not None
+                                    f"{tg_name}:{tg_odd if tg_odd is not None else '-'} / {tg_prob:.2%}" if tg_prob is not None
                                     else f"{tg_name}:{tg_odd}"
                                 )
                         tg_market_text = ' | '.join(tg_parts)
@@ -38349,19 +38349,19 @@ Top5比分及概率：
 推导过程：{game_theory_log}
 【Step1庄家敞口信号】敞口方向={ai_fund_signal.get('exposure_direction','neutral')} | 敞口比分={ai_fund_signal.get('exposure_score','未识别')} | 防守重点={ai_fund_signal.get('defense_focus','neutral')} | 集中度={ai_fund_signal.get('fund_concentration','medium')}
 【Step2升降水轨迹信号】亚指轨迹={ai_handicap_signal.get('ah_trajectory','neutral')} | 大小球轨迹={ai_handicap_signal.get('ou_trajectory','neutral')} | 协同={ai_handicap_signal.get('synergy',False)} | 背离强度={ai_handicap_signal.get('divergence_strength','none')} | 陷阱={ai_handicap_signal.get('trap_signal',False)}
-【DTI平局指数】{dti} ({'强触发' if dti>DTI_STRONG else '中等触发' if dti>DTI_MEDIUM else '轻触发' if dti>DTI_LIGHT else '不触发'})
+【DTI平局指数】{_fmt_prompt_measure(dti)} ({'强触发' if dti>DTI_STRONG else '中等触发' if dti>DTI_MEDIUM else '轻触发' if dti>DTI_LIGHT else '不触发'})
 {'【DTI保护已激活】' + dti_protection_type if dti_protected else ''}
 【淘汰赛模式】{cup_mode_name} - {cup_note}
-【大小球判断】{big_small}（加权进球{weighted_goals}，盘口{standardize_ou_line(ou_line)}{'，⚠️高度边缘' if is_edge else ''}）{ou_warning}
+【大小球判断】{big_small}（加权进球{_fmt_prompt_measure(weighted_goals)}，盘口{standardize_ou_line(ou_line)}{'，⚠️高度边缘' if is_edge else ''}）{ou_warning}
 【置信度】{confidence}
-【冷门分】{cold_composite}
+【冷门分】{_fmt_prompt_measure(cold_composite)}
 【联赛】{league_name}
 {'【500网亚盘详情】' + odds_handicap_str if data_500 else ''}
 {'【500网大小球详情】' + odds_ou_str if data_500 else ''}
 {'【500网总进球市场】' + chr(10) + tg_market_text if tg_market_text else ''}
 {'【近期战绩】' + chr(10) + recent_form_text if recent_form_text else ''}
 {'【伤停信息】' + chr(10) + injury_text if injury_text else ''}
-{'【衍生盘口映射】' + chr(10) + f"1X2概率: 主{derived_markets['1x2']['home']:.1%}/平{derived_markets['1x2']['draw']:.1%}/客{derived_markets['1x2']['away']:.1%}" + chr(10) + f"大小球{standardize_ou_line(ou_line)}: 大{derived_markets['ou']['over']:.1%}/小{derived_markets['ou']['under']:.1%}" + (chr(10) + "总进球分布Top4: " + ' / '.join([f"{k!s}球:{v:.1%}" for k, v in sorted(derived_markets.get('total_goals', {}).items(), key=lambda x: x[1], reverse=True)[:4]]) if derived_markets.get('total_goals') else '') + (chr(10) + f"亚盘{standardize_ah_line(asian_handicap)}: 主{derived_markets['ah']['home_win']:.1%}/走{derived_markets['ah']['draw']:.1%}/客{derived_markets['ah']['away_win']:.1%}" if asian_handicap else '') if derived_markets else ''}
+{'【衍生盘口映射】' + chr(10) + f"1X2概率: 主{derived_markets['1x2']['home']:.2%}/平{derived_markets['1x2']['draw']:.2%}/客{derived_markets['1x2']['away']:.2%}" + chr(10) + f"大小球{standardize_ou_line(ou_line)}: 大{derived_markets['ou']['over']:.2%}/小{derived_markets['ou']['under']:.2%}" + (chr(10) + "总进球分布Top4: " + ' / '.join([f"{k!s}球:{v:.2%}" for k, v in sorted(derived_markets.get('total_goals', {}).items(), key=lambda x: x[1], reverse=True)[:4]]) if derived_markets.get('total_goals') else '') + (chr(10) + f"亚盘{standardize_ah_line(asian_handicap)}: 主{derived_markets['ah']['home_win']:.2%}/走{derived_markets['ah']['draw']:.2%}/客{derived_markets['ah']['away_win']:.2%}" if asian_handicap else '') if derived_markets else ''}
 
 """
         # 构建庄家敞口和升降水轨迹的结构化摘要（用于Step3提示词开头）
@@ -38380,8 +38380,8 @@ Top5比分及概率：
 大小球轨迹方向：{ai_handicap_signal.get('ou_trajectory', 'neutral')}
 两者是否协同：{'是' if ai_handicap_signal.get('synergy', False) else '否'}
 背离强度：{ai_handicap_signal.get('divergence_strength', 'none')}
-亚指变化幅度：{ai_handicap_signal.get('ah_change_magnitude', 0.0)}
-大小球变化幅度：{ai_handicap_signal.get('ou_change_magnitude', 0.0)}
+亚指变化幅度：{_fmt_prompt_measure(ai_handicap_signal.get('ah_change_magnitude', 0.0))}
+大小球变化幅度：{_fmt_prompt_measure(ai_handicap_signal.get('ou_change_magnitude', 0.0))}
 陷阱信号：{'是' if ai_handicap_signal.get('trap_signal', False) else '否'}
 """
 
@@ -39797,9 +39797,9 @@ Top5比分及概率：
                         if _t_ok and _m_ok and (_dm - _dt) < -1.0:
                             _flags.append("⚠️市场降幅超理论")
                             if _is_draw_chain:
-                                _adj_anom.append(f"{_sa}→{_sb}: 市场降幅超理论(M降{abs(_dm):.1f}% vs T降{abs(_dt):.1f}%)，{_sb}疑为机构阻吓目标(反向挤压，以平局阻吓专项判定为准)")
+                                _adj_anom.append(f"{_sa}→{_sb}: 市场降幅超理论(M降{abs(_dm):.2f}% vs T降{abs(_dt):.2f}%)，{_sb}疑为机构阻吓目标(反向挤压，以平局阻吓专项判定为准)")
                             else:
-                                _adj_anom.append(f"{_sa}→{_sb}: 市场降幅超理论(M降{abs(_dm):.1f}% vs T降{abs(_dt):.1f}%)，{_sb}被庄家压低")
+                                _adj_anom.append(f"{_sa}→{_sb}: 市场降幅超理论(M降{abs(_dm):.2f}% vs T降{abs(_dt):.2f}%)，{_sb}被庄家压低")
                         elif _t_ok and _m_ok and (_dm - _dt) > 1.0:
                             _flags.append("⚠️市场降幅不足")
                             if _is_draw_chain:
@@ -39815,7 +39815,7 @@ Top5比分及概率：
                         if _da['delta'] * _db['delta'] < 0:
                             _flags.append("🔄Δ转折点")
                         _status = " ".join(_flags) if _flags else "✅合理递减"
-                        _adj_parts.append(f"  {_sa}→{_sb}: T{_dt:+.1f}% M{_dm:+.1f}% IBI{_di:+.2f} Δ{_dd:+.1f}% {_status}")
+                        _adj_parts.append(f"  {_sa}→{_sb}: T{_dt:+.2f}% M{_dm:+.2f}% IBI{_di:+.2f} Δ{_dd:+.2f}% {_status}")
                 if _adj_anom:
                     _adj_parts.append("\n⚠️ 异常汇总:")
                     _adj_parts.extend(f"  - {a}" for a in _adj_anom)
@@ -39958,7 +39958,7 @@ Top5比分及概率：
                     if _pc_kl_cluster:
                         print(f"   ⚡ [架构升级②·概率簇×KL高阈值] 簇输出升级："
                               f"{_pc_kl_cluster.get('cluster_label', '')} | "
-                              f"簇总概率={_pc_kl_cluster.get('cluster_prob', 0)*100:.1f}% | "
+                              f"簇总概率={_pc_kl_cluster.get('cluster_prob', 0)*100:.2f}% | "
                               f"簇内最优={_pc_kl_cluster.get('best_in_cluster', '')}")
                         try:
                             game_theory_note = (game_theory_note + "\n\n" + str(_pc_kl_cluster.get('display', ''))
@@ -40608,7 +40608,7 @@ Top5比分及概率：
                     history[str(fid)]['paradigm'] = 'LOGIC_CONVERGENCE_V1'
 
                 # 将仲裁日志追加到博弈论日志
-                game_theory_log += f"\n\n【统一收敛仲裁引擎】{_n_modules}模块参与 | 收敛度={_convergence_pct:.1f}%\n"
+                game_theory_log += f"\n\n【统一收敛仲裁引擎】{_n_modules}模块参与 | 收敛度={_convergence_pct:.2f}%\n"
                 game_theory_log += f"方向={_arbitration_result.get('final_direction','')} | "
                 game_theory_log += f"审计日志={_arbitration_result.get('lock_type') or '未形成'} | "
                 if _arbitration_result.get('lock_speech'):
@@ -41600,7 +41600,7 @@ Top5比分及概率：
             _ibi_flag = " 🟡🔥" if _item['score'] in _top3_ibi_scores else ""
             _delta_arrow = "↑" if _item['delta'] > 0.3 else ("↓" if _item['delta'] < -0.3 else "≈")
             _desc_lines.append(
-                f"  {_marker} {_item['score']}  理论{_item['theory']:.1f}% | 市场{_item['market']:.1f}% | 偏差{_item['delta']:+.1f}%{_delta_arrow} | 庄家防备指数={_item['ibi']:.2f}{_ibi_flag}"
+                f"  {_marker} {_item['score']}  理论{_item['theory']:.2f}% | 市场{_item['market']:.2f}% | 偏差{_item['delta']:+.2f}%{_delta_arrow} | 庄家防备指数={_item['ibi']:.2f}{_ibi_flag}"
             )
 
         # 5B. 【市场概率降序】按市场概率从高到低
@@ -41611,7 +41611,7 @@ Top5比分及概率：
             _ibi_flag = " 🟡🔥" if _item['score'] in _top3_ibi_scores else ""
             _delta_arrow = "↑" if _item['delta'] > 0.3 else ("↓" if _item['delta'] < -0.3 else "≈")
             _mkt_desc_lines.append(
-                f"  {_marker} {_item['score']}  市场{_item['market']:.1f}% | 理论{_item['theory']:.1f}% | 偏差{_item['delta']:+.1f}%{_delta_arrow} | 庄家防备指数={_item['ibi']:.2f}{_ibi_flag}"
+                f"  {_marker} {_item['score']}  市场{_item['market']:.2f}% | 理论{_item['theory']:.2f}% | 偏差{_item['delta']:+.2f}%{_delta_arrow} | 庄家防备指数={_item['ibi']:.2f}{_ibi_flag}"
             )
 
         # 5B2. 【偏差降序】按 偏差=市场概率-理论概率 从高到低（庄家最大加注方向）
@@ -41622,7 +41622,7 @@ Top5比分及概率：
             _ibi_flag = " 🟡🔥" if _item['score'] in _top3_ibi_scores else ""
             _signal = "⬆️庄家加注" if _item['delta'] > 0.5 else ("⬇️庄家压低" if _item['delta'] < -0.5 else "↔️持平")
             _delta_desc_lines.append(
-                f"  {_marker} {_item['score']}  偏差={_item['delta']:+.1f}% {_signal} | 市场{_item['market']:.1f}% | 理论{_item['theory']:.1f}% | 庄家防备指数={_item['ibi']:.2f}{_ibi_flag}"
+                f"  {_marker} {_item['score']}  偏差={_item['delta']:+.2f}% {_signal} | 市场{_item['market']:.2f}% | 理论{_item['theory']:.2f}% | 庄家防备指数={_item['ibi']:.2f}{_ibi_flag}"
             )
 
         # 5B3. 【IBI降序】按IBI从高到低（IBI最高=庄家最防备，最低=庄家最不看好）
@@ -41641,7 +41641,7 @@ Top5比分及概率：
             else:
                 _ibi_label = "≈理论一致"
             _ibi_asc_lines.append(
-                f"  {_marker} {_item['score']}  庄家防备指数={_item['ibi']:.2f} {_ibi_label} | 理论{_item['theory']:.1f}% | 市场{_item['market']:.1f}%"
+                f"  {_marker} {_item['score']}  庄家防备指数={_item['ibi']:.2f} {_ibi_label} | 理论{_item['theory']:.2f}% | 市场{_item['market']:.2f}%"
             )
 
         # 5C. 【加权平均值 + 综合研判】——唯一偏差核心
@@ -41652,7 +41652,7 @@ Top5比分及概率：
                 total_budget=1.0,
             )
             _judgment_lines.append(
-                f"  15池理论概率总和: {_sum_theory:.1f}% | 市场概率总和: {_sum_market:.1f}%（仅描述）"
+                f"  15池理论概率总和: {_sum_theory:.2f}% | 市场概率总和: {_sum_market:.2f}%（仅描述）"
             )
             _judgment_lines.append(
                 "  唯一研判规则: Tier 1=Deviation>200%且2≤IBI≤6.58（IBI>6.58无条件剔除）；"
@@ -41751,8 +41751,8 @@ Top5比分及概率：
                 else:
                     _mg_verdict = "⚪持平（庄家对该分差层无明显布局）"
                 _margin_lines.append(
-                    f"\n  ┌─ {_glabel} ─ 均理论={_mg_avg_theory:.1f}% 均市场={_mg_avg_market:.1f}% "
-                    f"均庄家防备指数={_mg_avg_ibi:.2f} 均偏差={_mg_avg_delta:+.1f}%"
+                    f"\n  ┌─ {_glabel} ─ 均理论={_mg_avg_theory:.2f}% 均市场={_mg_avg_market:.2f}% "
+                    f"均庄家防备指数={_mg_avg_ibi:.2f} 均偏差={_mg_avg_delta:+.2f}%"
                 )
                 _margin_lines.append(f"  │ 研判: {_mg_verdict}")
                 for _mg_item in _mg_items_sorted:
@@ -41761,8 +41761,8 @@ Top5比分及概率：
                     _mg_ibi_flag = "🟡" if _mg_item['score'] in _top3_ibi_scores else "  "
                     _margin_lines.append(
                         f"  │{_mg_marker}{_mg_item['score']:5s}  "
-                        f"理论={_mg_item['theory']:.1f}% 市场={_mg_item['market']:.1f}% "
-                        f"庄家防备指数={_mg_item['ibi']:.2f} 偏差={_mg_item['delta']:+.1f}% {_mg_ibi_flag}"
+                        f"理论={_mg_item['theory']:.2f}% 市场={_mg_item['market']:.2f}% "
+                        f"庄家防备指数={_mg_item['ibi']:.2f} 偏差={_mg_item['delta']:+.2f}% {_mg_ibi_flag}"
                     )
                 _margin_lines.append(f"  └─ 小计: {len(_mg_items_sorted)}个比分")
 
@@ -41823,7 +41823,7 @@ Top5比分及概率：
                         _margin_lines.append(
                             f"  【条件概率链式分解·{_glabel2}】"
                             f"P(比分|组)=P(主进球|组)×P(客进球|组,主进球) → "
-                            f"链式最大={_cc_top.get('score','')}({_cc_top.get('cond_prob_chain_norm',0)*100:.1f}%)"
+                            f"链式最大={_cc_top.get('score','')}({_cc_top.get('cond_prob_chain_norm',0)*100:.2f}%)"
                         )
             except Exception as _cc_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
                 _margin_lines.append(f"  ⚠️ [条件概率链式分解] 升级层异常(已降级): {_cc_err}")
@@ -41878,20 +41878,20 @@ Top5比分及概率：
                     if _t_ok and _m_ok and (_dm - _dt) < -1.0:
                         _flags.append("⚠️市场降幅超理论")
                         if _is_draw_chain_tg:
-                            _anomaly_desc = f"市场降幅超理论(M降{abs(_dm):.1f}% vs T降{abs(_dt):.1f}%)，{_sb}疑为机构阻吓目标(反向挤压，以平局阻吓专项判定为准)"
+                            _anomaly_desc = f"市场降幅超理论(M降{abs(_dm):.2f}% vs T降{abs(_dt):.2f}%)，{_sb}疑为机构阻吓目标(反向挤压，以平局阻吓专项判定为准)"
                         else:
-                            _anomaly_desc = f"市场降幅超理论(M降{abs(_dm):.1f}% vs T降{abs(_dt):.1f}%)"
+                            _anomaly_desc = f"市场降幅超理论(M降{abs(_dm):.2f}% vs T降{abs(_dt):.2f}%)"
                     # M降幅明显小于T降幅（非平局链：庄家加注后者；平局链：疑为机构掩护·市场慢衰减）
                     elif _t_ok and _m_ok and (_dm - _dt) > 1.0:
                         _flags.append("⚠️市场降幅不足")
                         if _is_draw_chain_tg:
                             _anomaly_desc = f"市场降幅不足(市场慢衰减)，{_sb}疑为机构掩护目标(需IBI跃入2.0~5.0黄金区间佐证)"
                         else:
-                            _anomaly_desc = f"市场降幅不足(M降{abs(_dm):.1f}% vs T降{abs(_dt):.1f}%)，{_sb}被庄家加注"
+                            _anomaly_desc = f"市场降幅不足(M降{abs(_dm):.2f}% vs T降{abs(_dt):.2f}%)，{_sb}被庄家加注"
                     # T或M不递减
                     elif not _t_ok or not _m_ok:
                         _flags.append("⚠️概率未递减")
-                        _anomaly_desc = f"概率未递减(T{_dt:+.1f}% M{_dm:+.1f}%)"
+                        _anomaly_desc = f"概率未递减(T{_dt:+.2f}% M{_dm:+.2f}%)"
                     # IBI突变
                     if abs(_di) > 0.2:
                         _flags.append(f"⚠️IBI{'上升' if _di > 0 else '下降'}({_di:+.2f})")
@@ -41901,7 +41901,7 @@ Top5比分及概率：
                     if _da['delta'] * _db['delta'] < 0:
                         _flags.append("🔄Δ转折点")
                         if not _anomaly_desc:
-                            _anomaly_desc = f"Δ符号翻转({_da['delta']:+.1f}%→{_db['delta']:+.1f}%)"
+                            _anomaly_desc = f"Δ符号翻转({_da['delta']:+.2f}%→{_db['delta']:+.2f}%)"
                     if _flags:
                         _status = " ".join(_flags)
                         if _anomaly_desc:
@@ -41909,7 +41909,7 @@ Top5比分及概率：
                     else:
                         _status = "✅合理递减"
                     _adj_lines.append(
-                        f"  {_sa}→{_sb}: 理论变化{_dt:+.1f}% 市场变化{_dm:+.1f}% 庄家防备指数变化{_di:+.2f} 偏差变化{_dd:+.1f}% {_status}"
+                        f"  {_sa}→{_sb}: 理论变化{_dt:+.2f}% 市场变化{_dm:+.2f}% 庄家防备指数变化{_di:+.2f} 偏差变化{_dd:+.2f}% {_status}"
                     )
             if _adj_anomalies:
                 _adj_lines.append("\n⚠️ 异常汇总:")
@@ -42248,8 +42248,9 @@ def game_theory_analysis():
     for info in pending.values():
         macro_log += (f"- {info['match']} | 联赛:{info.get('league','')} | 主推: {info.get('predicted_result')} | "
                       f"首选: {info.get('predicted_score')} | 次选: {info.get('second_score', '无')} | "
-                      f"置信度: {info.get('confidence', '未知')} | 融合强度: {get_prediction_strength(info):.1f}% | "
-                      f"冷门分: {info.get('cold_score', 0)} | DTI: {info.get('dti', 0)} | "
+                      f"置信度: {info.get('confidence', '未知')} | 融合强度: {get_prediction_strength(info):.2f}% | "
+                      f"冷门分: {_fmt_prompt_measure(info.get('cold_score'))} | "
+                      f"DTI: {_fmt_prompt_measure(info.get('dti'))} | "
                       f"杯赛模式: {info.get('cup_mode', '常规')}\n")
 
     sys_msg = """你是量化博弈精算师。请基于融合概率结果和今日赛事清单，运用【凯利公式】和【博弈论】：
@@ -42287,7 +42288,7 @@ def ai_furnace():
         combat_log += (f"赛事: {info['match']}, 联赛: {info.get('league','')}, "
                        f"AI首选: {info['predicted_score']}, "
                        f"次选: {info.get('second_score', '无')}, 实际: {info['actual_score']}, "
-                       f"融合强度: {get_prediction_strength(info):.1f}%, 置信度: {info.get('confidence', '未知')}, "
+                       f"融合强度: {get_prediction_strength(info):.2f}%, 置信度: {info.get('confidence', '未知')}, "
                        f"杯赛模式: {info.get('cup_mode', '常规')}\n")
 
     sys_msg = "你是量化交易架构师。请根据[历史预测与实际赛果]，结合融合概率结果，找出分析漏洞，提供一条极其深刻的量化交易铁律。字数限制50字以内。"
@@ -42344,18 +42345,26 @@ def institutional_harvest_scan():
         # ====================================================
         if ah_traj != 'neutral':
             if ah_mag <= 0.05 and rr_avg > 92.0:
-                warnings.append(f"🐸 【青蛙现象·温水隐蔽布防】亚盘{ah_traj}变动极小({ah_mag})，庄家在温水煮青蛙，暗中降赔控制风险。")
+                warnings.append(
+                    f"🐸 【青蛙现象·温水隐蔽布防】亚盘{ah_traj}变动极小({_fmt_prompt_measure(ah_mag)})，"
+                    "庄家在温水煮青蛙，暗中降赔控制风险。")
             elif ah_mag >= 0.25:
-                warnings.append(f"💥 【青蛙现象·突变震慑诱导】亚盘剧烈震荡(幅度{ah_mag})，庄家故意制造突变恐吓散户，注意反向博弈。")
+                warnings.append(
+                    f"💥 【青蛙现象·突变震慑诱导】亚盘剧烈震荡(幅度{_fmt_prompt_measure(ah_mag)})，"
+                    "庄家故意制造突变恐吓散户，注意反向博弈。")
 
         # ====================================================
         # 🐑 模型 2：羊群效应 (信息级联与大热必死)
         # ====================================================
         if fund_concentration == 'high' and rr_avg > 95.5:
             if info.get('trap_signal', False) or fissure_score > 0.4:
-                warnings.append(f"🐑 【羊群效应·极度大热必死】资金极度集中且返还率高达{rr_avg}%，但盘口出现背离，散户正被集体诱导走向屠宰场。")
+                warnings.append(
+                    f"🐑 【羊群效应·极度大热必死】资金极度集中且返还率高达{_fmt_prompt_measure(rr_avg)}%，"
+                    "但盘口出现背离，散户正被集体诱导走向屠宰场。")
         elif fund_anomaly and rr_avg < 92.0:
-            warnings.append(f"🩸 【羊群效应·无声抽血】出现资金异动但返还率冰点({rr_avg}%)，羊群正在被庄家单边疯狂抽水。")
+            warnings.append(
+                f"🩸 【羊群效应·无声抽血】出现资金异动但返还率冰点({_fmt_prompt_measure(rr_avg)}%)，"
+                "羊群正在被庄家单边疯狂抽水。")
 
         # ====================================================
         # 💣 模型 3：炸鱼方法 (流动性清扫与虚假订单欺骗)
@@ -42532,6 +42541,41 @@ def _formed_game_signal_count(info):
     return 0
 
 
+def _fmt_prompt_measure(value, places: int = 2) -> str:
+    """提示词里的原始数值按定点 2 位写出来。
+
+    模型的回复会直接发到 TG，所以拼进 `messages=[...]` 的数字必须和报告正文
+    同一精度。这里只处理「本来直接插浮点」的位置（`{dti}`、`{weighted_goals}`
+    等）——`str()` 一个 float 会带出 15 位小数，而 1 位格式化同样不合格。
+    非数值原样返回，不补 0、不吞 None。
+    """
+    if value is None:
+        return '无'
+    if isinstance(value, bool):
+        return str(value)
+    try:
+        return f'{float(value):.{places}f}'
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _ledger_measure(value, places: int = 2) -> str:
+    """把台账里的原始数值按定点 2 位写出来；空值/非数值原样返回。
+
+    台账与复盘事实包里有几处直接把 `info.get('dti')` / `lam_h` 插进字符串，
+    `str()` 一个浮点会带出 15 位小数（`0.6200510377447751`）。报告正文一律
+    定点 2 位，所以这里统一收口；没有值就照实写 `None`/`无`，不补 0。
+    """
+    if value is None:
+        return '无'
+    if isinstance(value, bool):
+        return str(value)
+    try:
+        return f'{float(value):.{places}f}'
+    except (TypeError, ValueError):
+        return str(value)
+
+
 def _direction_lock_ledger_line(info, index=None):
     """一场方向锁、博弈面、概率面的数据行。不改锁，不写 first_score。"""
     info = info if isinstance(info, dict) else {}
@@ -42545,7 +42589,7 @@ def _direction_lock_ledger_line(info, index=None):
     try:
         lam_h = coerce_float(info.get('lambda_home') if info.get('lambda_home') not in (None, '') else info.get('lam_h'))
         lam_a = coerce_float(info.get('lambda_away') if info.get('lambda_away') not in (None, '') else info.get('lam_a'))
-        ratio = round(lam_h / max(lam_a, 1e-9), 3)
+        ratio = f'{lam_h / max(lam_a, 1e-9):.2f}'
         lam_text = f'{lam_h:.3f}/{lam_a:.3f}'
     except (TypeError, ValueError, OverflowError):
         ratio = ''
@@ -42568,7 +42612,7 @@ def _direction_lock_ledger_line(info, index=None):
         if isinstance(top, dict):
             top_text = str(top.get('score') or '')
             try:
-                top_text = f"{top_text}{coerce_float(top.get('drop_pct')):+.1f}%"
+                top_text = f"{top_text}{coerce_float(top.get('drop_pct')):+.2f}%"
             except (TypeError, ValueError, OverflowError):
                 top_text = top_text or ''
         else:
@@ -42579,11 +42623,11 @@ def _direction_lock_ledger_line(info, index=None):
     token = f'台账{int(index):02d}' if index else '台账单场'
     return (
         f'{token}|锁定={direction or "未落盘"}|日志={lock.get("log_code") or "无"}'
-        f'|λ={lam_text}|比值={ratio if ratio != "" else "无"}'
+        f'|λ={lam_text}|比值={ratio or "无"}'
         f'|实际方向={actual_wdl or "无"}|核对={agree}'
         f'|概率面份额={wdl_pct or "未落盘"}'
         f'|降幅概率面={"；".join(drop_bits) if drop_bits else "未落盘"}'
-        f'|博弈信号数={game_n}|DTI={info.get("dti")}'
+        f'|博弈信号数={game_n}|DTI={_ledger_measure(info.get("dti"))}'
     )
 
 
@@ -42632,8 +42676,8 @@ def _review_match_facts(info, index=None):
         f"次选: {pred2 or '无'}",
         f"方向预测: {info.get('predicted_result') or '无'}",
         f"大小球预测: {info.get('big_small') or '无'}",
-        f"λ主: {info.get('lam_h')} λ客: {info.get('lam_a')}",
-        f"DTI: {info.get('dti')}",
+        f"λ主: {_ledger_measure(info.get('lam_h'), 2)} λ客: {_ledger_measure(info.get('lam_a'), 2)}",
+        f"DTI: {_ledger_measure(info.get('dti'))}",
     ]
     hot = _as_dict(info.get('hot_top8_result'))
     if hot.get('available'):
@@ -42655,7 +42699,10 @@ def _review_match_facts(info, index=None):
         if not sc:
             continue
         bits.append(
-            f"{sc}(理论{row.get('theory')} 市场{row.get('market')} IBI{row.get('ibi')} Δ{row.get('delta')})"
+            f"{sc}(理论{_fmt_prompt_measure(row.get('theory'))}"
+            f" 市场{_fmt_prompt_measure(row.get('market'))}"
+            f" IBI{_fmt_prompt_measure(row.get('ibi'))}"
+            f" Δ{_fmt_prompt_measure(row.get('delta'))})"
         )
     if bits:
         lines.append("比分池: " + " | ".join(bits))
@@ -42689,8 +42736,8 @@ def _review_match_facts(info, index=None):
     try:
         _dual = analyzer.build_system_ml_dual_matrix_pack(info) if analyzer is not None else {}
         lines.append(
-            '两套矩阵识别: 前8最多【{}】占比胜{:.1f}%/平{:.1f}%/负{:.1f}%；'
-            '前15进球主导【{}】少球{:.1f}%/多球{:.1f}%；市短vs市热={}；均差vs市短市热={}。不改方向锁。'.format(
+            '两套矩阵识别: 前8最多【{}】占比胜{:.2f}%/平{:.2f}%/负{:.2f}%；'
+            '前15进球主导【{}】少球{:.2f}%/多球{:.2f}%；市短vs市热={}；均差vs市短市热={}。不改方向锁。'.format(
                 _dual.get('top8_dominant') or '未形成',
                 float((_dual.get('top8_share_pct') or {}).get('胜') or 0),
                 float((_dual.get('top8_share_pct') or {}).get('平') or 0),
@@ -43464,11 +43511,11 @@ def post_match_review():
 
     if total_count > 0:
         report_text += "\n📊 【复盘统计】\n"
-        report_text += f"候选A命中率: {win_count}/{total_count} ({win_count/total_count*100:.1f}%)\n"
-        report_text += f"候选B命中率: {win2_count}/{total_count} ({win2_count/total_count*100:.1f}%)\n"
-        report_text += f"合计命中率: {(win_count+win2_count)}/{total_count} ({(win_count+win2_count)/total_count*100:.1f}%)\n"
-        report_text += f"方向命中率: {dir_hit}/{total_count} ({dir_hit/total_count*100:.1f}%)\n"
-        report_text += f"大小球命中率: {bs_hit}/{total_count} ({bs_hit/total_count*100:.1f}%)\n"
+        report_text += f"候选A命中率: {win_count}/{total_count} ({win_count/total_count*100:.2f}%)\n"
+        report_text += f"候选B命中率: {win2_count}/{total_count} ({win2_count/total_count*100:.2f}%)\n"
+        report_text += f"合计命中率: {(win_count+win2_count)}/{total_count} ({(win_count+win2_count)/total_count*100:.2f}%)\n"
+        report_text += f"方向命中率: {dir_hit}/{total_count} ({dir_hit/total_count*100:.2f}%)\n"
+        report_text += f"大小球命中率: {bs_hit}/{total_count} ({bs_hit/total_count*100:.2f}%)\n"
         if DeepSeekAnalyzer is not None:
             try:
                 _hot8_sum = DeepSeekAnalyzer.summarize_hot_top8_hit_rate(list(completed.values()))
@@ -43477,7 +43524,7 @@ def post_match_review():
         if _hot8_sum.get('eligible'):
             report_text += (
                 f"市热全列命中率: {_hot8_sum.get('hit')}/{_hot8_sum.get('eligible')} "
-                f"({_hot8_sum.get('hit_rate_pct'):.1f}%)\n"
+                f"({_hot8_sum.get('hit_rate_pct'):.2f}%)\n"
             )
         else:
             report_text += "市热全列命中率: 无可用市热矩阵，不计入\n"
@@ -43562,9 +43609,10 @@ def post_match_review():
                 lesson_log += (f"{info.get('match','')}: 预测{info.get('predicted_score','')}/{info.get('second_score','')}, "
                                f"实际{actual_s}, 在15个内={'YES' if in15 else 'NO'}, "
                                f"在市热全列={_hot8_lesson_txt}, "
-                               f"融合强度={get_prediction_strength(info):.1f}%, DTI={info.get('dti',0)}, "
+                               f"融合强度={get_prediction_strength(info):.2f}%, "
+                               f"DTI={_fmt_prompt_measure(info.get('dti'))}, "
                                f"庄家敞口={info.get('exposure_direction','')}, 盈亏偏向={info.get('profit_bias','')}, "
-                               f"返还率={info.get('return_rate_avg',0)}%\n")
+                               f"返还率={_fmt_prompt_measure(info.get('return_rate_avg'))}%\n")
             today_lesson = _ds_flash_takeover(
                 '提出今日教训。以「🔥 今日教训：」开头，写 2 到 4 条。'
                 '每条要落到具体视角、盘口或比分失误，不要套话。',
@@ -43681,7 +43729,7 @@ def compare_matches():
             'conflict': bool(first_dir) and bool(second_dir) and first_dir != second_dir,
             'first_score': first_total,
             'second_score_val': second_total,
-            'gap': round(gap, 1),
+            'gap': round(gap, 2),
             'confidence': info.get('confidence', '未知'),
             'dti': info.get('dti', 0),
             'cup_mode': info.get('cup_mode', '常规'),
@@ -43711,9 +43759,9 @@ def compare_matches():
             state = "方向未形成"
         text += (
             f"{'🥇🥈🥉'[i]} {c['match']}\n"
-            f"   候选A: {c['first']}({c['first_score']:.1f}%) | "
-            f"候选B: {c['second']}({c['second_score_val']:.1f}%)\n"
-            f"   概率差: {c['gap']:.1f}个百分点 | 方向: {state}\n"
+            f"   候选A: {c['first']}({c['first_score']:.2f}%) | "
+            f"候选B: {c['second']}({c['second_score_val']:.2f}%)\n"
+            f"   概率差: {c['gap']:.2f}个百分点 | 方向: {state}\n"
             f"   {'杯赛: ' + c['cup_mode'] if c['cup_mode'] != '常规' else ''}\n\n"
         )
 
@@ -43722,13 +43770,13 @@ def compare_matches():
     text += "💡 风险提示（不做任何选择建议）：\n"
     if widest[0]['gap'] > 3:
         text += (
-            f"  ★ {widest[0]['match']}：前二比分差距{widest[0]['gap']:.1f}个百分点，"
+            f"  ★ {widest[0]['match']}：前二比分差距{widest[0]['gap']:.2f}个百分点，"
             "不做推荐。\n"
         )
     else:
         text += (
             f"  ★ 分歧过大，不做推荐：{widest[0]['match']}"
-            f"（差距仅{widest[0]['gap']:.1f}个百分点）\n"
+            f"（差距仅{widest[0]['gap']:.2f}个百分点）\n"
         )
 
     text += (
@@ -43745,7 +43793,7 @@ def compare_matches():
         lead = widest[0]
         text += (
             f"   同向场次里概率差最大的一场：{lead['match']}"
-            f"（{lead['first']}/{lead['second']}，差{lead['gap']:.1f}个百分点）。\n"
+            f"（{lead['first']}/{lead['second']}，差{lead['gap']:.2f}个百分点）。\n"
         )
     else:
         text += "   概率差最大的一场两候选方向不一致，此处不给出单一候选。\n"
@@ -43755,7 +43803,7 @@ def compare_matches():
     uncertain = comparison[:2]
     text += "\n⚠️ 分歧最大的场次（不做推荐）：\n"
     for c in uncertain:
-        text += f"  - {c['match']} | 前二比分差距{c['gap']:.1f}个百分点，不做推荐\n"
+        text += f"  - {c['match']} | 前二比分差距{c['gap']:.2f}个百分点，不做推荐\n"
 
     send_tg(text)
 
@@ -44423,7 +44471,7 @@ def auto_reanalyze_pending():
                 if old_pred2 != new_pred2 and new_pred2:
                     summary_parts.append(f"次选从{old_pred2 or '无'}变为{new_pred2}")
                 if old_strength != new_strength:
-                    summary_parts.append(f"融合强度从{old_strength:.1f}%变为{new_strength:.1f}%")
+                    summary_parts.append(f"融合强度从{old_strength:.2f}%变为{new_strength:.2f}%")
                 if summary_parts:
                     change_summary = f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] {match_name}：" + '，'.join(summary_parts)
                     latest_history = load_json(HISTORY_FILE)
@@ -44638,10 +44686,10 @@ def handle_tg_command(msg_text):
                 import re as _re_rpt3
                 report = _re_rpt3.sub(r'(?m)^\s*\d+\.\s*🎯?\s*终极[^\n]*[\s\S]*?(?=^\s*\d+\.|\Z)', '', report).strip() or '无详细报告'
                 extra = (f"\n\n📊 【扩展数据】\n"
-                         f"融合强度: {get_prediction_strength(info):.1f}%\n"
+                         f"融合强度: {get_prediction_strength(info):.2f}%\n"
                          f"置信度: {info.get('confidence', '未知')}\n"
                          f"冷门分: {info.get('cold_score', 0)}\n"
-                         f"DTI值: {info.get('dti', 0)}\n"
+                         f"DTI值: {_ledger_measure(info.get('dti'))}\n"
                          f"大小球: {info.get('big_small', '未知')}"
                          f"{'（⚠️高度边缘）' if info.get('is_edge') else ''}\n"
                          f"次选波胆: {info.get('second_score', '无')}\n"
@@ -44716,7 +44764,7 @@ def handle_tg_command(msg_text):
             text = "🔥 【冷门预警】冷门分≥50的场次：\n\n"
             for m in cold_matches:
                 text += (f"⚠️ {m.get('match', '未知')}\n"
-                         f"   冷门分: {m.get('cold_score', 0)} | DTI: {m.get('dti', 0)} | "
+                         f"   冷门分: {m.get('cold_score', 0)} | DTI: {_ledger_measure(m.get('dti'))} | "
                          f"首选: {m.get('predicted_score', '?')} | "
                          f"杯赛: {m.get('cup_mode', '常规')}\n")
             send_tg(text)
@@ -45121,7 +45169,7 @@ def daily_result_learning_report():
         if _hot8_learn.get('eligible'):
             _lines.append(
                 f"  市热全列命中率: {_hot8_learn.get('hit')}/{_hot8_learn.get('eligible')} "
-                f"= {_hot8_learn.get('hit_rate_pct'):.1f}%（赛果是否在市热全列；无矩阵不计入）"
+                f"= {_hot8_learn.get('hit_rate_pct'):.2f}%（赛果是否在市热全列；无矩阵不计入）"
             )
         else:
             _lines.append("  市热全列命中率: 无可用市热矩阵，不计入")
@@ -45260,8 +45308,8 @@ def daily_result_learning_report():
 
                 # 记录命中/未命中模式片段
                 if _act_node:
-                    _pat = (f"{_match} {_hit_tag}｜实际{_actual} 理论概率={_aT:.1f}% "
-                            f"市场概率={_aM:.1f}% 概率偏差={_aD:+.1f}% 庄家防备指数={_aIBI:.2f}")
+                    _pat = (f"{_match} {_hit_tag}｜实际{_actual} 理论概率={_aT:.2f}% "
+                            f"市场概率={_aM:.2f}% 概率偏差={_aD:+.2f}% 庄家防备指数={_aIBI:.2f}")
                 else:
                     _pat = f"{_match} {_hit_tag}｜实际{_actual}｜池外"
                 if _hit_tag.startswith(("✅", "🟡")):
@@ -45334,8 +45382,9 @@ def daily_result_learning_report():
                 _block.append(f"  {_act_metric_str}")
                 _block.append(f"  {_pred_metric_str}")
                 _block.append(f"  {_grp_str}")
-                _block.append(f"  融合强度={get_prediction_strength(_info):.1f}%｜"
-                              f"偏差趋势指数={_info.get('dti',0)}｜进球均值=({_info.get('lam_h','?')},{_info.get('lam_a','?')})")
+                _block.append(f"  融合强度={get_prediction_strength(_info):.2f}%｜"
+                              f"偏差趋势指数={_ledger_measure(_info.get('dti'))}｜"
+                              f"进球均值=({_ledger_measure(_info.get('lam_h'), 2)},{_ledger_measure(_info.get('lam_a'), 2)})")
                 _block.append("  改进方案：")
                 for _imp in _improve:
                     _block.append(f"     - {_imp}")
@@ -45353,26 +45402,26 @@ def daily_result_learning_report():
         if _total > 0:
             _hit_total = _hit_first + _hit_second
             _lines.append(f"  昨日完赛 {_total} 场 | 首选命中 {_hit_first} 场 | 次选命中 {_hit_second} 场 "
-                          f"| 综合命中率 {_hit_total / _total * 100:.1f}%")
+                          f"| 综合命中率 {_hit_total / _total * 100:.2f}%")
             _lines.append(f"  未命中 {_miss_cnt} 场 | 其中实际比分在15池内 {_hit_in15} 场"
                           f"（说明池命中但排序未上首/次选）")
             if _hot8_n:
                 _lines.append(
-                    f"  市热全列命中率: {_hot8_hit}/{_hot8_n} = {_hot8_hit / _hot8_n * 100:.1f}%"
+                    f"  市热全列命中率: {_hot8_hit}/{_hot8_n} = {_hot8_hit / _hot8_n * 100:.2f}%"
                     f"（赛果落在市热全列；无矩阵场次不计入）"
                 )
             else:
                 _lines.append("  市热全列命中率: 无可用市热矩阵，不计入")
             if _avg8_n:
                 _lines.append(
-                    f"  市均前8命中率: {_avg8_hit}/{_avg8_n} = {_avg8_hit / _avg8_n * 100:.1f}%"
+                    f"  市均前8命中率: {_avg8_hit}/{_avg8_n} = {_avg8_hit / _avg8_n * 100:.2f}%"
                     f"（赛果落在市均最低前8；无矩阵不计入）"
                 )
             else:
                 _lines.append("  市均前8命中率: 无可用矩阵，不计入")
             if _avg15_n:
                 _lines.append(
-                    f"  市均前15命中率: {_avg15_hit}/{_avg15_n} = {_avg15_hit / _avg15_n * 100:.1f}%"
+                    f"  市均前15命中率: {_avg15_hit}/{_avg15_n} = {_avg15_hit / _avg15_n * 100:.2f}%"
                     f"（赛果落在市均最低前15；无矩阵不计入）"
                 )
             else:
@@ -46831,7 +46880,7 @@ if not _CLI_HEADLESS:
         try:
             _conf_num = float(_conf) if _conf is not None else None
             # float('1e400') 是 inf，不抛异常；不查有限性就会打出「inf%」。
-            _conf_txt = (f'{_conf_num * 100:.1f}%'
+            _conf_txt = (f'{_conf_num * 100:.2f}%'
                          if _conf_num is not None and math.isfinite(_conf_num) else '未形成')
         except (TypeError, ValueError, OverflowError):
             _conf_txt = '未形成'
@@ -47747,7 +47796,7 @@ if not _CLI_HEADLESS:
                 for fid, info in cold_alerts:
                     cup_tag = f" | 杯赛:{info.get('cup_mode','')}" if info.get('cup_mode', '常规') != '常规' else ""
                     st.warning(f"⚠️ {info.get('match', '未知')} | 冷门分: {info.get('cold_score', 0)} | "
-                               f"DTI: {info.get('dti', 0)} | 首选: {info.get('predicted_score', '?')} | "
+                               f"DTI: {_fmt_prompt_measure(info.get('dti'))} | 首选: {info.get('predicted_score', '?')} | "
                                f"次选: {info.get('second_score', '?')}{cup_tag}")
         except Exception as e:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             st.warning(f"冷门预警区渲染异常，已跳过本次刷新：{e}")

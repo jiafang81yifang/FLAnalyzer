@@ -174,10 +174,12 @@ def _match(match: str, first_prob: float, second_prob: float) -> dict:
     }
 
 
-# Hand-computed gaps: 0.200/0.090 -> 20.0-9.0 = 11.0 pp  (> 3, the wide branch)
-#                     0.090/0.088 ->  9.0-8.8 =  0.2 pp  (< 3, the narrow branch)
-WIDE_GAP_PP = 11.0
-NARROW_GAP_PP = 0.2
+# Hand-computed gaps: 0.200/0.090 -> 20.00-9.00 = 11.00 pp  (> 3, the wide branch)
+#                     0.090/0.088 ->  9.00-8.80 =  0.20 pp  (< 3, the narrow branch)
+# 报告正文一律定点 2 位（用户口径「所有数值小数点后只保留 2 位」），
+# 所以这里的期望值也是 2 位，且仍是手抄常量、不现算。
+WIDE_GAP_PP = 11.00
+NARROW_GAP_PP = 0.20
 
 # `compare_matches` picks its ★ wording from `widest[0]['gap']` alone, so one
 # report can only ever render ONE of the two forms. Both are covered here by
@@ -220,11 +222,11 @@ def test_summary_lines_carry_no_selection_guidance(
     # the two branches must actually be distinguishable, so a future edit cannot
     # silently collapse them onto one path
     if branch == 'wide':
-        assert f'前二比分差距{WIDE_GAP_PP:.1f}个百分点' in star, star
+        assert f'前二比分差距{WIDE_GAP_PP:.2f}个百分点' in star, star
         assert '分歧过大' not in star, star
     else:
         assert '分歧过大' in star, star
-        assert f'差距仅{NARROW_GAP_PP:.1f}个百分点' in star, star
+        assert f'差距仅{NARROW_GAP_PP:.2f}个百分点' in star, star
         assert '前二比分差距' not in star, star
 
     for line in lines:
@@ -248,7 +250,7 @@ def test_the_two_branches_render_different_star_lines(
     narrow = _star_line(_render(monkeypatch, app, BRANCH_FIXTURES['narrow']))
     assert wide and narrow
     assert wide != narrow, f'both branches rendered {wide!r} — fixture is wrong'
-    assert f'{WIDE_GAP_PP:.1f}个百分点' in wide
+    assert f'{WIDE_GAP_PP:.2f}个百分点' in wide
     assert '分歧过大' in narrow
 
 

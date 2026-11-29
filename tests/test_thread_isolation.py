@@ -299,13 +299,47 @@ def test_reports_dir_is_blamed_at_most_once(tmp_path: Path) -> None:
     预期行为：只有**真正创建它的那个测试**被点名一次，后续测试看到的是
     「before 里已有、after 里也有」，`after - before` 为空，不点名。
     """
-    probe = tmp_path / 'test_creates_reports.py'
-    probe.write_text(
+    # 探测项目建在 tmp_path 里，**不在仓库根下**。理由与
+    # `test_debris_attribution_names_the_writer_not_a_later_test` 完全相同：
+    # 这条守卫若真在仓库根建 `reports/`，就会与别处测试的 teardown 快照赛跑，
+    # 偶发冤枉无辜测试（实测在精度分支的全量里红过一次）。一个用来证明归因
+    # 正确的守卫，不该自己去污染它要证明的东西。
+    sandbox = tmp_path / 'reports_once_sandbox'
+    (sandbox / 'tests').mkdir(parents=True)
+    (sandbox / 'tests' / 'conftest.py').write_text(
+        'from pathlib import Path\n'
+        'import shutil\n'
+        'import pytest\n'
+        '\n'
+        'ROOT = Path(__file__).resolve().parents[1]\n'
+        '\n'
+        'def _snapshot():\n'
+        '    return {p.name for p in ROOT.iterdir()}\n'
+        '\n'
+        '@pytest.fixture(autouse=True)\n'
+        'def isolate(request):\n'
+        '    before = _snapshot()\n'
+        '    yield\n'
+        '    after = _snapshot()\n'
+        '    created = after - before\n'
+        '    for name in sorted(created):\n'
+        '        path = ROOT / name\n'
+        '        try:\n'
+        '            shutil.rmtree(path, ignore_errors=True) if path.is_dir() '
+        'else path.unlink(missing_ok=True)\n'
+        '        except OSError:\n'
+        '            pass\n'
+        '    if created:\n'
+        '        pytest.fail(f"{request.node.nodeid} 留下了文件：{sorted(created)}")\n',
+        encoding='utf-8',
+    )
+    (sandbox / 'tests' / 'test_creates_reports.py').write_text(
         'from pathlib import Path\n'
         '\n'
+        'ROOT = Path(__file__).resolve().parents[1]\n'
+        '\n'
         'def test_a_creates_reports_dir():\n'
-        '    root = Path(__file__).resolve().parents[1]\n'
-        '    (root / "reports").mkdir(exist_ok=True)\n'
+        '    (ROOT / "reports").mkdir(exist_ok=True)\n'
         '\n'
         'def test_b_does_nothing():\n'
         '    pass\n'
@@ -314,18 +348,11 @@ def test_reports_dir_is_blamed_at_most_once(tmp_path: Path) -> None:
         '    pass\n',
         encoding='utf-8',
     )
-    staged = ROOT / 'tests' / probe.name
-    staged.write_text(probe.read_text(encoding='utf-8'), encoding='utf-8')
-    try:
-        proc = subprocess.run(
-            [sys.executable, '-m', 'pytest', '-q', str(staged),
-             '-p', 'no:cacheprovider', '--tb=line'],
-            cwd=str(ROOT), text=True, capture_output=True, timeout=180, check=False,
-        )
-    finally:
-        staged.unlink(missing_ok=True)
-        import shutil
-        shutil.rmtree(ROOT / 'reports', ignore_errors=True)
+    proc = subprocess.run(
+        [sys.executable, '-m', 'pytest', '-q', str(sandbox / 'tests'),
+         '-p', 'no:cacheprovider', '--tb=line'],
+        cwd=str(sandbox), text=True, capture_output=True, timeout=180, check=False,
+    )
 
     out = proc.stdout + proc.stderr
     blamed = out.count("留下了文件：['reports']")

@@ -310,7 +310,7 @@ def test_compare_matches_same_direction_reports_consistency() -> None:
     assert not wording_hits(text), f'compare output carries pick wording: {wording_hits(text)}\n{text}'
     assert '方向一致' in text, f'same-direction fact missing:\n{text}'
     assert '2场中 2场两候选同向' in text, f'consistency count wrong:\n{text}'
-    assert '10.0个百分点' in text, f'the probability gap is missing:\n{text}'
+    assert '10.00个百分点' in text, f'the probability gap is missing:\n{text}'
     assert '⚠️ 两候选方向不一致' not in text, f'false conflict reported:\n{text}'
 
 
