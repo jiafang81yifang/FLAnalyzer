@@ -160,3 +160,177 @@ def test_pct_cells_are_padded_to_two_places_not_trimmed() -> None:
         '出现了没有小数位的百分比：'
         + str(sorted(set(re.findall(r'(?<![\d.])\d+%', text)))[:10])
     )
+
+
+# ===========================================================================
+# app_v84_hermes.py 的报告渲染器
+#
+# 上面四条只扫 `blade_deepseek_pipeline` 的 31 表/市短/市热。`app_v84_hermes.py`
+# 里的报告正文走的是另一批渲染器，而且**不是所有 `:.1f` 都进 TG**：4 万行里
+# 绝大多数是 `print()` 日志与 Streamlit 组件。所以这里不扫源码，只把真正
+# **发到 Telegram 的渲染器**驱动起来，扫它们吐出来的字符串。
+#
+# 覆盖的出口（每个都对应一条真实的 `send_tg` / `send_judgment_report_tg`）：
+#   * 统一研判报告   `format_unified_report_telegram` / `_cli`（`研判`/`详情` 命令）
+#   * 多场比较       `compare_matches`（`比较` 命令）
+#   * 赛后复盘统计   `post_match_review` 本地统计段（flash 不返回时的发送正文）
+#   * 15→2 推导正文  `execute_15to2_matrix` 的 `game_theory_log`（`详情` 的波胆段）
+#   * 视角7 顺位表   `RankTrackingMatrix.build_tg_view`（TG 独立成条）
+# ===========================================================================
+
+import json  # noqa: E402
+from unittest import mock  # noqa: E402
+
+_app_boot = io.StringIO()
+with contextlib.redirect_stdout(_app_boot), contextlib.redirect_stderr(_app_boot):
+    app = importlib.import_module('app_v84_hermes')
+
+#: 不是测量的「数字」：模型版本标签（`A0.4`/`V9.5`）、写死的阈值（`≥1.0`）
+#: 与提示语里的阈值百分比（`≥50 触发冷门预警`、`低于 60% 需降权`）。
+#: 这些是文案常量，不该被补成 `A0.40` / `60.00%`。先剔掉它们，剩下的才按测量值判。
+_LABEL_TOKENS = re.compile(
+    r'A\d+\.\d|V\d+\.\d|≥1\.0'
+    r'|≥\d+(?=\s|$)|<\s?\d+%|\d+%\s*需降权'
+)
+
+#: 视角7 表里合法的整数：`#4`、位移极差、`铁锚3个`。
+_INT_ONLY_VIEW7 = re.compile(r'铁锚\d+个|诱饵\d+个|奇点\d+个')
+
+
+def _compare_text() -> str:
+    history = {
+        f'c{k}': {
+            'status': 'pending', 'match': f'A{k} vs B{k}', 'time': '2026-11-28 20:00',
+            'predicted_score': '2-1', 'second_score': '1-0',
+            'confidence': '高', 'dti': 0.5, 'cup_mode': '常规',
+            'top15_scores': [('2-1', {'prob': 0.2137}), ('1-0', {'prob': 0.1045})],
+        }
+        for k in range(3)
+    }
+    sent: list[str] = []
+    with mock.patch.object(app, 'load_json', return_value=history), \
+         mock.patch.object(app, 'send_tg', side_effect=lambda t, *a, **k: sent.append(str(t))):
+        app.compare_matches()
+    return '\n'.join(sent)
+
+
+def _review_text() -> str:
+    today = __import__('datetime').datetime.now().strftime('%Y-%m-%d')
+    history = {
+        f'c{k}': {
+            'status': 'completed', 'match': f'A{k} vs B{k}',
+            'time': f'{today} 20:00', 'match_time': f'{today} 20:00',
+            'predicted_score': '2-1', 'second_score': '1-0', 'actual_score': '2-1',
+            'predicted_result': '胜', 'big_small': '大',
+            'confidence': '高', 'dti': 0.5, 'cup_mode': '常规',
+            'top15_scores': [('2-1', {'prob': 0.2}), ('1-0', {'prob': 0.1})],
+        }
+        for k in range(3)
+    }
+    sent: list[str] = []
+    with mock.patch.object(app, 'load_json', return_value=history), \
+         mock.patch.object(app, 'send_tg', side_effect=lambda t, *a, **k: sent.append(str(t))), \
+         mock.patch.object(app, '_ds_flash_takeover', return_value=''), \
+         mock.patch.object(app, '_review_match_facts', return_value='facts'):
+        app.post_match_review()
+    return '\n'.join(sent)
+
+
+def _unified_text() -> str:
+    record = {
+        'match': 'A vs B', 'lam_h': 1.85, 'lam_a': 0.55,
+        'predicted_score': '2-1', 'second_score': '1-0', 'predicted_result': '胜',
+        'correct_score_available': True, 'mobile_market_ready': True,
+        'feature_completeness': 0.8123, 'cold_score': 63.4, 'dti': 0.5123,
+        'derived_markets': {
+            '1x2': {'home': 0.5234, 'draw': 0.2512, 'away': 0.2254},
+            'ou': {'line': 2.5, 'over': 0.6123, 'under': 0.3877},
+        },
+        'odds_1x2': {'home': 2.10, 'draw': 3.40, 'away': 3.20},
+    }
+    report = app.build_unified_analysis_report(record, source='telegram')
+    return app.format_unified_report_telegram(report) + app.format_unified_report_cli(report)
+
+
+def _matrix_note() -> str:
+    """15→2 的推导正文：`详情` 命令把 `group_display` 整段推给 TG。"""
+    probs = app.calc_poisson_prob(1.85, 0.55, max_goals=8)
+    options = list(pipe.JCZQ_ALL_OPTIONS)
+    odds_cs = {s: round(1.0 / max(p, 1e-6), 4) for s, p in probs.items() if s in set(options)}
+    with contextlib.redirect_stdout(io.StringIO()):
+        result = app.execute_15to2_matrix(
+            probs, {'Home': 2.1, 'Draw': 3.4, 'Away': 3.2}, -0.5, 2.5,
+            odds_cs, '', 1.85, 0.55,
+        )
+    return result[2] if isinstance(result, tuple) else str(result)
+
+
+def _view7_text() -> str:
+    options = list(pipe.JCZQ_ALL_OPTIONS)
+    pool = [{'score': o, 'theory': 100.0 / 31, 'market': 100.0 / 31,
+             'ibi': 1.0, 'delta': 0.0} for o in options]
+    with contextlib.redirect_stdout(io.StringIO()):
+        rtm = app.RankTrackingMatrix.run(pool[:15])
+    if not isinstance(rtm, dict) or not rtm.get('ok'):
+        return ''
+    return app.RankTrackingMatrix.build_tg_view(rtm, pool15_enriched=pool[:15])
+
+
+def _app_surfaces() -> dict[str, str]:
+    return {
+        'unified_report': _unified_text(),
+        'compare_matches': _compare_text(),
+        'post_match_review': _review_text(),
+        'game_theory_note': _matrix_note(),
+        'view7_rank_tracking': _view7_text(),
+    }
+
+
+def test_app_tg_renderers_emit_only_two_decimal_measurements() -> None:
+    """app 侧真正发到 TG 的渲染器：1 位小数与 3 位以上小数都必须是零命中。
+
+    只剔除文案常量（`A0.4`/`V9.5` 版本号、`≥1.0` 阈值）——它们是字符串，
+    不是从数据算出来的测量值。
+
+    反向：把 `format_unified_report_telegram` 的 `融合强度` 改回 `.1f`
+    → `0.0%` 命中 → 本断言红。
+    """
+    surfaces = _app_surfaces()
+    for label, raw in surfaces.items():
+        text = _LABEL_TOKENS.sub('', raw)
+        one_pct = sorted(set(_ONE_DECIMAL_PCT.findall(text)))
+        assert not one_pct, f'{label}: 1 位小数的百分比 {one_pct[:8]}\n{text[:800]}'
+        three_pct = sorted(set(_THREE_PLUS_DECIMALS_PCT.findall(text)))
+        assert not three_pct, f'{label}: 3 位以上小数的百分比 {three_pct[:8]}\n{text[:800]}'
+        three = sorted(set(_THREE_PLUS_DECIMALS.findall(text)))
+        assert not three, f'{label}: 3 位以上小数 {three[:8]}\n{text[:800]}'
+
+
+def test_app_counts_stay_integers_in_tg_renderers() -> None:
+    """app 侧计数仍是整数：`铁锚3个` / `诱饵7个` / `胜4` 不带小数点。
+
+    反向：把视角7 的 `铁锚{len(...)}个` 改成 `{:.2f}` → `铁锚3.00个` → 红。
+    """
+    surfaces = _app_surfaces()
+    view7 = surfaces['view7_rank_tracking']
+    assert view7, '视角7 没有渲染出来，本守卫会变成假绿'
+    assert re.search(r'铁锚\d+个', view7), view7[:400]
+    assert not re.search(r'铁锚\d+\.\d+个|诱饵\d+\.\d+个', view7), view7[:400]
+    # 计数一旦被补成小数，这里的每一条都会命中。
+    for label, raw in surfaces.items():
+        text = _LABEL_TOKENS.sub('', raw)
+        bad = sorted(set(_COUNT_WITH_DECIMALS.findall(text)))
+        assert not bad, f'{label}: 计数被补成小数 {bad[:8]}'
+
+
+def test_app_measurements_are_padded_to_two_places_not_trimmed() -> None:
+    """整数也要补零：`50.00%` 这类形状必须真实出现，不是 `50%`。
+
+    反向：把融合强度改成 `:.0f` → `0%` 出现 → 红。
+    """
+    text = _LABEL_TOKENS.sub('', _unified_text())
+    assert re.search(r'\d+\.\d{2}%', text), f'统一报告里没有任何定点 2 位百分比：{text[:600]}'
+    assert not re.search(r'(?<![\d.])\d+%', text), (
+        '统一报告里出现了没有小数位的百分比：'
+        + str(sorted(set(re.findall(r'(?<![\d.])\d+%', text)))[:10])
+    )
