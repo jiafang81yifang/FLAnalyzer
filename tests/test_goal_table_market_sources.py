@@ -27,8 +27,6 @@ import importlib
 import sys
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -248,10 +246,10 @@ def test_rendered_pages_carry_all_eight_true_values() -> None:
     assert '4球~7+（2/2）' in second
     assert '0球~7+ 表出处:' in first
     # 第 1 页的均赔行：15 / 6.5 / 4 / 4
-    avg_row_1 = [ln for ln in first.splitlines() if ln.strip().startswith('|   均')][0]
+    avg_row_1 = next(ln for ln in first.splitlines() if ln.strip().startswith('|   均'))
     assert [cell.strip() for cell in avg_row_1.split('|')[2:-1]] == ['15', '6.5', '4', '4']
     # 第 2 页的均赔行：5 / 8 / 15 / 17
-    avg_row_2 = [ln for ln in second.splitlines() if ln.strip().startswith('|   均')][0]
+    avg_row_2 = next(ln for ln in second.splitlines() if ln.strip().startswith('|   均'))
     assert [cell.strip() for cell in avg_row_2.split('|')[2:-1]] == ['5', '8', '15', '17']
 
 
@@ -309,8 +307,7 @@ def test_no_key_install_still_produces_eight_columns_from_jc(monkeypatch) -> Non
     calls: list[str] = []
 
     def _boom(*args, **kwargs):  # pragma: no cover - 不该被调用
-        calls.append('called')
-        return None
+        calls.append('called')  # 记下来：这条断言失败就是闸门被拆了
 
     monkeypatch.setattr(app.requests, 'get', _boom)
     built = app.goal_table_payload(

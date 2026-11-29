@@ -1,8 +1,15 @@
-"""A. 相似度兜底：对照表缺失时「API-Football 仍然必须用得上」。
+"""A. 相似度兜底：对照表**没有这个队**时「API-Football 仍然必须用得上」。
 
 缺陷现场（用户实测 2026-11-29）：31 张表 100% 澳比、API-Football 零请求——
 `knowledge_base/team_name_map.json` 没随安装包分发，`load_team_name_map()` 返回
 `{}`，于是 `match_fixture` 必然 `team_not_in_map`，整条市场链路一档都进不来。
+
+**#50 之后触发条件变了**：对照表随程序分发（内嵌 `EMBEDDED_TEAM_NAME_MAP`，
+文件缺失/损坏/空表一律回落内嵌），`load_team_name_map()` 再也不会返回空表。
+所以兜底的触发条件写成「**表里没有这个队**」（`team_not_in_map` /
+`team_mismatch`），而不是「表为空」——空表这条路在 #50 里已经被堵死，守卫
+不能再靠它构造现场。下面用 `NO_TABLE_TEAMS`（确实不在 145 队对照表里的队名）
+构造真实现场，并额外有一条断言把「表永不为空」这件事本身钉住。
 
 修法不是「放宽队名匹配」，而是在**时间 + 联赛 + 主客方向三条硬条件都过**之后
 再加一级：按比赛日期拉一次当天赛程，用可复核的拉丁证据（英文缩写 + 意译词根）
@@ -30,7 +37,7 @@ app = importlib.import_module('app_v84_hermes')
 af = importlib.import_module('api_football_fixtures')
 fmap = importlib.import_module('fixture_id_map')
 
-FAKE_KEY = 'a' * 31 + 'b'  # noqa: S105 - offline test fixture
+FAKE_KEY = 'a' * 31 + 'b'  # offline test fixture, not a credential
 
 #: 北京时间 20:00 = UTC 12:00（与既有守卫同一组手抄常量）。
 KICKOFF_CN = '2026-11-29 20:00'
@@ -67,20 +74,15 @@ def env(tmp_path, monkeypatch):
     return tmp_path
 
 
-@pytest.fixture()
-def no_team_map(env, monkeypatch):
-    """复刻线上真实现场：`team_name_map.json` 没随安装包分发 → 空表。
-
-    这是缺陷的**成因**，所以守卫必须在这个成因下跑，而不是靠挑一对仓库里恰好
-    没收录的队名。`league_map.json` 仍然有（它确实能映射到联赛 id，按联赛过滤
-    取赛程这条路是通的）。
-    """
-    monkeypatch.setattr(af, 'load_team_name_map', lambda *a, **k: {})
-    monkeypatch.setattr(
-        af, 'load_league_map',
-        lambda *a, **k: {'英超': {'id': 39, 'season': 2026}},
-    )
-    return env
+#: 确实**不在**仓库对照表（145 队）里的中文队名。用它们构造「表里没有这一对」
+#: 的真实现场；不要用「把表 monkeypatch 成空表」——#50 之后空表会回落内嵌，
+#: 那样构造出来的现场在真实链路上不存在，守卫会变成假绿。
+NO_TABLE_TEAMS = {
+    'home': '谢菲尔德联',
+    'away': '南安普顿',
+    'home_en': 'Sheffield United',
+    'away_en': 'Southampton',
+}
 
 
 def _fetch(fixtures, calls=None):
@@ -212,17 +214,33 @@ def test_similarity_hit_returns_fixture_and_pasteable_map_suggestion() -> None:
 # --------------------------------------------------------------------------- #
 # 4. 第四级挂在 `api_football_fixture_for_auto` 上
 # --------------------------------------------------------------------------- #
-def test_auto_matcher_falls_back_to_similarity_and_logs_the_suggestion(no_team_map, capsys) -> None:
-    """对照表是空表时，自动匹配靠第四级命中，并打印建议条目。"""
+def test_team_name_map_can_never_be_empty_after_the_shipping_change() -> None:
+    """#50 之后 `load_team_name_map()` 不再有「空表」这一态：缺失也回落内嵌。
+
+    兜底的触发条件因此必须是「**表里没这个队**」，不能再写成「表为空」。
+    这条把那个前提本身钉住，上面几条守卫才不是建在不存在的现场上。
+    """
+    table = af.load_team_name_map()
+    assert len(table) >= 100, len(table)
+    status = af.map_status()
+    assert status['teams'] >= 100
+    assert status['team_source'] in ('file', 'embedded')
+    for cn in NO_TABLE_TEAMS.values():
+        if cn.endswith('United') or cn == 'Southampton':
+            continue
+        assert cn not in table, cn
+
+
+def test_auto_matcher_falls_back_to_similarity_and_logs_the_suggestion(env, capsys) -> None:
+    """表里没有这一对时，自动匹配靠第四级命中，并打印建议条目。"""
     rec = {
-        'match': '莱斯特城 vs 水晶宫',
-        'home_team': '莱斯特城', 'away_team': '水晶宫',
+        'match': f"{NO_TABLE_TEAMS['home']} vs {NO_TABLE_TEAMS['away']}",
+        'home_team': NO_TABLE_TEAMS['home'], 'away_team': NO_TABLE_TEAMS['away'],
         'time': KICKOFF_CN, 'league': '英超', 'okooo_match_id': '1349001',
     }
+    fixtures = [_row(900110, NO_TABLE_TEAMS['home_en'], NO_TABLE_TEAMS['away_en'])]
     calls: list[dict] = []
-    got = app.api_football_fixture_for_auto(
-        rec, {}, fetch=_fetch([_row(900110, 'Leicester City', 'Crystal Palace')], calls),
-    )
+    got = app.api_football_fixture_for_auto(rec, {}, fetch=_fetch(fixtures, calls))
     assert got == '900110'
     out = capsys.readouterr().out
     assert '相似度兜底命中 fixture=900110' in out
@@ -230,29 +248,32 @@ def test_auto_matcher_falls_back_to_similarity_and_logs_the_suggestion(no_team_m
     # 同一天只拉一次赛程。
     assert len(calls) == 1
     # 相似度命中不写映射表。
-    assert not (no_team_map / 'fixture_id_map.json').exists()
+    assert not (env / 'fixture_id_map.json').exists()
 
 
-def test_auto_matcher_never_writes_a_similarity_mapping(no_team_map) -> None:
+def test_auto_matcher_never_writes_a_similarity_mapping(env) -> None:
     """相似度命中后不留任何映射文件（写错一次就永久错）。"""
     rec = {
-        'match': '莱斯特城 vs 水晶宫',
-        'home_team': '莱斯特城', 'away_team': '水晶宫',
+        'match': f"{NO_TABLE_TEAMS['home']} vs {NO_TABLE_TEAMS['away']}",
+        'home_team': NO_TABLE_TEAMS['home'], 'away_team': NO_TABLE_TEAMS['away'],
         'time': KICKOFF_CN, 'league': '英超', 'okooo_match_id': '1349002',
     }
     app.api_football_fixture_for_auto(
-        rec, {}, fetch=_fetch([_row(900110, 'Leicester City', 'Crystal Palace')]),
+        rec, {}, fetch=_fetch([_row(900110, NO_TABLE_TEAMS['home_en'], NO_TABLE_TEAMS['away_en'])]),
     )
-    assert not (no_team_map / 'fixture_id_map.json').exists()
+    assert not (env / 'fixture_id_map.json').exists()
 
 
-def test_empty_team_map_alone_kills_the_old_path_but_not_the_new_one(no_team_map, capsys) -> None:
-    """反证：只跑原来的 `match_fixture`，空表必然 `team_not_in_map`。
+def test_team_missing_from_table_alone_kills_the_old_path_but_not_the_new_one(env, capsys) -> None:
+    """反证：只跑原来的 `match_fixture`，表里没这个队必然 `team_not_in_map`。
 
     这条保证上面几条守卫不是在「表格本来就没问题」的假现场里绿的。
     """
-    rec = {'match': '莱斯特城 vs 水晶宫', 'time': KICKOFF_CN, 'league': '英超'}
-    fixtures = [_row(900110, 'Leicester City', 'Crystal Palace')]
+    rec = {
+        'match': f"{NO_TABLE_TEAMS['home']} vs {NO_TABLE_TEAMS['away']}",
+        'time': KICKOFF_CN, 'league': '英超',
+    }
+    fixtures = [_row(900110, NO_TABLE_TEAMS['home_en'], NO_TABLE_TEAMS['away_en'])]
     old = af.match_fixture(rec, fixtures)
     assert old['matched'] is False
     assert old['reason'] == 'team_not_in_map'

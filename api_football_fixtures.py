@@ -655,11 +655,9 @@ def _direction_matches(cn_home: str, cn_away: str, row_home: str, row_away: str,
 
     known_home = _known(cn_home)
     known_away = _known(cn_away)
-    if known_home and known_home != _norm_name(row_home):
-        return False
-    if known_away and known_away != _norm_name(row_away):
-        return False
-    return True
+    home_ok = not known_home or known_home == _norm_name(row_home)
+    away_ok = not known_away or known_away == _norm_name(row_away)
+    return home_ok and away_ok
 
 
 def match_fixture_by_similarity(rec: Any, fixtures: Any, *,
@@ -852,7 +850,6 @@ def format_match_log(match: dict[str, Any], league: str = '') -> str:
       成功、时间未命中（带最近一场）、队名不在对照表（请补充）、其它。
     """
     info = match if isinstance(match, dict) else {}
-    prefix = f'league={league} ' if league else ''
     if info.get('matched'):
         return (
             f"🌍 [市场主源] 匹配 fixture={info.get('fixture_id')} "
