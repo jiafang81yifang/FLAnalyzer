@@ -26,6 +26,8 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from blade_deepseek_pipeline import assert_grid_aligned, build_grid_lines
+
 
 class MatrixIntegrityError(ValueError):
     """31 比分矩阵、15 战术池矩阵或最低前 8 均差矩阵构建时因缺失/非法数据抛出的熔断异常。"""
@@ -873,28 +875,53 @@ def format_matrices_telegram(bundle: CompleteScoreMatrices, max_len: int = 4096)
 
     正文只说中文：方向列、战术池名、三向摘要标签全部走中文；战术池的英文 id
     仍留在括号里（`P01_WIN_LOW_LOCK`），排障时照旧能追回代码。
+
+    **三张表的表体一律走 `build_grid_lines`**（全仓唯一的网格出口）：
+    用户 2026-11-29 要求「所有矩阵统一采用等宽对齐」。改前这里用
+    `f"{score:<5s} … {odds:>7.2f}"` 逐行补空格——`胜其它`（显示宽 6）与
+    `1-0`（3）、`Δ +36.0000` 与 `Δ +0.5000` 两两岔开，同一张表里三四种宽度。
+    列宽现在按整表最长格算一次，`|` 竖直到线；单位进列头，格子里只有值。
     """
+    # 31 项表：方向 / 市均赔率 / 竞彩赔率 / Δ / 热 / 标记。
+    # 「标记」列把原来的 `核` / `尾` / `市均无报价(竞彩填充)` 三段后缀合成一格，
+    # 用 `·` 连接：三列定宽之后，同一行印三个互不相关的后缀会让那一列特别宽。
     m31_rows = [
-        (
-            f"{r.score:<5s} {_direction_cn_label(r.direction):<4s} "
-            f"市均{_fmt_odds(r.market_avg_odds, '>7.2f') if r.market_avg_odds is not None else '      —'} "
-            f"竞彩{r.lottery_odds:>7.2f} "
-            f"Δ{(' ' + _fmt_delta(r.delta)) if r.delta is not None else '      —'} "
-            f"热{r.heat_seats}{' 核' if r.is_core_protected else ''}"
-            f"{' 尾' if r.is_overkill_tail else ''}"
-            f"{'' if r.has_market_price else ' 市均无报价(竞彩填充)'}"
-        )
+        [
+            r.score,
+            _direction_cn_label(r.direction),
+            _fmt_odds(r.market_avg_odds, '>7.2f') if r.market_avg_odds is not None else NO_PRICE_MARK,
+            f'{r.lottery_odds:.2f}',
+            _fmt_delta(r.delta) if r.delta is not None else NO_PRICE_MARK,
+            str(r.heat_seats),
+            ' · '.join(tag for tag in (
+                '核' if r.is_core_protected else '',
+                '尾' if r.is_overkill_tail else '',
+                '' if r.has_market_price else '市均无报价(竞彩填充)',
+            ) if tag) or NO_PRICE_MARK,
+        ]
         for r in bundle.matrix_31
     ]
     pool_rows = [
-        f"{_pool_label(p):<22s} 均Δ{_fmt_delta(p.avg_delta):>8s} 热{p.total_heat_seats:>3d} "
-        f"核{p.core_count}/{len(p.scores)} 有价{p.priced_count}/{len(p.scores)} "
-        f"核热{'无定义' if p.core_heat_ratio is None else format(p.core_heat_ratio, '.2f')}"
+        [
+            _pool_label(p),
+            _fmt_delta(p.avg_delta),
+            str(p.total_heat_seats),
+            f'{p.core_count}/{len(p.scores)}',
+            f'{p.priced_count}/{len(p.scores)}',
+            '无定义' if p.core_heat_ratio is None else format(p.core_heat_ratio, '.2f'),
+        ]
         for p in bundle.matrix_tactical_pools
     ]
     top8_rows = [
-        f"#{t.rank} {t.score:<5s} {_direction_cn_label(t.direction):<4s} |Δ|{t.abs_delta:.4f} "
-        f"竞彩{t.lottery_odds:>6.2f} 热{t.heat_seats} {t.ratio_to_rank1:.2f}倍"
+        [
+            f"#{t.rank}",
+            t.score,
+            _direction_cn_label(t.direction),
+            f'{t.abs_delta:.4f}',
+            f'{t.lottery_odds:.2f}',
+            str(t.heat_seats),
+            f'{t.ratio_to_rank1:.2f}倍',
+        ]
         for t in bundle.top_8_min_abs_delta
     ]
     cs = bundle.channel_summary
@@ -912,37 +939,51 @@ def format_matrices_telegram(bundle: CompleteScoreMatrices, max_len: int = 4096)
     )
     # 三个通道名翻成中文；`cs.min_channel` 本身是英文键，用同一个映射。
     summary_rows = [
-        f"主胜 {_chan(cs.win_mean_abs_delta, cs.win_priced_count, cs.win_count)}",
-        f"平局 {_chan(cs.draw_mean_abs_delta, cs.draw_priced_count, cs.draw_count)}",
-        f"客胜 {_chan(cs.loss_mean_abs_delta, cs.loss_priced_count, cs.loss_count)}",
-        (
+        [f"主胜 {_chan(cs.win_mean_abs_delta, cs.win_priced_count, cs.win_count)}"],
+        [f"平局 {_chan(cs.draw_mean_abs_delta, cs.draw_priced_count, cs.draw_count)}"],
+        [f"客胜 {_chan(cs.loss_mean_abs_delta, cs.loss_priced_count, cs.loss_count)}"],
+        [
             f"最小通道 {_direction_cn_label(cs.min_channel) or '—'}"
-            f"{'(有方向无可比价,仅其余方向比较)' if cs.min_channel_partial else ''}"
-            f"，极差 {spread}"
-        ),
-        f"第1/第2名比值 {ratio}，{verdict}（阈值 {EQUAL_MATCH_RATIO_THRESHOLD}）",
-        (
+            + (f"{'(有方向无可比价,仅其余方向比较)' if cs.min_channel_partial else ''}")
+            + f"，极差 {spread}"
+        ],
+        [f"第1/第2名比值 {ratio}，{verdict}（阈值 {EQUAL_MATCH_RATIO_THRESHOLD}）"],
+        [
             f"有市均报价项数 {bundle.market_priced_count}/31"
-            f"（其余 {31 - bundle.market_priced_count} 项市均无报价，为竞彩填充）"
-        ),
+            + f"（其余 {31 - bundle.market_priced_count} 项市均无报价，为竞彩填充）"
+        ],
     ]
+    # 四段各自成一张网格；表头行 = 段的第二个元素（段名那一行）。
+    # 摘要段是「标签：值」而非列表，保持原样（不是矩阵，见报告）。
+    grids = [
+        (f"📊 赛事 {bundle.match_id} 三套比分矩阵",
+         '【一、31 项比分矩阵】',
+         ['比分', '向', '市均赔率', '竞彩赔率', 'Δ', '热', '标记'],
+         m31_rows,
+         ['left', 'center', 'right', 'right', 'right', 'right', 'left']),
+        (None, '【二、15 战术池矩阵】',
+         ['战术池', '均Δ', '热', '核', '有价', '核热'],
+         pool_rows,
+         ['left', 'right', 'right', 'center', 'center', 'right']),
+        (None, '【三、最低前 8 均差矩阵】',
+         ['名次', '比分', '向', '均差绝对值', '竞彩赔率', '热', '相对第1'],
+         top8_rows,
+         ['center', 'left', 'center', 'right', 'right', 'right', 'right']),
+    ]
+    out: list[str] = []
+    for page_title, section_title, header, body, aligns in grids:
+        rows = build_grid_lines(header, body, aligns=aligns)
+        assert_grid_aligned(section_title, rows)
+        prefix = f"{page_title}\n{section_title}" if page_title else section_title
+        out.append(f"{prefix}\n" + '\n'.join(rows))
+    out.append("【四、三向 |Δ| 摘要】\n" + '\n'.join(row[0] for row in summary_rows))
+    # 分页仍走既有的 `paginate_tg_sections`（按行切、每页重挂小节表头），
+    # 与 0球表/市均前16 同一套：矩阵段的分页由页宽决定，不另写一份。
     sections = [
-        (
-            [f"📊 赛事 {bundle.match_id} 三套比分矩阵", "【一、31 项比分矩阵】"],
-            m31_rows,
-        ),
-        (
-            ["【二、15 战术池矩阵】"],
-            pool_rows,
-        ),
-        (
-            ["【三、最低前 8 均差矩阵】"],
-            top8_rows,
-        ),
-        (
-            ["【四、三向 |Δ| 摘要】"],
-            summary_rows,
-        ),
+        ([out[0].splitlines()[0], out[0].splitlines()[1]], out[0].splitlines()[2:]),
+        ([out[1].splitlines()[0]], out[1].splitlines()[1:]),
+        ([out[2].splitlines()[0]], out[2].splitlines()[1:]),
+        ([out[3].splitlines()[0]], out[3].splitlines()[1:]),
     ]
     return paginate_tg_sections(sections, max_len=max_len)
 

@@ -814,8 +814,10 @@ def test_telegram_all_rows_survive_pagination() -> None:
     bundle = canon_bundle()
     pages = sm.format_matrices_telegram(bundle, max_len=400)
     joined = '\n'.join(pages)
+    # 31 项表已是 `|` 网格（2026-11-29 统一等宽）：比分在**第一列**，
+    # 判据改成「单元格边界上的比分」，不再是「左对齐补到 5 列的比分」。
     for score in sm.THIRTY_ONE_SCORES:
-        assert f'{score:<5s}' in joined
+        assert f'|{score}' in joined or f'| {score}' in joined, score
     for pool in bundle.matrix_tactical_pools:
         assert pool.pool_id in joined
 
@@ -1266,8 +1268,8 @@ def test_unpriced_marker_rendered_in_tg_and_markdown() -> None:
     joined = '\n'.join(pages)
     assert '市均无报价(竞彩填充)' in joined
     assert '有市均报价项数 22/31' in joined
-    # 无价行的市均列是 — 而不是 0.00
-    row_line = next(l for l in joined.splitlines() if l.startswith('5-0 '))
+    # 无价行的市均列是 — 而不是 0.00（网格行以 `|` 开头，比分是第一格）
+    row_line = next(l for l in joined.splitlines() if l.startswith('|5-0'))
     assert '—' in row_line
 
     md = sm.format_matrices_markdown(bundle)

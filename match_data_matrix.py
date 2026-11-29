@@ -33,6 +33,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from blade_deepseek_pipeline import assert_grid_aligned, build_grid_lines
 from live500_board import normalize_order
 
 # 每个来源在矩阵里的固定标签。报告与 provenance 都用它们，不出现同义字符串。
@@ -655,6 +656,19 @@ def _score_text(row: dict[str, Any]) -> str:
     return f'{home}-{away}'
 
 
+def _field_value(fields: dict[str, Any], name: str, default: Any = '-') -> Any:
+    """取一个字段的值；缺字段或缺值都给 `default`。
+
+    以前这里是循环体里的 `lambda …: (fields.get(name) or {}).get('value', default)`。
+    闭包捕获循环变量 `fields`（ruff B023）：一旦有人把它传出去延迟调用，
+    拿到的永远是最后一行的值。
+    """
+    raw = fields.get(name)
+    if not isinstance(raw, dict):
+        return default
+    return raw.get('value', default)
+
+
 def format_matrix_tg_lines(matrix: dict[str, Any], max_rows: int = 0) -> list[str]:
     """渲染成 Telegram 段落（纯文本行）。
 
@@ -672,23 +686,19 @@ def format_matrix_tg_lines(matrix: dict[str, Any], max_rows: int = 0) -> list[st
     if not rows:
         lines.append('  未形成（没有任何一源给出可用场次）')
         return lines
-    head = (
-        '  编号   对阵                       比分    联赛  让球  亚盘     大小球'
-        '  欧指(主/平/客)   盈亏(胜/平/负)'
-    )
-    lines.append(head)
+    # 主表走全仓唯一的网格出口（`build_grid_lines`）：列宽按整表最长格算一次，
+    # 队名长短（`曼城vs阿森纳` vs `麦克阿瑟FCvs西部联`）不再把后面每一列推歪。
+    # 单位/口径写在列头，格子里只放值。
+    grid_rows: list[list[str]] = []
     shown = rows if not max_rows else rows[:max_rows]
     for row in shown:
         fields = row.get('fields') or {}
-        get = lambda name, default='-': (fields.get(name) or {}).get('value', default)  # noqa: E731
-        home = get('home') or '?'
-        away = get('away') or '?'
+        home = _field_value(fields, 'home') or '?'
+        away = _field_value(fields, 'away') or '?'
         versus = f'{home}vs{away}'
-        if len(versus) > 26:
-            versus = versus[:25] + '…'
-        ah = _num_text(get('asian_handicap'))
-        ou = _num_text(get('ou_line'))
-        pnl_rows = get('pnl_saved') or []
+        ah = _num_text(_field_value(fields, 'asian_handicap', '-'))
+        ou = _num_text(_field_value(fields, 'ou_line', '-'))
+        pnl_rows = _field_value(fields, 'pnl_saved', '-') or []
         pnl_text = '-'
         if isinstance(pnl_rows, list) and pnl_rows:
             cells = [
@@ -696,11 +706,29 @@ def format_matrix_tg_lines(matrix: dict[str, Any], max_rows: int = 0) -> list[st
                 for r in pnl_rows if isinstance(r, dict)
             ]
             pnl_text = '/'.join(c for c in cells if c) or '-'
-        lines.append(
-            f"  {str(row.get('order') or '-'):<5} {versus:<26} {_score_text(row):<6} "
-            f"{(get('league') or '-'):<4} {(get('handicap_label') or '-'):<4} "
-            f"{ah:<8} {ou:<6} {_odds_text(get('odds_1x2')):<16} {pnl_text}"
-        )
+        grid_rows.append([
+            str(row.get('order') or '-'),
+            versus,
+            _score_text(row),
+            str(_field_value(fields, 'league', '-') or '-'),
+            str(_field_value(fields, 'handicap_label', '-') or '-'),
+            ah,
+            ou,
+            _odds_text(_field_value(fields, 'odds_1x2', '-')),
+            pnl_text,
+        ])
+    head = (
+        ['编号', '对阵', '比分', '联赛', '让球', '亚盘', '大小球', '欧指(主/平/负)', '盈亏']
+    )
+    grid = build_grid_lines(
+        head, grid_rows,
+        aligns=['left', 'left', 'center', 'center', 'center',
+                'right', 'right', 'center', 'left'],
+    )
+    assert_grid_aligned('两源合并数据矩阵', grid)
+    lines.extend(grid)
+    # 出处行跟着它那一行比赛走：两源各一条 URL·状态·字节·阶段。
+    for row in shown:
         lines.append('    ' + _source_line(row))
     if max_rows and len(rows) > max_rows:
         lines.append(f'  …另有 {len(rows) - max_rows} 场未列出（同表同口径）')
