@@ -48,7 +48,9 @@ try {
 # a1231a9 = 31表表头分组+来源缩写澳比/竞比+全等宽+Δ列名自解释
 #           +0球~7+表按市均前15网格重排+报告数值统一定点2位
 #           +测试串扰根修(全量读数恢复可信，不再有随机红)
-$PinCommit = 'a1231a936f9a9421c307253f807f351fdd912f98'
+# 15199e1 = 市热全列核对空桩补实现 + TG HTML 分块平衡 + 0球表59项/均赔全空修复
+#           +CLI 加载 config.env + 安装器 GBK 乱码 + API-Football 主源与三级ID映射
+$PinCommit = '15199e1459b1dd3937e9f04757ef7b1a55420c61'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
