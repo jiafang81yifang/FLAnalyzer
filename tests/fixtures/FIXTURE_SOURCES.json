@@ -169,5 +169,94 @@
     "synthetic": true,
     "note": "合成数据，非真实行情。市场 25 项（22 精确格 + 3 桶，无独立平局其他），手写赔率，用途同上。",
     "used_by": "test_score_books.py (市场 25 项齐全样本)"
+  },
+  "odds500_yazhi_1430592_20261129.html": {
+    "url": "https://odds.500.com/fenxi/yazhi-1430592.shtml",
+    "status": 200,
+    "bytes": 179656,
+    "encoding": "gb2312 (decoded gb18030)",
+    "captured": "2026-11-29",
+    "referer": "https://live.500.com/",
+    "used_by": "test_500_fallback_fill::test_asian_average_row_is_read_from_table_btm_not_datatb (16 companies, avg 即时 -0.250 / 初盘 -0.297)"
+  },
+  "odds500_ouzhi_1430592_20261129.html": {
+    "url": "https://odds.500.com/fenxi/ouzhi-1430592.shtml",
+    "status": 200,
+    "bytes": 266862,
+    "encoding": "gb2312",
+    "captured": "2026-11-29",
+    "referer": "https://live.500.com/",
+    "used_by": "test_500_fallback_fill::test_euro_average_row_uses_the_fixed_cell_ids (30 rows, 平均值 2.16/3.76/2.87, 返还率 92.84%)"
+  },
+  "odds500_rangqiu_1430592_20261129.html": {
+    "url": "https://odds.500.com/fenxi/rangqiu-1430592.shtml",
+    "status": 200,
+    "bytes": 189041,
+    "encoding": "gb2312",
+    "captured": "2026-11-29",
+    "referer": "https://live.500.com/",
+    "used_by": "test_500_fallback_fill::test_handicap_page_has_no_average_row_so_the_mode_is_used (13 companies, handicapline=-1)"
+  },
+  "odds500_daxiao_1430592_20261129.html": {
+    "url": "https://odds.500.com/fenxi/daxiao-1430592.shtml",
+    "status": 200,
+    "bytes": 181588,
+    "encoding": "gb2312",
+    "captured": "2026-11-29",
+    "referer": "https://live.500.com/",
+    "used_by": "test_500_fallback_fill::test_ou_average_row_is_the_total_goals_line (17 companies, 即时 3.25 / 初盘 3.38)"
+  },
+  "odds500_bifen_1430592_20261129.html": {
+    "url": "https://odds.500.com/fenxi/bifen-1430592.shtml",
+    "status": 200,
+    "bytes": 145772,
+    "encoding": "gb2312",
+    "captured": "2026-11-29",
+    "referer": "https://live.500.com/",
+    "used_by": "test_500_fallback_fill::test_500_has_no_per_score_board_only_the_goal_trend (进球指数 0球~7+, 无逐比分波胆)"
+  },
+  "odds500_trade_jczq_bf_271_20261127.html": {
+    "url": "https://trade.500.com/jczq/index.php?playid=271&g=2&date=2026-11-27",
+    "status": 200,
+    "bytes": 149649,
+    "encoding": "gb2312 正文 + 中段 UTF-8 JSON 键（混编）",
+    "captured": "2026-11-29",
+    "referer": "https://trade.500.com/jczq/",
+    "used_by": "test_500_fallback_fill::test_trade_page_carries_the_jingcai_31_board (竞彩官方 31 项比分盘, fid=1430592 周五002 31/31)"
+  },
+  "odds500_yazhi_1338958_20261129.html": {
+    "url": "https://odds.500.com/fenxi/yazhi-1338958.shtml",
+    "status": 200,
+    "bytes": 51978,
+    "encoding": "gb2312",
+    "captured": "2026-11-29",
+    "referer": "https://odds.500.com/fenxi/yazhi-1430592.shtml",
+    "used_by": "test_500_fallback_fill::test_second_match_fixture_parses_too (另一场: 2 家公司, 平均值 -0.500)"
+  },
+  "odds500_botchallenge_20261129.html": {
+    "url": "https://odds.500.com/fenxi/yazhi-1430592.shtml (no Referer)",
+    "status": 200,
+    "bytes": 988,
+    "encoding": "utf-8",
+    "captured": "2026-11-29",
+    "used_by": "test_500_fallback_fill::test_bot_challenge_is_a_named_stage_not_a_parser_failure (EdgeOne EO_Bot_Ssid 挑战页)"
+  },
+  "odds500_capture_20261129.json": {
+    "url": "capture log for every odds.500.com probe made on 2026-11-29",
+    "status": 200,
+    "bytes": null,
+    "encoding": "utf-8",
+    "captured": "2026-11-29",
+    "used_by": "provenance record only — not parsed by tests"
+  },
+  "odds500_rangqiu_ratelimit_1430592_20261129.html": {
+    "url": "https://odds.500.com/fenxi/rangqiu-1430592.shtml",
+    "status": 200,
+    "bytes": 127763,
+    "encoding": "gb2312",
+    "captured": "2026-11-29",
+    "referer": "https://live.500.com/",
+    "note": "HTTP 200 但是限流中间页：没有 datatb，正文末尾 <script>alert(\"checking...\")</script>。同一轮连抓第六张页时出现；隔开重试即恢复。",
+    "used_by": "test_500_fallback_fill::test_rate_limit_interstitial_is_its_own_stage / test_rate_limit_is_retried_once_then_reported"
   }
 }

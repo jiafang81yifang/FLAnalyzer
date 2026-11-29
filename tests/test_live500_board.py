@@ -232,16 +232,36 @@ def test_duplicate_order_rows_are_dropped_and_counted() -> None:
 
 
 def test_source_reachability_table_names_the_dead_pages() -> None:
-    """可达性表是报告的依据，不能靠注释口头描述。"""
+    """可达性表是报告的依据，不能靠注释口头描述。
+
+    2026-11-29 实测把 `odds.500.com` 从「不可达」翻成「可达（需 Referer）」：
+    `yazhi/ouzhi/rangqiu/daxiao/bifen` 都是 200，`yingkui` 与 `history.php` 是 404。
+    这张表必须跟着走，否则报告会继续照抄两年前的结论。
+    """
     by_url = {row['url']: row for row in board_mod.SOURCE_REACHABILITY}
     assert by_url['https://live.500.com/']['ok'] is True
     assert by_url['https://live.500.com/zqdc.php']['ok'] is True
     assert by_url['https://live.500.com/jczq.php']['ok'] is False
     assert by_url['https://live.500.com/jczq.php']['status'] == 301
+    for tab in ('yazhi', 'ouzhi', 'rangqiu', 'daxiao', 'bifen'):
+        row = by_url[f'https://odds.500.com/fenxi/{tab}-<fid>.shtml']
+        assert row['ok'] is True and row['status'] == 200
+    assert by_url['https://odds.500.com/fenxi/yingkui-<fid>.shtml']['status'] == 404
+    assert 'history.php' in next(
+        url for url in by_url if 'history.php' in url
+    )
+
+    reachable = {row['tab'] for row in board_mod.ODDS_TABS_REACHABLE}
+    assert reachable == {'yazhi', 'daxiao', 'ouzhi', 'rangqiu'}
+    # 「取不到」的原因必须是实测出来的那一个，不能沿用「本机被挡」。
     tabs = {row['tab']: row for row in board_mod.ODDS_TABS_UNAVAILABLE}
-    assert set(tabs) == {'亚盘', '欧指', '让球', '大小球', '盈亏'}
-    assert all(row['reason'] == 'host_blocked_here' for row in tabs.values())
-    assert '{fid}' in tabs['亚盘']['url']
+    assert set(tabs) == {'盈亏', '历史同赔', '波胆'}
+    assert tabs['盈亏']['reason'] == 'page_gone_404'
+    assert tabs['历史同赔']['reason'] == 'page_gone_404'
+    assert tabs['波胆']['reason'] == 'page_has_no_correct_score_board'
+    assert '{fid}' in tabs['盈亏']['url']
+    # 可达与不可达两张表不能有重叠——同一张页不能既可达又不可达。
+    assert not (set(reachable) & set(tabs))
 
 
 # --------------------------------------------------------------------------- #

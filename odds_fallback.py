@@ -1,13 +1,40 @@
 """Fallback odds helpers.
 
-Network scrapers return structured unavailable results unless the caller supplies
-already-fetched data. This avoids missing-module failures without pretending that
-external 500.com data exists.
+澳客是主源，500 只补缺。`scrape_500_detail` 现在是**真的**去抓 500：
+它委托 `live500_board.scrape_500_fenxi`（仓库里唯一的 500 抓取实现），
+把 500 拿到的盘口线补进澳客缺的那几个槽位。
+
+三条硬规则，任何改动都不得破坏：
+
+1. **澳客仍是主源。** 澳客已给出的槽位一律不覆盖（`fill_from_500` 只写空槽）。
+2. **逐字段记来源。** 每个补进来的值在 `fallback_fields[slot]` 里写明
+   `fallback_500_*`，报告据此把「澳客」「500」分开印。
+3. **抓不到就如实说没有。** 失败时返回 `available=False` + `reason` + 分项 stage，
+   绝不用占位值、也绝不拿上一轮的缓存冒充。
 """
 from __future__ import annotations
 
 import os
 from typing import Any
+
+#: 500 能补的三个盘口槽位 → (`rec` 里的落点键, `live500_board.scrape_500_fenxi` 输出键)。
+#: 落点刻意**不写** `asian_handicap` / `ou_line` / `odds_1x2` 这三个主源键：
+#: 它们正是研判闸门（`ensure_dual_source_before_judgment`）与六盘口读的键，
+#: 用 500 的值写进去，等于让一场没拿到手机盘口的比赛通过闸门。
+#: 500 的值一律落进 `fallback_500_*` 对照槽（app 的 `_extra_dual` 读的就是这几个名字），
+#: 由报告按「来源=500」单独印出来。
+FENXI_SLOTS: tuple[tuple[str, str, str], ...] = (
+    ('ah_line', 'fallback_500_ah', 'ah_line'),
+    ('ou_line', 'fallback_500_ou', 'ou_line'),
+    ('euro_1x2', 'fallback_500_euro', 'euro_1x2'),
+)
+
+#: 闸门读的三个主源键：500 的值**永远不许**写进它们。
+PRIMARY_LINE_KEYS: dict[str, tuple[str, ...]] = {
+    'ah_line': ('ah_line', 'asian_handicap'),
+    'ou_line': ('ou_line',),
+    'euro_1x2': ('odds_1x2',),
+}
 
 
 def odds_fallback_enabled() -> bool:
@@ -38,13 +65,215 @@ def build_heat_from_odds_map(odds: Any, source: str = 'fallback_odds_map', chann
     }
 
 
-def scrape_500_detail(fixture_id_500: Any, proxies: Any = None) -> dict[str, Any]:
-    return {'available': False, 'source': '500_detail', 'reason': 'external_fetch_not_configured', 'fixture_id_500': str(fixture_id_500 or '')}
+def scrape_500_detail(
+    fixture_id_500: Any,
+    proxies: Any = None,
+    *,
+    session: Any = None,
+    fetch: Any = None,
+    trade_date: str = '',
+    trade_dates: Any = None,
+    enabled: Any = None,
+) -> dict[str, Any]:
+    """抓一场的 500 盘口。**这是 `live500_board.scrape_500_fenxi` 的唯一入口封装。**
+
+    `enabled` 只为测试注入：给 False 时立刻返回未启用，一个请求都不发。
+    真实调用不看它，只看 `odds_fallback_enabled()`。
+
+    `fetch` 也是测试注入点（`fetch(url) -> {'ok','status','bytes','html'}`）：
+    离线断言用它喂夹具，生产路径不传就用带 Referer 的真抓取。
+    """
+    key = str(fixture_id_500 or '').strip()
+    if enabled is None:
+        enabled = odds_fallback_enabled()
+    if not enabled:
+        return {
+            'available': False, 'source': 'fallback_500_fenxi', 'channel': 'fallback_500',
+            'reason': 'fallback_disabled', 'fixture_id_500': key,
+            'books': {}, 'book_stages': {}, 'pages': {},
+        }
+    if not key:
+        # 没有 500 场次号就没有可补的东西。不是错误，是「无从补起」。
+        return {
+            'available': False, 'source': 'fallback_500_fenxi', 'channel': 'fallback_500',
+            'reason': 'no_fixture_id_500', 'fixture_id_500': '',
+            'books': {}, 'book_stages': {}, 'pages': {},
+        }
+    try:
+        from live500_board import scrape_500_fenxi
+    except Exception as exc:  # noqa: BLE001 - 模块缺失也只回报，不外抛
+        return {
+            'available': False, 'source': 'fallback_500_fenxi', 'channel': 'fallback_500',
+            'reason': f'live500_board_import_failed:{type(exc).__name__}',
+            'fixture_id_500': key, 'books': {}, 'book_stages': {}, 'pages': {},
+        }
+    try:
+        pack = scrape_500_fenxi(
+            key, proxies=proxies, session=session, fetch=fetch,
+            trade_date=trade_date, trade_dates=trade_dates,
+        )
+    except Exception as exc:  # noqa: BLE001 - 抓取实现坏掉也不能把主流程带崩
+        return {
+            'available': False, 'source': 'fallback_500_fenxi', 'channel': 'fallback_500',
+            'reason': f'scrape_500_fenxi_failed:{type(exc).__name__}:{str(exc)[:100]}',
+            'fixture_id_500': key, 'books': {}, 'book_stages': {}, 'pages': {},
+        }
+    if not isinstance(pack, dict):
+        return {
+            'available': False, 'source': 'fallback_500_fenxi', 'channel': 'fallback_500',
+            'reason': 'scrape_500_fenxi_returned_non_dict', 'fixture_id_500': key,
+            'books': {}, 'book_stages': {}, 'pages': {},
+        }
+    if not pack.get('available'):
+        pack.setdefault('reason', str(pack.get('stage') or 'no_usable_board'))
+    return pack
+
+
+def fill_from_500(rec: dict[str, Any], pack: Any) -> dict[str, Any]:
+    """把 500 抓到的盘口放进 `rec` 的 `fallback_500_*` 对照槽，逐槽记来源。
+
+    判「空」用 `_line_present`，不用 `not value`：0.0 是平手盘，是真实盘口。
+
+    **不写主源键。** `asian_handicap` / `ou_line` / `odds_1x2` 是研判闸门与六盘口
+    读的键，500 的值写进去就等于让一场没拿到手机盘口的比赛通过闸门。500 只往
+    `fallback_500_ah` / `fallback_500_ou` / `fallback_500_euro` 里放，报告按
+    「来源=500」单独印。澳客已有值时这些对照槽照样填，只是标 `okooo_primary`，
+    让读者看到「500 有值，但本场用的是澳客」。
+
+    返回 `{'filled', 'kept', 'missing'}`：`filled` = 500 补上的，
+    `kept` = 澳客已占住、500 没覆盖的，`missing` = 500 也没有的。
+    """
+    out: dict[str, Any] = {'filled': [], 'kept': [], 'missing': []}
+    if not isinstance(rec, dict):
+        return out
+    # 记录上永远有 `fallback_fields`：抓不到时它是空表，读者据此区分
+    # 「500 没抓」与「抓了但一项都没补」——两种都不该是一条没有痕迹的静默。
+    book_fields = rec.get('fallback_fields')
+    if not isinstance(book_fields, dict):
+        book_fields = {}
+        rec['fallback_fields'] = book_fields
+    if not isinstance(pack, dict) or not pack.get('available'):
+        return out
+    sources = pack.get('sources') if isinstance(pack.get('sources'), dict) else {}
+    for slot, rec_key, pack_key in FENXI_SLOTS:
+        value = pack.get(pack_key)
+        if not _line_present(value):
+            # 500 自己也没有这一项：既不是「补成功」，也不是「被澳客占了」。
+            out['missing'].append(slot)
+            continue
+        stored = dict(value) if isinstance(value, dict) else value
+        source = str(sources.get(slot) or 'fallback_500')
+        rec[rec_key] = stored
+        book_fields[slot] = {
+            'value': dict(value) if isinstance(value, dict) else value,
+            'source': source,
+            'channel': 'fallback_500',
+            'applied': not any(_line_present(rec.get(k)) for k in PRIMARY_LINE_KEYS[slot]),
+        }
+        if book_fields[slot]['applied']:
+            out['filled'].append(slot)
+        else:
+            out['kept'].append(slot)
+    jc_odds = pack.get('jc_score_odds')
+    if isinstance(jc_odds, dict) and jc_odds and not rec.get('correct_score_jc_official'):
+        # 500 trade 页给的是**竞彩官方 31 项比分盘**，落进竞彩专用槽，
+        # 绝不许写进 `correct_score_books_avg`（那是市场口径）。
+        rec['correct_score_jc_official'] = dict(jc_odds)
+        rec['correct_score_jc_source'] = 'fallback_500_jingcai'
+        # **出处表必须同时写**。31 表按 `cs31_provenance` 决定每一行标「竞彩」还是
+        # 「市均」，并且决定「市均」列取不取这一项。只写赔率不写出处时，
+        # `build_theo_mkt_31_pack` 会把这些项当成市均（`market_source` 落到
+        # `market_avg_odds`），于是表里同时出现两个错：
+        #   * 来源列印「澳比」——但澳客这一场 0 项，这些是 500 抓的竞彩；
+        #   * 「市均赔率」与「竞彩赔率」印同一个数（竞彩减竞彩恒为 0 的假信号）。
+        # 实测过（`test_500_jc31_lands_in_the_jingcai_column_not_the_market_one`）。
+        #
+        # 澳客市均**已经覆盖**的键不标 jc_official：那些行的市均是真的，
+        # 把它们改标成竞彩会让 31 表丢掉市均那一列。
+        market_keys: set[str] = set()
+        for _mk in ('correct_score_page_avg', 'correct_score_books_avg',
+                    'correct_score_site_avg'):
+            _val = rec.get(_mk)
+            if isinstance(_val, dict):
+                market_keys |= {str(_k) for _k in _val}
+        prov = rec.get('cs31_provenance')
+        prov = dict(prov) if isinstance(prov, dict) else {}
+        for score in jc_odds:
+            key = str(score)
+            if key in market_keys:
+                continue
+            prov.setdefault(key, 'jc_official')
+        rec['cs31_provenance'] = prov
+        counts = rec.get('cs31_counts')
+        counts = dict(counts) if isinstance(counts, dict) else {}
+        counts['jc_official'] = sum(1 for v in prov.values() if v == 'jc_official')
+        # 市均那一侧不在出处表里（出处表只记「非市均」的覆盖），
+        # 所以按市均键的并集数，而不是按出处表里值为 desktop_cs 的条数。
+        counts['desktop_cs'] = len(market_keys)
+        counts.setdefault('api_football', 0)
+        rec['cs31_counts'] = counts
+        book_fields['correct_score_jc_official'] = {
+            'value': dict(jc_odds), 'source': 'fallback_500_trade_jingcai',
+            'channel': 'fallback_500_jingcai', 'standard': '竞彩31',
+            'provenance_written': True, 'applied': True,
+        }
+        out['filled'].append('correct_score_jc_official')
+    elif isinstance(jc_odds, dict) and jc_odds:
+        out['kept'].append('correct_score_jc_official')
+    return out
 
 
 def apply_fallback_cs_to_rec(rec: dict[str, Any], m_obj: Any = None, **kwargs: Any) -> dict[str, Any]:
-    odds = rec.get('odds_correct_score') if isinstance(rec, dict) else {}
-    heat = build_heat_from_odds_map(odds, source='fallback_existing_odds')
+    """澳客市均不可用时，用 500 补盘口线（+ 竞彩比分）并把结果挂到 rec。
+
+    `m_obj` 里读 `fixture_id_500` 与开球日期（trade 页按日期分页）。
+    `fetch` / `enabled` 透传，仅供测试注入。
+
+    返回值仍是 heat 包（历史调用点按它读 `source`/`available`），但**同时**
+    在 `rec['fallback_500_fenxi']` 留完整包、在 `rec['fallback_fields']` 留逐字段来源。
+    """
+    fixture_id_500 = ''
+    trade_dates: list[str] = []
+    holder = m_obj if isinstance(m_obj, dict) else {}
+    if isinstance(rec, dict):
+        fixture_id_500 = str(holder.get('fixture_id_500') or rec.get('fixture_id_500') or '')
+    else:
+        fixture_id_500 = str(holder.get('fixture_id_500') or '')
+    for key in ('match_time', 'time', 'kickoff_time', 'kickoff', 'fixture_date'):
+        raw = str(holder.get(key) or (rec or {}).get(key) or '')[:10] if isinstance(rec, dict) \
+            else str(holder.get(key) or '')[:10]
+        if len(raw) == 10 and raw[4] == '-':
+            trade_dates.append(raw)
+            break
+    pack = scrape_500_detail(
+        fixture_id_500, kwargs.get('proxies'),
+        session=kwargs.get('session'), fetch=kwargs.get('fetch'),
+        trade_dates=trade_dates, enabled=kwargs.get('enabled'),
+    )
+    filled = fill_from_500(rec, pack) if isinstance(rec, dict) else {
+        'filled': [], 'kept': [], 'missing': [],
+    }
+    if isinstance(rec, dict):
+        rec['fallback_500_fenxi'] = pack
+        rec['fallback_500_filled'] = list(filled['filled'])
+        rec['fallback_500_kept'] = list(filled['kept'])
+        rec['fallback_500_unavailable'] = list(filled['missing'])
+    sources = pack.get('sources') if isinstance(pack.get('sources'), dict) else {}
+    heat = build_heat_from_odds_map(
+        rec.get('odds_correct_score') if isinstance(rec, dict) else None,
+        source='fallback_existing_odds',
+    )
+    heat.update({
+        'available': bool(pack.get('available')),
+        'source': 'fallback_500_fenxi' if pack.get('available') else 'fallback_500_unavailable',
+        'channel': 'fallback_500',
+        'reason': '' if pack.get('available') else str(pack.get('reason') or 'no_usable_board'),
+        'filled': list(filled['filled']),
+        'kept': list(filled['kept']),
+        'unavailable_slots': list(filled['missing']),
+        'field_sources': dict(sources),
+        'book_stages': dict(pack.get('book_stages') or {}),
+    })
     if isinstance(rec, dict):
         rec['fallback_cs_heat'] = heat
     return heat
@@ -126,22 +355,36 @@ def ensure_dual_source_before_judgment(rec: dict[str, Any], extra_sources: Any =
     mobile_entered = bool(cs_books_n and mobile_channel in {'mobile', 'desktop_cs', 'okooo_cs'})
 
     _fb_raw = facts.get('fallback_500_fenxi')
+    if not isinstance(_fb_raw, dict):
+        # `apply_fallback_cs_to_rec` 把整包写在 `rec['fallback_500_fenxi']`（记录本身上），
+        # 而 facts 是闸门的入参槽。两条路都读：只读 facts 时，只要调用方忘了传
+        # `extra_sources`，500 明明补过也会被判成「没补」——这正是「修好一处、
+        # 换个地方说谎」的典型。同一份包，两个位置，读侧取第一个能用的。
+        _fb_raw = rec.get('fallback_500_fenxi')
     fallback_500: dict[str, Any] = _fb_raw if isinstance(_fb_raw, dict) else {}
     filled_from_500: list[str] = []
+    # 每个槽位最终是谁给的。澳客给了就是澳客，500 补上的才记 500；
+    # 报告要能逐字段说清来源，不能只有一个笼统的「已补」。
+    field_sources: dict[str, str] = {}
     if isinstance(fallback_500, dict) and fallback_500.get('available'):
-        # 500 只在「本地确实没有」时补。`not rec.get(slot)` 会把平手盘 0.0
-        # 当成缺，从而用 500 的数字覆盖真实的 0 线。
-        _slot_keys = {
-            'ah_line': ('ah_line', 'asian_handicap'),
-            'ou_line': ('ou_line',),
-            'euro_1x2': ('odds_1x2',),
-        }
-        for slot in ('ah_line', 'ou_line', 'euro_1x2'):
-            if not fallback_500.get(slot):
+        # `filled_from_500` 是**审计事实**：500 有值、而主源缺的那几个槽。
+        # 它只进报告，绝不写主源键——写进去就等于让一场没拿到手机盘口的比赛
+        # 通过这个闸门。实际落点永远是 `fallback_500_*` 对照槽。
+        # 判「有」一律走 `_line_present`：`not value` 会把平手盘 0.0 当成缺。
+        for slot, keys in PRIMARY_LINE_KEYS.items():
+            if not _line_present(fallback_500.get(slot)):
                 continue
-            if any(_line_present(rec.get(k)) for k in _slot_keys[slot]):
+            if any(_line_present(rec.get(k)) for k in keys):
+                field_sources[slot] = 'okooo_primary'
                 continue
             filled_from_500.append(slot)
+            field_sources[slot] = str(
+                (fallback_500.get('sources') or {}).get(slot) or 'fallback_500'
+            )
+    if not field_sources:
+        for slot, keys in PRIMARY_LINE_KEYS.items():
+            if any(_line_present(rec.get(k)) for k in keys):
+                field_sources[slot] = 'okooo_primary'
 
     kept_mobile: list[str] = []
     for slot, key in (('asian_handicap', 'asian_handicap'), ('ou_line', 'ou_line'), ('odds_1x2', 'odds_1x2')):
@@ -177,6 +420,7 @@ def ensure_dual_source_before_judgment(rec: dict[str, Any], extra_sources: Any =
     }
     for slot in filled_from_500:
         facts[f'filled_500_{slot}'] = fallback_500.get(slot)
+    facts['field_sources'] = dict(field_sources)
     return {
         'available': True,
         'ready': ready,
@@ -185,6 +429,7 @@ def ensure_dual_source_before_judgment(rec: dict[str, Any], extra_sources: Any =
         'filled_from_500': filled_from_500,
         'kept_mobile': kept_mobile,
         'books_from': books_from,
+        'field_sources': dict(field_sources),
         'water_gaps': list(water_gaps),
         'reason': '' if ready else '；'.join(reasons) or '数据不足且未给出原因',
     }

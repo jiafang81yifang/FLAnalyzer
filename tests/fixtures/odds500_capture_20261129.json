@@ -1,0 +1,45 @@
+{
+  "_note": "Raw capture log for every odds.500.com probe made on 2026-11-29 (branch cursor/500-fallback-jc31-9338). Each fixture in this folder is one of these fetches, byte-for-byte. Nothing here is hand-edited.",
+  "captured": "2026-11-29",
+  "client": "curl 8.x / python-requests 2.34.2, UA 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'",
+  "dns": {
+    "note": "odds.500.com is CNAME'd to odds.500.com.eo.dnse2.com (Tencent EdgeOne). The local resolver handed back 127.0.0.1, so the probe pinned one CDN edge IP with curl --resolve / an /etc/hosts entry. live.500.com resolves normally.",
+    "cname": "odds.500.com.eo.dnse2.com",
+    "edge_ips_tried": ["36.248.208.68", "116.196.150.241", "112.84.131.79"],
+    "identical_across_edges": true
+  },
+  "bot_challenge": {
+    "fixture": "odds500_botchallenge_20261129.html",
+    "bytes": 988,
+    "status": 200,
+    "trigger": "no Referer header (any UA / Accept / Accept-Language combination)",
+    "body": "<script>...EO_Bot_Ssid cookie challenge...</script>",
+    "resolution": "a Referer on the same host (https://odds.500.com/fenxi/... or https://live.500.com/) returns the real page"
+  },
+  "fetches": [
+    {"fixture": "odds500_yazhi_1430592_20261129.html", "url": "https://odds.500.com/fenxi/yazhi-1430592.shtml", "status": 200, "bytes": 179656, "encoding": "gb2312 (decoded as gb18030)", "content": "亚指对比 16 家公司 + 平均值/最高值/最低值 footer"},
+    {"fixture": "odds500_ouzhi_1430592_20261129.html", "url": "https://odds.500.com/fenxi/ouzhi-1430592.shtml", "status": 200, "bytes": 266862, "encoding": "gb2312", "content": "百家欧指 57 家公司 + 平均值行(avwin*/avdraw*/avlost*)"},
+    {"fixture": "odds500_rangqiu_1430592_20261129.html", "url": "https://odds.500.com/fenxi/rangqiu-1430592.shtml", "status": 200, "bytes": 189041, "encoding": "gb2312", "content": "让球指数 13 家公司，handicapline 属性 + 胜平负三赔"},
+    {"fixture": "odds500_daxiao_1430592_20261129.html", "url": "https://odds.500.com/fenxi/daxiao-1430592.shtml", "status": 200, "bytes": 181588, "encoding": "gb2312", "content": "大小对比 17 家公司 + 平均值行(大球水/盘/小球水)"},
+    {"fixture": "odds500_bifen_1430592_20261129.html", "url": "https://odds.500.com/fenxi/bifen-1430592.shtml", "status": 200, "bytes": 145772, "encoding": "gb2312", "content": "比分指数页——只有「进球指数对比」(0球~7+球, 竞彩** 与 足球** 两行) 与「半全场指数对比」(暂无数据)。没有逐比分波胆盘。"},
+    {"fixture": "odds500_trade_jczq_bf_271_20261127.html", "url": "https://trade.500.com/jczq/index.php?playid=271&g=2&date=2026-11-27", "status": 200, "bytes": 149649, "encoding": "gb2312", "content": "竞彩官方 31 项比分盘（data-type=bf data-value=1:0 data-sp=9.50 逐项 SP），11 场，含 fid=1430592"},
+    {"fixture": "odds500_yazhi_1338958_20261129.html", "url": "https://odds.500.com/fenxi/yazhi-1338958.shtml", "status": 200, "bytes": 51978, "encoding": "gb2312", "content": "另一场（2025 玻利地杯）亚指页，8 家公司，用来证明解析器不依赖本场数值"},
+    {"fixture": "odds500_botchallenge_20261129.html", "url": "https://odds.500.com/fenxi/bodan-1430592.shtml (and every other no-Referer request)", "status": 200, "bytes": 988, "encoding": "utf-8", "content": "EdgeOne bot challenge page"}
+  ],
+  "unavailable_endpoints": [
+    {"url": "https://odds.500.com/fenxi/yingkui-1430592.shtml", "status": 404, "bytes": 16, "body": "File not found."},
+    {"url": "https://odds.500.com/fenxi/history.php?MatchID=1338958", "status": 404, "bytes": 16, "body": "File not found."},
+    {"url": "https://odds.500.com/fenxi/history.php?MatchID=1430592", "status": 404, "bytes": 16},
+    {"url": "https://odds.500.com/fenxi1/history.php?MatchID=1338958", "status": 404},
+    {"url": "https://odds.500.com/fenxi/bodan-1430592.shtml", "status": 404},
+    {"url": "https://odds.500.com/fenxi/bf-1430592.shtml", "status": 404},
+    {"url": "https://odds.500.com/fenxi/score-1430592.shtml", "status": 404},
+    {"url": "https://odds.500.com/fenxi/bili-1430592.shtml", "status": 404},
+    {"url": "https://odds.500.com/fenxi/jinrong-1430592.shtml", "status": 404},
+    {"url": "https://odds.500.com/fenxi1/yingkui.php?fid=1430592", "status": 404},
+    {"url": "https://odds.500.com/fenxi1/bodan.php?fid=1430592", "status": 404},
+    {"url": "https://odds.500.com/fenxi1/inc/ajax.php?t=bodan&fid=1430592", "status": 200, "bytes": 3, "body": "[]"},
+    {"url": "https://odds.500.com/fenxi1/inc/ajax.php?t=yapan&fid=1430592", "status": 200, "bytes": 8, "body": "{} (needs cid/sid arrays; returns empty for a bare fid)"}
+  ],
+  "conclusion": "500 侧能给出 25/26 项波胆盘的页面不存在；能拿到的是 亚盘 / 欧指 / 让球 / 大小球 四张公司级盘口 + 平均值行，以及竞彩官方 31 项比分盘（trade.500.com playid=271）。所以 500 兜底补的是盘口线（亚盘/大小球/欧指），竞彩 31 项比分盘必须标「竞彩」而不是「市场」。"
+}
