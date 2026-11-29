@@ -613,6 +613,19 @@ def _odd_value(raw: Any) -> float | None:
     return number if math.isfinite(number) and number > 1 else None
 
 
+def _score_key(raw: Any) -> str:
+    """比分键归一：`1:0` / `1：0` / `1 - 0` 一律成 `1-0`。
+
+    `used`（对外报「比分=N项」的那个数）必须按**归一后的键**去重。市均页给
+    冒号写法、竞彩给连字符写法，不归一就会被当成两个不同比分，同一份数据里
+    同一个比分被数两遍。线上日志「比分=59项」就是这种重复计数——31 项的盘口
+    不可能有 59 个比分。只统一写法，不合并不同比分，也不改任何赔率。
+    """
+    text = str(raw if raw is not None else "")
+    text = text.replace("：", "-").replace(":", "-")
+    return re.sub(r"\s*-\s*", "-", text).strip()
+
+
 def build_goal_table_data(
     total_goals_avg_odds: Any = None,
     correct_score_odds: Any = None,
@@ -642,11 +655,16 @@ def build_goal_table_data(
         "负": {col: [] for col in COLS},
     }
     used = 0
+    seen_keys: set[str] = set()
     for raw_score, raw_odd in score_src.items():
         split = _split_option(raw_score)
         odd = _odd_value(raw_odd)
         if split is None or odd is None:
             continue
+        key = _score_key(raw_score)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
         direction, col = split
         buckets[direction][col].append((odd, clean_cell_text(raw_score)))
         used += 1

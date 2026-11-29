@@ -44,6 +44,8 @@ MODULES = [
     'match_data_matrix',
     'score_books',
     'number_text',
+    'api_football_fixtures',
+    'fixture_id_map',
 
 ]
 
@@ -1388,6 +1390,13 @@ def audit_reconciliation_gap(audit: Audit, root: Path, workdir: Path) -> None:
     """对账缺口文件缺失是正常空状态：不告警、返回空结构。"""
     sys.path.insert(0, str(root))
     os.environ['OKOOO_CACHE_DIR'] = str(workdir / 'okooo_cache')
+    # 这一个检查会**真的写**缺口文件来验证 roundtrip。默认路径是
+    # `reports/six_market_contradictions.json`（相对当前工作目录），从仓库根跑
+    # 就会在 checkout 里建出 `reports/`——那会让 `test_thread_isolation` 的
+    # 「谁建了 reports/」探针把前一个目录当成已存在、一次都不点名（实测：
+    # 全量跑时 `assert 0 == 1`）。这里把它一起指到 workdir，检查行为不变，
+    # 产物不落进仓库。
+    os.environ['OKOOO_STORE_PATH'] = str(workdir / 'six_market_contradictions.json')
     mobile = importlib.import_module('okooo_mobile_cs')
 
     missing_id = 'audit-missing-gap-file'

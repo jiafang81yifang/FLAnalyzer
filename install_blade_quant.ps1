@@ -576,8 +576,17 @@ Write-Ok "start.cmd 已更新（会加载 config.env）"
 
 # ---------- 10. 自检 ----------
 Write-Step "运行自检"
-# Python 输出中文时按 UTF-8 解码，避免 PowerShell 用 OEM 代码页读成乱码。
+# 中文乱码（`鉁?[ML寮曟搸]`）是 UTF-8 字节被按 GBK 解释。两侧都要设：
+#   * 子进程侧：PYTHONIOENCODING 让 Python 一定用 UTF-8 写 stdout；
+#   * 本进程侧：$OutputEncoding 决定 PowerShell **捕获**原生程序输出时用哪种
+#     编码解码，[Console]::OutputEncoding 决定再往控制台写时用哪种。
+# 只设前者时，PowerShell 仍可能按 OEM 代码页(936)解码，于是照样是乱码。
+# 注：本机没有 pwsh，$OutputEncoding / [Console]::OutputEncoding 两行**未经
+# 实测**，依据是 PowerShell 文档里这两个变量的职责划分；PYTHONIOENCODING 的
+# 效果由 Python 侧单测与 full_audit 的 console:* 守卫钉住。
 $env:PYTHONIOENCODING = 'utf-8'
+try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch { }
+try { $OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch { }
 $diagnoseOutput = & $VenvPython $AppFile --diagnose 2>&1
 $diagnoseOutput | ForEach-Object { Write-Host "    $_" }
 if ($LASTEXITCODE -ne 0) {
