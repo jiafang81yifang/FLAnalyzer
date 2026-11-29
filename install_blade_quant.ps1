@@ -51,7 +51,7 @@ try {
 # 15199e1 = 市热全列核对空桩补实现 + TG HTML 分块平衡 + 0球表59项/均赔全空修复
 #           +CLI 加载 config.env + 安装器 GBK 乱码 + API-Football 主源与三级ID映射
 # 08962bb = TG报告所有矩阵统一等宽网格(市短/市热/三套/两源) + 统一自动分页(超长才分/每页重挂表头/页码)
-$PinCommit = '5018b988b0afec46648741e60ab71e8786cb32f7'
+$PinCommit = '3bec98e6af817a65540d55650296172b4506c1d6'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
