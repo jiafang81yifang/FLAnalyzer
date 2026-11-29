@@ -53,7 +53,9 @@ try {
 # 08962bb = TG报告所有矩阵统一等宽网格(市短/市热/三套/两源) + 统一自动分页(超长才分/每页重挂表头/页码)
 # 690038e = r7：500 网兜底补缺(澳客抓不到时真抓亚盘/大小球/欧指/让球+竞彩31项) + 竞彩31项落出处表
 #           (补进来的比分进「竞彩」列并标「竞比」，不再顶成市均)
-$PinCommit = '690038e6e520e3575b29e7fc29eba03c300120cf'
+# 5f0fc89 = r8：报告删段收敛(下线战术池/视角7/六盘口事实板/六步收敛/两源矩阵) + 市短改赔率差口径
+#           +各矩阵与31表补队名抬头 + 研判给出两个比分
+$PinCommit = '5f0fc89b910d4b099391f92fa58d0cd1ad249b80'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
