@@ -419,7 +419,10 @@ Write-Ok "configure_blade_quant.ps1 解析通过"
 # ---------- 8b. 知识库 ----------
 # 技能匹配引擎需要 knowledge_base\statistical_skills.json 与 strategy_skills.json。
 # 没有就只是「本场不激活技能」，但正常安装不该是这个状态，所以在这里补种。
-# 已存在且能解析、有内容的 JSON 一个字节都不动（用户可能自己改过技能）。
+# API-Football 补源需要 knowledge_base\team_name_map.json 与 league_map.json
+# （队名 / 联赛对照表）；程序缺文件时会回落内嵌副本，这里落盘是为了用户能看到、能改。
+# 四份都取自程序本体的内嵌数据，不下载。
+# 已存在且能解析、有内容的 JSON 一个字节都不动（用户可能自己改过技能或对照表）。
 Write-Step "知识库"
 $KbDir = Join-Path $InstallDir 'knowledge_base'
 if (-not (Test-Path $KbDir)) {
@@ -427,7 +430,7 @@ if (-not (Test-Path $KbDir)) {
 }
 $KbHelper = Join-Path $InstallDir '.kb_seed_helper.py'
 $KbScript = @'
-"""Seed knowledge_base from the app's built-in skills without importing the app.
+"""Seed knowledge_base from the app's built-in skills and lookup tables without importing the app.
 
 Reading `_SEED_SKILLS` with ast keeps this offline: importing app_v84_hermes
 would boot Streamlit and print its warnings into the installer output.
@@ -441,6 +444,7 @@ install_dir, kb_dir = sys.argv[1], sys.argv[2]
 app_path = os.path.join(install_dir, 'app_v84_hermes.py')
 
 seeds = {}
+tree = ast.parse('')
 try:
     with open(app_path, 'r', encoding='utf-8') as handle:
         tree = ast.parse(handle.read(), filename=app_path)
@@ -490,6 +494,35 @@ for name in ('statistical_skills.json', 'strategy_skills.json'):
         results.append(name + '(已补种)')
     except OSError as exc:
         results.append(name + '(写入失败:' + type(exc).__name__ + ')')
+
+# team_name_map.json / league_map.json: API-Football 的队名与联赛对照表。
+# 数据取自 app 内嵌的 api_football_fixtures 模块（_sources 里那一份），不联网。
+# 只执行这一个纯标准库模块，不导入 app 本体；写盘语义由模块自己的
+# seed_map_files 决定：已存在且能解析出非空表就不动，否则写内嵌数据。
+try:
+    module_source = ''
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign):
+            continue
+        if not any(isinstance(t, ast.Name) and t.id == '_sources' for t in node.targets):
+            continue
+        if isinstance(node.value, ast.Dict):
+            for key_node, value_node in zip(node.value.keys, node.value.values):
+                if (isinstance(key_node, ast.Constant) and key_node.value == 'api_football_fixtures'
+                        and isinstance(value_node, ast.Constant)):
+                    module_source = value_node.value
+        break
+    seed_maps = None
+    if module_source:
+        namespace = {'__name__': 'api_football_fixtures', '__file__': '<embedded:api_football_fixtures>'}
+        exec(compile(module_source, '<embedded:api_football_fixtures>', 'exec'), namespace)
+        seed_maps = namespace.get('seed_map_files')
+    if callable(seed_maps):
+        results.extend(seed_maps(kb_dir))
+    else:
+        results.append('team_name_map.json/league_map.json(程序版本无内置对照表)')
+except Exception as exc:
+    results.append('team_name_map.json/league_map.json(补种失败:' + type(exc).__name__ + ')')
 print('KB_SEED:' + ('; '.join(results) if results else 'ok'))
 
 '@
@@ -501,11 +534,11 @@ Remove-Item $KbHelper -Force -ErrorAction SilentlyContinue
 $KbText = ("$KbOutput" -split "`n" | Where-Object { $_ -match 'KB_SEED:' } | Select-Object -Last 1)
 if ($KbText) { $KbText = $KbText.Trim() } else { $KbText = '' }
 if ($KbCode -eq 0 -and $KbText -eq 'KB_SEED:ok') {
-    Write-Ok "knowledge_base 已就绪（statistical_skills.json + strategy_skills.json 已存在且非空）"
+    Write-Ok "knowledge_base 已就绪（技能库 2 份 + API-Football 队名/联赛对照表 2 份均已存在且非空）"
 } elseif ($KbCode -eq 0 -and $KbText) {
     Write-Ok ("knowledge_base " + $KbText.Substring('KB_SEED:'.Length))
 } else {
-    Write-Warn "knowledge_base: $KbOutput（程序仍会以「本场未激活技能」继续）"
+    Write-Warn "knowledge_base: $KbOutput（程序仍会继续：技能库缺失按「本场未激活技能」，对照表缺失按内嵌副本）"
 }
 
 # ---------- 9. 启动脚本 ----------

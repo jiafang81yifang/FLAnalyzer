@@ -7,6 +7,8 @@ an embedded-source block in app_v84_hermes.py and writes an optional copy to
 from __future__ import annotations
 
 import argparse
+import ast
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -40,15 +42,27 @@ MODULES = [
 START = '# >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>'
 END = '# <<< FLANALYZER_EMBEDDED_RUNTIME_MODULES <<<'
 KB_DIR = ROOT / 'knowledge_base'
-KB_FILES = ['statistical_skills.json', 'strategy_skills.json']
+#: Every knowledge_base file the program ships. The skill files are embedded into
+#: SkillMatchingEngine._SEED_SKILLS; the two API-Football lookup tables are embedded
+#: into api_football_fixtures.py (which in turn rides inside the `_sources` payload).
+SKILL_KB_FILES = ['statistical_skills.json', 'strategy_skills.json']
+#: file name -> (payload key, constant name in api_football_fixtures.py)
+MAP_KB_FILES = {
+    'team_name_map.json': ('teams', 'EMBEDDED_TEAM_NAME_MAP'),
+    'league_map.json': ('leagues', 'EMBEDDED_LEAGUE_MAP'),
+}
+KB_FILES = [*SKILL_KB_FILES, *MAP_KB_FILES]
 SEED_START = '# >>> FLANALYZER_EMBEDDED_KNOWLEDGE_BASE >>>'
 SEED_END = '# <<< FLANALYZER_EMBEDDED_KNOWLEDGE_BASE <<<'
+MAPS_MODULE = ROOT / 'api_football_fixtures.py'
+MAPS_START = '# >>> FLANALYZER_EMBEDDED_FIXTURE_MAPS >>>'
+MAPS_END = '# <<< FLANALYZER_EMBEDDED_FIXTURE_MAPS <<<'
 
 
 def knowledge_base_skills() -> dict[str, list[dict]]:
     """Read the canonical knowledge_base JSON files that ship in the repository."""
     out: dict[str, list[dict]] = {}
-    for name in KB_FILES:
+    for name in SKILL_KB_FILES:
         path = KB_DIR / name
         if not path.exists():
             raise RuntimeError(f'knowledge base seed missing: {path}')
@@ -92,35 +106,180 @@ def refresh_seed_block(text: str) -> str:
     return text[:match.start()] + block + '\n' + text[match.end():]
 
 
+def knowledge_base_maps() -> dict[str, dict]:
+    """Read the two API-Football lookup tables (whole documents) from knowledge_base/."""
+    out: dict[str, dict] = {}
+    for name, (key, _const) in MAP_KB_FILES.items():
+        path = KB_DIR / name
+        if not path.exists():
+            raise RuntimeError(f'knowledge base map missing: {path}')
+        data = json.loads(path.read_text(encoding='utf-8'))
+        payload = data.get(key) if isinstance(data, dict) else None
+        if not isinstance(payload, dict) or not payload:
+            raise RuntimeError(f'knowledge base map is empty: {path}')
+        out[name] = data
+    return out
+
+
+def _python_literal(doc: dict, key: str) -> str:
+    """Render a map document as a Python dict literal, one mapping entry per line."""
+    lines = ['{']
+    for field, value in doc.items():
+        label = json.dumps(field, ensure_ascii=False)
+        if field == key and isinstance(value, dict):
+            lines.append(f'    {label}: {{')
+            for name, spec in value.items():
+                lines.append(
+                    f'        {json.dumps(name, ensure_ascii=False)}: {json.dumps(spec, ensure_ascii=False)},'
+                )
+            lines.append('    },')
+        else:
+            lines.append(f'    {label}: {json.dumps(value, ensure_ascii=False)},')
+    lines.append('}')
+    text = '\n'.join(lines)
+    # JSON true/false/null would not be Python literals; refuse instead of shipping a
+    # table that silently differs from the repository file.
+    if ast.literal_eval(text) != doc:
+        raise RuntimeError(f'map payload for {key!r} does not round-trip as a Python literal')
+    return text
+
+
+def build_maps_block() -> str:
+    """Emit the EMBEDDED_TEAM_NAME_MAP / EMBEDDED_LEAGUE_MAP block for api_football_fixtures.py."""
+    docs = knowledge_base_maps()
+    parts = [
+        MAPS_START,
+        '# Generated from knowledge_base/team_name_map.json + league_map.json by',
+        '# scripts/build_single_file.py. Do not hand-edit.',
+    ]
+    for name, (key, const) in MAP_KB_FILES.items():
+        parts.append(f'{const}: dict[str, Any] = {_python_literal(docs[name], key)}')
+    parts.append(MAPS_END)
+    return '\n'.join(parts)
+
+
+def refresh_maps_module() -> None:
+    """Rewrite the embedded-maps block in api_football_fixtures.py (only when it changed)."""
+    text = MAPS_MODULE.read_text(encoding='utf-8')
+    if MAPS_START not in text or MAPS_END not in text:
+        raise RuntimeError(f'embedded map sentinels missing in {MAPS_MODULE.name}')
+    before = text.split(MAPS_START, 1)[0]
+    after = text.split(MAPS_END, 1)[1]
+    updated = before + build_maps_block() + after
+    if updated != text:
+        MAPS_MODULE.write_text(updated, encoding='utf-8')
+
+
+def source_sha256(text: str) -> str:
+    """Hash of a module's text (as read with universal newlines), shared with the loader."""
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def build_id(hashes: dict[str, str]) -> str:
+    """One id for the whole embedded set: sha256 over the sorted name=hash lines."""
+    joined = '\n'.join(f'{name}={hashes[name]}' for name in sorted(hashes))
+    return hashlib.sha256(joined.encode('utf-8')).hexdigest()
+
+
 def build_block() -> str:
     sources = {name: (ROOT / f'{name}.py').read_text(encoding='utf-8') for name in MODULES}
+    hashes = {name: source_sha256(text) for name, text in sources.items()}
     payload = json.dumps(sources, ensure_ascii=False, indent=2)
+    hash_payload = json.dumps(hashes, indent=4)
     module_list = ', '.join(repr(name) for name in MODULES)
     return f'''{START}
 # Generated by scripts/build_single_file.py. Do not hand-edit this block.
+#
+# A sibling `<name>.py` next to the app is only used when its text hashes to the
+# embedded copy. Anything else (typically a stale file left in the install folder by
+# an older release) is ignored in favour of the embedded copy, which is the
+# authoritative version of this build. BLADE_PREFER_SIBLING_MODULES=1 flips that for
+# local development (edited a module, have not rebuilt yet).
+_FLANALYZER_EMBEDDED_BUILD_ID = {build_id(hashes)!r}
+_FLANALYZER_EMBEDDED_HASHES = {hash_payload}
+_FLANALYZER_EMBEDDED_STATUS = {{}}
+
+
 def _flanalyzer_install_embedded_runtime_modules():
-    """Install embedded runtime modules when sibling .py files are absent."""
+    """Install embedded runtime modules unless an identical sibling .py is importable."""
+    import hashlib as _fl_embed_hashlib
     import importlib.util as _fl_embed_importlib_util
+    import os as _fl_embed_os
     import sys as _fl_embed_sys
     import types as _fl_embed_types
 
+    def _fl_embed_file_sha(path):
+        try:
+            with open(path, 'r', encoding='utf-8') as handle:
+                return _fl_embed_hashlib.sha256(handle.read().encode('utf-8')).hexdigest()
+        except (OSError, UnicodeDecodeError, ValueError):
+            return ''
+
+    _prefer_sibling = str(
+        _fl_embed_os.environ.get('BLADE_PREFER_SIBLING_MODULES') or ''
+    ).strip().lower() in ('1', 'true', 'yes', 'on')
+    _status = _FLANALYZER_EMBEDDED_STATUS
+    _status.update({{
+        'build_id': _FLANALYZER_EMBEDDED_BUILD_ID,
+        'total': len(_FLANALYZER_EMBEDDED_HASHES),
+        'prefer_sibling': _prefer_sibling,
+        'embedded': [], 'sibling_same': [], 'already_loaded': [],
+        'mismatched': [],
+    }})
     _sources = {payload}
     for _name in ({module_list},):
+        _want = _FLANALYZER_EMBEDDED_HASHES.get(_name, '')
         if _name in _fl_embed_sys.modules:
+            _loaded_file = str(getattr(_fl_embed_sys.modules[_name], '__file__', '') or '')
+            _loaded_sha = _fl_embed_file_sha(_loaded_file) if _fl_embed_os.path.isfile(_loaded_file) else _want
+            if _loaded_sha and _loaded_sha != _want:
+                _status['mismatched'].append({{
+                    'name': _name, 'path': _loaded_file, 'local': _loaded_sha,
+                    'embedded': _want, 'used': 'sibling', 'why': 'already_loaded',
+                }})
+            else:
+                _status['already_loaded'].append(_name)
             continue
-        try:
-            if _fl_embed_importlib_util.find_spec(_name) is not None:
-                continue
-        except (ImportError, ValueError, AttributeError):
-            pass
         _src = _sources.get(_name)
         if not _src:
             continue
+        _origin = ''
+        try:
+            _spec = _fl_embed_importlib_util.find_spec(_name)
+            _origin = str(getattr(_spec, 'origin', '') or '') if _spec is not None else ''
+        except (ImportError, ValueError, AttributeError):
+            _spec = None
+        if _spec is not None:
+            _local = _fl_embed_file_sha(_origin) if _fl_embed_os.path.isfile(_origin) else ''
+            if _local and _local == _want:
+                _status['sibling_same'].append(_name)
+                continue
+            _entry = {{
+                'name': _name, 'path': _origin, 'local': _local or 'unreadable',
+                'embedded': _want, 'used': 'embedded', 'why': 'content_mismatch',
+            }}
+            if _prefer_sibling:
+                _entry['used'] = 'sibling'
+                _status['mismatched'].append(_entry)
+                print(
+                    f"ℹ️ [内嵌模块] {{_name}}.py 与内置版本不一致（本地 {{_entry['local'][:12]}} / "
+                    f"内置 {{_want[:12]}}），BLADE_PREFER_SIBLING_MODULES=1，按开关使用本地文件",
+                    flush=True,
+                )
+                continue
+            _status['mismatched'].append(_entry)
+            print(
+                f"⚠️ [内嵌模块] {{_name}}.py 与内置版本不一致（本地 {{_entry['local'][:12]}} / "
+                f"内置 {{_want[:12]}}），已改用内置版本"
+                "（开发期要用本地改动请设 BLADE_PREFER_SIBLING_MODULES=1）",
+                flush=True,
+            )
         _mod = _fl_embed_types.ModuleType(_name)
         _filename = f"<embedded:{{_name}}>"
         _mod.__file__ = _filename
         _mod.__package__ = ''
         _fl_embed_sys.modules[_name] = _mod
+        _status['embedded'].append(_name)
         # The embedded payload is generated from trusted repository module files.
         exec(compile(_src, _filename, 'exec'), _mod.__dict__)  # noqa: S102  # nosec B102
 
@@ -130,6 +289,7 @@ _flanalyzer_install_embedded_runtime_modules()
 
 
 def refresh_app() -> str:
+    refresh_maps_module()
     text = APP.read_text(encoding='utf-8')
     block = build_block()
     if START in text and END in text:
