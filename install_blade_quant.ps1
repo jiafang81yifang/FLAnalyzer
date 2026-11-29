@@ -45,7 +45,10 @@ try {
 #           +0球~7+ 均赔/比分表固定两页(0~3球/4~7+)且页间页尾各自成条
 # 2844f0c = 视角7顺位追踪矩阵接回报告(独立成条) + API-Football作市场数据补充源
 #           (向导里配 API_FOOTBALL_KEY，--check-api-football 可自检连通)
-$PinCommit = '2844f0ca392a740ceae85ecf78613ee98ccbe5fb'
+# a1231a9 = 31表表头分组+来源缩写澳比/竞比+全等宽+Δ列名自解释
+#           +0球~7+表按市均前15网格重排+报告数值统一定点2位
+#           +测试串扰根修(全量读数恢复可信，不再有随机红)
+$PinCommit = 'a1231a936f9a9421c307253f807f351fdd912f98'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
