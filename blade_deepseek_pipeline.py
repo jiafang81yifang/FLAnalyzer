@@ -1181,6 +1181,182 @@ def tg_open_tag_stack(text: Any) -> list[str]:
     return stack
 
 
+#: Telegram HTML 解析器认的全部标签名（tdlib `parse_html`）。名单外的 `<foo>`
+#: 会让整条 400 ``Unsupported start tag``，最后校验把它们当正文转义。
+_TG_SUPPORTED_TAGS: frozenset[str] = frozenset({
+    'a', 'b', 'strong', 'i', 'em', 's', 'strike', 'del', 'u', 'ins',
+    'tg-spoiler', 'tg-emoji', 'span', 'pre', 'code', 'blockquote',
+})
+
+_TG_ANY_TAG_RE = re.compile(r'<(/?)([a-zA-Z][a-zA-Z0-9-]*)([^<>]*)>')
+
+
+def repair_tg_html_chunk(text: Any) -> tuple[str, list[str]]:
+    """一条**即将发出**的消息的最后校验：返回 `(能被 Telegram 接受的 HTML, 补了什么)`。
+
+    `tg_open_tag_stack` 只回答「还有谁没关」，按设计忽略多余的闭合标签；
+    可 Telegram 对两种都 400：少了 `</pre>` 是 ``Can't find end tag``，
+    多了 `</pre>`（块从表体中间开始）是 ``Unexpected end tag at byte offset N``，
+    交叉闭合 `<b><i></b>` 是 ``Unmatched end tag``。线上两类成对出现，只查
+    一类就放过一半。这里三类一起查、一起补：
+
+      * 多余的闭合标签 → 块首补对应开标签（块是从这个标签里面切出来的）；
+      * 交叉闭合 → 先关内层、关本层、再重开内层；
+      * 没关的标签 → 块尾补闭合；
+      * 不是任何 Telegram 标签的 `<`（`a < b`、`<foo>`）→ 转义成 `&lt;`。
+
+    `notes` 为空时返回值与输入**逐字相同**。非空说明装配/切分层漏了，调用方
+    必须打日志——这道校验只是保险，不是正常路径。
+    """
+    s = str(text or '')
+    notes: list[str] = []
+    tokens: list[tuple[str, str, bool]] = []  # (原文, 标签名或'', 是否闭合)
+    pos = 0
+    plain_start = 0
+    while True:
+        lt = s.find('<', pos)
+        if lt < 0:
+            break
+        match = _TG_ANY_TAG_RE.match(s, lt)
+        name = match.group(2).lower() if match else ''
+        if not match or name not in _TG_SUPPORTED_TAGS or (
+            match.group(1) != '/' and match.group(3).rstrip().endswith('/')
+        ):
+            if s[plain_start:lt]:
+                tokens.append((s[plain_start:lt], '', False))
+            tokens.append(('&lt;', '', False))
+            notes.append(f'转义非标签的 "<"（offset {lt}）')
+            pos = plain_start = lt + 1
+            continue
+        if s[plain_start:lt]:
+            tokens.append((s[plain_start:lt], '', False))
+        tokens.append((match.group(0), name, match.group(1) == '/'))
+        pos = plain_start = match.end()
+    if s[plain_start:]:
+        tokens.append((s[plain_start:], '', False))
+
+    stray: list[str] = []
+    stack: list[str] = []
+    for _raw, name, closing in tokens:
+        if not name:
+            continue
+        if not closing:
+            stack.append(name)
+        elif name in stack:
+            stack = _tg_pop_tag(stack, name)
+        else:
+            stray.append(name)
+    prefix = [(f'<{name}>', name, False) for name in reversed(stray)]
+    if prefix:
+        notes.append('块首补开标签 ' + ''.join(raw for raw, _n, _c in prefix))
+
+    out: list[str] = []
+    opened: list[tuple[str, str]] = []  # (开标签原文, 名)
+    for raw, name, closing in [*prefix, *tokens]:
+        if not name:
+            out.append(raw)
+            continue
+        if not closing:
+            opened.append((raw, name))
+            out.append(raw)
+            continue
+        names = [n for _r, n in opened]
+        if names and names[-1] == name:
+            opened.pop()
+            out.append(raw)
+            continue
+        if name not in names:
+            notes.append(f'丢弃无法配对的 {raw}')
+            continue
+        cut = len(names) - names[::-1].index(name) - 1
+        inner = opened[cut + 1:]
+        notes.append(f'交叉闭合 {raw} 前先关 ' + ''.join(f'</{n}>' for _r, n in reversed(inner)))
+        out.extend(f'</{n}>' for _r, n in reversed(inner))
+        out.append(raw)
+        out.extend(r for r, _n in inner)
+        opened = opened[:cut] + inner
+    if opened:
+        tail = ''.join(f'</{n}>' for _r, n in reversed(opened))
+        notes.append(f'块尾补闭合 {tail}')
+        out.append(tail)
+    return (''.join(out) if notes else s), notes
+
+
+def tg_html_tag_defects(text: Any) -> list[str]:
+    """这段 HTML 交给 Telegram 会不会 400？空列表 = 不会。判据与 `repair_tg_html_chunk` 同一份。"""
+    return repair_tg_html_chunk(text)[1]
+
+
+def drop_tg_lines_keeping_tags(lines: list[str], drop: list[bool]) -> list[str]:
+    """按行剔除，但**被剔除行上的成对标签不跟着丢**。
+
+    渲染后的 HTML 里，`<pre>` 挂在表体第一行行首、`</pre>` 挂在最后一行行尾。
+    按行过滤（关闭引擎名、关闭章节）一旦正好丢掉这两行之一，剩下的那半个标签
+    就让整条消息 400——实测：表首行含「泊松融合」被丢，`</pre>` 落单，
+    ``Unexpected end tag``。这里把被丢行上的标签留下：在被丢的连续行内部
+    自己配上对的直接消掉；多出来的闭合挂到上一条保留行尾，多出来的开标签
+    挂到下一条保留行首。被丢行上没有标签时，与普通的按行过滤完全一样。
+    """
+    kept: list[str] = []
+    residue: list[tuple[str, str, bool]] = []
+
+    def _settle(next_line: str | None) -> str | None:
+        closers: list[str] = []
+        openers: list[tuple[str, str]] = []
+        for raw, name, closing in residue:
+            if not closing:
+                openers.append((raw, name))
+            elif openers and name in [n for _r, n in openers]:
+                names = [n for _r, n in openers]
+                openers = openers[:len(names) - names[::-1].index(name) - 1]
+            else:
+                closers.append(raw)
+        residue.clear()
+        if closers:
+            if kept:
+                kept[-1] = kept[-1] + ''.join(closers)
+            elif next_line is not None:
+                next_line = ''.join(closers) + next_line
+        lead = ''.join(raw for raw, _n in openers)
+        if next_line is not None:
+            return lead + next_line
+        if lead and kept:
+            kept[-1] = kept[-1] + lead
+        return None
+
+    for line, gone in zip(lines, drop):
+        if not gone:
+            kept.append(_settle(line) if residue else line)
+            continue
+        for match in _TG_TAG_RE.finditer(line):
+            name = match.group(2).lower()
+            if name not in _TG_BALANCE_TAGS:
+                continue
+            closing = match.group(1) == '/'
+            if not closing and match.group(3).rstrip().endswith('/'):
+                continue
+            residue.append((match.group(0), name, closing))
+    if residue:
+        _settle(None)
+    return kept
+
+
+def _tg_safe_hard_cut(window: str, cut: int) -> int:
+    """按长度硬切时，切点不许落在 `<…>` 标签或 `&…;` 实体中间：退到它们的开头。
+
+    只有「一整行比一条消息还长」才会走到硬切。切在 `<b` 与 `>粗</b>` 之间，
+    前一条 ``Unclosed start tag``、后一条 ``Unexpected end tag at byte offset 4``
+    （实测）；切在 `&am` 与 `p;` 之间，两边都显示成乱码。
+    """
+    lt = window.rfind('<', 0, cut)
+    if lt > 0 and window.rfind('>', 0, cut) < lt:
+        cut = lt
+    amp = window.rfind('&', 0, cut)
+    if amp > 0 and re.fullmatch(r'&#?[a-zA-Z0-9]{0,10}', window[amp:cut]):
+        cut = amp
+    return cut
+
+
 def _tg_stack_at_offsets(text: str) -> list[tuple[int, tuple[str, ...]]]:
     """每个偏移处的未闭合标签栈：`[(offset, stack), ...]`，按 offset 升序。
 
@@ -1207,13 +1383,24 @@ def _tg_balanced_cut(window: str) -> int:
 
     优先取最靠后的那个（块尽量装满）。只认换行位置：切在行中间会把表格行劈成
     两半（读者看到半行），而且那一行上的标签栈虽为空、行本身仍是断的。
+
+    换行处的栈 = 它之前最后一个标签结束时的栈。不能拿「标签结束位置」与
+    「换行位置」求交集：标签以 `>` 结束、换行以 `\\n` 结束，两者永远不重合，
+    交集恒空——那样本函数永远返回 -1，切分器每次都退化成在 `limit` 处硬切
+    （行被劈开，或切进 `<b` 与 `>` 之间）。
     """
-    newlines = {index + 1 for index, char in enumerate(window) if char == '\n'}
-    candidates = [
-        offset for offset, stack in _tg_stack_at_offsets(window)
-        if not stack and offset in newlines
-    ]
-    return max(candidates) if candidates else -1
+    marks = _tg_stack_at_offsets(window)
+    mark_index = 0
+    current: tuple[str, ...] = ()
+    best = -1
+    for index, char in enumerate(window):
+        offset = index + 1
+        while mark_index < len(marks) and marks[mark_index][0] <= offset:
+            current = marks[mark_index][1]
+            mark_index += 1
+        if char == '\n' and not current:
+            best = offset
+    return best
 
 
 def balance_tg_html_chunks(chunks: list[str]) -> list[str]:
@@ -1240,12 +1427,11 @@ def balance_tg_html_chunks(chunks: list[str]) -> list[str]:
             out.append(text)
             carried = []
             continue
-        # 上一块留了未闭合标签时，本块开头必须先把它们补上；如果本块自己
-        # 已经以闭合标签开头（切分器在标签内部切过），就不再重复补——否则
-        # 会多出一层嵌套。
-        closed_prefix = ''.join(f'</{name}>' for name in reversed(carried))
-        needs_prefix = bool(carried) and not text.lstrip().startswith(closed_prefix)
-        prefix = ''.join(f'<{name}>' for name in carried) if needs_prefix else ''
+        # 上一块留了未闭合标签时，本块开头必须先把它们补上——即使本块正好以
+        # 同名闭合标签开头：上一块尾部已经补过 `</pre>`，这里不补开标签，本块
+        # 开头那个 `</pre>` 就落单，Telegram 报 ``Unexpected end tag at byte
+        # offset 0``（实测）。补出来的是一对空标签，Telegram 接受。
+        prefix = ''.join(f'<{name}>' for name in carried)
         combined = prefix + text
         stack = tg_open_tag_stack(combined)
         suffix = ''.join(f'</{name}>' for name in reversed(stack))
@@ -1287,7 +1473,11 @@ def split_tg_html_preserving_pre(text: Any, max_len: int = 3900) -> list[str]:
                 # 前置分页符会切出一个空串：它不是一页，别让调用方多发一条空消息
                 continue
             chunks.extend(split_tg_html_preserving_pre(page, limit))
-        return chunks or ['']
+        # 分页符本该落在标签外（`format_matrix_dual_prejudge_html` 保证）。若某个
+        # 装配方仍把它放进了 `<pre>`，两页一页缺尾、一页缺头——线上 `Can't find
+        # end tag` 紧跟 `Unexpected end tag at byte offset 38` 就是这一对。跨页
+        # 再平衡一次；各页本来平衡时一个字符都不改。
+        return balance_tg_html_chunks(chunks) if chunks else ['']
     if len(s) <= limit:
         return [s] if s else ['']
     chunks: list[str] = []
@@ -1302,14 +1492,14 @@ def split_tg_html_preserving_pre(text: Any, max_len: int = 3900) -> list[str]:
             # 否则 Telegram 对第一条报 `Can't find end tag`、对第二条报
             # `Unexpected end tag`，两边一起 400。
             newline = window.rfind('\n')
-            cut = newline + 1 if newline > 0 else limit
+            cut = newline + 1 if newline > 0 else _tg_safe_hard_cut(window, limit)
             carried = _tg_stack_at_offsets(remaining[:cut])[-1][1]
             head = remaining[:cut] + ''.join(f'</{name}>' for name in reversed(carried))
             chunks.append(head)
             remaining = ''.join(f'<{name}>' for name in carried) + remaining[cut:]
             continue
         if cut <= 0:
-            cut = limit
+            cut = _tg_safe_hard_cut(window, limit)
         head, remaining = remaining[:cut], remaining[cut:]
         if head:
             chunks.append(head)
@@ -5281,17 +5471,19 @@ class DeepSeekAnalyzer:
         raw = str(text or '')
         if not raw.strip():
             return raw
-        kept: list[str] = []
+        lines = raw.split('\n')
+        drop: list[bool] = []
         dropping = False
-        for line in raw.split('\n'):
+        for line in lines:
             title = DeepSeekAnalyzer._section_title(line)
             if title:
                 dropping = any(
                     mark in title for mark in DeepSeekAnalyzer.CLOSED_ENGINE_SECTION_MARKS
                 )
-            if not dropping:
-                kept.append(line)
-        return '\n'.join(kept)
+            drop.append(dropping)
+        # `send_tg` 对已渲染的 HTML 也调这里：被剔除的行上若挂着 `<pre>`/`</pre>`，
+        # 必须把标签留给相邻行，否则剩下的半个标签让整条消息 400。
+        return '\n'.join(drop_tg_lines_keeping_tags(lines, drop))
 
     @staticmethod
     def summarize_hot_top8_hit_rate(items: Any) -> dict[str, Any]:
