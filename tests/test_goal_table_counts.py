@@ -59,6 +59,7 @@ def test_goal_payload_reports_unavailable_when_no_average_column_was_computed() 
     assert built['score_options'] == 2
     assert built['reason'] == (
         '总进球均赔一档都没算出（0/8），表的核心列全空；'
+        '三个来源各给了（市场 0 档、竞比 0 档、500均 0 档）；'
         '比分赔率虽有 2 项，均赔仍缺'
     )
 
@@ -67,7 +68,10 @@ def test_goal_payload_reports_unavailable_when_nothing_at_all() -> None:
     """既没有均赔也没有比分赔率：仍是不可用，原因是另一句（手抄常量）。"""
     built = app.goal_table_payload(rec={}, payload={})
     assert built['available'] is False
-    assert built['reason'] == '缺总进球均赔且无比分赔率，本场 0球~7+ 分布未形成'
+    assert built['reason'] == (
+        '缺总进球均赔且无比分赔率，本场 0球~7+ 分布未形成'
+        '（三个来源各给了：市场 0 档、竞比 0 档、500均 0 档）'
+    )
 
 
 def test_goal_payload_is_available_once_any_average_column_exists() -> None:

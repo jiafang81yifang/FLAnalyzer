@@ -600,6 +600,19 @@ REASON_LABELS: dict[str, str] = {
     'home': '主队',
     'away': '客队',
     'draw': '平局',
+    # ---- 总进球盘（竞彩 `total_goals_odds` / API-Football `Exact Goals Number`） ----
+    # 这两处字典的键是进球档位本身。以前逐键格式化会把 `0` 印成
+    # 「未登记字段（0）」，一张六盘口事实板里八个格子全是那句废话。
+    '0': '0球',
+    '1': '1球',
+    '2': '2球',
+    '3': '3球',
+    '4': '4球',
+    '5': '5球',
+    '6': '6球',
+    '7': '7球',
+    '7+': '7+',
+    '7plus': '7+',
     'over': '大球',
     'under': '小球',
     'line': '盘口线',
@@ -4635,10 +4648,24 @@ class DeepSeekAnalyzer:
         以前缺口只在门禁的拒发原因里出现过一次，正文里既没有这一节、
         也没有任何一行说「这块没有」。现在它是一节固定内容：
         六块全在就六行真值，缺几块就有几行点名的 `无数据`，绝不省略。
+
+        另外：**API-Football 抓到的三项市场必须看得见**。波胆走 31 表与 0球~7+ 表，
+        1x2 / 亚盘 / 大小球原本抓到了却只在日志里——这里给它们在对应盘口行下面
+        各挂一行 `外盘` 标注（`api_football_boards`），澳客那一行照旧，两者不混。
+        总进球（`Exact Goals Number`）同样挂一行，因为它是 0球~7+ 表均赔的主源。
         """
         src: dict[str, Any] = source if isinstance(source, dict) else {}
         gap_info = gaps if isinstance(gaps, dict) else DeepSeekAnalyzer.data_gap_report()
         missing = set(gap_info.get('boards') or [])
+        # 外盘那几行可能挂在顶层（`six_market_union` 的并集结果），也可能只在
+        # `six_market_mobile` 里（直接拿记录/包调本函数时）。两处都认，
+        # 免得「抓到了但这一层没并上来」又变回不显示。
+        af_boards = src.get('api_football_boards')
+        if not isinstance(af_boards, dict) or not af_boards:
+            inner = src.get('six_market_mobile')
+            af_boards = inner.get('api_football_boards') if isinstance(inner, dict) else None
+        af_boards = af_boards if isinstance(af_boards, dict) else {}
+        af_lines = DeepSeekAnalyzer._format_api_football_board_lines(af_boards)
         lines = ['🔎【六盘口事实板】']
         for label, key in DeepSeekAnalyzer.SIX_MARKET_BOARDS:
             value = src.get(key)
@@ -4648,9 +4675,50 @@ class DeepSeekAnalyzer:
                 else:
                     why = '本次未解析出——竞彩 oddsData 里有，属解析/抓取问题'
                 lines.append(f'  {label}：' + DeepSeekAnalyzer.unavailable_line(why))
+                # 澳客这一块缺、但 API-Football 有：把外盘那行接在后面，
+                # 读者至少知道「这块不是没数据，是澳客没给」。
+                lines.extend(af_lines.get(key) or [])
                 continue
             lines.append(f'  {label}：{DeepSeekAnalyzer._format_board_value(value)}')
+            lines.extend(af_lines.get(key) or [])
         return lines
+
+    @staticmethod
+    def _format_api_football_board_lines(af_boards: Any) -> dict[str, list[str]]:
+        """API-Football 三项市场 → 六盘口事实板里的附加行（键与六盘口同）。
+
+        只列**真拿到报价**的项；一家都没有时返回空 dict（调用方不追加任何行）。
+        文案统一 `外盘（公司名）`，与澳客那一行分开写——两套盘口不能混成一行，
+        否则读者分不清这个数字是谁家的。
+        """
+        boards = af_boards if isinstance(af_boards, dict) else {}
+        bookmaker = str(boards.get('bookmaker') or '').strip()
+        tag = f'外盘（{bookmaker}）' if bookmaker else '外盘'
+        out: dict[str, list[str]] = {}
+        winner = boards.get('match_winner')
+        if isinstance(winner, dict) and winner:
+            parts = []
+            for side, cn in (('Home', '主胜'), ('Draw', '平'), ('Away', '客胜')):
+                if winner.get(side) is not None:
+                    parts.append(f'{cn}={winner[side]:g}')
+            if parts:
+                out.setdefault('odds_1x2', []).append(f'    {tag}：' + ' '.join(parts))
+        if boards.get('asian_handicap') is not None:
+            label = str(boards.get('asian_handicap_label') or boards.get('asian_handicap'))
+            out.setdefault('asian_handicap', []).append(f'    {tag}：让球 {label}')
+        if boards.get('ou_line') is not None:
+            out.setdefault('ou_line', []).append(
+                f"    {tag}：大 {boards.get('ou_line'):g}"
+                f"（{boards.get('ou_over') if boards.get('ou_over') is not None else '—'}）"
+                f" / 小 {boards.get('ou_line'):g}"
+                f"（{boards.get('ou_under') if boards.get('ou_under') is not None else '—'}）"
+            )
+        total_goals = boards.get('total_goals')
+        if isinstance(total_goals, dict) and total_goals:
+            out.setdefault('total_goals_odds', []).append(
+                f'    {tag}：' + ' '.join(f'{k}={v:g}' for k, v in total_goals.items())
+            )
+        return out
 
     @staticmethod
     def _format_board_value(value: Any) -> str:
