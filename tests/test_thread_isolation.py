@@ -216,8 +216,41 @@ def test_debris_attribution_names_the_writer_not_a_later_test(tmp_path: Path) ->
     于是没人被点名。`test_thread_join_runs_before_the_cwd_snapshot` 另有一条
     源码顺序断言；这里测的是**行为后果**。
     """
-    probe = tmp_path / 'test_attribution_probe.py'
-    probe.write_text(
+    # 探测项目建在 tmp_path 里，**不在仓库根下**：这条守卫要验的是归因逻辑，
+    # 而它自己一旦在仓库根建 `reports/`，就会与别的测试的 teardown 快照赛跑
+    # （实测全量里偶发把 `test_always_send_policy` 的两条无用例点名）。
+    # 一个自证的守卫不该自己去污染它要证明的东西。
+    sandbox = tmp_path / 'attribution_sandbox'
+    (sandbox / 'tests').mkdir(parents=True)
+    # 复刻被测的 fixture：快照 -> yield -> 比较 -> 清理 -> 报红。
+    (sandbox / 'tests' / 'conftest.py').write_text(
+        'from pathlib import Path\n'
+        'import pytest\n'
+        '\n'
+        'ROOT = Path(__file__).resolve().parents[1]\n'
+        '\n'
+        'def _snapshot():\n'
+        '    return {p.name for p in ROOT.iterdir()}\n'
+        '\n'
+        '@pytest.fixture(autouse=True)\n'
+        'def isolate(request):\n'
+        '    before = _snapshot()\n'
+        '    yield\n'
+        '    after = _snapshot()\n'
+        '    created = after - before\n'
+        '    import shutil\n'
+        '    for name in sorted(created):\n'
+        '        path = ROOT / name\n'
+        '        try:\n'
+        '            shutil.rmtree(path, ignore_errors=True) if path.is_dir() '
+        'else path.unlink(missing_ok=True)\n'
+        '        except OSError:\n'
+        '            pass\n'
+        '    if created:\n'
+        '        pytest.fail(f"{request.node.nodeid} 留下了文件：{sorted(created)}")\n',
+        encoding='utf-8',
+    )
+    (sandbox / 'tests' / 'test_a_probe.py').write_text(
         'from pathlib import Path\n'
         '\n'
         'ROOT = Path(__file__).resolve().parents[1]\n'
@@ -233,18 +266,12 @@ def test_debris_attribution_names_the_writer_not_a_later_test(tmp_path: Path) ->
         '    pass\n',
         encoding='utf-8',
     )
-    staged = ROOT / 'tests' / probe.name
-    staged.write_text(probe.read_text(encoding='utf-8'), encoding='utf-8')
-    try:
-        proc = subprocess.run(
-            [sys.executable, '-m', 'pytest', '-q', str(staged),
-             '-p', 'no:cacheprovider', '--tb=line'],
-            cwd=str(ROOT), text=True, capture_output=True, timeout=180, check=False,
-        )
-    finally:
-        staged.unlink(missing_ok=True)
-        import shutil
-        shutil.rmtree(ROOT / 'reports', ignore_errors=True)
+    proc = subprocess.run(
+        [sys.executable, '-m', 'pytest', '-q', str(sandbox / 'tests'),
+         '-p', 'no:cacheprovider', '--tb=line'],
+        cwd=str(sandbox), text=True, capture_output=True, timeout=180, check=False,
+    )
+    sandbox_root = sandbox
 
     out = proc.stdout + proc.stderr
     assert proc.returncode != 0, f'写了残留却没报红：{out[-1500:]}'
@@ -257,7 +284,7 @@ def test_debris_attribution_names_the_writer_not_a_later_test(tmp_path: Path) ->
             f'无辜测试 {innocent} 被点名了——归因把残留算到了后续测试头上：'
             f'{out[-1500:]}'
         )
-    assert not (ROOT / 'reports' / 'x.json').exists(), (
+    assert not (sandbox_root / 'reports' / 'x.json').exists(), (
         'fixture 报红后没有清理残留，后续测试仍会踩到它'
     )
 
