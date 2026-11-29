@@ -271,7 +271,26 @@ def _referers_for(url: str) -> list[str]:
       * `Referer: .../soccer/match/<id>/` 或 `/odds/` → 200
     所以对 /soccer/match/<id>/xxx/ 这类页面，先用「同场次页」当来源，
     首页只作最后兜底。手机页用手机赛程页。
+
+    现场核对（2026-11-29，500 侧）：`odds.500.com` 不带 Referer 时稳定回
+    988 字节的 EdgeOne 挑战页（HTTP 200，正文只有 `EO_Bot_Ssid` 脚本）；
+    带**同站** Referer 就返回真页面。三条 500 域名各自给一个同站来源：
+    `odds.` 用 live 比分盘、`trade.` 用竞彩大厅、`live.` 用自身首页。
+    这类 Referer 与澳客无关，不能借用 `www.okooo.com`。
     """
+    host = ''
+    try:
+        from urllib.parse import urlparse
+
+        host = (urlparse(url).hostname or '').lower()
+    except Exception:  # noqa: BLE001 - 解析失败按未知主机处理，退回默认
+        host = ''
+    if host.endswith('500.com'):
+        if host.startswith('odds.'):
+            return ['https://live.500.com/']
+        if host.startswith('trade.'):
+            return ['https://trade.500.com/jczq/']
+        return ['https://live.500.com/']
     if 'm.okooo.com' in url:
         return [_MOBILE_WARMUP_URL]
     found = re.search(r'https?://[^/]+(/soccer/match/\d+/)', url)
@@ -395,6 +414,10 @@ def _http_attempt(url: str, *, proxies: Any, session: Any, referer: str,
     info['bytes'] = len(resp.content or b'')
     info['encoding'] = str(resp.encoding or '').lower()
     info['cache_hit'] = _cache_hit(info)
+    # 原始字节必须原样带出来：500 的 trade 页是 gb2312 正文 + 中段 UTF-8 键的混编，
+    # `decode_okooo_html` 在这种页面上会把全部中文解成替换符。调用方（live500_board）
+    # 需要字节本身才能按「谁解出的中文更多」来选编码，只给它已经解坏的字符串就无从补救。
+    info['content'] = bytes(resp.content or b'')
     html = decode_okooo_html(resp.content or b'', resp.headers)
     info['html'] = html
     title = re.search(r'<title[^>]*>(.*?)</title>', html, re.DOTALL | re.IGNORECASE)
@@ -415,8 +438,14 @@ def _http_attempt(url: str, *, proxies: Any, session: Any, referer: str,
     return info
 
 
-def _fetch_detail(url: str, proxies: Any = None, session: Any = None, retries: int = 1, timeout: int = 15) -> dict[str, Any]:
+def _fetch_detail(url: str, proxies: Any = None, session: Any = None, retries: int = 1, timeout: int = 15,
+                  referer: Any = None, *, only_referer: Any = None) -> dict[str, Any]:
     """抓一个页面并把「实际发生了什么」原样带回来，供不可用原因使用。
+
+    `referer` 给了就只用它一个（调用方明确知道该发哪个来源时用：500 的
+    `odds.500.com` 不带同站 Referer 会被 EdgeOne 挑战页挡掉，而澳客那套
+    Referer 候选对它毫无用处——用错了只会白跑两趟）。不给就走
+    `_referers_for(url)` 的候选链。
 
     返回 {ok, url, status, bytes, title, blocked, error, html, encoding, referer}
     外加缓存证据 `origin_blocked` / `cache_hit` / `age` / `x_cache_status` / `server`。
@@ -437,23 +466,26 @@ def _fetch_detail(url: str, proxies: Any = None, session: Any = None, retries: i
     路径不对」与「出口被拦」。返回里带 `referers_tried` / `warm_session_used`。
     """
     is_mobile = 'm.okooo.com' in url
-    referers = _referers_for(url) or [_WARMUP_URL]
+    # `only_referer` 是「只发这一个来源」的显式覆盖（500 需要同站 Referer，澳客那套
+    # 候选对它没用）；`referer` 保留给旧调用点，语义相同、同样只发一个。
+    forced = str(only_referer or referer or '')
+    referers = [forced] if forced else (_referers_for(url) or [_WARMUP_URL])
     active_session = session
     info: dict[str, Any] = {}
     last_error = ''
     tried: list[str] = []
     referers_tried: list[str] = []
-    for referer in referers:
-        referers_tried.append(referer)
+    for candidate in referers:
+        referers_tried.append(candidate)
         info = _http_attempt(
-            url, proxies=proxies, session=active_session, referer=referer, timeout=timeout,
+            url, proxies=proxies, session=active_session, referer=candidate, timeout=timeout,
         )
         info['referers_tried'] = list(referers_tried)
         if info['ok']:
             info['error'] = ''
             return info
         last_error = str(info.get('error') or 'empty response')
-        tried.append(f'{referer} → {last_error}')
+        tried.append(f'{candidate} → {last_error}')
         if info['origin_blocked']:
             # 这个 Referer 被拦：先别下结论，换下一个候选。
             continue
