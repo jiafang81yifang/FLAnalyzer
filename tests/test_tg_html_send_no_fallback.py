@@ -94,11 +94,12 @@ def test_send_tg_html_mode_succeeds_without_parse_fallback(monkeypatch, capsys) 
     assert len(calls) == len(pipe.split_tg_html_preserving_pre(html, 4000))
 
 
-def test_send_tg_still_falls_back_for_a_genuinely_broken_tag(monkeypatch, capsys) -> None:
-    """对照组：真的坏标签**必须**仍然回退纯文本。
+def test_send_tg_repairs_a_genuinely_broken_tag_before_posting(monkeypatch, capsys) -> None:
+    """对照组：真的坏标签**不许发出去**——发送前最后校验补齐、打日志，HTML 一次送达。
 
-    这条证明上一条不是因为「假 _tg_post 永远返回成功」才通过：
-    同一个假实现遇到坏 HTML 会返回 PARSE_ERROR，`send_tg` 也确实回退了。
+    这条证明上一条不是因为「假 _tg_post 永远返回成功」才通过：同一个假实现
+    对原始坏 HTML 会返回 PARSE_ERROR（先断言这一点），而 `send_tg` 交给它的
+    是补齐后的正文，于是一次都没有 400。
     """
     calls: list[dict] = []
 
@@ -109,14 +110,40 @@ def test_send_tg_still_falls_back_for_a_genuinely_broken_tag(monkeypatch, capsys
             return 'PARSE_ERROR'
         return True
 
+    broken = '<pre>| 1 | 2 |'
+    assert _fake_post('', {'text': broken, 'parse_mode': 'HTML'}) == 'PARSE_ERROR'
+    calls.clear()
+
     monkeypatch.setattr(app, '_tg_post', _fake_post)
     monkeypatch.setattr(app, 'SNIPER_BOT_TOKEN', '123456789:AAFakeTokenForOfflineTestsOnly')
     monkeypatch.setattr(app, 'current_tg_chat_id', lambda: '1')
 
-    assert app.send_tg('<pre>| 1 | 2 |', parse_mode='HTML') is True
+    assert app.send_tg(broken, parse_mode='HTML') is True
+    captured = capsys.readouterr()
+    assert 'HTML解析失败' not in captured.out
+    assert '[TG标签校验] 单条消息' in captured.out
+    assert '块尾补闭合 </pre>' in captured.out
+    assert [call.get('parse_mode') for call in calls] == ['HTML']
+    assert calls[0]['text'] == '<pre>| 1 | 2 |</pre>'
+
+
+def test_send_tg_still_falls_back_when_telegram_rejects_anyway(monkeypatch, capsys) -> None:
+    """标签平衡之外的原因让 Telegram 仍回 400 时，纯文本回退还在（最后一道网）。"""
+    calls: list[dict] = []
+
+    def _fake_post(url, payload):
+        calls.append(dict(payload))
+        return 'PARSE_ERROR' if payload.get('parse_mode') == 'HTML' else True
+
+    monkeypatch.setattr(app, '_tg_post', _fake_post)
+    monkeypatch.setattr(app, 'SNIPER_BOT_TOKEN', '123456789:AAFakeTokenForOfflineTestsOnly')
+    monkeypatch.setattr(app, 'current_tg_chat_id', lambda: '1')
+
+    assert app.send_tg('<b>标题</b>\n正文', parse_mode='HTML') is True
     captured = capsys.readouterr()
     assert 'HTML解析失败' in captured.out
     assert [call.get('parse_mode') for call in calls] == ['HTML', None]
+    assert calls[1]['text'] == '标题\n正文'
 
 
 @pytest.mark.parametrize('marker', [

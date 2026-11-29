@@ -1374,6 +1374,10 @@ def _check_split(text: str) -> list[tuple[str, str]]:
     for chunk in chunks:
         if len(chunk) > MAX_TG_LEN:
             out.append(('E5', f'chunk_too_long:{len(chunk)}'))
+        # 无损比对把标签串整个剥掉，看不见「这一块自己平衡吗」；Telegram 逐条
+        # 解析，缺一个 `</pre>` 或多一个 `</pre>` 都是 400。
+        if PIPE.tg_html_tag_defects(chunk):
+            out.append(('E5', 'chunk_tag_unbalanced'))
         if '\x0c' in chunk:
             out.append(('E5', 'page_break_survived_into_a_chunk'))
     return out
