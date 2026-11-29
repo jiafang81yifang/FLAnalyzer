@@ -16,7 +16,19 @@ from typing import Any
 
 import requests
 
+#: 对账缺口的默认落盘路径。**生产默认值就是这一行，没有变**。
+#: 需要重定向的场景（测试、跑批）用 `OKOOO_STORE_PATH`，与既有的
+#: `OKOOO_CACHE_DIR` 同一套约定 —— 该变量在**调用时**读取，因此对子进程
+#: 也生效（`scripts/full_audit.py`、`scripts/scan_report_surfaces.py` 这类
+#: 被测试以子进程方式驱动的脚本也能被指向临时目录）。
 _STORE = Path('reports/six_market_contradictions.json')
+_STORE_ENV = 'OKOOO_STORE_PATH'
+
+
+def _store_path() -> Path:
+    """对账缺口的默认落盘路径（调用时读 env，不在 import 时固化）。"""
+    override = os.environ.get(_STORE_ENV)
+    return Path(override) if override else _STORE
 
 
 # ---- HTTP/cache helpers ----
@@ -3176,9 +3188,10 @@ def six_market_fetch_blocked(record: dict[str, Any]) -> bool:
 
 
 def _contradiction_store(match_id: Any = None) -> Path:
+    base = _store_path()
     if match_id in (None, ''):
-        return _STORE
-    return _STORE.with_name(f'six_market_contradictions_{_safe_id(match_id)}.json')
+        return base
+    return base.with_name(f'six_market_contradictions_{_safe_id(match_id)}.json')
 
 
 def save_six_market_contradictions(match_id_or_items: Any, items: Any = None) -> bool:
