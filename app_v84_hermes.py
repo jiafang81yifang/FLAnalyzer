@@ -4031,6 +4031,7 @@ try:
         compute_score_occ,
         get_deepseek_analyzer,
         paginate_grid_section,
+        reason_label,
     )
     try:
         bind_hermes_runtime(
@@ -4048,6 +4049,9 @@ except Exception as _ds_pipe_err:  # noqa: BLE001 - intentional degraded-mode gu
     print(f"   ❌ [DeepSeek管线] blade_deepseek_pipeline 加载失败: {_ds_pipe_err}")
     DeepSeekAnalyzer = None  # type: ignore
     JCZQ_MACRO_BAIT_SCORES = set()  # type: ignore
+    def reason_label(reason):  # type: ignore
+        """管线模块缺失时的兜底：退回原令牌，绝不返回空串。"""
+        return str(reason or '').strip() or '原因未记录'
     def bind_hermes_runtime(*a, **k):  # type: ignore
         return None
     def get_deepseek_analyzer(*a, **k):  # type: ignore
@@ -28619,16 +28623,18 @@ def _attach_mobile_ah_ou_books(rec, match_id, proxies=None):
     if pack.get('available'):
         _book_tag = '手机亚指/大小' if str(pack.get('channel') or '') == 'mobile' else '亚指/大小'
         print(f"   📱 [{_book_tag}] 亚指={ah_n} 大小球={ou_n} 大小球时间线={ou_tl}")
-        if ou_n and not ou_tl and ou_pack.get('detail_block_reason'):
+        if (
+            ou_n and not ou_tl and ou_pack.get('detail_block_reason')
             # 澳客的 `ah.php?type=daxiao` **没有** `change.php` 链接（亚指页有），
             # 这一页只服务端渲染「初盘 / 最新」两列，时间线拿不到是**页面事实**，
             # 不是抓取失败。以前每场打一条 ⚠️，39 场就是 39 条噪声。
             # 现在每场只留一行 ℹ️ 且只打一次，并写清为什么没有时间线。
-            if _six_announce_once(rec, match_id, 'ou_timeline_absent'):
-                print(
-                    f"   ℹ️ [手机大小球时间线] 本页无时间线（{ou_pack.get('detail_block_reason')}）；"
-                    f"澳客大小球页只给初盘/最新两列，无 change.php 入口，按页面事实标注"
-                )
+            and _six_announce_once(rec, match_id, 'ou_timeline_absent')
+        ):
+            print(
+                f"   ℹ️ [手机大小球时间线] 本页无时间线（{ou_pack.get('detail_block_reason')}）；"
+                f"澳客大小球页只给初盘/最新两列，无 change.php 入口，按页面事实标注"
+            )
     else:
         # 公司明细抓取失败 ≠ 盘口线不可用。标量 AH/OU 由六盘口包提供，
         # 这里只说「公司明细不可用」，绝不因此把 AH/OU 置空（那会让日志出现
@@ -38264,13 +38270,8 @@ trap_signal: true/false（是否存在陷阱信号）
                 else:
                     ml_prediction['reason'] = _ml_res.get('reason') or 'ML模型未启用，已回退到传统模式'
                     # 原因码是内部标识（`trained_bundle` / `no_trained_bundle`），
-                    # 不该原样出现在用户日志里。走全仓唯一的原因码翻译。
-                    try:
-                        from blade_deepseek_pipeline import reason_label as _ml_reason_label
-                        _ml_reason_text = _ml_reason_label(_ml_res.get('reason'))
-                    except Exception:  # noqa: BLE001 - 翻译失败也不改回英文码
-                        _ml_reason_text = 'ML 模型未启用，已回退到传统模式'
-                    print(f"   ℹ️ [ML] {_ml_reason_text}")
+                    # 不该原样出现在用户日志里。走全仓唯一的原因码翻译（模块级导入）。
+                    print(f"   ℹ️ [ML] {reason_label(_ml_res.get('reason'))}")
             except Exception as e_ml:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
                 ml_prediction['reason'] = f'机器学习流程异常，已回退到传统模式: {e_ml}'
                 print(f"   ⚠️ [ML] 分析阶段异常: {e_ml}")
