@@ -21,10 +21,10 @@
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import importlib
 import io
-import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -172,39 +172,8 @@ def test_engine_success_wins_over_any_stored_score() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 3. 两个调用点都必须传 `direction_lock=`（源码级，防第三个调用点再漏）
+# 3. 两个调用点都必须传 `direction_lock=`（ast 级，防第三个调用点再漏）
 # --------------------------------------------------------------------------- #
-def _call_blocks(source: str, func_name: str) -> list[str]:
-    """取出每一处 `func_name(` 的实参块（到配对的右括号为止）。"""
-    out: list[str] = []
-    for match in re.finditer(re.escape(func_name) + r'\s*\(', source):
-        start = match.end()
-        depth = 1
-        index = start
-        while index < len(source) and depth:
-            char = source[index]
-            if char == '(':
-                depth += 1
-            elif char == ')':
-                depth -= 1
-            index += 1
-        out.append(source[start:index])
-    return out
-
-
-def _strip_comment_lines(block: str) -> str:
-    """去掉整行注释，只留可执行部分。
-
-    必须这么做：这段代码里**注释本身**会提到 `direction_lock=`（解释为什么
-    要传、传的是哪种形状），直接 `in block` 扫描会把「只写了注释、没写实参」
-    判成通过——那正是这条守卫要防的假绿。
-    """
-    return '\n'.join(
-        line for line in block.splitlines()
-        if not line.strip().startswith('#')
-    )
-
-
 def test_main_pipeline_passes_the_lock_into_the_engine() -> None:
     """**主链路**（`execute_15to2_matrix`）必须把 `direction_lock_payload` 交给引擎。
 
@@ -243,6 +212,9 @@ def test_main_pipeline_passes_the_lock_into_the_engine() -> None:
     )
     assert cm.get('主推赛果') == '负', cm.get('主推赛果')
     assert pipe._score_wdl(first) == '负', (first, cm.get('首选波胆'))
+    # 锁没生效时引擎会给「平 / 0-0」——把这个具体形状也钉住，免得只靠方向断言。
+    assert first != '0-0', (first, cm)
+    assert cm.get('首选波胆') != '0-0', cm.get('首选波胆')
 
 
 def test_main_pipeline_without_a_lock_does_not_narrow() -> None:
@@ -264,34 +236,76 @@ def test_main_pipeline_without_a_lock_does_not_narrow() -> None:
 
 
 def test_every_run_critical_matrix_call_site_passes_the_direction_lock() -> None:
-    """生产代码里每一处 `run_critical_matrix(` 的实参块都必须含 `direction_lock=`。
+    """全仓每一处 `run_critical_matrix(...)` 调用都必须传 `direction_lock=`（ast 解析）。
 
     这条是结构性判据，不是行为测试：**同一条缺陷已经发生过两次**
     （`c1bd9c5` 两个调用点都漏 → `ea0485d` 只补了重建路径）。
     行为测试只能覆盖它当时断言的那一条路，加第三个调用点时照样漏。
-    所以这里不看行号、不看函数名，只数调用点，并**剥掉注释行**再判
-    （注释里提到这个参数名不算接线——第一版就是这么假绿的）。
+
+    用 `ast` 而不是正则/子串：正则会被注释里的 `direction_lock=`、字符串里的同名
+    文字骗过（第一版按 `in block` 判就是这么假绿的——注释里写着这个名字，
+    实参里却没有）。
+
+    断言 `sites` 非空：解析没命中时必须红，否则这条守卫本身就变成假绿。
     """
-    source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
-    blocks = _call_blocks(source, '.run_critical_matrix')
-    assert len(blocks) >= 2, f'只找到 {len(blocks)} 处 run_critical_matrix 调用点'
+    tree = ast.parse((ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8'))
+    sites = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == 'run_critical_matrix'
+    ]
+    assert sites, (
+        '一个 run_critical_matrix 调用点都没找到——本守卫会假绿，'
+        '先确认函数名/调用写法没变'
+    )
     offenders = [
-        block.strip().splitlines()[0][:80]
-        for block in blocks
-        if 'direction_lock=' not in _strip_comment_lines(block)
+        f'app_v84_hermes.py:{call.lineno}'
+        for call in sites
+        if 'direction_lock' not in {kw.arg for kw in call.keywords}
     ]
     assert offenders == [], (
-        f'这些 run_critical_matrix 调用点没传 direction_lock=（已剥掉注释行）：{offenders}；'
+        f'这些 run_critical_matrix 调用点没传 direction_lock=：{offenders}；'
         '少了它，操作员 /方向 指令对引擎完全无效'
     )
+    # 两个已知调用点必须都在扫描结果里，否则「只扫到一处」也会通过。
+    assert len(sites) >= 2, f'只找到 {len(sites)} 处调用点：{[c.lineno for c in sites]}'
 
 
-def test_both_known_call_sites_are_covered() -> None:
-    """确认上面那条扫到的就是我们知道的两个点（`execute_15to2_matrix` 与重建路径）。"""
-    source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
-    assert 'direction_lock=direction_lock_payload' in source, (
-        'execute_15to2_matrix 的调用点应传它自己的形参 direction_lock_payload'
+def test_both_known_call_sites_pass_the_lock_in_their_own_way() -> None:
+    """两处调用点各自用**正确的那一种**取值方式（按符号对齐，不整段比对）。
+
+    * 主链路传它自己的形参 `direction_lock_payload`；
+    * 重建路径从记录里 `lookup_direction_lock_payload(...)` 取。
+
+    ast 那条只能证明「有个 direction_lock= 实参」，证明不了「传的是对的东西」——
+    比如主链路误传一个空 dict 也能过。这条补上「传的是什么」。
+    """
+    tree = ast.parse((ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8'))
+    wanted: dict[int, str] = {}
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == 'run_critical_matrix'):
+            continue
+        for kw in node.keywords:
+            if kw.arg != 'direction_lock':
+                continue
+            # 实参可能是 `Name`（形参直传）或 `Call`（`lookup_...(…)`）。
+            value = kw.value
+            if isinstance(value, ast.Name):
+                label = value.id
+            elif isinstance(value, ast.Call):
+                fn = value.func
+                label = getattr(fn, 'id', None) or getattr(fn, 'attr', None) or type(fn).__name__
+            else:
+                label = type(value).__name__
+            wanted[node.lineno] = str(label)
+
+    assert wanted, '没有扫描到任何 direction_lock= 实参'
+    values = set(wanted.values())
+    assert 'direction_lock_payload' in values, (
+        f'主链路应传自己的形参 direction_lock_payload，实际传的是：{wanted}'
     )
-    assert 'direction_lock=lookup_direction_lock_payload(' in source, (
-        'rebuild_pipeline_bundle_from_history 的调用点应从记录取锁'
+    assert 'lookup_direction_lock_payload' in values, (
+        f'重建路径应从记录取锁 lookup_direction_lock_payload(...)，实际传的是：{wanted}'
     )
