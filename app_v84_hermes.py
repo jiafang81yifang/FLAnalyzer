@@ -27204,6 +27204,15 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
         is_trap=bool(trap_signal),
         is_knockout_second_leg=bool(cup_mode),
         famous_side_in_blind=_cm_famous_side,
+        # 方向锁（含操作员 `/方向 胜|平|负`）作为**引擎入参**收窄候选池。
+        #
+        # 这一步以前漏了：`run_critical_matrix` 早就支持 `direction_lock=`，但本
+        # 调用点没传，于是方向锁对引擎完全不起作用——操作员下「负」，引擎照样
+        # 按自己的五刀给「平 / 0-0」，报告标题却写着「已按方向重算」。
+        #
+        # 注意传的是**锁的 payload**（`{'direction_lock': {...}}`），不是裸的
+        # direction 串：`matrix_direction_lock` 认前者。
+        direction_lock=direction_lock_payload,
     )
     if isinstance(anomaly_payload_out, dict):
         anomaly_payload_out['critical_matrix'] = _cm_result
@@ -27224,7 +27233,10 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
         group_display = group_display + "\n\n" + "\n".join(_cm_lines)
         final_display = "\n".join(_cm_lines)
     else:
-        # 引擎跑不起来（缺 A1 15 池 / 泊松概率）：**不编比分**，如实说缺什么。
+        # 引擎不可用。在本函数里这条分支**实际不可达**：
+        # λ 未形成 / prob_dict 为空都在函数开头的闸门就 return 了，而 A1 的 15 池
+        # 总能从非空 prob_dict 派生出来。保留它是为了「引擎以后加了新闸门」时
+        # 不静默产出空串，措辞与其它降级点一致：不编比分、如实说缺什么。
         first_score = ''
         second_score = ''
         _cm_lines = DeepSeekAnalyzer.format_critical_matrix_tg_lines(
@@ -32708,10 +32720,17 @@ def rebuild_pipeline_bundle_from_history(rec, fid='', cn_name=''):
         'fund_hot_short': _fund_block if isinstance(_fund_block, dict) else {},
         'critical_matrix': _cm_block if isinstance(_cm_block, dict) else {},
         # 首/次选与赛果方向都以引擎为准（`_cm_block` 就是引擎输出）。
-        # 引擎跑不起来时保持记录里的旧值——那是上一次分析的结论，不是这次编的。
-        'first_score': str(_cm_block.get('首选波胆') or '') or first_score,
-        'second_score': str(_cm_block.get('次选波胆') or '') or second_score,
-        'pred_dir_str': str(_cm_block.get('主推赛果') or '') or pred_dir_str,
+        # **引擎真的产出了结果才覆盖**：引擎跑不起来时保留记录里的旧值——
+        # 那是上一次分析的结论，不是这次编的（清空等于把真实比分抹成「无数据」）。
+        'first_score': (
+            str(_cm_block.get('首选波胆') or '') if _cm_block.get('available') else ''
+        ) or first_score,
+        'second_score': (
+            str(_cm_block.get('次选波胆') or '') if _cm_block.get('available') else ''
+        ) or second_score,
+        'pred_dir_str': (
+            str(_cm_block.get('主推赛果') or '') if _cm_block.get('available') else ''
+        ) or pred_dir_str,
         'big_small': big_small,
         'cn_name': match_name,
         'ou_line': ou_line,

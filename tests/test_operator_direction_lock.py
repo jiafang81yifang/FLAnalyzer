@@ -417,6 +417,44 @@ def test_report_discloses_the_pre_command_score_instead_of_showing_bare_no_data(
         assert saved.get('predicted_score') == '2-1', saved.get('predicted_score')
 
 
+def test_stored_score_survives_when_both_the_model_and_the_engine_fail(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """模型失败 **且** 引擎跑不起来 → 原比分 `2-1` 必须原样留着。
+
+    这是复核报回来的那条回归的精确形状。根因不是「模型失败」，而是
+    `execute_15to2_matrix` 在引擎不可用时无条件 `first_score = ''`：一份已经
+    落盘的真实比分被抹成空串，再经 bundle 传下去就成了「无数据」。
+
+    判据必须是「引擎**真的产出了结果**才覆盖」——引擎没产出（缺池 / 缺概率）
+    就保留调用方给的原值。
+
+    反证：把 `first_score = str(_cm_fallback_first or '')` 改回 `first_score = ''`
+    → 本条 `predicted_score == '2-1'` 变红。
+    """
+    monkeypatch.setenv('DEEPSEEK_API_KEY', 'test-key')
+
+    def _fail(*a, **k):
+        raise RuntimeError('ConnectionError: boom')
+
+    rec = _record(direction_lock={
+        'locked': True, 'direction': '胜', 'scores': ['2-1', '2-0'], 'source': 'operator',
+    })
+    # 把 A1 15 池与泊松概率都清掉 → 引擎 `engine_inputs_missing`（真的跑不起来）。
+    rec.pop('prob_dict', None)
+    for _key in ('lam_h', 'lam_a', 'lambda_home', 'lambda_away'):
+        rec[_key] = None
+
+    saved, sent = _run_direction_command(monkeypatch, tmp_path, rec, '负', model=_fail)
+    assert sent, '引擎与模型都失败时仍必须发正文'
+    body = '\n'.join(sent)
+    assert saved.get('predicted_score') == '2-1', (
+        f"predicted_score={saved.get('predicted_score')!r}；"
+        '引擎与模型都失败时把已落盘的真实比分抹掉了'
+    )
+    assert '指令下达前' in body or '未被清空' in body, body[:1200]
+
+
 def test_report_claims_recomputed_only_when_the_shown_scores_match_the_direction() -> None:
     """标注只在「展示的比分确实是这个方向」时才说「已按…重算」。"""
     recalc = {'direction': '负', 'previous_first': '2-1', 'previous_second': '2-0'}
