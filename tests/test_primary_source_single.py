@@ -204,10 +204,26 @@ def test_fake_scores_in_model_body_never_reach_the_record(monkeypatch, tmp_path)
     assert saved['predicted_result'] == '平'
     assert '18-4' != saved['predicted_score']
     assert '2026-12' not in saved['predicted_score']
-    # 但要留档：模型的原文比分记进 extracted_*，供复盘比对。
+    # 留档字段：模型的原文比分若抽得出**合法比分**就记进 extracted_*，供复盘比对。
+    #
+    # 这一条在 PR #59 合并后**语义变了**，不是放宽而是契约收口：`POISONED_BODY`
+    # 里的 `① 1.18-4.50 ② 2026-12-07` 在 PR #59 的清洗（日期 → 百分号 → 小数）
+    # 之后**不存在任何合法比分**，于是 `extract_dual_scores_from_judgment_text`
+    # 正确地返回空——`18-4` / `2026-12` 这两个脏值从源头就不该被抽出来，
+    # 更不该作为「留档」继续存在。旧断言要求 `extracted_first_score == '18-4'`
+    # 等于要求把脏值留下来，与 PR #59 的修复目标直接冲突。
+    #
+    # 现在钉的是：正文里的脏数字**一个都不许**落到任何字段上（决策字段与留档
+    # 字段都不行）。留档标记也只在真的抽到合法比分时才写，抽出为空就没有标记——
+    # 这是「没东西可留档」的如实结果。
     judge = saved.get('deepseek_judgment') or {}
-    assert judge.get('extracted_first_score') == '18-4', judge.get('extracted_first_score')
-    assert judge.get('extracted_writes_decision') is False
+    for _key in ('extracted_first_score', 'extracted_second_score'):
+        _val = str(judge.get(_key) or '')
+        assert '18-4' not in _val, (_key, _val)
+        assert '2026-12' not in _val, (_key, _val)
+    # 抽出为空 → 不留档、不写标记；抽出有值 → 标记必须是「不参与决策」。
+    if judge.get('extracted_first_score'):
+        assert judge.get('extracted_writes_decision') is False
     # 渲染出来的正文里第一行比分必须是引擎那个。
     if _sent:
         assert '0-0' in _sent
