@@ -1534,6 +1534,9 @@ _API_FOOTBALL_SCHEDULE_CACHE: dict = {}
 #: 自动匹配结果的进程内缓存：`{okooo_id 或 赛号: {'fixture_id': str, 'reason': str}}`。
 #: 同一场比赛在一轮里可能被问多次，匹配结论不变，不必重算。
 _API_FOOTBALL_FIXTURE_MATCH_CACHE: dict = {}
+#: 「这个联赛不在 league_map.json」的提示只打一次的记账集合。
+#: 竞彩赛事这类总称永远映射不到境外联赛 ID，每场一条就是纯噪声。
+_LEAGUE_UNMAPPED_LOGGED: set = set()
 
 
 def api_football_fixture_for(rec, match_obj=None):
@@ -1764,10 +1767,17 @@ def api_football_fixture_for_auto(rec, match_obj=None, fetch=None, map_file=None
         )
         return ''
     if league_id is None:
-        print(
-            f"      ℹ️ [市场主源] 联赛「{league_name or '未填'}」不在 league_map.json，"
-            f"退化为按日期全量匹配（时间 + 队名都要求）"
-        )
+        # 「不在 league_map.json」不是异常，是「按日期全量匹配」这条正常路径的入口：
+        # 竞彩赛事（`竞彩赛事` 这种总称）本来就没有对应的境外联赛 ID。
+        # 但它每场打一条 ℹ️，39 场就是 39 条噪声，读者会以为是映射坏了。
+        # 一个联赛名只报一次，并把口径写清（时间 + 队名都要求）。
+        _once_key = f'league_unmapped:{league_name or "未填"}'
+        if _once_key not in _LEAGUE_UNMAPPED_LOGGED:
+            _LEAGUE_UNMAPPED_LOGGED.add(_once_key)
+            print(
+                f"      ℹ️ [市场主源] 联赛「{league_name or '未填'}」不在 league_map.json，"
+                f"按日期全量匹配（时间 + 队名都要求）；同一联赛只提示一次"
+            )
     result = api_football_fixtures.match_fixture(merged, schedule.get('fixtures'))
     if result.get('matched') and result.get('fixture_id'):
         winner = next(
@@ -18138,9 +18148,12 @@ def derive_markets_from_matrix(prob_dict, asian_handicap=None, ou_line=None,
         # 概率是浮点数，「相等」必须带容差。0.5 与 0.4999999999 用 `>` 判会
         # 报「小球(50.0%)>大球(50.0%)」——同一份数字在日志里看起来是相等的，
         # 却是「大于」，读者只会认为判据坏了。
-        #   容差 1e-6：远小于任何真实概率差（千分之一都不到），
-        #   又远大于浮点累加误差（1e-16 量级），所以「真的更大」不会被吞。
-        _PROB_TIE = 1e-6
+        # 「疑似上游λ低估」是一条**行动指令**（去查 λ 校准器），不能拿 0.14pp 的
+        # 噪声去触发。实机日志里 `大盘3.00但反推小球(50.07%)>大球(49.93%)`
+        # 差 0.14pp 就报「λ 总量低估」，属于把噪声当信号。最小差值取 0.5pp：
+        # 真实的方向性错误（λ 明显偏移）至少是几个百分点，0.5pp 留了充分余量；
+        # 同时它也覆盖了浮点累加误差（1e-16 量级），所以不再另设 1e-6 容差。
+        _PROB_MIN_GAP = 0.005
 
         def _prob_text(value):
             # 用户要求概率统一 2 位小数：1 位格式化会把 50.04% 与 49.96%
@@ -18148,7 +18161,7 @@ def derive_markets_from_matrix(prob_dict, asian_handicap=None, ou_line=None,
             return f'{value * 100:.2f}%'
 
         def _clearly_greater(a, b):
-            return a - b > _PROB_TIE
+            return a - b > _PROB_MIN_GAP
 
         # 深盘主让（_ah<=-1.5）时，理论上主赢盘概率应显著高于客赢盘
         if _ah_line <= -1.5 and _clearly_greater(_ah_away, _ah_home):
@@ -28516,8 +28529,28 @@ def _attach_mobile_lineup(rec, match_id, proxies=None):
             f"伤停={_absence_count(pack)} "
             f"来源={(pack.get('source_report') or {}).get('url') or '-'}"
         )
-    else:
-        print(f"   ⚠️ [手机阵容] 不可用 reason={_pack_reason(pack)}")
+        return pack
+    # 手机侧失败：先看**桌面阵容已经抓到的**那份，有就当本场阵容用。
+    # 实机日志里同一场既打「⚠️ 手机阵容 不可用」又在下一行打
+    # 「📱 桌面阵容 首发=22 …」，然后在报告里标缺——桌面明明已经拿到了。
+    # 两边都失败才写缺，且只告警一次（每场每阶段一条）。
+    _desktop = _as_dict(rec.get('desktop_lineup')) or _as_dict(rec.get('lineup_desktop'))
+    if _desktop.get('available') or _desktop.get('starters') or _desktop.get('players'):
+        rec['mobile_lineup'] = _desktop
+        rec['lineup_fallback_from'] = 'desktop'
+        if _six_announce_once(rec, match_id, 'lineup_mobile_fallback'):
+            print(
+                f"   📱 [阵容] 手机侧不可用（{_pack_reason(pack)}），"
+                f"直接用桌面阵容：首发={len(_desktop.get('starters') or [])} "
+                f"替补={len(_desktop.get('substitutes') or [])} "
+                f"伤停={_absence_count(_desktop)}"
+            )
+        return _desktop
+    if _six_announce_once(rec, match_id, 'lineup_unavailable'):
+        print(
+            f"   ⚠️ [阵容] 手机与桌面两侧均不可用 reason={_pack_reason(pack)}"
+            f"（报告按缺件标注）"
+        )
     return pack
 
 
@@ -28587,7 +28620,15 @@ def _attach_mobile_ah_ou_books(rec, match_id, proxies=None):
         _book_tag = '手机亚指/大小' if str(pack.get('channel') or '') == 'mobile' else '亚指/大小'
         print(f"   📱 [{_book_tag}] 亚指={ah_n} 大小球={ou_n} 大小球时间线={ou_tl}")
         if ou_n and not ou_tl and ou_pack.get('detail_block_reason'):
-            print(f"   ⚠️ [手机大小球时间线] {ou_pack.get('detail_block_reason')}")
+            # 澳客的 `ah.php?type=daxiao` **没有** `change.php` 链接（亚指页有），
+            # 这一页只服务端渲染「初盘 / 最新」两列，时间线拿不到是**页面事实**，
+            # 不是抓取失败。以前每场打一条 ⚠️，39 场就是 39 条噪声。
+            # 现在每场只留一行 ℹ️ 且只打一次，并写清为什么没有时间线。
+            if _six_announce_once(rec, match_id, 'ou_timeline_absent'):
+                print(
+                    f"   ℹ️ [手机大小球时间线] 本页无时间线（{ou_pack.get('detail_block_reason')}）；"
+                    f"澳客大小球页只给初盘/最新两列，无 change.php 入口，按页面事实标注"
+                )
     else:
         # 公司明细抓取失败 ≠ 盘口线不可用。标量 AH/OU 由六盘口包提供，
         # 这里只说「公司明细不可用」，绝不因此把 AH/OU 置空（那会让日志出现
@@ -29410,6 +29451,13 @@ def _six_market_contradiction_status(record, contradictions=None):
       * `count`      —— 检测到的矛盾数（仅在 `detected` 时有意义）。
 
     `detected=False` 时，`count` 必须被忽略：那是「没检测」，不是「没矛盾」。
+
+    **与 `[水位] 六盘口水位已齐` 的关系（实机日志里这两行看起来互相打脸）**：
+    `[水位]` 看的是记录上 `asian_handicap` / `ou_line` / `odds_1x2` 三根标量线
+    有没有值，它们可以由竞彩 oddsData 或桌面页补齐；而矛盾检测需要的是**手机
+    六盘口包**（三页公司行）。两者判据不同，所以 `waters_present=True` 且
+    `blocked=True` 是**合法组合**，不是矛盾。这种组合必须写明，否则读者只会
+    看到「水位已齐」旁边写着「未抓到六盘口」。
     """
     rec = record if isinstance(record, dict) else {}
     block_reason = ''
@@ -29434,6 +29482,8 @@ def _six_market_contradiction_status(record, contradictions=None):
         'gap_count': len(gaps),
         'count': len(items) if detected else 0,
         'contradictions': list(items) if detected else [],
+        # 三根标量水位线在记录上是否有值（与 `[水位]` 那一行同一判据）。
+        'waters_present': not missing_six_market_waters(rec),
     }
 
 
@@ -29444,15 +29494,24 @@ def _six_market_contradiction_line(status):
       * 未抓取 → 明说「未抓到，未做矛盾检测」并带 reason；
       * 已检测、无矛盾 → 「0 条（含缺项 N）」，N 来自真实缺口；
       * 已检测、有矛盾 → 「N 条（含缺项 M）」。
+
+    当三根标量水位线在场、而手机六盘口包不可用时，额外写一句口径差：
+    `[水位]` 看的是三根标量线（可来自竞彩 oddsData / 桌面页），矛盾检测要的是
+    手机六盘口公司行包。两行都对，判据不同。
     """
     st = status if isinstance(status, dict) else {}
     gaps = st.get('gaps') or []
     gap_text = f"（含缺项 {len(gaps)}）" if gaps else '（含缺项 0）'
     if not st.get('detected'):
         reason = str(st.get('block_reason') or '').strip() or '未给出原因'
+        note = (
+            '｜三根标量水位线在场（来自竞彩/桌面页），手机六盘口公司行包不可用，'
+            '两者判据不同'
+            if st.get('waters_present') else ''
+        )
         return (
             f"      📱 [澳客手机·六盘口矛盾] 未抓到六盘口，未做矛盾检测"
-            f"（原因 {reason}）"
+            f"（原因 {reason}）{note}"
         )
     return f"      📱 [澳客手机·六盘口矛盾] {int(st.get('count') or 0)}条{gap_text}"
 
@@ -29634,11 +29693,15 @@ def scrape_okooo_detail(match_id, proxies=None, jc_handicap=None, _water_attempt
             from odds_index_math import apply_six_cs_settlement_v2_to_rec
             _set_v2 = apply_six_cs_settlement_v2_to_rec(result)
             if isinstance(_set_v2, dict) and _set_v2.get('available'):
-                _led = _set_v2.get('ledger') or {}
+                # 读数从 `_set_v2` 本身取。历史实现读的是 `_set_v2['ledger']`，
+                # 而 `apply_six_cs_settlement_v2_to_rec` 从来没有 `ledger` 键，
+                # 于是 available=True 时打出来的仍是
+                # `status=None ah=None ou=None cs=None cos=None` —— 成功行里全是 None。
                 print(
-                    f"      ✅ [六盘口×市均清算v2] status={_led.get('data_status')} "
-                    f"ah={_led.get('ah_line')} ou={_led.get('ou_line')} "
-                    f"cs={_led.get('cs_market_count')} cos={_led.get('filtered_company_count')}"
+                    f"      ✅ [六盘口×市均清算v2] status=可用 "
+                    f"ah={_set_v2.get('asian_handicap')} ou={_set_v2.get('ou_line')} "
+                    f"cs={_set_v2.get('cs_market_count')} "
+                    f"cos={_set_v2.get('filtered_company_count', '—')}"
                 )
             else:
                 print(
@@ -29718,6 +29781,42 @@ def normalize_team_name_suffixes(name):
     return text.strip()
 
 
+#: 足彩网外壳页结论的「只报一次」记账容器。
+#:
+#: `_six_announce_once` 把计数存在**记录**上，而这里没有单场记录可挂（且这一页
+#: 与具体比赛无关）。传一个模块级 dict 作为 owner 就够了：结论是「这一页没有
+#: 本场数据」，全局成立一次即可，不必每场重复。
+_ZgAnnounceOwner: dict = {}
+
+
+def _http_get_with_routes(url, headers=None, timeout=15, referer=None, base_headers=None):
+    """按 `_okooo_http_routes()` 的候选逐个试一次，第一个 HTTP 200 就返回。
+
+    抽成模块级函数只为一件事：**让「200 但不是数据页」这条判据可以被离线验证**
+    （足彩网那个 200/47KB 外壳页就是靠它复现的）。行为与原先的内嵌实现逐字一致：
+    代理端口活着才走代理、拒绝连接就改直连、全部失败返回 None。
+    """
+    _h = dict(base_headers or {})
+    if headers:
+        _h.update(headers)
+    if referer:
+        _h['Referer'] = referer
+    _verify_tls = not _allow_insecure_ssl()
+    for _retry in range(2):
+        for _px in _okooo_http_routes():
+            try:
+                _proxies = cast(dict[str, str] | None, None if _px is _DIRECT_PROXIES else _px)
+                resp = requests.get(url, headers=_h, proxies=_proxies,
+                                   timeout=timeout, verify=_verify_tls)
+                if resp.status_code == 200:
+                    return resp
+            except Exception:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
+                if _px is not _DIRECT_PROXIES:
+                    _forget_dead_proxy()
+                continue
+    return None
+
+
 def scrape_betfair_profit_loss(match_info):
     """
     抓取必发(Betfair)交易盈亏数据 — 基于澳客网真实页面结构解析。
@@ -29738,7 +29837,7 @@ def scrape_betfair_profit_loss(match_info):
     if not _verify_tls:
         import urllib3
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-    
+
     result = {
         'available': False,
         'home_profit_loss': None,
@@ -29768,25 +29867,9 @@ def scrape_betfair_profit_loss(match_info):
     
     def _request_with_retry(url, headers=None, timeout=15, referer=None):
         """代理端口活着才走 7897，拒绝连接时改直连，不把环境代理再带上。"""
-        _h = dict(_headers)
-        if headers:
-            _h.update(headers)
-        if referer:
-            _h['Referer'] = referer
-        for _retry in range(_max_retries):
-            for _px in _okooo_http_routes():
-                try:
-                    _proxies = cast(dict[str, str] | None, None if _px is _DIRECT_PROXIES else _px)
-                    resp = requests.get(url, headers=_h, proxies=_proxies,
-                                       timeout=timeout, verify=_verify_tls)
-                    if resp.status_code == 200:
-                        return resp
-                except Exception:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
-                    if _px is not _DIRECT_PROXIES:
-                        _forget_dead_proxy()
-                    continue
-        return None
-    
+        return _http_get_with_routes(
+            url, headers=headers, timeout=timeout, referer=referer, base_headers=_headers,
+        )    
     # 提取球队名关键词用于匹配
     _home_team = ''
     _away_team = ''
@@ -30352,15 +30435,46 @@ def scrape_betfair_profit_loss(match_info):
                                     result['analysis_hint'] = _generate_betfair_analysis_hint(result)
                                     return result
             else:
-                _zg_summary = (
-                    f'HTTP=200 bytes={len(resp.content or b"")} '
-                    f'title={_zg_title or "-"} 页面无球队关键词'
+                # 200 不等于成功：这一页是**外壳**。实测（2026-12-04）：
+                #   * `bf_data.jsp` 本身 47KB / HTTP 200，但整页 0 张 `<table>`、
+                #     0 个 `<tr>`，正文只有栏目导航与版权声明；
+                #   * 真正的数据来自页面里的 `<iframe src="http://c.spdex.com/vonejc">`，
+                #     该地址 302 到 `https://new.spdex.com/login?redirect=/`，
+                #     返回 SPdex 登录页（10KB），需要账号。
+                # 所以「匹配不到球队」不是我们的解析问题，也不是编码/实体问题：
+                # 页面上根本没有本场行。这条结论只打一次，并且不再每场重复告警。
+                _zg_iframe = re.findall(
+                    r'<iframe[^>]*src="([^"]*(?:spdex|bifa)[^"]*)"',
+                    _zg_html, re.IGNORECASE,
                 )
-                print(
-                    f"      ℹ️ [必发盈亏] 足彩网页面未包含球队关键词 "
-                    f"(HTTP={resp.status_code} bytes={len(resp.content or b'')} "
-                    f"title={_zg_title or '-'})"
-                )
+                _zg_rows = _zg_html.count('<tr')
+                if _zg_rows == 0 or _zg_iframe:
+                    _zg_summary = (
+                        f'HTTP=200 bytes={len(resp.content or b"")} '
+                        f'结构=外壳页(表格行 {_zg_rows} 行'
+                        + (f'，数据在 iframe {_zg_iframe[0]}' if _zg_iframe else '')
+                        + ') 无本场行'
+                    )
+                    if _six_announce_once(_ZgAnnounceOwner, 'zgzcw', 'zgzcw_shell_page'):
+                        print(
+                            "      ℹ️ [必发盈亏] 足彩网该页无本场数据："
+                            f"(HTTP=200 bytes={len(resp.content or b'')} "
+                            f"title={_zg_title or '-'} 表格行={_zg_rows})"
+                            + (f"，真实数据在 iframe {_zg_iframe[0]}，该地址跳转登录页需账号"
+                               if _zg_iframe else '')
+                            + "；按外部限制标注，不再逐场重复"
+                        )
+                else:
+                    _zg_summary = (
+                        f'HTTP=200 bytes={len(resp.content or b"")} '
+                        f'title={_zg_title or "-"} 页面无球队关键词（表格行 {_zg_rows}）'
+                    )
+                    if _six_announce_once(_ZgAnnounceOwner, 'zgzcw', 'zgzcw_no_team_keyword'):
+                        print(
+                            f"      ℹ️ [必发盈亏] 足彩网页面未包含球队关键词 "
+                            f"(HTTP={resp.status_code} bytes={len(resp.content or b'')} "
+                            f"title={_zg_title or '-'} 表格行={_zg_rows})"
+                        )
         elif resp is not None:
             _zg_summary = f'HTTP={resp.status_code} url={zgzcw_url}'
         else:
@@ -32799,7 +32913,11 @@ def rebuild_pipeline_bundle_from_history(rec, fid='', cn_name=''):
                             )
                             ds_payload['theo_mkt_31_tg_lines'] = theo_mkt_31_tg_lines
                         if not mkt_over_theo_tg_lines:
-                            mkt_over_theo_tg_lines = deepseek_analyzer.format_mkt_over_theo_tg_lines(_pack31)
+                            mkt_over_theo_tg_lines = deepseek_analyzer.format_mkt_over_theo_tg_lines(
+                                _pack31,
+                                home=str(ds_payload.get('home') or ''),
+                                away=str(ds_payload.get('away') or ''),
+                            )
                             ds_payload['mkt_over_theo_tg_lines'] = mkt_over_theo_tg_lines
                 except Exception as _t31e:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
                     print(f"   ⚠️ [重建] 31概率表补建失败: {_t31e}")
@@ -33227,6 +33345,12 @@ def goal_table_payload(rec=None, payload=None):
             'reason': '0球~7+ 表装配失败：' + _exception_label(_gt_err),
             'source': 'tg_goal_table',
         }
+    # 「比分=N项」必须能自证是哪 N 项。市均页会比竞彩 31 项多出 4-3/3-4/4-4
+    # 这类不在盘口里的比分，日志里就出现「竞彩是 31 项，这里怎么会是 34 项？」
+    # 两种数并存。这里把 N 拆成「竞彩31项 + 其它项」，让两个数都对得上。
+    _jc31_keys = {_norm_score_key(o) for o in JCZQ_ALL_OPTIONS}
+    built['score_options_jc31'] = sum(1 for k in score_src if k in _jc31_keys)
+    built['score_options_extra'] = sum(1 for k in score_src if k not in _jc31_keys)
     built['source'] = 'tg_goal_table'
     built['avg_provenance'] = dict(avg_provenance)
     built['avg_source_counts'] = dict(avg_counts)
@@ -33742,6 +33866,11 @@ def _fold_record_boards_into_payload(payload, rec):
             **(prev if isinstance(prev, dict) else {}),
             **rec['six_market_mobile'],
         }
+        # 竞彩31 的抓取报告必须跟着六盘口包一起进 payload：`[31全表待建]` 那行
+        # 靠它给出失败 stage / HTTP / bytes，缺了就只能印「0项」。
+        _six_src = rec['six_market_mobile'].get('source_report')
+        if isinstance(_six_src, dict) and isinstance(_six_src.get('jczq_scores'), dict):
+            payload.setdefault('jc_score_report', dict(_six_src['jczq_scores']))
     if isinstance(rec, dict) and isinstance(rec.get('api_football_market'), dict) and rec['api_football_market']:
         payload['api_football_market'] = dict(rec['api_football_market'])
     # `tg_avg_odds`：500 网总进球均赔（第三顺位来源）。记录上有的必须带进 payload，
@@ -33751,11 +33880,17 @@ def _fold_record_boards_into_payload(payload, rec):
     return payload
 
 
-def _apply_rendered_pack_tables(ds_payload, bundle, pack) -> None:
+def _apply_rendered_pack_tables(ds_payload, bundle, pack, home=None, away=None) -> None:
     """把新 pack 的两张表重新渲染进 payload 和 bundle。
 
     31 表和市热超理论专表在 bundle 里是**已渲染好的行**，不是 pack 的视图。
     换了 pack 却不重渲染，报告仍然发旧行——市热超理论专表整段消失。
+
+    **队名必须传进来**：这两张表都自带「主队 对 客队」抬头。以前这里
+    `format_theo_mkt_31_tg_lines(pack)` 一个队名都不给，重新渲染出来的抬头
+    就是「队名未形成」，而且这批行会覆盖掉 bundle 里本来正确的行——
+    实机日志里「矩阵抬头主客队名均缺失」每场一条，主要来源就是这里。
+    调用方没传时从 `ds_payload['match']` 切，仍切不出才由渲染器如实写缺件。
     """
     analyzer = _ensure_deepseek_analyzer()
     if analyzer is None or not isinstance(pack, dict) or not pack:
@@ -33764,9 +33899,15 @@ def _apply_rendered_pack_tables(ds_payload, bundle, pack) -> None:
     bund: dict[str, Any] = bundle if isinstance(bundle, dict) else {}
     _inner_raw = bund.get('ds_payload')
     inner: dict[str, Any] = _inner_raw if isinstance(_inner_raw, dict) else {}
+    if not (home and away):
+        _pair_home, _pair_away = analyzer._team_pair_from_match_text(
+            payload.get('match') or inner.get('match') or '',
+        )
+        home = home or _pair_home
+        away = away or _pair_away
     try:
-        t31 = analyzer.format_theo_mkt_31_tg_lines(pack)
-        pos = analyzer.format_mkt_over_theo_tg_lines(pack)
+        t31 = analyzer.format_theo_mkt_31_tg_lines(pack, home=home, away=away)
+        pos = analyzer.format_mkt_over_theo_tg_lines(pack, home=home, away=away)
     except Exception as _render_err:  # noqa: BLE001 - 渲染失败不阻断发报
         print(f"   ⚠️ [31全表] 补表后重渲染失败: {_render_err}")
         return
@@ -33891,7 +34032,13 @@ def _pack_absent_31_lines(rec, payload):
     rows = [r for r in (pack.get('rows') or []) if isinstance(r, dict)]
     if not rows:
         return ([], 0, {'market': len(extra or {}), 'jc': len(jc or {})})
-    lines = analyzer.format_theo_mkt_31_tg_lines(pack)
+    # 抬头队名与建表同源：payload 里没有就从 match 文本切，切不出渲染器自己写缺件。
+    _tl_home = str(payload.get('home') or '')
+    _tl_away = str(payload.get('away') or '')
+    if not (_tl_home and _tl_away):
+        _tl_home, _tl_away = analyzer._team_pair_from_match_text(
+            payload.get('match') or rec.get('match') or '')
+    lines = analyzer.format_theo_mkt_31_tg_lines(pack, home=_tl_home, away=_tl_away)
     return (lines, len(rows), {'market': len(extra or {}), 'jc': len(jc or {})})
 
 
@@ -34021,6 +34168,95 @@ def _history_or_empty():
         return {}
 
 
+def _report_board_fingerprint(rec):
+    """报告会读到的那些盘口/市均字段 → 一个可比较的短指纹。
+
+    只用来回答一个问题：**这一轮补抓有没有改变报告的内容**。
+    不能用 `enrich_history_okooo_cs_facts` 的返回值当这个判据——它的 True
+    意思是「这场现在有市均」，记录本来就有市均时也返回 True，于是每场都被
+    当成「数据变了」（这正是 39 场全部有损重建的根因）。
+
+    取值的都是「报告里真正印出来的读数」：六盘口六项 + 市均/竞彩31 的条数。
+    用 `repr(sorted(...))` 而不是 `id()`：要能跨进程比较，也要在字典键序变化时
+    保持稳定。
+    """
+    import hashlib as _fp_hashlib
+    rec = rec if isinstance(rec, dict) else {}
+    six = rec.get('six_market_mobile') if isinstance(rec.get('six_market_mobile'), dict) else {}
+
+    def _shape(value):
+        if isinstance(value, dict):
+            return sorted(str(k) for k in value)
+        if isinstance(value, (list, tuple)):
+            return len(value)
+        return value
+
+    parts = [
+        str(rec.get('okooo_match_id') or ''),
+        repr(_shape(rec.get('correct_score_page_avg'))),
+        repr(_shape(rec.get('correct_score_books_avg'))),
+        repr(_shape(rec.get('jc_score_odds'))),
+        repr(_shape(rec.get('correct_score_jc_official'))),
+        repr(_shape(rec.get('odds_1x2') or six.get('odds_1x2'))),
+        str(rec.get('asian_handicap') if rec.get('asian_handicap') is not None else six.get('asian_handicap')),
+        str(rec.get('ou_line') if rec.get('ou_line') is not None else six.get('ou_line')),
+        str(rec.get('jc_handicap') if rec.get('jc_handicap') is not None else six.get('jc_handicap')),
+        _shape(six.get('total_goals_odds')),
+        _shape(six.get('htft_odds')),
+    ]
+    return _fp_hashlib.sha256('|'.join(str(p) for p in parts).encode('utf-8')).hexdigest()[:16]
+
+
+def _jc31_failure_evidence(rec):
+    """竞彩31 不足 31 项时，把**为什么没抓到**拼成一段可判读的证据。
+
+    返回 `''`（31 项齐了）或 `'｜竞彩31 不足 31 项: stage=… HTTP… bytes=… …'`。
+    实机日志里以前只有「竞彩31比分0项」这一个数，没有失败 stage、没有 HTTP 状态、
+    没有字节数，读者无法区分「被 WAF 拦」「页面结构变了」「本场没上架」三种处境。
+    这里把抓取时记下的证据原样带出来；**拿不到证据就写「无证据」**，
+    绝不用一句「0项」冒充诊断。
+    """
+    rec = rec if isinstance(rec, dict) else {}
+    jc = rec.get('jc_score_odds')
+    if isinstance(jc, dict) and len(jc) >= 31:
+        return ''
+    jc_official = rec.get('correct_score_jc_official')
+    if isinstance(jc_official, dict) and len(jc_official) >= 31:
+        return ''
+    six = rec.get('six_market_mobile') if isinstance(rec.get('six_market_mobile'), dict) else {}
+    report = {}
+    for holder in (rec.get('jc_score_report'), six.get('jc_score_report')):
+        if isinstance(holder, dict) and holder:
+            report = holder
+            break
+    if not report:
+        # 兼容：`scrape_okooo_mobile_six_markets` 把这份报告放在 source_report.jczq_scores。
+        src = six.get('source_report') if isinstance(six.get('source_report'), dict) else {}
+        if isinstance(src.get('jczq_scores'), dict):
+            report = src['jczq_scores']
+    if not report:
+        # 第二阶段重建时只拿到了 payload：`_fold_record_boards_into_payload` 会把
+        # 六盘口包带过来，报告也就跟着在 payload 里。
+        _payload_report = rec.get('jc_score_report')
+        if isinstance(_payload_report, dict) and _payload_report:
+            report = _payload_report
+    bits = []
+    stage = str(report.get('stage') or six.get('jc_score_block_reason') or '').strip()
+    bits.append('stage=' + (stage or '未记录'))
+    if report.get('status'):
+        bits.append(f"HTTP{report.get('status')}")
+    if report.get('bytes'):
+        bits.append(f"bytes={report.get('bytes')}")
+    if 'blocked' in report:
+        bits.append('blocked=' + ('是' if report.get('blocked') else '否'))
+    if 'cached' in report:
+        bits.append('cached=' + ('是' if report.get('cached') else '否'))
+    if report.get('url'):
+        bits.append(str(report.get('url')))
+    count = len(jc) if isinstance(jc, dict) else 0
+    return f'｜竞彩31 不足 31 项（{count} 项）: ' + ' '.join(bits)
+
+
 def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None, force_anti_homogen=None):  # pyright: ignore[reportGeneralTypeIssues] - Pyright complexity limit; keep stage-2 pipeline behavior intact.
     """阶段2轻量出口：读取/重建 pipeline_report_bundle，
     仅调用 deepseek-flash（DeepSeek-V4.1-Flash）研判并强制推送 TG（不再整场重抓/重算）。
@@ -34079,6 +34315,21 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
     # 发报前：无市均则补挂澳客ID并重抓手机CS；六盘口旧包/缺亚大则强制刷新
     if isinstance(rec, dict):
         try:
+            # `_enriched` 的语义是「这一场**现在**有可用市均」，不是「这一轮**改动了**市均」：
+            # 记录本来就有 CS 时它照样返回 True（`enrich_history_okooo_cs_facts`
+            # 的第一个分支 `has_cs and mid` 直接 return True）。把它当「数据变了」用，
+            # 就等于**每一场**都判 `_need_rebuild=True`，把阶段1 刚落盘的
+            # `pipeline_report_bundle` 无条件 pop 掉——39 场实机日志每一场都进
+            # 「🔧 [阶段2] 无研判包，从 history 重建后发报」，全部有损重建，
+            # 队名/竞彩31/六盘口随之丢失，正是这个误判。
+            #
+            # 所以判据换成**报告实际读数前后是否不同**（指纹比较），
+            # 并保留一个显式的「包在不在」判据。
+            _bundle_before = rec.get('pipeline_report_bundle')
+            _had_bundle = isinstance(_bundle_before, dict) and isinstance(
+                (_bundle_before or {}).get('ds_payload'), dict
+            )
+            _fp_before = _report_board_fingerprint(rec)
             _six_before = rec.get('six_market_mobile') if isinstance(rec.get('six_market_mobile'), dict) else {}
             _enriched = enrich_history_okooo_cs_facts(
                 rec, cn_name=cn_name or rec.get('match') or '',
@@ -34092,16 +34343,45 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
                     print(f"   ⚠️ [阶段2] 六盘口刷新异常: {_sx}")
             history[fid] = rec
             _six_after = rec.get('six_market_mobile') if isinstance(rec.get('six_market_mobile'), dict) else {}
+            _fp_after = _report_board_fingerprint(rec)
+            _boards_changed = _fp_before != _fp_after
             _need_rebuild = bool(
-                _enriched
-                or _six_refreshed
-                or (_six_before.get('asian_handicap') != _six_after.get('asian_handicap'))
-                or (_six_before.get('ou_line') != _six_after.get('ou_line'))
-                or (_six_before.get('jc_handicap') != _six_after.get('jc_handicap'))
+                not _had_bundle
+                or _boards_changed
+                or (
+                    _six_refreshed
+                    and (
+                        _six_before.get('asian_handicap') != _six_after.get('asian_handicap')
+                        or _six_before.get('ou_line') != _six_after.get('ou_line')
+                        or _six_before.get('jc_handicap') != _six_after.get('jc_handicap')
+                    )
+                )
             )
             if _need_rebuild:
-                # 强制重建 bundle，避免沿用缺盘口旧六盘口段
+                # 盘口确实变了（或本来就没有包）：就地重建一次，绝不留给阶段2
+                # 去打「无研判包」。重建失败就保留原包——原包至少是阶段1 的真数据。
                 rec.pop('pipeline_report_bundle', None)
+                try:
+                    _bundle_new = rebuild_pipeline_bundle_from_history(
+                        rec, fid=fid, cn_name=cn_name or rec.get('match'),
+                    )
+                    if isinstance(_bundle_new, dict) and isinstance(_bundle_new.get('ds_payload'), dict):
+                        rec['pipeline_report_bundle'] = _bundle_new
+                        history[fid]['pipeline_report_bundle'] = _bundle_new
+                        print(
+                            f"   ♻️ [阶段2] 研判包按当前盘口重建"
+                            f"（{'原包缺件' if not _had_bundle else '盘口读数变化'}）: {cn_name or fid}"
+                        )
+                    elif _had_bundle:
+                        rec['pipeline_report_bundle'] = _bundle_before
+                        print(f"   ♻️ [阶段2] 重建未形成，沿用阶段1 原包: {cn_name or fid}")
+                except Exception as _rb2:  # noqa: BLE001 - 重建失败沿用原包，绝不空手发报
+                    if _had_bundle:
+                        rec['pipeline_report_bundle'] = _bundle_before
+                    print(f"   ⚠️ [阶段2] 就地重建失败（沿用原包）: {type(_rb2).__name__}: {_rb2}")
+            elif _had_bundle:
+                # 最常见的一条：阶段1 已经写好、这一轮没有任何读数变化。
+                print(f"   ♻️ [阶段2] 研判包沿用阶段1（盘口读数未变）: {cn_name or fid}")
             try:
                 save_json(HISTORY_FILE, history)
             except Exception as _se:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
@@ -34249,6 +34529,9 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
                 f"先本地建表再分析 | 市均{_src0.get('market_page') or 0}项/"
                 f"竞彩31比分{_src0.get('jc_score_odds') or 0}项/"
                 f"冻结λ={_src0.get('frozen_lambda') or '未形成'}"
+                # 竞彩31 为 0 时必须给出**失败 stage 与 HTTP 状态**，否则读者
+                # 无法判断是 WAF、页面结构变化，还是本场没上架。
+                + _jc31_failure_evidence(rec)
             )
         else:
             print(f"   🔁 [31全表未齐] {cn_name or fid} 缺 {_miss0}，先折入补齐再分析")
@@ -34361,13 +34644,24 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
         # 只能从 /jczq/ 列表页的 var oddsData 真抓一次再重建。
         # 以前这里「重抓」走的是市均路径（enrich → scrape_okooo_detail），
         # 那条路在 /cs/ 被 WAF 拦时连竞彩31都不会碰，于是必然原地失败。
+        #
+        # **进入条件是「竞彩31 不足 31 项」，不能只看 `missing_market`**：
+        # `missing_market` 是**逐行**算出来的（只统计表里已有的行），31 全表
+        # 一行都没建时它恒为空列表 —— 实机日志里 39 场全部「31全表尚未建表(0行)」，
+        # 于是这条自愈一次都没进过，`[31全表·竞彩31自愈]` 也一次都没打印过。
+        # 用户因此只能看到「竞彩31比分0项」，看不到失败 stage，判断不了是 WAF
+        # 还是页面结构变了。
         _need_market = bool(_cs31_audit.get('missing_market'))
         _jc_now = len(rec.get('jc_score_odds') or {}) if isinstance(rec.get('jc_score_odds'), dict) else 0
-        if _need_market and _jc_now < 31:
+        _jc31_missing = _jc_now < 31
+        if _jc31_missing:
+            _why_enter = (
+                f"市场项缺 {len(_cs31_audit.get('missing_market') or [])} 项"
+                if _need_market else '31 全表未建（逐行缺口为空，但竞彩31本身不足 31 项）'
+            )
             print(
-                f"   🔁 [31全表·竞彩31自愈] {cn_name or fid} 市场项缺 "
-                f"{len(_cs31_audit.get('missing_market') or [])} 项，竞彩31比分={_jc_now}项，"
-                f"从 /jczq/ oddsData 补抓 31 项"
+                f"   🔁 [31全表·竞彩31自愈] {cn_name or fid} {_why_enter}，"
+                f"竞彩31比分={_jc_now}项，从 /jczq/ oddsData 补抓 31 项"
             )
             _jc31 = _pull_jczq31_into_record(rec, cn_name or rec.get('match') or '')
             if _jc31.get('available'):
@@ -34395,7 +34689,14 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
                 if _cs31_audit.get('complete'):
                     print(f"   ✅ [31全表·竞彩31自愈] {cn_name or fid} 补齐 31 项: {_jc31.get('detail') or ''}")
             else:
-                print(f"   ⚠️ [31全表·竞彩31自愈] 未取到 31 项: {_jc31.get('reason') or '未给出原因'}")
+                # 失败必须带可判读的证据：stage / HTTP / bytes / blocked / cached
+                # 全在 `detail` 里。只印「未取到」等于让用户无法区分 WAF 与页面结构变化。
+                _jc31_detail = str(_jc31.get('detail') or '').strip()
+                print(
+                    f"   ⚠️ [31全表·竞彩31自愈] 未取到 31 项: "
+                    f"{_jc31.get('reason') or '未给出原因'}"
+                    + (f"｜{_jc31_detail}" if _jc31_detail else '')
+                )
     if not _cs31_audit.get('complete'):
         _miss = '、'.join(_cs31_audit.get('missing') or [])
         # 说清楚「哪一项 + 哪个源没给」：市均、竞彩31比分、冻结λ 三源逐条点名。
@@ -34892,6 +35193,11 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
             f"   📋 [0球~7+表] available={_goal_built.get('available')} "
             f"均赔={_goal_built.get('avg_columns') or 0}/8 "
             f"比分={_goal_built.get('score_options') or 0}项"
+            # 竞彩 31 项是固定盘口；比分源里多出来的项来自市均页的
+            # 4-3/3-4/4-4 这类不在盘口里的比分。把两个数拆开写清，
+            # 读者不会再看到「竞彩 31 项，这里 34 项」两种数并存。
+            f"（竞彩31项{_goal_built.get('score_options_jc31') or 0}"
+            f"+其它{_goal_built.get('score_options_extra') or 0}）"
             + ('' if _goal_built.get('available') else f" 缺: {_goal_built.get('reason')}")
         )
     except Exception as _goal_err:  # noqa: BLE001 - 表失败也不能让整份报告消失
@@ -34935,6 +35241,8 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
         deepseek_section_lines=_ds_section_lines,
         ds_payload=_ds_payload,
         # 四段「市均−竞彩」新段要队名：队名只在段首出现一次（见各渲染器）。
+        # 三级来源（记录 home_team → payload home → 从 match 文本切），
+        # 最后一级在 build_deepseek_only_tg_sections 里统一兜底，这里只给前两级。
         home=str((rec.get('home_team') or (_ds_payload or {}).get('home') or '') if isinstance(rec, dict) else ''),
         away=str((rec.get('away_team') or (_ds_payload or {}).get('away') or '') if isinstance(rec, dict) else ''),
         # `源=`/`通道=` 只从记录取；`cs_route_used` 由另一条在途 PR 引入，
@@ -35956,7 +36264,16 @@ def analyze_match(m_obj, i=0, total=0, first_leg_score=None, all_first_scores=No
                                 _filled_cs[str(_ck).replace(':', '-').strip()] = _fv
                         if _filled_cs:
                             odds_correct_score = _filled_cs
-                            print(f"      📱 [澳客手机] 波胆市均写入对比 {len(_filled_cs)} 项")
+                            # 两个数必须能对上：这里写的是**市均公司均价**的项数
+                            # （25 家公司在 31 项里覆盖到的项），而下面
+                            # `[市场来源] 澳比 N 项` 数的是 31 表逐项出处里的
+                            # `desktop_cs`（市均覆盖**且**竞彩没覆盖到的项）。
+                            # 同一场两个数都对、口径不同，实机日志里就因为没写清
+                            # 才读成「自相矛盾」。这里补上口径。
+                            print(
+                                f"      📱 [澳客手机] 波胆市均写入对比 {len(_filled_cs)} 项"
+                                f"（口径＝市均公司均价覆盖项，含被竞彩31补位的项）"
+                            )
                         else:
                             odds_correct_score = {}
                     else:
@@ -37926,7 +38243,14 @@ trap_signal: true/false（是否存在陷阱信号）
                         ml_prediction['deepseek_flash_brief_error'] = str(_mlb_err)[:120]
                 else:
                     ml_prediction['reason'] = _ml_res.get('reason') or 'ML模型未启用，已回退到传统模式'
-                    print(f"   ℹ️ [ML] {_ml_res.get('reason') or '未启用'}")
+                    # 原因码是内部标识（`trained_bundle` / `no_trained_bundle`），
+                    # 不该原样出现在用户日志里。走全仓唯一的原因码翻译。
+                    try:
+                        from blade_deepseek_pipeline import reason_label as _ml_reason_label
+                        _ml_reason_text = _ml_reason_label(_ml_res.get('reason'))
+                    except Exception:  # noqa: BLE001 - 翻译失败也不改回英文码
+                        _ml_reason_text = 'ML 模型未启用，已回退到传统模式'
+                    print(f"   ℹ️ [ML] {_ml_reason_text}")
             except Exception as e_ml:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
                 ml_prediction['reason'] = f'机器学习流程异常，已回退到传统模式: {e_ml}'
                 print(f"   ⚠️ [ML] 分析阶段异常: {e_ml}")
@@ -38090,7 +38414,15 @@ trap_signal: true/false（是否存在陷阱信号）
             for _ac in _art_classified_pool15:
                 _cls = _ac['classification']
                 _art_summary[_cls] = _art_summary.get(_cls, 0) + 1
-            print(f"   🔬 [A.R.T.分类] {_art_summary}")
+            # 打印分类摘要。`{}` 是内部空对象，不是结论，不该出现在用户日志里：
+            # 没有可分类项时明说「无可分类项」，有才印计数（按类别名排序）。
+            if _art_summary:
+                _art_bits = ' '.join(
+                    f'{_cls}={_n}' for _cls, _n in sorted(_art_summary.items())
+                )
+                print(f"   🔬 [A.R.T.分类] {_art_bits}")
+            else:
+                print("   🔬 [A.R.T.分类] 本场无可分类项（15 池为空，未做分类）")
 
             # 分差聚合仅为描述性输出，不影响决策流；决策统一由 DeviationDrivenEngine 完成。
         except Exception as _art_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
@@ -38142,7 +38474,14 @@ trap_signal: true/false（是否存在陷阱信号）
                 f"   λ修正后: 主={lam_h_dyn:.3f}({_lam_home_adj:+.3f}) | "
                 f"客={lam_a_dyn:.3f}({_lam_away_adj:+.3f})"
             )
-        print(f"   ♟️ 已删除低贡献博弈模型: {', '.join(GAME_THEORY_REMOVED_MODELS)}")
+        # 列表为空时 `', '.join([])` 只剩一个空尾巴（`已删除低贡献博弈模型: `），
+        # 读起来像日志被截断了。没有可删项就说明「本期没有需要下线的模型」，
+        # 这一行本身也不必每场都印。
+        if GAME_THEORY_REMOVED_MODELS:
+            print(
+                f"   ♟️ 已删除低贡献博弈模型: "
+                f"{', '.join(GAME_THEORY_REMOVED_MODELS)}"
+            )
 
         matrix_candidate_pool = build_step3_game_theory_candidates(prob_dict)
         matrix_candidate_text = render_step3_candidate_pool(matrix_candidate_pool)
@@ -39330,9 +39669,11 @@ Top5比分及概率：
                     )
                     _sv2 = _set_v2_fn(rec)
                     if isinstance(_sv2, dict) and _sv2.get('available'):
+                        # 同上一处：读数从返回值本身取（`ledger` 键从未存在过）。
                         print(
-                            f"      ✅ [六盘口×市均清算v2] {_sv2.get('ledger', {}).get('data_status')} "
-                            f"gap={(_sv2.get('ledger') or {}).get('top_cs_gap_option')}"
+                            f"      ✅ [六盘口×市均清算v2] status=可用 "
+                            f"ah={_sv2.get('asian_handicap')} ou={_sv2.get('ou_line')} "
+                            f"cs={_sv2.get('cs_market_count')}"
                         )
                     else:
                         print(
@@ -41412,7 +41753,20 @@ Top5比分及概率：
                 },
             )
             _frozen_decision = _des.freeze(_final_decision_json)
-            print(f"   🔏 [决策封印] 决策JSON已冻结 hash={_frozen_decision.get('decision_hash', '')[:12]}…")
+            # 打印真实短 hash（前 8 位）。两处错叠在一起才让日志永远只有 `hash=…`：
+            #   1. 日志文本里硬拼了一个 `…`（把「有更多位没打」写成了字面量）；
+            #   2. 读的键是 `decision_hash`，而 `freeze()` 返回的键是 `seal`
+            #      （`{'decision','seal','frozen'}`），所以取到的永远是空串。
+            # `seal` 就是 SHA-256 封印值本身，用它、并只印前 8 位。
+            _seal_hash = str(
+                (_frozen_decision or {}).get('seal')
+                or (_frozen_decision or {}).get('decision_hash')
+                or ''
+            ).strip()
+            print(
+                "   🔏 [决策封印] 决策JSON已冻结 "
+                f"hash={_seal_hash[:8] or '未形成（封印未给出哈希）'}"
+            )
             # —— 呈现层：LLM 仅生成解释，禁止反向干预数学结果 ——
             _raw_match_features = {
                 'match': locals().get('match_name', ''),
@@ -41431,7 +41785,7 @@ Top5比分及概率：
                 _decision_explanation_text = _des._fallback_explanation(_final_decision_json)
             if csp_pipeline is not None:
                 csp_pipeline['decision']['final_decision_json'] = _final_decision_json
-                csp_pipeline['decision']['decision_hash'] = _frozen_decision.get('decision_hash', '')
+                csp_pipeline['decision']['decision_hash'] = _seal_hash
                 csp_pipeline['decision']['decision_explanation'] = _decision_explanation_text
             if str(fid) in history:
                 history[str(fid)]['final_decision_json'] = _final_decision_json
@@ -44766,8 +45120,18 @@ def learn_completed_match(fid, info, notify=False):
             info.pop(key, None)
     info['ml_after_score'] = pack
     label = _match_order_label(info, fid)
-    state = '已完成' if pack.get('ok') else '未完成'
+    _sample_n = int(pack.get('sample_count') or 0)
+    _feature_n = int(pack.get('feature_count') or 0)
     score = pack.get('actual_score') or info.get('actual_score') or ''
+    # 「训练已完成」只在真的训练出模型时才可以说。
+    # 实机日志：`[本场机器学习] 周五001 完场1-0 训练已完成 样本1 特征0` —— 特征 0
+    # 意味着喂进去的是空特征向量（`blade_ml_engine.learn_match_after_result` 是个
+    # 恒返回 `feature_count: 0` 的桩），报「已完成」等于对空模型宣称训练成功。
+    _featureless = _feature_n <= 0
+    if pack.get('ok') and _featureless:
+        state = '未训练（特征0：本场没有可用的特征向量）'
+    else:
+        state = '已完成' if pack.get('ok') else '未完成'
     try:
         deepseek_analyzer = _ensure_deepseek_analyzer()
         if deepseek_analyzer is None:
@@ -44782,10 +45146,13 @@ def learn_completed_match(fid, info, notify=False):
         learning_lines = ['📌【学习改进意见】', '  学习材料未形成。不改首选，不改次选，不改方向锁。']
     print(
         f"   [本场机器学习] {label} 完场{score} 训练{state} "
-        f"样本{pack.get('sample_count') or 0} 特征{pack.get('feature_count') or 0}"
+        f"样本{_sample_n} 特征{_feature_n}"
     )
     if notify and re.match(r'^\d+-\d+$', str(score).replace(' ', '')):
-        done = '训练已完成' if pack.get('ok') else '训练未完成'
+        if _featureless:
+            done = '本次未训练（特征 0）' if pack.get('ok') else '训练未完成'
+        else:
+            done = '训练已完成' if pack.get('ok') else '训练未完成'
         try:
             deepseek_analyzer = _ensure_deepseek_analyzer()
             if deepseek_analyzer is None:

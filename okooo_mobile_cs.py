@@ -1595,6 +1595,23 @@ def scrape_okooo_mobile_cs_zuizhi(match_id: Any, proxies: Any = None, session: A
         if _jc_res.get('available'):
             _jc = _jc_res['odds']
     merged31 = merge_cs31(parsed['page_avg'], parsed['books_avg'], _jc)
+    # 竞彩31 的**独立落点**必须与合并结果一起写。
+    # `merge_cs31` 把竞彩项并进 `page_avg`（出处 jc_official），但成功路径以前
+    # 不写 `correct_score_jc_official` / `jc_score_odds`，于是下游日志读到的是
+    # 「jc=0」「竞比 0 项」——数据其实用上了，读数却是空。实机日志里
+    # `[澳客比分] … jc=0` 与 `[市场来源] … 竞比 0 项` 就是这么来的。
+    _merged_scores = merged31.get('scores') if isinstance(merged31.get('scores'), dict) else {}
+    _jc_used = {
+        option: _merged_scores[option]
+        for option, source in (merged31.get('provenance') or {}).items()
+        if source == 'jc_official' and option in _merged_scores
+    }
+    # 独立落点要写**竞彩官方给的整份 31 项**（合并表只标出「市均没覆盖」的那几项，
+    # 但竞彩侧的读者——合并表、31 表竞彩列——要的是完整一套）。拿不到整份 31 时
+    # 才退回合并里实际用到的那几项。
+    _jc_standalone = (
+        dict(_jc) if isinstance(_jc, dict) and len(_jc) >= 31 else dict(_jc_used)
+    )
     heat = build_score_market_heat_ranking(
         merged31['scores'],
         page_avg_odds=merged31['scores'],
@@ -1615,6 +1632,11 @@ def scrape_okooo_mobile_cs_zuizhi(match_id: Any, proxies: Any = None, session: A
         'cs31_counts': merged31['counts'],
         'cs31_extras': merged31['extras'],
         'cs31_complete': merged31['complete'],
+        # 竞彩31 的独立落点（见上方 `_jc_used` 注释）：这两个键是
+        # `[澳客比分] jc=N` / `[市场来源] 竞比 N 项` 与 31 表竞彩侧的读点。
+        # 没有竞彩项时**不写空 dict**，让下游按「无」处理而不是「0 项」。
+        **({'correct_score_jc_official': dict(_jc_standalone)} if _jc_standalone else {}),
+        **({'jc_score_odds': dict(_jc_standalone)} if _jc_standalone else {}),
         'cs_fetch_url': str(fetch.get('url') or (urls[0] if urls else '')),
         'cs_fetch_status': int(fetch.get('status') or 0),
         'cs_fetch_bytes': int(fetch.get('bytes') or 0),
