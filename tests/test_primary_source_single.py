@@ -23,6 +23,7 @@ import importlib
 import importlib.util
 import io
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -230,18 +231,47 @@ def test_fake_scores_in_model_body_never_reach_the_record(monkeypatch, tmp_path)
 
 
 def test_emit_source_no_longer_assigns_first_score_from_text() -> None:
-    """源码级：`extract_dual_scores_from_judgment_text` 的结果不许进 first_score。"""
+    """源码级：`extract_dual_scores_from_judgment_text` 的结果不许进 first_score。
+
+    判据用正则扫「probe 段里有没有 `first_score =` / `second_score =` 赋值」，而不是
+    比对某个具体字面量：后者只能抓住「`first_score = _dual_ex`」这一种写法，
+    换成 `first_score = str(_dual_ex.get('first') or '')` 照样漏（实测过）。
+    """
     source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
     start = source.index('def emit_pipeline_deepseek_tg_report')
     end = source.index('\ndef ', start + 10)
     body = source[start:end]
     assert 'extract_dual_scores_from_judgment_text' in body, '解析函数被整段删掉了？'
-    # 关键：解析结果所在的那一段里不许出现 `first_score = _dual_ex`
     probe = body[body.index('extract_dual_scores_from_judgment_text'):]
     probe = probe[:probe.index('except Exception')]
-    assert 'first_score = _dual_ex' not in probe
-    assert "first_score = _dual_ex.get('first')" not in probe
+    offenders = [
+        line.strip() for line in probe.splitlines()
+        if re.match(r'\s*(first_score|second_score)\s*=', line)
+    ]
+    assert offenders == [], (
+        f'正文解析仍在回写决策字段：{offenders}；应该只写 extracted_*'
+    )
     assert 'extracted_writes_decision' in probe
+
+
+def test_text_extraction_cannot_produce_a_fake_score() -> None:
+    """真比分仍抽得出，假比分（小数赔率 / 日期 / 百分比）抽不出。
+
+    用户日志里的 `①=18-4` 有两个成因：正则会吃小数赔率与日期，且结果会**回写**。
+    回写已在 `emit_pipeline_deepseek_tg_report` 断开；这里再钉住另一半——
+    解析函数本身不许把 `1.18-4.50` / `2026-12-07` 当比分。
+
+    PR #59 已收紧该正则（`_DECIMAL_RE` / `_DATE_RE` / `_THOUSANDS_RE` 预处理 +
+    `(?<![\\d.])(\\d{1,2})[-:](\\d{1,2})(?![\\d.])`），本守卫驱动真实函数验证效果，
+    不复制正则。
+    """
+    poisoned = '🧠 body\n① 1.18-4.50 ② 2026-12-07\n百分比 45.50%\n结论：焦灼平局。'
+    out = DSA.extract_dual_scores_from_judgment_text(poisoned, None)
+    assert out['available'] is False, out
+    assert out['first'] == '' and out['second'] == '', out
+    # 真比分仍然抽得出来（别把正则收紧成废的函数）。
+    ok = DSA.extract_dual_scores_from_judgment_text('①比分 0-1 ②比分 1-2', None)
+    assert ok['available'] is True and ok['first'] == '0-1' and ok['second'] == '1-2', ok
 
 
 # --------------------------------------------------------------------------- #
