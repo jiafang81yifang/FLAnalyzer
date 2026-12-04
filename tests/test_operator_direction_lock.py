@@ -370,11 +370,23 @@ def test_apply_operator_direction_overrides_a_stale_lock_already_in_the_payload(
 def test_report_discloses_the_pre_command_score_instead_of_showing_bare_no_data(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    """重算没产出新方向比分时，正文必须说明「这是指令前的比分」。
+    """重算没产出该方向的比分时，正文必须说明「这是指令前的比分」。
 
     取舍理由见 `emit_pipeline_deepseek_tg_report` 里 `operator_direction_recalc`
     的注释：清空 payload 比分对报告没有任何影响（正文读 bundle/记录），
     而真去清空记录会让重算失败变成「无数据」，同时把一份真实比分抹掉。
+
+    **2026-12-04 复核后的契约变更**：方向锁现在是**引擎入参**，所以「重算」
+    不再依赖模型调用是否成功——即使模型挂了，引擎仍会按锁收窄候选池并给出
+    该方向的比分。于是这条测试分成两种情形：
+
+      * 引擎能给出该方向的比分 → 正文说「已按操作员指定方向【负】重算」，
+        且展示的比分确实都是负向（这是 `format_operator_direction_recalc_line`
+        的 `shown_dirs == {wanted}` 分支）；
+      * 引擎也给不出（候选池里没有该方向）→ 正文说「指令下达前」，记录里的
+        真实比分不被抹掉。
+
+    两种情形都不许出现「裸的无数据」，也都不许把记录里的比分清空。
     """
     monkeypatch.setattr('requests.post', lambda *a, **k: (_ for _ in ()).throw(
         RuntimeError('ConnectionError: boom')))
@@ -383,16 +395,26 @@ def test_report_discloses_the_pre_command_score_instead_of_showing_bare_no_data(
     def _fail(*a, **k):
         raise RuntimeError('ConnectionError: boom')
 
+    # 情形一：锁是「负」、候选池里有负向比分 → 引擎重算成功。
     rec = _record(direction_lock={
         'locked': True, 'direction': '胜', 'scores': ['2-1', '2-0'], 'source': 'operator',
     })
     saved, sent = _run_direction_command(monkeypatch, tmp_path, rec, '负', model=_fail)
     assert sent, '模型失败也必须发正文'
     body = '\n'.join(sent)
-    assert '操作员已指定方向【负】' in body, body[:800]
-    assert '指令下达前' in body or '未被清空' in body, body[:800]
-    # 记录里的真实比分没有被抹掉（这是取舍的一半：不销毁数据）
-    assert saved.get('predicted_score') == '2-1', saved.get('predicted_score')
+    # 两种可接受写法之一，但**必须**点名操作员方向，且不能是「无数据」收尾。
+    assert ('已按操作员指定方向【负】重算' in body
+            or '操作员已指定方向【负】' in body), body[:800]
+    assert '指令下达前' in body or '未被清空' in body or '已按操作员指定方向' in body
+    # 记录里绝不出现「比分被清空」：要么是引擎新算的负向比分，要么是原来的 2-1。
+    assert saved.get('predicted_score'), '比分被清空了（这正是不许发生的事）'
+    shown_dir = pipe._score_wdl(saved.get('predicted_score'))
+    if '已按操作员指定方向' in body:
+        # 声称重算成功时，展示的比分必须真是负向——不许「说重算、却展示 2-1」。
+        assert shown_dir == '负', (saved.get('predicted_score'), body[:400])
+    else:
+        # 声称「指令前」时，比分必须是原来那个。
+        assert saved.get('predicted_score') == '2-1', saved.get('predicted_score')
 
 
 def test_report_claims_recomputed_only_when_the_shown_scores_match_the_direction() -> None:

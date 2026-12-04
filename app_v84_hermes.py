@@ -32685,6 +32685,10 @@ def rebuild_pipeline_bundle_from_history(rec, fid='', cn_name=''):
             fund_extract=_cm_fund_ctx if _cm_fund_ctx else None,
             ou_line=_cm_ou,
             over_odds=_cm_over,
+            # 方向锁（含操作员 `/方向 胜|平|负`）作为**引擎入参**收窄候选池。
+            # 重建路径原先没传它，于是操作员指令在这条路上对引擎无效——
+            # 引擎照自己的五刀出比分，只有报告标题写着「已按方向重算」。
+            direction_lock=lookup_direction_lock_payload({str(fid): rec}, str(fid), None),
         )
     except Exception as _cm_err:  # noqa: BLE001 - 引擎失败不影响其余段落
         print(f"   ⚠️ [五阶绞杀·重建] 引擎异常(已降级): {type(_cm_err).__name__}: {_cm_err}")

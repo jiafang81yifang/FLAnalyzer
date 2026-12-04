@@ -406,3 +406,44 @@ def test_execute_15to2_matrix_accepts_over_odds_keyword() -> None:
     sig = inspect.signature(app.execute_15to2_matrix)
     assert 'over_odds' in sig.parameters
     assert sig.parameters['over_odds'].default is None
+
+
+# --------------------------------------------------------------------------- #
+# 4. 重建路径也必须把方向锁传给引擎（复核时发现的空闸）
+# --------------------------------------------------------------------------- #
+def test_rebuild_bundle_passes_the_direction_lock_into_the_engine() -> None:
+    """`rebuild_pipeline_bundle_from_history` 要把本场的锁作为引擎入参。
+
+    这条是复核过程中发现的：重建路径原先不传 `direction_lock`，于是操作员
+    `/方向 胜|平|负` 在这条路上对引擎完全无效——引擎照自己的五刀出比分，
+    只有报告标题写着「已按方向重算」。修法是把它作为 `run_critical_matrix`
+    的入参（收窄候选池），不是事后改比分。
+    """
+    rec = _record()
+    rec['direction_lock'] = {
+        'locked': True, 'direction': '负', 'scores': ['0-1', '1-2'], 'source': 'operator',
+    }
+    with contextlib.redirect_stdout(io.StringIO()):
+        bundle = app.rebuild_pipeline_bundle_from_history(
+            rec, fid=FID, cn_name=rec['match'],
+        )
+    cm = bundle.get('critical_matrix') or {}
+    assert cm.get('available') is True, cm.get('reason')
+    assert cm.get('direction_lock_applied') == '负', cm.get('direction_lock_applied')
+    # 候选池被收窄到负向：每个候选的胜平负都必须是「负」。
+    assert cm['ctx']['candidates_15'], cm['ctx']
+    assert all(pipe_mod._score_wdl(s) == '负' for s in cm['ctx']['candidates_15']), \
+        cm['ctx']['candidates_15']
+    assert bundle['pred_dir_str'] == '负'
+
+
+def test_rebuild_bundle_without_a_lock_does_not_narrow_the_pool() -> None:
+    """没有锁时不许「顺手」收窄：`direction_lock_applied` 为空、池保持原样。"""
+    rec = _record()
+    with contextlib.redirect_stdout(io.StringIO()):
+        bundle = app.rebuild_pipeline_bundle_from_history(
+            rec, fid=FID, cn_name=rec['match'],
+        )
+    cm = bundle.get('critical_matrix') or {}
+    assert cm.get('direction_lock_applied') in ('', None)
+    assert len(cm['ctx']['candidates_15']) > 2
