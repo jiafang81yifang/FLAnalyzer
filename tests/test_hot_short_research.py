@@ -132,105 +132,55 @@ def test_head_directions_come_from_leading_direction() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 2. 两个研判比分
+# 2. 首选/次选比分**不再由本段给出**（用户 2026-12-04 的决定）
 # --------------------------------------------------------------------------- #
-def test_two_scores_are_present_and_legal() -> None:
+def test_research_returns_no_score_fields_at_all() -> None:
+    """PR #55 第十条那套「由市短/市热四项推出首选与次选」的规则已整段删除。
+
+    理由：首选波胆 / 次选波胆在全仓只能有一处出处——五阶绞杀引擎
+    （`tests/test_critical_matrix_v2.py`）。两套打分同时在跑时，同一场比赛会
+    给出两个「首选」，而其中必有一个是错的。
+
+    这里钉的是**返回值形状**：`build_hot_short_research` 一个比分字段都不许有，
+    否则那套规则就等于换了个名字活下来。
+    """
     research = _research(_pack(SHORT3, HOT4))
-    assert research['judgment_available'] is True, research['judgment_reason']
-    first, second = research['first_score'], research['second_score']
-    assert first and second
-    assert first in LEGAL and second in LEGAL
-    assert first in set(SHORT3) | set(HOT4)
-    assert second in set(SHORT3) | set(HOT4)
-    assert research['first_origin'] in ('市短', '市热')
-    assert research['second_origin'] in ('市短', '市热')
+    for gone in ('first_score', 'second_score', 'first_origin', 'second_origin',
+                 'first_diff', 'second_diff', 'rule', 'judgment_available',
+                 'judgment_reason', 'second_shifted', 'second_note'):
+        assert gone not in research, f'{gone} 仍在研判返回值里'
+    # 六项与结论仍在：它们是解读，不是比分决策。
+    for keep in ('short_rows', 'hot_rows', 'edge_rows', 'missing',
+                 'hot_lead', 'short_lead', 'verdict', 'verdict_gaps',
+                 'only_hot', 'only_short'):
+        assert keep in research, f'{keep} 被误删了'
 
 
-def test_two_scores_are_different() -> None:
-    """首选 ≠ 次选。反证：让次选不查重 → 本条变红。"""
-    for pack in (
-        _pack(SHORT3, HOT4),
-        _pack(('1-0', '2-0', '2-1', '3-0'), ('0-0', '1-1')),
-        _pack(('1-0',), ('1-0', '0-0')),
-    ):
-        research = _research(pack)
-        if research['judgment_available']:
-            assert research['first_score'] != research['second_score'], research
+def test_research_text_has_no_score_line() -> None:
+    """渲染正文里既没有「研判首选/次选」，也没有「无法给出 2 个研判比分」。"""
+    for pack in (_pack(SHORT3, HOT4), _pack((), (), missing=pipe.JCZQ_ODDS_ORDER)):
+        text = '\n'.join(DSA.format_hot_short_research_tg_lines(pack, home=HOME, away=AWAY))
+        assert '研判首选' not in text
+        assert '研判次选' not in text
+        assert '研判比分' not in text
 
 
-def test_rule_is_reproducible_from_the_input() -> None:
-    """同输入两次同结果（规则可从输入复现，没有随机/时间依赖）。"""
-    pack = _pack(SHORT3, HOT4)
-    a, b = _research(pack), _research(pack)
-    assert (a['first_score'], a['second_score']) == (b['first_score'], b['second_score'])
-    assert a['rule'] and '市热项数多于市短' in a['rule']
-
-
-def test_first_score_follows_the_dominant_side_head_direction() -> None:
-    """首选必须落在优势方（市热，4 项）头向（平）的比分里，按 |差| 降序取第一。"""
-    research = _research(_pack(SHORT3, HOT4))
-    hot_dir = research['hot_lead']['direction']
-    hot_in_dir = [r for r in research['hot_rows'] if r['wdl'] == hot_dir]
-    expected = max(hot_in_dir, key=lambda r: abs(r['diff']))
-    assert research['first_score'] == expected['score']
-    assert research['first_origin'] == '市热'
-
-
-def test_second_shifted_is_reported_when_it_collides() -> None:
-    """次选与首选撞了要顺延并写明；本夹具下两侧头向不同，不该发生顺延。"""
-    research = _research(_pack(SHORT3, HOT4))
-    assert research['second_shifted'] is False
-    assert research['first_score'] != research['second_score']
-
-
-def test_collision_shifts_the_second_pick_and_says_so() -> None:
-    """劣势方在该方向没有别的项时，次选顺延到下一个可用比分并写明原因。"""
-    # 市热 3 项全在「平」，市短 2 项全在「胜」→ 首选市热平的 0-0，
-    # 次选本来要取市短胜向的 1-0；这里把市短也塞一个平项制造同名冲突。
-    pack = _pack(('1-0', '2-0', '1-1'), ('0-0', '1-1', '2-2'))
-    research = _research(pack)
-    if research['judgment_available']:
-        assert research['first_score'] != research['second_score']
-        if research['second_shifted']:
-            assert research['second_note']
-
-
-# --------------------------------------------------------------------------- #
-# 3. 降级：可用项不足 / 全缺赔
-# --------------------------------------------------------------------------- #
-def test_only_one_usable_item_refuses_to_invent_two_scores() -> None:
-    """可用项只有 1 项 → 明写「无法给出 2 个研判比分」，不许硬凑。"""
-    research = _research(_pack(('1-0',), ()))
-    assert research['judgment_available'] is False
-    assert '无法给出 2 个研判比分' in research['judgment_reason']
-    assert research['first_score'] == '' and research['second_score'] == ''
-    text = '\n'.join(DSA.format_hot_short_research_tg_lines(
-        _pack(('1-0',), ()), home=HOME, away=AWAY))
-    assert '无法给出 2 个研判比分' in text
-    assert '研判首选' not in text
-
-
-def test_all_missing_odds_says_what_is_missing_instead_of_numbers() -> None:
-    """全缺赔 → 六项逐条写明缺什么，结论写「无法判定」，绝不编数字。"""
-    pack = _pack((), (), missing=pipe.JCZQ_ODDS_ORDER)
-    research = _research(pack)
-    assert research['judgment_available'] is False
-    assert research['verdict'] == ''
-    assert set(research['verdict_gaps']) == {'市短项', '市热项', '市短头向', '市热头向'}
-
-    text = '\n'.join(DSA.format_hot_short_research_tg_lines(pack, home=HOME, away=AWAY))
-    assert '无法判定（缺 市短项/市热项/市短头向/市热头向）' in text
-    assert '无法给出 2 个研判比分' in text
-    # 一个比分都不许在「研判首选/次选」里出现。
-    assert '研判首选' not in text
-    assert not re.search(r'差 [+-]\d', text)
+def test_deleted_rule_helpers_are_really_gone() -> None:
+    """那套规则的三个辅助函数名不许以任何形式回来。"""
+    source = (ROOT / 'blade_deepseek_pipeline.py').read_text(encoding='utf-8')
+    for gone in ('_ranked(edge_items', 'second_shifted', 'edge_side', 'weak_items'):
+        assert gone not in source, f'{gone} 是已删除的双比分规则的一部分'
 
 
 # --------------------------------------------------------------------------- #
 # 4. 提示词：六项 + 两个比分，且不夹英文句子
 # --------------------------------------------------------------------------- #
-def test_prompt_asks_for_the_six_items_and_two_scores() -> None:
-    """研判提示词必须点名六项与两个比分字段，并且禁掉「综合判断」这种含糊话术。"""
+def test_prompt_asks_for_the_six_items() -> None:
+    """研判提示词必须点名六项，并且禁掉「综合判断」这种含糊话术。
+
+    提示词里**不许**再要「研判首选比分 / 研判次选比分」：那两个字段现在只有
+    五阶绞杀引擎能给。
+    """
     source = (ROOT / 'blade_deepseek_pipeline.py').read_text(encoding='utf-8')
     start = source.index('本场研判只围绕')
     end = source.index('不得编造外部数据', start)
@@ -238,7 +188,6 @@ def test_prompt_asks_for_the_six_items_and_two_scores() -> None:
     for marker in ('分布项数对比', '胜平负方向上', '热而非短与短而非热',
                    '市热比分的头向', '市短比分的头向', '三选一'):
         assert marker in task, marker
-    assert '研判首选比分' in task and '研判次选比分' in task
     assert '综合判断' in task  # 出现在「禁止写」的语境里
     # 不夹英文句子：提示词片段里没有整句英文。
     assert not re.search(r'[A-Za-z]{4,}\s+[A-Za-z]{3,}\s+[A-Za-z]{3,}', task)
@@ -296,7 +245,12 @@ def test_learning_report_renders_the_group_section() -> None:
 
 
 def test_research_section_reaches_the_assembled_report() -> None:
-    """研判段必须真的进报告装配，且六项与两个比分同时在场。"""
+    """研判段必须真的进报告装配，六项与结论都在场。
+
+    这一条原先还断言「研判首选 / 研判次选」在正文里。那两个比分随 PR #55 的
+    规则一起删除了（首选/次选只有五阶绞杀引擎一处出处），所以这里改为断言
+    **它们不出现**——否则就是那套规则换了个名字活下来。
+    """
     pack = _pack(SHORT3, HOT4)
     text = '\n'.join(DSA.build_deepseek_only_tg_sections(
         title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
@@ -307,4 +261,4 @@ def test_research_section_reaches_the_assembled_report() -> None:
     ))
     assert '【市短 / 市热 研判】' in text
     assert '⑥ 结论：市热比分容易胜出' in text
-    assert '研判首选' in text and '研判次选' in text
+    assert '研判首选' not in text and '研判次选' not in text

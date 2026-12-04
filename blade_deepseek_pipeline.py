@@ -11,7 +11,11 @@ import re
 from html import escape
 from typing import Any, ClassVar
 
-JCZQ_MACRO_BAIT_SCORES = {"1-0", "0-1", "1-1", "2-1", "1-2"}
+# 原先这里的 `JCZQ_MACRO_BAIT_SCORES = {"1-0","0-1","1-1","2-1","1-2"}` 已删除。
+# 它是一份写死的「宏观诱多比分」清单，与五阶绞杀引擎第五步的博弈定性
+# （市短盲区黄金比分 / 契合市短利润区 / 防守重点覆盖 / 三盘通杀核弹 /
+# 一剑封喉冷门 / 弃卒保车均衡 / 市热残余降权）是两套同义标签。用户
+# 2026-12-04 决定只保留引擎那套，清单连同它的四处消费点一并删除。
 _RUNTIME: dict[str, Any] = {}
 
 # 竞彩比分31个投注选项（主胜13 + 平局5 + 客胜13）。审计与全表补建共用这一份。
@@ -77,6 +81,24 @@ SUMMARY_SCORES: tuple[str, ...] = ('胜其它', '平其它', '负其它')
 
 #: 末位排序哨兵：比任何真实总进球都大。
 _LAST_SENTINEL = 10 ** 6
+
+
+def _num_or_none(value: Any) -> float | None:
+    """把抓取值转成有限浮点；缺失/布尔/非数/非有限一律 None（**不是 0.0**）。
+
+    抓取层给的是字符串（`'353,818'` 已在来源侧去掉千分位）或 None；
+    用 0.0 兜底会让「没有这一格」与「这一格确实是 0」再也分不开。
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+    else:
+        try:
+            number = float(str(value).replace(',', '').strip())
+        except (TypeError, ValueError):
+            return None
+    return number if math.isfinite(number) else None
 
 
 def score_sort_key(score: Any) -> tuple[int, int, int]:
@@ -2147,6 +2169,12 @@ class DeepSeekAnalyzer:
 
         lines = [head]
         lines.extend(DeepSeekAnalyzer._team_pair_lines(kwargs.get('home'), kwargs.get('away')))
+        # 口径来源必须写在段里：这一段永远是**赔率差口径**（市均原始赔率 − 竞彩
+        # 原始赔率）。同一份报告里若还有资金口径的市短，两者各自成段、各自带来源行，
+        # 永不混排——混排会让读者以为「市短 8 项」是一个数，其实是两把尺子各数一遍。
+        lines.append(
+            f' 资金来源={kwargs.get("funding_source") or "赔率差"}｜口径=市均原始赔率−竞彩原始赔率'
+        )
         abs_means: dict[str, float] = {}
         grid_rows: list[list[str]] = []
         for d in ('胜', '平', '负'):
@@ -2179,53 +2207,20 @@ class DeepSeekAnalyzer:
                 + ' / '.join(str(r['score']) for r in parts['edge'])
             )
 
-        shape = DeepSeekAnalyzer.decide_market_shape(abs_means, {d: len(by_dir[d]) for d in by_dir})
-        pair = DeepSeekAnalyzer.score_market_pairwise(abs_means)
-        scores = pair['scores']
-        top = max(scores.values()) if scores else 0
-        leaders = [d for d, v in scores.items() if v == top]
-        unique = len(leaders) == 1
-        # 「对抗」= 项数最多的方向 +1、其余 −1；与「两两比对得分」（比绝对值）
-        # 是两把尺子。该规则由用户样本 1/-1/-1 反推，依据见 internal 报告。
-        count_max = max((len(by_dir[d]) for d in by_dir), default=0)
-        confront = {
-            d: (1 if len(by_dir[d]) == count_max and count_max > 0 else -1)
-            for d in ('胜', '平', '负')
-        }
-        ordered = sorted(
-            ((d, abs_means[d]) for d in ('胜', '平', '负') if d in abs_means),
-            key=lambda kv: (kv[1], kv[0]),
-        )
-        first_dir, first_val = ordered[0]
-        second_val = ordered[1][1] if len(ordered) > 1 else None
-        ratio = (round(second_val / first_val, 2) if second_val and first_val else None)
-        win_loss_ratio = (
-            round(abs_means['胜'] / abs_means['负'], 2)
-            if abs_means.get('胜') and abs_means.get('负') else None
-        )
-        # 表格之外只留**一行**解读（用户简洁要求第 7 条）。所有数字仍由数据算。
-        form = '未判定' if shape.get('form_no') is None else str(shape['form_no'])
+        # 定性标签**只保留本引擎的**。原先这里用 `decide_market_shape` +
+        # `score_market_pairwise` 再造一套「形态 / 落点 / 两两比对得分 / 对抗」，
+        # 与五阶绞杀引擎第五步的博弈定性是两套同义标签，同一场比赛会给出两个
+        # 说法（且都没有出处）。用户 2026-12-04 决定：只保留引擎那套
+        # （市短盲区黄金比分 / 契合市短利润区 / 防守重点覆盖 / 三盘通杀核弹 /
+        # 一剑封喉冷门 / 弃卒保车均衡 / 市热残余降权 / 常规博弈留存）。
+        # 本段只留可复算的测量值，不再做定性判断。
         bits = [
-            f"形态{form}／落点{'未判定' if shape.get('form_no') is None else shape['hit_direction']}",
             # 测量值写成 `胜=23.14`（等号）：`胜23.14/` 那种连写在计数守卫里
             # 会被读成「计数被补成小数」，而这里确实是一个测量值。
             '绝对均市-竞 ' + ' '.join(
                 f'{d}={abs_means[d]:.2f}' for d in ('胜', '平', '负') if d in abs_means
             ),
         ]
-        if ratio is not None:
-            bits.append(f'首位{first_dir}对次位{ratio:.2f}')
-        if win_loss_ratio is not None:
-            bits.append(f'胜负比{win_loss_ratio:.2f}')
-        bits.append(
-            '得分' + '/'.join(f'{d}{scores[d]:+d}' for d in ('胜', '平', '负') if d in scores)
-            + ' 对抗' + '/'.join(str(confront[d]) for d in ('胜', '平', '负'))
-        )
-        bits.append(
-            f'对照落点{leaders[0]}' if unique
-            else '对照落点未定（' + '/'.join(leaders) + '并列）'
-        )
-        bits.append('不改方向锁')
         lines.append(' ' + '｜'.join(bits))
         return lines
 
@@ -3349,90 +3344,12 @@ class DeepSeekAnalyzer:
             lines.append(' 市短共0项：无（没有任何一项市均低于竞彩）')
         return lines
 
-    # ------------------------------------------------------------------ #
-    # 形态判定：阈值未确认，只出「名字」，绝不出编号
-    # ------------------------------------------------------------------ #
-    #: 判定阈值。**阈值来源待用户确认**，当前取值如下。
-    #:   dominance_ratio  「碾压」门槛：首位对次位比值 ≥ 1.60 视为碾压。
-    #:   tight_count_max  「诱多」的计数上限：某向市短项数 ≤ 该项即为「计数少」。
-    MARKET_SHAPE_THRESHOLDS: ClassVar[dict[str, float]] = {
-        'dominance_ratio': 1.60,
-        'tight_count_max': 5.0,
-    }
-
-    @staticmethod
-    def decide_market_shape(abs_means: dict[str, float], counts: dict[str, int]) -> dict[str, Any]:
-        """由三向 `均市-竞` 绝对值 + 市短计数判形态。
-
-        用户样本里写「形态：3：主辅反转/诱多形态」，但**全仓库没有形态编号
-        体系**（`形态：` 这个写法一次都没出现过），编号 3 的含义无从查证。
-        所以本函数只返回可复算的**名字**，`form_no` 恒为 None；渲染层据此
-        输出「未判定（阈值未确认）」，绝不编一个看起来像真的编号。
-
-        规则（显式、可复算）：
-          * 主辅反转 = 绝对值最小的方向 ≠ 市短计数最多的方向；
-          * 诱多     = 市短计数最少的方向，其绝对值**不是最大**的那个
-                       （计数少、赔率也没贵到哪去）；
-          * 两半都成立 → 「主辅反转/诱多形态」；只成立一半 → 只报那一半；
-            都不成立 → 一致形态。
-        """
-        th = DeepSeekAnalyzer.MARKET_SHAPE_THRESHOLDS
-        usable = {k: v for k, v in (abs_means or {}).items() if v is not None}
-        if len(usable) < 2:
-            return {'form_no': None, 'form_name': '', 'hit_direction': '', 'reason': '三向绝对值不足两项'}
-        abs_min_dir = min(usable, key=lambda k: (usable[k], k))
-        abs_max_dir = max(usable, key=lambda k: (usable[k], k))
-        counted = {k: int(v) for k, v in (counts or {}).items() if k in usable}
-        count_max_dir = max(counted, key=lambda k: (counted[k], k)) if counted else ''
-        count_min_dir = min(counted, key=lambda k: (counted[k], k)) if counted else ''
-        reversed_main = bool(count_max_dir) and abs_min_dir != count_max_dir
-        lure = (
-            bool(count_min_dir)
-            and counted.get(count_min_dir, 0) <= th['tight_count_max']
-            and abs_max_dir != count_min_dir
-        )
-        if reversed_main and lure:
-            name = '主辅反转/诱多形态'
-        elif reversed_main:
-            name = '主辅反转形态'
-        elif lure:
-            name = '诱多形态'
-        else:
-            name = '一致形态'
-        # 落点 = 绝对值最小的方向（「绝对值越小该方向越可能打出」）。
-        return {
-            'form_no': None,
-            'form_name': name,
-            'hit_direction': abs_min_dir,
-            'abs_min_direction': abs_min_dir,
-            'abs_max_direction': abs_max_dir,
-            'count_max_direction': count_max_dir,
-            'count_min_direction': count_min_dir,
-            'reason': '编号体系未确认',
-        }
-
-    @staticmethod
-    def score_market_pairwise(abs_means: dict[str, float]) -> dict[str, Any]:
-        """三向两两比对：绝对值小者 +1、大者 −1、相等 0。
-
-        用用户样本验算：胜4.83 平9.29 负3.77 →
-        胜vs平 胜+1/平−1；胜vs负 负+1/胜−1；平vs负 负+1/平−1
-        → 得分 胜0/平−2/负+2，与样本逐字相符。
-        """
-        dirs = [d for d in ('胜', '平', '负') if (abs_means or {}).get(d) is not None]
-        score = {d: 0 for d in dirs}
-        for i, left in enumerate(dirs):
-            for right in dirs[i + 1:]:
-                lv, rv = float(abs_means[left]), float(abs_means[right])
-                if abs(lv - rv) < 1e-12:
-                    continue
-                if lv < rv:
-                    score[left] += 1
-                    score[right] -= 1
-                else:
-                    score[left] -= 1
-                    score[right] += 1
-        return {'scores': score, 'directions': dirs}
+    # 形态判定（`decide_market_shape` / `MARKET_SHAPE_THRESHOLDS`）与三向两两比对
+    # （`score_market_pairwise`）已删除：这两套是「市短矩阵尾行」自己的定性标签，
+    # 与五阶绞杀引擎第五步的博弈定性（市短盲区黄金比分 / 契合市短利润区 /
+    # 防守重点覆盖 / 三盘通杀核弹 / 一剑封喉冷门 / 弃卒保车均衡 / 市热残余降权）
+    # 是同一件事的两套说法。用户 2026-12-04 决定只保留引擎那套，且那套只在
+    # `format_critical_matrix_tg_lines` 里渲染一次。
 
     # ------------------------------------------------------------------ #
     # 市热 / 市短 的唯一判据（三段共用，不许各写一份）
@@ -3467,6 +3384,652 @@ class DeepSeekAnalyzer:
                 edge.append(row)
         return {'hot': hot, 'short': short, 'edge': edge, 'missing': missing}
 
+    # ------------------------------------------------------------------ #
+    # 五阶绞杀引擎（critical_matrix_engine）的适配层
+    # ------------------------------------------------------------------ #
+    #: 方向口径：引擎说 'home'/'away'/'draw'/'over'/'under'，报告与记录说 胜/平/负。
+    #: 映射只在这里写一份，别处各自写一份迟早会出现「home ≠ 胜」。
+    _DIR_TO_WDL: ClassVar[dict[str, str]] = {'home': '胜', 'draw': '平', 'away': '负'}
+
+    @staticmethod
+    def engine_ctx_from_pack(pack: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """把一场比赛的可得数据组装成引擎的 `MatchContextV2` 入参。
+
+        **这里只做取数与口径统一，不产出任何结论**：主推赛果 / 首选波胆 /
+        次选波胆一律由 `CriticalMatrixEngineV2.execute()` 给出（见
+        `run_critical_matrix`）。任何在本函数里出现的「挑一个比分」逻辑都是
+        第二个真相，禁止。
+
+        ## 四类必填数据的来源
+
+        * `candidates_15`：A1 阶段产物（`execute_15to2_matrix` 的 `step1_pool`，
+          概率 >3% 优先、不足 15 个按概率补齐）。**不在这里重算**——重算会得到
+          第二份 15 池，与主链路那份迟早不一致。调用方拿不到就传 `None`。
+        * `poisson_probs`：同一份 `step1_pool` 的概率（即泊松概率，未经市场修正）。
+        * 市热/市短四个集合：优先 `market_heat_shortfall` 的资金口径（成交量 +
+          庄家盈亏），拿不到回落 `split_hot_short` 的赔率差口径。
+        * `heat_concentration_ratio`：**只有资金口径算得出**。赔率差口径下这个键
+          不存在（不是 0.0）——0.0 会被读成「确实不热」，而真相是「没这个数」。
+
+        ## 缺数据不许伪装
+
+        取不到的字段一律不出现在返回的 `ctx` 里，并在 `missing` 里点名。dataclass
+        的默认值（`ou_line=2.5` / `over_odds=1.90` / `heat_concentration_ratio=0.0`）
+        **不许**被当成真实盘口用：那是「没有盘口」，不是「盘口 2.5」。
+
+        返回 `{'ctx': {...}, 'missing': [...], 'funding_source': '成交量盈亏'|'赔率差',
+        'dir_seen': int, 'score_seen': int}`。
+        """
+        p = pack if isinstance(pack, dict) else {}
+        ctx: dict[str, Any] = {}
+        missing: list[str] = []
+
+        def _num(value: Any) -> float | None:
+            if value is None or isinstance(value, bool):
+                return None
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            return number if math.isfinite(number) else None
+
+        # ---- 1. A1 阶段产物：15 池与泊松概率 ----------------------------
+        # 只放**具体比分**。引擎的 `_parse_score` 契约是 `int-int`（逐字实现，
+        # 一个字不改），而 A1 的 15 池里可能有 `胜其它 / 平其它 / 负其它` 三个
+        # 聚合桶——它们没有可比分的比分字符串，交给引擎会直接
+        # `ValueError: invalid literal for int()`。那三个桶是投注兜底格，不是
+        # 「某一比分」这个维度上的候选，所以按契约排除并记进 `dropped_buckets`，
+        # 绝不静默吞掉。
+        _SCORE_TOKEN_RE = r'\d+-\d+'
+        dropped: list[str] = []
+        candidates = kwargs.get('candidates_15')
+        if isinstance(candidates, (list, tuple)) and candidates:
+            scores = []
+            for s in candidates:
+                text = str(s or '').strip()
+                if not text:
+                    continue
+                if re.fullmatch(_SCORE_TOKEN_RE, text):
+                    scores.append(text)
+                else:
+                    dropped.append(text)
+            if scores:
+                ctx['candidates_15'] = scores
+        if 'candidates_15' not in ctx:
+            missing.append('candidates_15')
+
+        probs = kwargs.get('poisson_probs')
+        clean_probs: dict[str, float] = {}
+        if isinstance(probs, dict):
+            for key, value in probs.items():
+                number = _num(value)
+                if number is not None and re.fullmatch(_SCORE_TOKEN_RE, str(key or '').strip()):
+                    clean_probs[str(key)] = number
+        if clean_probs:
+            ctx['poisson_probs'] = clean_probs
+        else:
+            missing.append('poisson_probs')
+
+        # ---- 2. 庄家敞口三件套 -----------------------------------------
+        exposure = str(kwargs.get('max_exposure_dir') or '').strip()
+        if exposure in ('home', 'away', 'draw'):
+            ctx['max_exposure_dir'] = exposure
+        elif exposure == 'neutral':
+            # 'neutral' 是引擎认识的合法值（第一刀会走盲牌熔断），不是缺失。
+            ctx['max_exposure_dir'] = 'neutral'
+        else:
+            missing.append('max_exposure_dir')
+
+        hot_score = str(kwargs.get('hot_score') or '').strip()
+        if re.fullmatch(r'\d+-\d+', hot_score):
+            ctx['hot_score'] = hot_score
+        else:
+            missing.append('hot_score')
+
+        focus = str(kwargs.get('defense_focus') or '').strip()
+        if focus in ('home_win', 'away_win', 'draw', 'neutral'):
+            ctx['defense_focus'] = focus
+        else:
+            missing.append('defense_focus')
+
+        # ---- 3. 市热 / 市短四个集合 ------------------------------------
+        funding = str(kwargs.get('funding_source') or '').strip()
+        fund = kwargs.get('fund_extract') if isinstance(kwargs.get('fund_extract'), dict) else {}
+        heat_dirs = kwargs.get('market_heat_dirs')
+        heat_scores = kwargs.get('market_heat_scores')
+        short_dirs = kwargs.get('market_short_dirs')
+        short_scores = kwargs.get('market_short_scores')
+        concentration = kwargs.get('heat_concentration_ratio')
+        effective_funding = funding
+
+        if funding == '成交量盈亏' and fund:
+            heat_dirs = fund.get('market_heat_dirs')
+            heat_scores = fund.get('market_heat_scores')
+            short_dirs = fund.get('market_short_dirs')
+            short_scores = fund.get('market_short_scores')
+            concentration = fund.get('heat_concentration_ratio')
+        else:
+            # 赔率差口径：这四个集合由 `split_hot_short` 给出，集中度**不存在**。
+            parts = DeepSeekAnalyzer.split_hot_short(DeepSeekAnalyzer._raw_odds_rows(p))
+            if funding not in ('成交量盈亏', '赔率差'):
+                effective_funding = '赔率差'
+            if heat_dirs is None:
+                heat_dirs = [_score_wdl(r['score']) for r in parts['hot']]
+            if heat_scores is None:
+                heat_scores = [str(r['score']) for r in parts['hot']]
+            if short_dirs is None:
+                short_dirs = [_score_wdl(r['score']) for r in parts['short']]
+            if short_scores is None:
+                short_scores = [str(r['score']) for r in parts['short']]
+            # 赔率差口径自己算不出集中度：没显式给就**不放这个键**，也不放 0.0。
+            # 显式给了（生产上只有资金口径会给）就照用——那不是「赔率差算出来的」，
+            # 是上游算好递进来的同一个数。
+            concentration = kwargs.get('heat_concentration_ratio')
+
+        for name, value in (
+            ('market_heat_dirs', heat_dirs),
+            ('market_heat_scores', heat_scores),
+            ('market_short_dirs', short_dirs),
+            ('market_short_scores', short_scores),
+        ):
+            cleaned = [
+                str(v).strip() for v in (value if isinstance(value, (list, tuple)) else [])
+                if str(v or '').strip()
+            ]
+            if cleaned:
+                ctx[name] = cleaned
+            else:
+                missing.append(name)
+
+        ratio = _num(concentration)
+        if ratio is not None:
+            ctx['heat_concentration_ratio'] = ratio
+        elif effective_funding == '成交量盈亏':
+            # 资金口径下集中度必须算得出来；算不出就是缺，交给下游如实标。
+            missing.append('heat_concentration_ratio')
+
+        # ---- 4. 盘口与陷阱信号（缺就是缺，不填 2.5 / 1.90）--------------
+        ou_line = _num(kwargs.get('ou_line'))
+        if ou_line is not None and ou_line > 0:
+            ctx['ou_line'] = ou_line
+        else:
+            missing.append('ou_line')
+
+        over_odds = _num(kwargs.get('over_odds'))
+        if over_odds is not None and over_odds > 1.0:
+            ctx['over_odds'] = over_odds
+        else:
+            missing.append('over_odds')
+
+        for key, allowed in (
+            ('ah_trajectory', ('home_strengthen', 'home_weaken', 'neutral')),
+            ('ou_trajectory', ('over_strengthen', 'under_strengthen', 'neutral')),
+        ):
+            value = str(kwargs.get(key) or '').strip()
+            if value in allowed:
+                ctx[key] = value
+        for key in ('is_trap', 'is_knockout_second_leg'):
+            if kwargs.get(key) is not None:
+                ctx[key] = bool(kwargs.get(key))
+        famous = str(kwargs.get('famous_side_in_blind') or '').strip()
+        if famous in ('home', 'away'):
+            ctx['famous_side_in_blind'] = famous
+
+        dir_seen = sum(
+            1 for key in ('market_heat_dirs', 'market_short_dirs') if key in ctx
+        )
+        score_seen = sum(
+            1 for key in ('market_heat_scores', 'market_short_scores') if key in ctx
+        )
+        return {
+            'ctx': ctx,
+            'missing': missing,
+            'dropped_buckets': dropped,
+            'funding_source': effective_funding or '赔率差',
+            'dir_seen': dir_seen,
+            'score_seen': score_seen,
+        }
+
+    @staticmethod
+    def build_fund_snapshots_from_exchange(exchange: Any, *args: Any,
+                                           **kwargs: Any) -> dict[str, Any]:
+        """把手机盈亏页的三段表转成 `market_heat_shortfall` 的方向快照。
+
+        ## 真实可得性（2026-12-04 核实，写进代码是因为它会随抓取层变化）
+
+        * **胜平负三向**：`okooo_mobile_cs._mobile_exchange_pnl` 已解析
+          「竞足保存盈亏 / 竞足人气盈亏 / 必发交易盈亏」三段，每段是
+          `{'胜'|'平'|'负': {'odds', 'volume', 'pnl'}}`。这是真实可得的方向层数据源。
+        * **大小球 over/under**：全仓库没有任何一处解析过它的成交量或盈亏
+          （`okooo_mobile_cs` / `okooo_analysis_tabs` / `live500_board` 都只有盘口线
+          与赔率）。**没有就是没有**，这里不补。
+        * **逐项波胆的成交量 / 挂牌量**：同样为零——#52 已证实 500 侧无 bodan 接口，
+          澳客手机也没有逐项交易额。所以 `score_snapshots` 恒为空列表。
+        * **挂牌量（back/lay pending）**：三个来源都没有这个字段。引擎用
+          `back_pending_vol / max(lay_pending_vol, 1.0)` 算踩踏度，取不到时
+          两边都给 0.0，比值 0/1 = 0.0，于是「挂牌踩踏」那一路永远不触发——
+          这是**如实**结果（那一半判据没有数据），不是 0 分的真实读数。
+
+        因此本函数只在胜平负三向的 volume 与 pnl **同时**齐全时才构造快照；
+        缺任一向就整段不构造，返回 `available: False` + `reason`。
+
+        `volume_share` 的分母写死在这里：**本场胜平负三向的成交量之和**
+        （不是三段表相加，也不是两个市场相加——两个市场量纲不同，相加会把
+        大小球缺数据变成胜平负被稀释）。
+        `implied_prob` 取 `1 / 赔率` 后按三向归一化去水（去水是博彩口径的通行
+        做法，且与引擎「成交占比 vs 理论概率」的比值判据同量纲）。
+        """
+        ex = exchange if isinstance(exchange, dict) else {}
+        available_segments = []
+        for name in ('jc_saved', 'jc_popularity', 'betfair_trade'):
+            block = ex.get(name)
+            # 段有三种真实形状，三种都要认：
+            #   1. `{'rows': [{wdl, odds, volume, pnl}, …]}` —— 抓取层包装后的形状
+            #   2. `{'胜': {odds, volume, pnl}, '平': …, '负': …}` —— `_mobile_exchange_pnl`
+            #      解析器的原始形状（键就是胜平负）
+            #   3. `[{label|wdl, …}, …]` —— 直接给行表
+            rows = block.get('rows') if isinstance(block, dict) else block
+            if isinstance(rows, (list, tuple)) and rows:
+                available_segments.append((name, list(rows)))
+            elif isinstance(rows, dict) and rows:
+                # 键就是方向：把键带回行里，否则 `{'胜': {...}}` 的身份全丢。
+                available_segments.append((
+                    name, [{'wdl': k, **(v if isinstance(v, dict) else {})}
+                           for k, v in rows.items()],
+                ))
+            elif isinstance(block, dict) and any(k in block for k in ('胜', '平', '负')):
+                available_segments.append((
+                    name, [{'wdl': k, **(v if isinstance(v, dict) else {})}
+                           for k, v in block.items()],
+                ))
+
+        if not available_segments:
+            return {
+                'available': False,
+                'reason': 'no_exchange_pnl_rows',
+                'detail': '盈亏页三段（竞足保存/竞足人气/必发交易）都没有行',
+                'dir_snapshots': [],
+                'score_snapshots': [],
+                'volume_source': '',
+            }
+
+        # 只认「量」与「盈亏」都齐的那一段；三段里优先必发（成交量是真实撮合量），
+        # 其次竞足保存量。**不把两段相加**：保存量与人气量是两把尺子。
+        for name in ('betfair_trade', 'jc_saved', 'jc_popularity'):
+            chosen = next((rows for label, rows in available_segments if label == name), None)
+            if not chosen:
+                continue
+            parsed: dict[str, dict[str, float]] = {}
+            for row in chosen:
+                if not isinstance(row, dict):
+                    continue
+                # 身份可能在行里（`wdl`/`label`），也可能是字典的键（`_mobile_exchange_pnl`
+                # 的原始形状是 {'胜': {...}}）。两种都要认，否则真实数据一条都取不到。
+                label = str(row.get('wdl') or row.get('label') or row.get('key') or '').strip()
+                if not label:
+                    continue
+                key = {'胜': 'home', '平': 'draw', '负': 'away'}.get(label)
+                if not key:
+                    continue
+                volume = _num_or_none(row.get('volume'))
+                pnl = _num_or_none(row.get('pnl'))
+                odds = _num_or_none(row.get('odds'))
+                if volume is None or pnl is None:
+                    continue
+                parsed[key] = {'volume': volume, 'pnl': pnl, 'odds': odds}
+            if len(parsed) < 3:
+                continue
+            total_volume = sum(item['volume'] for item in parsed.values())
+            if total_volume <= 0:
+                continue
+            # 去水：1/赔率 归一化。缺赔率的那一向不参与，也不虚构。
+            inverse = {
+                key: (1.0 / item['odds'])
+                for key, item in parsed.items()
+                if item['odds'] and item['odds'] > 1.0
+            }
+            if len(inverse) < 3:
+                return {
+                    'available': False,
+                    'reason': 'odds_incomplete',
+                    'detail': f'{name} 段三向赔率不齐（{sorted(inverse)}），无法去水算隐含概率',
+                    'dir_snapshots': [],
+                    'score_snapshots': [],
+                    'volume_source': name,
+                }
+            total_inverse = sum(inverse.values())
+            snapshot = []
+            for key in ('home', 'draw', 'away'):
+                item = parsed[key]
+                snapshot.append({
+                    'key': key,
+                    'implied_prob': inverse[key] / total_inverse,
+                    'volume_share': item['volume'] / total_volume,
+                    # 挂牌量：三个来源都没有这个字段，不编。
+                    'back_pending_vol': 0.0,
+                    'lay_pending_vol': 0.0,
+                    'bookmaker_pnl': item['pnl'],
+                })
+            return {
+                'available': True,
+                'reason': '',
+                'detail': '',
+                'dir_snapshots': snapshot,
+                # 逐项波胆的成交量 / 挂牌量 / 盈亏：全仓库没有这份数据。
+                'score_snapshots': [],
+                'volume_source': name,
+                'volume_denominator': '本场胜平负三向成交量之和',
+                'missing_markets': ['大小球 over/under', '逐项波胆'],
+            }
+
+        return {
+            'available': False,
+            'reason': 'volume_or_pnl_incomplete',
+            'detail': '三向里没有一段同时给齐 volume 与 pnl',
+            'dir_snapshots': [],
+            'score_snapshots': [],
+            'volume_source': '',
+        }
+
+    @staticmethod
+    def run_critical_matrix(ctx_kwargs: Any = None, **kwargs: Any) -> dict[str, Any]:
+        """调五阶绞杀引擎，返回它自己那份结果（**不改写任何比分**）。
+
+        这是「主推赛果 / 首选波胆 / 次选波胆」在全仓的唯一生产点。引擎本体是逐字
+        照抄的，所以「某个输入根本没取到」不能靠改引擎来处理——改引擎就等于改了
+        用户给的阈值与判据。这里改用**停刀**：缺哪一刀的必需输入，就把那一刀喂成
+        不可能命中的空值（空集合 / 空比分 / `neutral`），再把它自己那行日志换成
+        「未启用」。于是：
+
+        * 那一刀对候选池没有任何影响（等价于不存在）；
+        * 报告里写明缺什么、哪一刀没启用；
+        * 引擎的 dataclass 默认值（`ou_line=2.5` / `over_odds=1.90`）不会被当成
+          真实盘口使用——第 3 刀的 `ou_line <= 2.0` 在默认值下恒假，而缺线时我们
+          把 `over`/`under` 从市热市短方向集合里摘掉，第 2 刀与第 5 步也就不会再拿
+          总进球去和一个假盘口比大小。
+
+        返回引擎的七个键 + `missing` / `disabled_stages` / `funding_source` /
+        `available`。缺 `candidates_15` 或 `poisson_probs` 时引擎无法运行，
+        返回 `available: False` 且**不编**比分。
+        """
+        from critical_matrix_engine import CriticalMatrixEngineV2, MatchContextV2
+
+        built = ctx_kwargs if isinstance(ctx_kwargs, dict) and 'ctx' in ctx_kwargs else \
+            DeepSeekAnalyzer.engine_ctx_from_pack(
+                kwargs.pop('pack', None), **{k: v for k, v in kwargs.items() if k != 'pack'}
+            )
+        ctx_dict = dict(built.get('ctx') or {})
+        missing = list(built.get('missing') or [])
+        funding = built.get('funding_source') or '赔率差'
+
+        def _empty(reason: str) -> dict[str, Any]:
+            return {
+                'available': False,
+                'reason': reason,
+                'missing': missing,
+                'disabled_stages': [],
+                'dropped_buckets': list(built.get('dropped_buckets') or []),
+                'funding_source': funding,
+                'ctx': ctx_dict,
+                '主推赛果': '', '首选波胆': '', '次选波胆': '',
+                '首选博弈定性': '', '次选博弈定性': '',
+                '完整推演排序': [], '五阶绞杀日志': [],
+            }
+
+        blockers = [k for k in ('candidates_15', 'poisson_probs') if k not in ctx_dict]
+        if blockers:
+            return _empty('engine_inputs_missing')
+
+        # ---- 方向锁作为入参，而非事后改写 ----------------------------------
+        # 锁只收窄候选池：锁定方向里的比分留下，其余先摘掉再跑五刀。这样
+        # 「引擎输出 = 报告输出 = 落盘输出」始终是同一对象，不需要任何后处理
+        # 去把它改回锁内（那种后处理就是第三个「产出主推」的地方）。
+        _lock_applied = ''
+        _lock_payload = kwargs.get('direction_lock')
+        if isinstance(_lock_payload, dict) and _lock_payload:
+            try:
+                _lk = DeepSeekAnalyzer.matrix_direction_lock(_lock_payload)
+            except Exception:  # noqa: BLE001 - 锁读不出来就不收窄
+                _lk = {}
+            _lk_dir = str(_lk.get('direction') or '') if _lk.get('locked') else ''
+            # `matrix_direction_lock` 的 `direction` 已经是 胜/平/负（不是
+            # home/draw/away）。以前这里多套了一层 {'home': '胜'} 映射，于是
+            # 读出来恒为空、方向锁形同不存在。
+            _lk_wdl = _lk_dir if _lk_dir in ('胜', '平', '负') else ''
+            if _lk_wdl:
+                _kept = [
+                    sc for sc in ctx_dict['candidates_15']
+                    if _score_wdl(sc) == _lk_wdl
+                ]
+                if _kept:
+                    ctx_dict['candidates_15'] = _kept
+                    _lock_applied = _lk_wdl
+                else:
+                    # 锁内一个候选都没有：不改池，但必须让读者知道锁没生效。
+                    _lock_applied = f'{_lk_wdl}(池内无该方向比分，未收窄)'
+
+        # ---- 逐刀检查必需输入 -------------------------------------------
+        disabled: dict[str, str] = {}
+        run_ctx = dict(ctx_dict)
+
+        s1_missing = [k for k in ('max_exposure_dir', 'hot_score') if k not in run_ctx]
+        if s1_missing:
+            disabled['第一刀'] = s1_missing
+            run_ctx['max_exposure_dir'] = 'neutral'
+            run_ctx['hot_score'] = ''
+            run_ctx.pop('famous_side_in_blind', None)
+
+        s2_missing = [
+            k for k in ('market_heat_dirs', 'market_heat_scores') if k not in run_ctx
+        ]
+        if s2_missing:
+            disabled['第二刀'] = s2_missing
+            run_ctx['market_heat_dirs'] = []
+            run_ctx['market_heat_scores'] = []
+            # 极热熔断没有集中度就不存在「极热」，喂 0.0 是「不热」而不是「没这个数」，
+            # 但这一刀整体已停，喂什么都不影响候选池。
+            run_ctx['heat_concentration_ratio'] = 0.0
+
+        s3_missing: list[str] = []
+        if 'ou_line' not in run_ctx:
+            s3_missing.append('ou_line')
+        if 'over_odds' not in run_ctx:
+            s3_missing.append('over_odds')
+        if s3_missing:
+            disabled['第三刀'] = s3_missing
+            # 缺线时把 over/under 从两个方向集合里摘掉：第 2 刀与第 5 步都靠
+            # `total_goals` 与 `ou_line` 比大小，留着它们就必然去读那个默认 2.5。
+            for key in ('market_heat_dirs', 'market_short_dirs'):
+                if key in run_ctx:
+                    run_ctx[key] = [d for d in run_ctx[key] if d not in ('over', 'under')]
+            run_ctx['is_trap'] = False
+
+        s5_missing = [
+            k for k in ('market_short_dirs', 'market_short_scores', 'defense_focus')
+            if k not in run_ctx
+        ]
+        if s5_missing:
+            disabled['第五步'] = s5_missing
+            run_ctx['market_short_dirs'] = []
+            run_ctx['market_short_scores'] = []
+            run_ctx['defense_focus'] = 'neutral'
+
+        try:
+            ctx = MatchContextV2(**run_ctx)
+        except TypeError as exc:
+            return _empty(f'ctx_build_failed:{exc}')
+        result = CriticalMatrixEngineV2(ctx).execute()
+
+        # ---- 把停掉那几刀自己的日志换成「未启用」-------------------------
+        logs = list(result.get('五阶绞杀日志') or [])
+        reasons = {
+            '第一刀': '第一刀-敞口熔断',
+            '第二刀': '第二刀-市热剿杀',
+            '第三刀': '第三刀-陷阱反杀',
+        }
+        for stage, keys in disabled.items():
+            marker = reasons.get(stage)
+            if not marker:
+                continue
+            text = f'[{marker}] 未启用（缺 {"、".join(keys)}），本刀未剔除任何候选'
+            for index, row in enumerate(logs):
+                if marker in row:
+                    logs[index] = text
+                    break
+
+        return {
+            'available': True,
+            'reason': '',
+            'missing': missing,
+            'disabled_stages': disabled,
+            'dropped_buckets': list(built.get('dropped_buckets') or []),
+            'funding_source': funding,
+            'direction_lock_applied': _lock_applied,
+            'ctx': run_ctx,
+            **result,
+            '五阶绞杀日志': logs,
+        }
+
+    @staticmethod
+    def format_critical_matrix_tg_lines(result: Any, *args: Any, **kwargs: Any) -> list[str]:
+        """渲染用户样例的四块：主推赛果 / 首选波胆 / 次选波胆 / 五阶绞杀推演日志。
+
+        版式逐字对齐用户样例：前三条是散文行（`🎯 终极主推赛果: 平`），
+        日志那四行进等宽块。日志**逐行对齐**：按显示宽度补空格到统一宽度，
+        这样 `<pre>` 里的每一行末尾都落在同一列（`_pre_row_flags` 要求段内
+        等宽才包块，不补齐就只能靠 `|` 网格，而用户样例里没有竖线）。
+
+        ## 缺数据时的写法
+
+        `missing` 里点到的每一项都写一行「缺 X，未启用第 N 刀」，**不拿 dataclass
+        默认值顶**。`ou_line` 缺失时第三刀与第五步的 `<= 2.0` 判据都不可信，
+        所以整条日志按「未启用」写法输出，绝不出现 2.5 这个假盘口。
+        """
+        r = result if isinstance(result, dict) else {}
+        missing = [str(m) for m in (r.get('missing') or [])]
+        lines: list[str] = ['🎯【五阶绞杀研判】']
+        lines.extend(DeepSeekAnalyzer._team_pair_lines(kwargs.get('home'), kwargs.get('away')))
+
+        if not r.get('available'):
+            reason = str(r.get('reason') or '未形成')
+            lines.append(f' 🎯 终极主推赛果: {DeepSeekAnalyzer.unavailable_line(reason)}')
+            lines.append(' 🥇 首选波胆: ' + DeepSeekAnalyzer.unavailable_line(reason))
+            lines.append(' 🥈 次选波胆: ' + DeepSeekAnalyzer.unavailable_line(reason))
+            for item in missing:
+                lines.append(f' 缺 {item}，引擎未启用')
+            return lines
+
+        # 缺数据降级：逐项点名，并说清哪一刀因此没启用。
+        blade_blocked = {
+            'max_exposure_dir': '第 1 刀（敞口熔断）',
+            'hot_score': '第 1 刀（热点斩杀）',
+            'market_heat_dirs': '第 2 刀（市热方向封杀）',
+            'market_heat_scores': '第 2 刀（市热比分清除）',
+            'heat_concentration_ratio': '第 2 刀（极度过热熔断）',
+            'ou_line': '第 3 刀（大球诱盘反杀）',
+            'over_odds': '第 3 刀（超低水诱盘反杀）',
+            'market_short_dirs': '第 5 步（市短方向加权）',
+            'market_short_scores': '第 5 步（市短比分加权）',
+            'defense_focus': '第 5 步（防守重点覆盖）',
+        }
+        for item in missing:
+            if item in ('candidates_15', 'poisson_probs'):
+                continue
+            label = blade_blocked.get(item)
+            if label:
+                lines.append(f' 缺 {item}，未启用{label}')
+            else:
+                lines.append(f' 缺 {item}，该维度未参与推演')
+        if 'ou_line' in missing:
+            # 盘口线是「盘口」，不是「概率」：缺了就必须点名到这一步。
+            # 这里连 dataclass 的默认值都不写出来——报告里出现那个数字，
+            # 下游按「盘口 2.5」解析的代码就会把它当成真实盘口。
+            lines.append(' 大小球盘口未取到，按「无盘口」处理，不代入任何默认值')
+
+        funding = str(r.get('funding_source') or '赔率差')
+        dropped = [str(x) for x in (r.get('dropped_buckets') or [])]
+        if dropped:
+            lines.append(
+                ' 候选池已排除非比分聚合桶：' + '/'.join(dropped)
+                + '（引擎的比分解析契约只收「主-客」数字比分）'
+            )
+        lines.append(f' 🎯 终极主推赛果: {r.get("主推赛果") or "未形成"}')
+        lines.append(
+            f' 🥇 首选波胆: {r.get("首选波胆") or "未形成"}'
+            f' -> [{r.get("首选博弈定性") or "常规博弈留存"}]'
+        )
+        lines.append(
+            f' 🥈 次选波胆: {r.get("次选波胆") or "未形成"}'
+            f' -> [{r.get("次选博弈定性") or "常规博弈留存"}]'
+        )
+        lines.append(f' 资金来源={funding}')
+        if r.get('direction_lock_applied'):
+            lines.append(f' 方向锁={r.get("direction_lock_applied")}（已作为候选池入参收窄，不事后改写）')
+
+        logs = [str(x) for x in (r.get('五阶绞杀日志') or [])]
+        if logs:
+            lines.append('📜 五阶绞杀推演日志:')
+            width = max(_display_width(x) for x in logs)
+            for row in logs:
+                pad = width - _display_width(row)
+                # 缩进与用户样例一致（三空格），补位放在行尾让末列对齐。
+                lines.append('   ' + row + ' ' * pad)
+        return lines
+
+    @staticmethod
+    def format_fund_hot_short_tg_lines(fund: Any = None, *args: Any, **kwargs: Any) -> list[str]:
+        """`💰【市热·市短｜资金口径】`：成交量 + 庄家盈亏口径的四个集合。
+
+        与 `市短比分矩阵`（赔率差口径）**各自成段、各自带来源行，永不混排**。
+        两段同时出现在一份报告里是允许的：一段回答「市均赔率比竞彩低在哪」，
+        另一段回答「钱压在哪个方向、庄家在哪儿亏钱」。混成一段就没法回答任何一个。
+
+        资金口径取不到时返回一行「未形成（原因）」——**不回落赔率差口径冒充资金
+        口径**（那是两个量纲，静默替换就是造数）。
+        """
+        head = '💰【市热·市短｜资金口径】'
+        f = fund if isinstance(fund, dict) else {}
+        lines = [head]
+        lines.extend(DeepSeekAnalyzer._team_pair_lines(kwargs.get('home'), kwargs.get('away')))
+        if not f.get('available'):
+            reason = str(f.get('reason') or 'no_fund_data')
+            detail = str(f.get('detail') or '')
+            lines.append(
+                ' 未形成（成交量/盈亏取不到：' + reason + (f'；{detail}' if detail else '') + '）'
+            )
+            missing_markets = f.get('missing_markets') or []
+            if missing_markets:
+                lines.append(' 缺 ' + '、'.join(str(m) for m in missing_markets) + ' 的成交量与盈亏')
+            lines.append(' 资金来源=无（本段不回落赔率差口径）')
+            return lines
+
+        lines.append(' 资金来源=成交量盈亏｜口径=成交占比 vs 隐含概率 + 庄家盈亏')
+        if f.get('volume_source'):
+            lines.append(
+                f" 取数段={f.get('volume_source')}"
+                f"｜volume_share 分母={f.get('volume_denominator') or '本场三向成交量之和'}"
+            )
+        heat_dirs = [str(x) for x in (f.get('market_heat_dirs') or [])]
+        short_dirs = [str(x) for x in (f.get('market_short_dirs') or [])]
+        heat_scores = [str(x) for x in (f.get('market_heat_scores') or [])]
+        short_scores = [str(x) for x in (f.get('market_short_scores') or [])]
+        lines.append(' 市热方向：' + ('/'.join(heat_dirs) if heat_dirs else '无'))
+        lines.append(' 市热比分：' + ('/'.join(heat_scores) if heat_scores else '无'))
+        lines.append(' 市短方向：' + ('/'.join(short_dirs) if short_dirs else '无'))
+        lines.append(' 市短比分：' + ('/'.join(short_scores) if short_scores else '无'))
+        ratio = f.get('heat_concentration_ratio')
+        if ratio is None:
+            lines.append(' 市热集中度：无数据（资金口径未给出）')
+        else:
+            lines.append(f' 市热集中度：{float(ratio):.3f}（≥0.60 触发极度过热熔断）')
+        # 缺哪些市场的资金数据**必须**写在有数据的段里：胜平负三向拿到、大小球与
+        # 逐项波胆没有，是这一场的真实处境。只写「市热比分：无」会让读者以为
+        # 「庄家在这些比分上不赚钱」，而不是「这些比分根本没有交易数据」。
+        missing_markets = [str(m) for m in (f.get('missing_markets') or [])]
+        if missing_markets:
+            lines.append(' 缺 ' + '、'.join(missing_markets) + ' 的成交量与盈亏（这两个市场的逐项资金数据全仓无来源）')
+        return lines
+
     @staticmethod
     def leading_direction(items: list[dict[str, Any]]) -> dict[str, Any]:
         """集合里项数最多的方向：`头向`。
@@ -3491,11 +4054,11 @@ class DeepSeekAnalyzer:
         }
 
     # ------------------------------------------------------------------ #
-    # 市短 / 市热 研判：六项对比 + 两个研判比分（首选 / 次选）
+    # 市短 / 市热 研判：六项对比（**不产出比分**）
     # ------------------------------------------------------------------ #
     @staticmethod
     def build_hot_short_research(pack: Any = None) -> dict[str, Any]:
-        """把 31 全表收敛成「市短 vs 市热」的六项研判与两个研判比分。
+        """把 31 全表收敛成「市短 vs 市热」的六项研判。
 
         判据**只有一份**：`_raw_odds_rows` + `split_hot_short`（short = 市均赔率 −
         竞彩赔率为负，hot = 正，edge = 恰为 0，missing = 缺赔）。本函数不自己比
@@ -3509,23 +4072,16 @@ class DeepSeekAnalyzer:
           5. 市短头向；
           6. 结论：市短容易胜出 / 市热容易胜出 / 焦灼平局，**三选一**。
 
-        ## 选比分规则（必须可从输入复现）
+        ## 本函数不产出任何比分
 
-        1. **优势方**：先比项数（市短项数 vs 市热项数），多的那方是优势方；
-           项数相等时比两侧头向的项数；仍相等则判「焦灼平局」。
-        2. **首选**：取优势方**头向方向**上该方（市短或市热）的比分，按
-           `|差|` 降序（差绝对值越大＝两家分歧越大，是最有信息量的那一项），
-           并列时按 31 项阅读序（`score_sort_key`）。没有该方向的项时，退回该方
-           全部比分里的同一排序取第一项。
-        3. **次选**：优先取**劣势方头向方向**上劣势方的比分（同一排序）。劣势方在
-           该方向没有项时，取优势方的下一个**不同**比分。
-        4. **焦灼平局**（两侧项数相等且头向项数相等）：首选取市短头向方向上的
-           市短比分（市短＝外围更认可），次选取市热在该方向上的比分；任一侧在
-           该方向没有项时，按第 2/3 条的退回规则取。
-        5. **首选 ≠ 次选**：撞了就顺延到下一个可用项（顺序同上），并把
-           `second_shifted` 置真、`second_note` 写明顺延原因。
-        6. 可用项（市短 ∪ 市热）不足 2 个时不编：`judgment_available=False`，
-           `judgment_reason` 写明缺什么，两个比分字段留空串。
+        用户 2026-12-04 的决定：首选波胆 / 次选波胆**只有一处出处**——五阶绞杀
+        引擎 `CriticalMatrixEngineV2.execute()`（适配层
+        `run_critical_matrix`，渲染 `format_critical_matrix_tg_lines`）。
+
+        原先那套「由市短/市热四项推出首选与次选」的规则（PR #55 第十条）已整段
+        删除。它和引擎第五步是两套打分，同时在跑时同一场比赛会有两个「首选」，
+        而两个「首选」里必有一个是错的——这不是「多给一个参考」，是把决策权
+        分成了两份。六项对比是**解读**，它解释市短与市热谁更集中，不做选择。
 
         结论三选一的判据（四项一起判，任一缺失就明写缺哪项）：
           * 市短项数 > 市热项数 且 市短头向项数 ≥ 市热头向项数 → 「市短比分容易胜出」；
@@ -3575,86 +4131,12 @@ class DeepSeekAnalyzer:
             else:
                 verdict = '焦灼平局'
 
-        def _ranked(items: list[dict[str, Any]], direction: str) -> list[dict[str, Any]]:
-            """该方向上的项，按 |差| 降序、并列按阅读序。方向为空时返回全部。"""
-            pool = [r for r in items if not direction or r.get('wdl') == direction]
-            return sorted(
-                pool,
-                key=lambda r: (-abs(float(r.get('diff') or 0.0)), score_sort_key(r['score'])),
-            )
-
-        # ---- 首选 / 次选 ---------------------------------------------------
-        short_dir = str(short_lead.get('direction') or '')
-        hot_dir = str(hot_lead.get('direction') or '')
-        preferred: dict[str, Any] | None = None
-        alternate: dict[str, Any] | None = None
-        second_shifted = False
-        second_note = ''
-        rule = ''
-
-        if len(short) > len(hot):
-            edge_side, edge_items, edge_dir = '市短', short, short_dir
-            weak_side, weak_items, weak_dir = '市热', hot, hot_dir
-            rule = '市短项数多于市热'
-        elif len(hot) > len(short):
-            edge_side, edge_items, edge_dir = '市热', hot, hot_dir
-            weak_side, weak_items, weak_dir = '市短', short, short_dir
-            rule = '市热项数多于市短'
-        elif short_lead.get('count') >= hot_lead.get('count') and short:
-            edge_side, edge_items, edge_dir = '市短', short, short_dir
-            weak_side, weak_items, weak_dir = '市热', hot, hot_dir
-            rule = '项数相同，市短头向项数不少于市热，按焦灼平局取市短头向'
-        elif hot:
-            edge_side, edge_items, edge_dir = '市热', hot, hot_dir
-            weak_side, weak_items, weak_dir = '市短', short, short_dir
-            rule = '项数相同，市热头向项数更多，按焦灼平局取市热头向'
-        else:
-            edge_side = weak_side = ''
-            edge_items = weak_items = []
-            edge_dir = weak_dir = ''
-
-        if edge_items:
-            ranked_edge = _ranked(edge_items, edge_dir)
-            if ranked_edge:
-                preferred = {**ranked_edge[0], 'origin': edge_side}
-        if preferred is not None and weak_items:
-            ranked_weak = _ranked(weak_items, weak_dir)
-            if ranked_weak:
-                alternate = {**ranked_weak[0], 'origin': weak_side}
-        if preferred is not None and alternate is not None and \
-                preferred['score'] == alternate['score']:
-            second_shifted = True
-        if preferred is not None and (alternate is None or preferred['score'] == alternate['score']):
-            # 顺延：在两侧合并后的候选中按同一排序找下一个不同比分。
-            merged = [*_ranked(edge_items, ''), *_ranked(weak_items, '')]
-            for cand in merged:
-                if cand['score'] != preferred['score']:
-                    alternate = {
-                        **cand,
-                        'origin': edge_side if cand in edge_items else weak_side,
-                    }
-                    break
-            if alternate is None:
-                second_note = '除首选外没有第二个可用比分，无法给出次选'
-            else:
-                second_note = (
-                    f"次选原定 {weak_side}{weak_dir or '头向'}的比分与首选相同，"
-                    f'已顺延取下一个可用项'
-                )
-
-        available_scores = [*short, *hot]
-        judgment_available = preferred is not None and alternate is not None
-        judgment_reason = ''
-        if len(available_scores) < 2:
-            judgment_available = False
-            judgment_reason = (
-                f'可用项不足，无法给出 2 个研判比分（市短 {len(short)} 项 + 市热 {len(hot)} 项 '
-                f'= {len(available_scores)} 项，至少需要 2 项）'
-            )
-            preferred = alternate = None
-        elif not judgment_available:
-            judgment_reason = second_note or '只有 1 个可用比分，无法给出 2 个研判比分'
-
+        # 首选 / 次选比分**不在这里算**。用户 2026-12-04 的决定：这两个比分
+        # 只有一处出处——五阶绞杀引擎 `CriticalMatrixEngineV2.execute()`（见
+        # `run_critical_matrix` / `format_critical_matrix_tg_lines`）。
+        # 本函数原先那套「由市短/市热四项推出首选与次选」的规则（PR #55 第十条）
+        # 已整段删除：两套实现同时在跑时，同一场比赛会出现两个「首选」。
+        # 这里只保留六项对比与结论三选一，它们是**解读**，不是比分决策。
         return {
             'short_rows': short,
             'hot_rows': hot,
@@ -3672,25 +4154,17 @@ class DeepSeekAnalyzer:
             ],
             'verdict': verdict,
             'verdict_gaps': gaps,
-            'rule': rule,
-            'first_score': str(preferred['score']) if preferred else '',
-            'first_origin': str(preferred['origin']) if preferred else '',
-            'first_diff': float(preferred['diff']) if preferred else None,
-            'second_score': str(alternate['score']) if alternate else '',
-            'second_origin': str(alternate['origin']) if alternate else '',
-            'second_diff': float(alternate['diff']) if alternate else None,
-            'second_shifted': second_shifted,
-            'second_note': second_note,
-            'judgment_available': judgment_available,
-            'judgment_reason': judgment_reason,
         }
 
     @staticmethod
     def format_hot_short_research_tg_lines(pack: Any = None, **kwargs: Any) -> list[str]:
         """把 `build_hot_short_research` 渲染成研判正文（中文、等宽、可发 TG）。
 
-        六项逐条落在正文里，最后一行是结论 + 两个研判比分。缺项时**不编数字**：
-        每一项都写「无数据（原因：缺市短项…）」，研判比分写「无法给出 2 个研判比分」。
+        六项逐条落在正文里，最后一行是结论三选一。缺项时**不编数字**：每一项都写
+        「无数据（原因：缺市短项…）」，结论写「无法判定（缺…）」。
+
+        **这一段不给比分**：首选波胆 / 次选波胆只由五阶绞杀引擎给出，见
+        `format_critical_matrix_tg_lines`。
         """
         research = DeepSeekAnalyzer.build_hot_short_research(pack)
         lines = ['🧠【市短 / 市热 研判】']
@@ -3742,18 +4216,8 @@ class DeepSeekAnalyzer:
                 + '/'.join(research['verdict_gaps']) + '）'
             )
         lines.append(verdict_line)
-
-        if research['judgment_available']:
-            lines.append(
-                f" 研判首选 {research['first_score']}（出自{research['first_origin']}"
-                f"，差 {research['first_diff']:+.2f}）"
-                f"｜研判次选 {research['second_score']}（出自{research['second_origin']}"
-                f"，差 {research['second_diff']:+.2f}）"
-                f"｜规则：{research['rule']}"
-                + (f"｜{research['second_note']}" if research['second_note'] else '')
-            )
-        else:
-            lines.append(' 研判比分：' + research['judgment_reason'])
+        # 比分不在这一段给：首选/次选只有五阶绞杀引擎一处出处。这里多印一行
+        # 「研判比分」就等于给同一场比赛发明了第二个首选。
         return lines
 
     @staticmethod
@@ -4457,12 +4921,42 @@ class DeepSeekAnalyzer:
             )
         sections.append('\n'.join(_dist))
 
-        # 3e) 市短 / 市热 研判：六项对比 + 结论三选一 + 两个研判比分（首选/次选）。
-        #     与上面各段同判据；这一段是研判正文的骨架，放在它前面。
+        # 3e) 市短 / 市热 研判：六项对比 + 结论三选一。这一段**不给比分**——
+        #     首选/次选只有五阶绞杀引擎一处出处（见 3f）。
         _research = DeepSeekAnalyzer.format_hot_short_research_tg_lines(
             pack, home=kwargs.get('home'), away=kwargs.get('away'),
         )
         sections.append('\n'.join(_research))
+
+        # 3e2) 市热·市短 资金口径（成交量 + 庄家盈亏）：与上面几段的赔率差口径
+        #     各自成段、各自带来源行，永不混排。取不到时这一段自己写「未形成」。
+        _fund_block = kwargs.get('fund_hot_short')
+        if not isinstance(_fund_block, dict) and isinstance(payload, dict):
+            _fund_block = payload.get('fund_hot_short')
+        _fund_lines = _as_lines(kwargs.get('fund_hot_short_tg_lines'))
+        if not _fund_lines and isinstance(payload, dict):
+            _fund_lines = _as_lines(payload.get('fund_hot_short_tg_lines'))
+        if _fund_lines:
+            sections.append('\n'.join(_fund_lines))
+        elif isinstance(_fund_block, dict) and _fund_block:
+            sections.append('\n'.join(DeepSeekAnalyzer.format_fund_hot_short_tg_lines(
+                _fund_block, home=kwargs.get('home'), away=kwargs.get('away'),
+            )))
+
+        # 3f) 五阶绞杀研判：主推赛果 / 首选波胆 / 次选波胆 / 五阶绞杀推演日志。
+        #     这是全仓唯一给这三个结论的地方。
+        _cm_block = kwargs.get('critical_matrix')
+        if not isinstance(_cm_block, dict) and isinstance(payload, dict):
+            _cm_block = payload.get('critical_matrix')
+        _cm_lines = _as_lines(kwargs.get('critical_matrix_tg_lines'))
+        if not _cm_lines and isinstance(payload, dict):
+            _cm_lines = _as_lines(payload.get('critical_matrix_tg_lines'))
+        if _cm_lines:
+            sections.append('\n'.join(_cm_lines))
+        elif isinstance(_cm_block, dict) and _cm_block:
+            sections.append('\n'.join(DeepSeekAnalyzer.format_critical_matrix_tg_lines(
+                _cm_block, home=kwargs.get('home'), away=kwargs.get('away'),
+            )))
 
         # 4) 市热超理论专表（生产传 mkt_over_theo_tg_lines；以前没读，整段消失）
         _pos_lines = _as_lines(kwargs.get('mkt_over_theo_tg_lines'))
@@ -5223,9 +5717,12 @@ class DeepSeekAnalyzer:
             'water_gaps': facts.get('water_gaps') or [],
         }
         # 研判正文只围绕市短比分与市热比分展开：用户明确要求「其余分析可以省略」。
-        # 六项逐条写死在这里，模型不可能「自由发挥」成一堆无关段落；两个研判比分
-        # 也由这一段要求给出，并且**必须与事实数据里的首选/次选逐字一致**——那两个
-        # 值是 `build_hot_short_research` 用同一份判据算出来的，不是模型自己挑的。
+        # 六项逐条写死在这里，模型不可能「自由发挥」成一堆无关段落。
+        #
+        # **这一段不再要求模型写比分**：首选 / 次选波胆只有五阶绞杀引擎一处出处
+        # （`run_critical_matrix`）。原先这里让模型复述 first_score / second_score，
+        # 而那两个字段来自 PR #55 那套已删除的「由市短/市热四项推比分」规则——
+        # 留着它等于让模型替第二套实现背书。
         key_facts['市短市热研判'] = DeepSeekAnalyzer.build_hot_short_research(
             facts.get('theo_mkt_31_pack') if isinstance(facts.get('theo_mkt_31_pack'), dict)
             else {'rows': key_facts.get('theo_mkt_31_pack') or []}
@@ -5243,13 +5740,8 @@ class DeepSeekAnalyzer:
             '六、由以上五项得出的结论：市短比分容易胜出、市热比分容易胜出、焦灼平局，'
             '三选一，必须明确给出一个，禁止写「综合判断」「视情况而定」；'
             '结论必须与事实数据里「市短市热研判」的 verdict 逐字一致。\n'
-            '结论之后必须写「研判首选比分」与「研判次选比分」两行，'
-            '比分必须带具体数字（例如 2-1），只写方向、区间或胜平负都不算；'
-            '两个比分必须与事实数据里的 first_score / second_score 逐字一致，'
-            '并各自标明出自市热还是市短（对应 first_origin / second_origin）。'
-            '首选与次选不得相同；事实数据若写「无法给出 2 个研判比分」，'
-            '就原样写明缺什么，绝不编一个比分出来。'
-            '事实数据里的首选/次选为空时同样不许编造。不得编造外部数据。'
+            '这一段只做解读，不选比分：主推赛果、首选波胆、次选波胆由五阶绞杀引擎'
+            '给出，你不得另写一份，也不得改写它。不得编造外部数据。'
         )
         # 两套比分盘的口径必须随提示词一起给模型：它写「其他」比较时容易把
         # 竞彩与市场的桶当同义词，从而报出一条并不存在的定价错位。

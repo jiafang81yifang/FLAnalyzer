@@ -45,6 +45,8 @@ MODULES = [
     'number_text',
     'api_football_fixtures',
     'fixture_id_map',
+    'critical_matrix_engine',
+    'market_heat_shortfall',
 
 ]
 

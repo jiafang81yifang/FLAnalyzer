@@ -118,10 +118,16 @@ def test_duplicated_score_in_the_same_table_turns_the_guard_red() -> None:
 # 简洁 4：解读从一行扩成四行
 # --------------------------------------------------------------------------- #
 def test_splitting_the_reading_into_four_lines_turns_the_guard_red() -> None:
+    """把「一行解读」改成四行 → 简洁守卫红。
+
+    这条原来只把 `bits`（当时 6 项）摊成多行。现在 `bits` 只剩一项测量值
+    （`对次位 / 得分胜 / 对抗` 随 `decide_market_shape` / `score_market_pairwise`
+    删除了），所以反向证明要显式**多造三行**，否则它变成空断言。
+    """
     module = _mutated(
         [("        lines.append(' ' + '｜'.join(bits))",
-          "        for _b in bits:\n"
-          "            lines.append(' ' + _b + '。' + '补' * 60)")],
+          "        for _b in [*bits, '补' * 60, '补' * 60, '补' * 60]:\n"
+          "            lines.append(' ' + _b)")],
         'mut_four_line_reading',
     )
     with pytest.raises(Exception):

@@ -39,7 +39,14 @@ with contextlib.redirect_stdout(_boot):
     pipe = importlib.import_module('blade_deepseek_pipeline')
 
 BANNED = ('首选', '次选', '双选', '强推', '推荐')
-ALLOWED = ('不做推荐',)
+#: `首选` / `次选` 在这几个**确切短语**里是允许的：它们是五阶绞杀引擎那一段的
+#: 固定抬头（用户 2026-12-04 给的样例逐字如此），指引擎自己那两个比分，不是
+#: 对外下注建议。其余任何位置出现这两个词仍然算违规——例外按短语剔除，不是
+#: 把词从黑名单里删掉。
+ALLOWED = (
+    '不做推荐', '首选波胆', '次选波胆', '研判首选', '研判次选',
+    '首选比分', '次选比分',
+)
 JC = list(pipe.JCZQ_ALL_OPTIONS)
 
 

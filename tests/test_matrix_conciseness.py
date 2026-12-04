@@ -259,9 +259,16 @@ def test_user_named_number_anchors_are_all_present() -> None:
     short_line = next(ln for ln in body.splitlines() if '市短共' in ln)
     claimed = int(re.search(r'市短共(\d+)项', short_line).group(1))
     assert claimed == len([s for s in short_line.split('：', 1)[1].split('/') if s.strip()])
-    # 三向计数、均市-竞、首位对次位比值、两两比对得分、对抗
-    for token in ('/13', '/5', '均市-竞', '对次位', '得分胜', '对抗'):
+    # 三向计数、均市-竞（**只有这两项测量值**）。
+    #
+    # 原先这里还钉着 `对次位` / `得分胜` / `对抗`——那是 `decide_market_shape` 与
+    # `score_market_pairwise` 两个函数算出的「形态 / 落点 / 两两比对得分 / 对抗」。
+    # 用户 2026-12-04 决定只保留五阶绞杀引擎第五步那套博弈定性标签，这三个
+    # token 随那两个函数一起删除，所以它们**不该**再出现在正文里。
+    for token in ('/13', '/5', '均市-竞'):
         assert token in body, token
+    for gone in ('对次位', '得分胜', '对抗', '形态', '落点'):
+        assert gone not in body, f'{gone} 应随 decide_market_shape/score_market_pairwise 删除'
     # 少球/多球均值与占比、15 项入选
     for token in ('少球', '多球', '均赔', '入选'):
         assert token in body, token
