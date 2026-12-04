@@ -1741,6 +1741,26 @@ def _score_wdl(score: Any) -> str:
     return '胜' if h > a else ('平' if h == a else '负')
 
 
+def _fmt_odds(value: Any) -> str:
+    """赔率一律定点 2 位；缺赔写「缺」，不拿 0 或「—」冒充一个报价。"""
+    if value is None or isinstance(value, bool):
+        return '缺'
+    try:
+        return f'{float(value):.2f}'
+    except (TypeError, ValueError, OverflowError):
+        return '缺'
+
+
+def _fmt_diff(value: Any) -> str:
+    """差值一律带符号定点 2 位；缺失写「缺」。"""
+    if value is None or isinstance(value, bool):
+        return '缺'
+    try:
+        return f'{float(value):+.2f}'
+    except (TypeError, ValueError, OverflowError):
+        return '缺'
+
+
 def audit_mean_gap_ratio(match_context: Any, lock: Any = None) -> dict[str, Any]:
     ctx = match_context if isinstance(match_context, dict) else {}
     raw_payload = ctx.get('direction_lock_payload')
@@ -4110,11 +4130,40 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def format_matrix_learning_tg_lines(info: Any, score: Any) -> list[str]:
-        return ['📌【学习改进意见】', f'  完场比分 {score or "未形成"}，本地模块记录样本，不改首选/次选/方向锁。']
+        """`📌【学习改进意见】` + 比分归因 / 研判对照 / 批判复盘。
+
+        前两行是原样保留的既有正文（不改语义）。其后固定追加三段：实际比分
+        到底出自市短还是市热、首选与次选各自的归属、以及由已落盘事实拼成的
+        批判复盘。归因走 `attribute_actual_score`（唯一判据），缺 31 全表或
+        缺赔时写「无法归因」，**任何分支都不写「未命中」**。
+        """
+        holder = info if isinstance(info, dict) else {}
+        lines = ['📌【学习改进意见】', f'  完场比分 {score or "未形成"}，本地模块记录样本，不改首选/次选/方向锁。']
+        pack = DeepSeekAnalyzer.record_31_pack(holder)
+        lines.extend(DeepSeekAnalyzer.format_actual_score_attribution_lines(
+            pack, score, info=holder, indent='  ',
+        ))
+        return lines
 
     @staticmethod
     def build_matrix_learning_report(info: Any, score: Any) -> dict[str, Any]:
-        return {'available': True, 'actual_score': _norm_score(score), 'changes_first_score': False, 'changes_direction': False}
+        """学习报告的结构化部分：既有键不动，另给 `score_attribution` 独立键。
+
+        `hot_top8_result` 的语义（市均赔率最低前 8 是否含赛果）**保持原样**，
+        市短对照只写在 `score_attribution` 里，下游读 `hot_top8_result` 的地方
+        不会因为这次新增而变红。
+        """
+        holder = info if isinstance(info, dict) else {}
+        att = DeepSeekAnalyzer.attribute_actual_score(
+            DeepSeekAnalyzer.record_31_pack(holder), score,
+        )
+        return {
+            'available': True,
+            'actual_score': _norm_score(score),
+            'changes_first_score': False,
+            'changes_direction': False,
+            'score_attribution': att,
+        }
 
     @staticmethod
     def learning_match_teams_line(info: Any) -> str:
@@ -5842,6 +5891,568 @@ class DeepSeekAnalyzer:
             'total': total,
             'hit_rate': (hits / eligible) if eligible else 0.0,
         }
+
+    # ------------------------------------------------------------------ #
+    # 实际比分归因（市短 / 市热）：本场机器学习与复盘共用这一份判定
+    # ------------------------------------------------------------------ #
+    #: 归因结论的固定枚举。**互斥且穷尽**：任一笔分必落其一，不许自创说法。
+    #: 前五种是「知道它落在哪」，后两种是「不知道」——两者措辞必须分开写，
+    #: 把「不知道」写成「未命中」就是拿缺数据当失败。
+    ATTRIBUTION_VERDICTS: ClassVar[tuple[str, ...]] = (
+        'both', 'hot_only', 'short_only', 'boundary', 'neither', 'no_odds', 'no_pack',
+    )
+
+    @staticmethod
+    def record_31_pack(info: Any) -> dict[str, Any]:
+        """从一条完赛记录里取出 31 全表；取不到返回 `{}`。
+
+        只读**已落盘**的三层位置，不抓取、不重算、不造数：
+          1. `theo_mkt_31_pack`（`build_theo_mkt_31_pack` 的产物）
+          2. `ds_payload.theo_mkt_31_pack`
+          3. `pipeline_report_bundle.ds_payload.theo_mkt_31_pack`
+        三层都没有时，用记录上的 `correct_score_page_avg` + `jc_score_odds` 重建
+        一份**只够分组**的 31 项（缺的项留 None，`split_hot_short` 会把它们算进
+        missing，不会被当成同价）。重建规则与 `summarize_hot_short_hit_groups`
+        完全一致，两处不会给出两个答案。
+        """
+        holder = info if isinstance(info, dict) else {}
+
+        def _as_dict(value: Any) -> dict[str, Any]:
+            return value if isinstance(value, dict) else {}
+
+        direct = holder.get('theo_mkt_31_pack')
+        payload = _as_dict(holder.get('ds_payload'))
+        bundle_payload = _as_dict(_as_dict(holder.get('pipeline_report_bundle')).get('ds_payload'))
+        for candidate in (direct, payload.get('theo_mkt_31_pack'), bundle_payload.get('theo_mkt_31_pack')):
+            if isinstance(candidate, dict) and candidate.get('rows'):
+                return candidate
+        avg = holder.get('correct_score_page_avg')
+        jc = holder.get('jc_score_odds')
+        if isinstance(avg, dict) and isinstance(jc, dict) and avg and jc:
+            return {'rows': [
+                {
+                    'score': score,
+                    'market_odds_raw': avg.get(score),
+                    'jc_odds_raw': jc.get(score),
+                }
+                for score in JCZQ_ODDS_ORDER
+            ], 'rebuilt_from': 'record_odds'}
+        return {}
+
+    @staticmethod
+    def _attribution_groups(pack: Any) -> dict[str, Any]:
+        """31 全表 → 市热/市短两个组与各比分的差，判据只有 `split_hot_short`。
+
+        组来源分两种，都不在这里比大小：
+          * 包里带**显式分组**（`hot_scores`/`short_scores`/`hot_group`/`short_group`）
+            时，以显式分组为组——那是有界的组（如前 8 项），比分可以有非零差
+            却仍在组外，也可以被两份互相矛盾的分组同时收进来；
+          * 没有显式分组时，组就是 `split_hot_short` 切出来的全集（差 > 0 市热、
+            差 < 0 市短、差 = 0 边界）。
+        """
+        p = pack if isinstance(pack, dict) else {}
+
+        def _score_set(value: Any) -> set[str]:
+            if isinstance(value, dict):
+                value = list(value.keys())
+            if not isinstance(value, (list, tuple, set)):
+                return set()
+            out: set[str] = set()
+            for item in value:
+                token = _norm_score(item.get('score') if isinstance(item, dict) else item)
+                if token:
+                    out.add(token)
+            return out
+
+        explicit = any(
+            key in p for key in ('hot_scores', 'short_scores', 'hot_group', 'short_group')
+        )
+        hint_hot = _score_set(p.get('hot_scores') if 'hot_scores' in p else p.get('hot_group'))
+        hint_short = _score_set(p.get('short_scores') if 'short_scores' in p else p.get('short_group'))
+
+        rows = DeepSeekAnalyzer._raw_odds_rows(p)
+        parts = DeepSeekAnalyzer.split_hot_short(rows)
+        diff_of = {str(r['score']): r.get('diff') for r in rows}
+        row_of = {str(r['score']): r for r in rows}
+
+        def _order(scores: set[str], descending: bool) -> list[str]:
+            known = sorted(
+                (s for s in scores if diff_of.get(s) is not None),
+                key=lambda s: ((-float(diff_of[s])) if descending else float(diff_of[s]),
+                               score_sort_key(s)),
+            )
+            unknown = sorted((s for s in scores if diff_of.get(s) is None), key=score_sort_key)
+            return known + unknown
+
+        if explicit:
+            hot_order = _order(hint_hot, True)
+            short_order = _order(hint_short, False)
+        else:
+            hot_order = [str(r['score']) for r in sorted(
+                parts['hot'], key=lambda r: (-float(r.get('diff') or 0.0), score_sort_key(r['score']))
+            )]
+            short_order = [str(r['score']) for r in sorted(
+                parts['short'], key=lambda r: (float(r.get('diff') or 0.0), score_sort_key(r['score']))
+            )]
+        return {
+            'explicit': explicit,
+            'hot_order': hot_order,
+            'short_order': short_order,
+            'hot_set': set(hot_order),
+            'short_set': set(short_order),
+            'diff_of': diff_of,
+            'row_of': row_of,
+            'missing': list(parts['missing']),
+        }
+
+    @staticmethod
+    def attribute_actual_score(pack: Any, actual_score: Any = None) -> dict[str, Any]:
+        """实际比分出自市短还是市热——**全仓唯一**的归因入口。
+
+        判据复用 `split_hot_short`（差 = 市均原始赔率 − 竞彩原始赔率；< 0 市短，
+        > 0 市热，= 0 边界，缺赔 missing）。这里不写第二份 `diff > 0` 判断：
+        组由 `_attribution_groups` 从 `split_hot_short` 取，差由 `_raw_odds_rows`
+        取，两处都是既有实现。
+
+        七种 `verdict` 互斥且穷尽：
+
+          both        同时落在市热与市短（两份分组互相矛盾，口径冲突，需人工看）
+          hot_only    只在市热
+          short_only  只在市短
+          boundary    差恰为 0，两边都不算
+          neither     两份分组都不含它（有差，但在有界组之外）
+          no_odds     该比分缺市均或竞彩赔率——**无法归因**，不是未命中
+          no_pack     没有 31 全表——**无法归因**，不是未命中
+
+        返回固定键，缺数据时值为 `None` / 空串 / `'unknown'`，绝不编造。
+        """
+        actual = _norm_score(actual_score)
+        out: dict[str, Any] = {
+            'available': False,
+            'actual': actual,
+            'in_hot': False,
+            'in_short': False,
+            'on_boundary': False,
+            'missing_odds': False,
+            'diff': None,
+            'market_odds': None,
+            'jc_odds': None,
+            'hot_rank': None,
+            'short_rank': None,
+            'hot_n': 0,
+            'short_n': 0,
+            'verdict': 'unknown',
+            'verdict_text': '',
+            'reason': '',
+        }
+        p = pack if isinstance(pack, dict) else {}
+        rows_raw = p.get('rows')
+        if not isinstance(rows_raw, (list, tuple)) or not rows_raw:
+            out['verdict'] = 'no_pack'
+            out['reason'] = 'no_31_pack'
+            out['verdict_text'] = (
+                f'实际比分 {actual} 无法归因（无 31 全表）' if actual else '实际比分未形成，无法归因（无 31 全表）'
+            )
+            return out
+
+        groups = DeepSeekAnalyzer._attribution_groups(p)
+        out['hot_n'] = len(groups['hot_order'])
+        out['short_n'] = len(groups['short_order'])
+        row = groups['row_of'].get(actual) if actual else None
+        if not actual or row is None:
+            out['missing_odds'] = True
+            out['verdict'] = 'no_odds'
+            out['reason'] = 'no_actual_score' if not actual else 'score_not_in_31'
+            if not actual:
+                out['verdict_text'] = '实际比分未形成，无法归因（缺赛果）'
+            else:
+                out['verdict_text'] = (
+                    f'实际比分 {actual} 不在竞彩 31 项里，没有该比分的竞彩报价，无法归因（缺 31 项报价）'
+                )
+            return out
+
+        out['market_odds'] = row.get('market')
+        out['jc_odds'] = row.get('jc')
+        out['diff'] = row.get('diff')
+        out['in_hot'] = actual in groups['hot_set']
+        out['in_short'] = actual in groups['short_set']
+        if actual in groups['hot_order']:
+            out['hot_rank'] = groups['hot_order'].index(actual) + 1
+        if actual in groups['short_order']:
+            out['short_rank'] = groups['short_order'].index(actual) + 1
+        diff = row.get('diff')
+        if row.get('missing') or diff is None:
+            out['missing_odds'] = True
+            out['verdict'] = 'no_odds'
+            out['reason'] = 'missing_side_odds'
+            missing_sides = []
+            if row.get('market') is None:
+                missing_sides.append('市均')
+            if row.get('jc') is None:
+                missing_sides.append('竞彩')
+            out['verdict_text'] = (
+                f'实际比分 {actual} 缺{"与".join(missing_sides) or "单边"}赔率，无法归因'
+                f'（缺 {"与".join(missing_sides) or "赔率"}）'
+            )
+            out['in_hot'] = False
+            out['in_short'] = False
+            out['hot_rank'] = None
+            out['short_rank'] = None
+            return out
+
+        diff = float(diff)
+        out['available'] = True
+        out['on_boundary'] = diff == 0
+        market = row.get('market')
+        jc = row.get('jc')
+        if out['in_hot'] and out['in_short']:
+            out['verdict'] = 'both'
+            out['reason'] = 'group_conflict'
+            out['verdict_text'] = (
+                f'实际比分 {actual} 同时在市热与市短（两组口径冲突，差 {diff:+.2f}，需人工看）'
+            )
+        elif out['in_hot']:
+            out['verdict'] = 'hot_only'
+            out['verdict_text'] = (
+                f'实际比分 {actual} 出自市热（市均 {float(market):.2f} 高于竞彩 {float(jc):.2f}，'
+                f'差 {diff:+.2f}，市热第 {out["hot_rank"] or 0} 位）'
+            )
+        elif out['in_short']:
+            out['verdict'] = 'short_only'
+            out['verdict_text'] = (
+                f'实际比分 {actual} 出自市短（市均 {float(market):.2f} 低于竞彩 {float(jc):.2f}，'
+                f'差 {diff:+.2f}，市短第 {out["short_rank"] or 0} 位）'
+            )
+        elif out['on_boundary']:
+            out['verdict'] = 'boundary'
+            out['verdict_text'] = (
+                f'实际比分 {actual} 市均与竞彩同价（差 {diff:+.2f}），不计入市热也不计入市短'
+            )
+        else:
+            out['verdict'] = 'neither'
+            out['reason'] = 'outside_bounded_groups'
+            out['verdict_text'] = (
+                f'实际比分 {actual} 既不在市热也不在市短（差 {diff:+.2f}，市热组外）'
+            )
+        return out
+
+    @staticmethod
+    def _attribution_side_label(att: Any) -> str:
+        """单个比分的归属侧，供「首选/次选各自归属」使用。"""
+        data = att if isinstance(att, dict) else {}
+        return {
+            'hot_only': '市热', 'short_only': '市短', 'boundary': '边界',
+            'neither': '两者皆非', 'both': '市热与市短冲突',
+            'no_odds': '缺赔', 'no_pack': '无 31 全表', 'unknown': '无法归因',
+        }.get(str(data.get('verdict') or ''), '无法归因')
+
+    @staticmethod
+    def _attribution_critical_lines(
+        att: dict[str, Any],
+        first_att: dict[str, Any],
+        second_att: dict[str, Any],
+        first_score: str,
+        second_score: str,
+        hot8: dict[str, Any],
+        lock: dict[str, Any],
+        arbitration: dict[str, Any],
+    ) -> list[str]:
+        """批判复盘三条：每条都必须落到具体数字、具体字段或具体步骤。
+
+        全部由已落盘事实拼成，不调模型，因此不会编。空话（「模型存在偏差」
+        「市场复杂」之类）在这里不可能出现——没有任何一句是模板形容词，
+        每一句的数字都来自入参。
+        """
+        actual = str(att.get('actual') or '')
+        verdict = str(att.get('verdict') or '')
+        hot_n = int(att.get('hot_n') or 0)
+        short_n = int(att.get('short_n') or 0)
+        diff = att.get('diff')
+        first_side = DeepSeekAnalyzer._attribution_side_label(first_att)
+        second_side = DeepSeekAnalyzer._attribution_side_label(second_att)
+        first = first_score or '未形成'
+        second = second_score or '未形成'
+        actual_wdl = _score_wdl(actual) if actual else ''
+
+        if verdict in ('no_pack', 'no_odds'):
+            missing = '31 全表' if verdict == 'no_pack' else '该比分的市均或竞彩赔率'
+            return [
+                (f'1) 提前可见却没用的信号：本场缺 {missing}，市热（{hot_n} 项）与市短（{short_n} 项）'
+                 f'都没有读得到的比分表，这一条不作任何反向推断。'),
+                (f'2) 被误当成证据的信号：首选 {first}（{first_side}）与次选 {second}（{second_side}）'
+                 f'的差值同样缺源，不拿缺赔当同价、不拿 0 顶替。'),
+                (f'3) 判断错在哪一步：无法归因，缺的是 {missing}，不写成模型判断失误，'
+                 f'也不把缺数据记成失败。补齐该源之前，本场不参与市短/市热命中率的分母。'),
+            ]
+
+        rank_text = ''
+        if verdict == 'hot_only':
+            rank_text = f'市热共 {hot_n} 项、它是市热第 {int(att.get("hot_rank") or 0)} 位'
+        elif verdict == 'short_only':
+            rank_text = f'市短共 {short_n} 项、它是市短第 {int(att.get("short_rank") or 0)} 位'
+        elif verdict == 'boundary':
+            rank_text = '两家同价，不进任何一侧'
+        else:
+            rank_text = f'市热 {hot_n} 项、市短 {short_n} 项都不含它'
+
+        if actual and first_score and actual == first_score:
+            first_move = (
+                f'首选 {first} 就是实际比分，市短/市热先行给出的答案被采纳了' if verdict in ('hot_only', 'short_only')
+                else f'首选 {first} 就是实际比分，但这一项不在市热也不在市短，命中来自矩阵而非冷热分组'
+            )
+        elif actual and second_score and actual == second_score:
+            first_move = f'次选 {second} 才是实际比分，市短/市热给出的次选被采纳、首选被放弃'
+        else:
+            first_move = (
+                f'首选 {first}（{first_side}）与次选 {second}（{second_side}）都没落到实际比分 '
+                f'{actual}（{DeepSeekAnalyzer._attribution_side_label(att)}）'
+            )
+
+        line1 = (
+            f'1) 提前可见却没用的信号：{rank_text}，差 {float(diff):+.2f}（市均 '
+            f'{float(att.get("market_odds")):.2f} / 竞彩 {float(att.get("jc_odds")):.2f}）；'
+            f'{first_move}。'
+        )
+
+        first_odds_text = (
+            f'首选 {first} 在市均 {_fmt_odds(first_att.get("market_odds"))} / 竞彩 '
+            f'{_fmt_odds(first_att.get("jc_odds"))} / 差 {_fmt_diff(first_att.get("diff"))}'
+        )
+        bits2 = [first_odds_text]
+        if second_score:
+            second_odds_text = (
+                f'次选 {second} 在市均 {_fmt_odds(second_att.get("market_odds"))} / 竞彩 '
+                f'{_fmt_odds(second_att.get("jc_odds"))} / 差 {_fmt_diff(second_att.get("diff"))}'
+            )
+            bits2.append(second_odds_text)
+        if first_att.get('diff') is not None and diff is not None:
+            f_diff = float(first_att.get('diff'))
+            if f_diff * float(diff) < 0:
+                bits2.append('两者差值符号相反，把市热侧的首选当成了主证据')
+            elif abs(f_diff) > abs(float(diff)):
+                bits2.append(
+                    f'首选差值的绝对值 {abs(f_diff):.2f} 大于实际的 {abs(float(diff)):.2f}，'
+                    f'分歧更大的那一项被优先采信'
+                )
+            else:
+                bits2.append(
+                    f'首选差值绝对值 {abs(f_diff):.2f} 不大于实际的 {abs(float(diff)):.2f}，'
+                    f'这一项不是靠差值大小选错的'
+                )
+        line2 = '2) 被误当成证据的信号：' + '；'.join(bits2) + '。'
+
+        locked_dir = str(lock.get('direction') or '') if isinstance(lock, dict) else ''
+        arb_scores = []
+        if isinstance(arbitration, dict):
+            arb_scores = [str(s) for s in (arbitration.get('scores') or []) if str(s or '').strip()]
+        if locked_dir and actual_wdl and locked_dir != actual_wdl:
+            step = (
+                f'错在方向锁这一步：锁定{locked_dir}，实际比分 {actual} 属{actual_wdl}，'
+                f'范围在第一步就划反了，后面的市短/市热再准也进不来。'
+            )
+        elif arb_scores and first_score and arb_scores[0] != first_score:
+            step = (
+                f'错在仲裁覆写这一步：unified_arbitration.scores={"/".join(arb_scores[:2])} '
+                f'与落盘首选 {first} 不同，矩阵给出的比分被后续覆写掉了。'
+            )
+        elif actual and first_score and actual == first_score:
+            step = (
+                f'判断落在矩阵首选这一步上：首选 {first} 与实际 {actual} 一致，'
+                f'方向{actual_wdl or "未形成"}与市短/市热的归属没有互相打架。'
+            )
+        elif first_score and actual_wdl and _score_wdl(first_score) == actual_wdl:
+            step = (
+                f'错在矩阵首选这一步：方向对（首选 {first} 与实际 {actual} 同属{actual_wdl}），'
+                f'但同一方向里取的是 {first}（{first_side}），不是实际 {actual}'
+                f'（{DeepSeekAnalyzer._attribution_side_label(att)}）。'
+            )
+        elif first_score:
+            step = (
+                f'错在矩阵首选这一步：首选 {first} 属{_score_wdl(first_score) or "未形成"}，'
+                f'实际 {actual} 属{actual_wdl or "未形成"}，方向先错，比分位置无从谈起。'
+            )
+        else:
+            step = f'错在矩阵首选这一步：本场没有落盘首选，实际 {actual} 无人给出。'
+        if hot8.get('available') and hot8.get('in_hot8') is False and verdict == 'short_only':
+            step += '市热全列未含此比分，只记市热一侧失手会掩盖市短已给出的答案。'
+        return [line1, line2, f'3) {step}']
+
+    @staticmethod
+    def format_actual_score_attribution_lines(pack: Any = None, actual_score: Any = None,
+                                             **kwargs: Any) -> list[str]:
+        """比分归因 / 研判对照 / 批判复盘 三段（本场机器学习与复盘共用）。
+
+        段落顺序固定，缺数据时如实写「无法归因」，**任何分支都不写「未命中」**：
+        缺 31 全表或缺赔是「不知道」，不是「失败」。实际比分落在市短而市热全列
+        没有它时，措辞是「市热全列未含此比分」，不套用市热一侧的失败用语。
+        """
+        holder = kwargs.get('info') if isinstance(kwargs.get('info'), dict) else {}
+        indent = str(kwargs.get('indent') or '')
+        if not isinstance(pack, dict) or not pack:
+            pack = DeepSeekAnalyzer.record_31_pack(holder)
+        if actual_score is None:
+            actual_score = holder.get('actual_score')
+        actual = _norm_score(actual_score)
+        first = str(kwargs.get('first_score') or holder.get('predicted_score')
+                    or holder.get('first_score') or '').strip()
+        second = str(kwargs.get('second_score') or holder.get('second_score') or '').strip()
+        hot8 = kwargs.get('hot_top8_result')
+        if not isinstance(hot8, dict):
+            hot8 = holder.get('hot_top8_result') if isinstance(holder.get('hot_top8_result'), dict) else {}
+        lock = kwargs.get('direction_lock')
+        if not isinstance(lock, dict):
+            lock = holder.get('direction_lock') if isinstance(holder.get('direction_lock'), dict) else {}
+        arbitration = kwargs.get('unified_arbitration')
+        if not isinstance(arbitration, dict):
+            arbitration = holder.get('unified_arbitration') if isinstance(holder.get('unified_arbitration'), dict) else {}
+
+        att = DeepSeekAnalyzer.attribute_actual_score(pack, actual)
+        first_att = DeepSeekAnalyzer.attribute_actual_score(pack, first) if first else {}
+        second_att = DeepSeekAnalyzer.attribute_actual_score(pack, second) if second else {}
+        first_side = DeepSeekAnalyzer._attribution_side_label(first_att) if first else '未形成'
+        second_side = DeepSeekAnalyzer._attribution_side_label(second_att) if second else '未形成'
+
+        out = [f'{indent}比分归因：{att["verdict_text"]}']
+        if hot8.get('available') and hot8.get('in_hot8') is False and att.get('verdict') == 'short_only':
+            out[-1] += '｜市热全列未含此比分（实际比分落在市短，不计为失败）'
+
+        if actual and first and actual == first:
+            move = f'首选命中{first_side}'
+        elif actual and second and actual == second:
+            first_dir_ok = bool(_score_wdl(first) and _score_wdl(actual) and _score_wdl(first) == _score_wdl(actual))
+            move = f'首选{"方向对但位置错" if first_dir_ok else "方向错"}，次选命中{second_side}'
+        elif first or second:
+            move = '首选与次选都未落到实际比分'
+        else:
+            move = '本场没有落盘首选与次选'
+        pair_bits = [f'首选 {first or "未形成"} 属{first_side}']
+        if second:
+            pair_bits.append(f'次选 {second} 属{second_side}')
+        else:
+            pair_bits.append('次选 未形成')
+        out.append(f'{indent}研判对照：' + '；'.join(pair_bits) + f' → {move}')
+        out.append(f'{indent}批判复盘：')
+        for line in DeepSeekAnalyzer._attribution_critical_lines(
+            att, first_att, second_att, first, second, hot8, lock, arbitration,
+        ):
+            out.append(f'{indent}  {line}')
+        return out
+
+    @staticmethod
+    def summarize_actual_score_attribution(items: Any) -> dict[str, Any]:
+        """复盘汇总：市短 / 市热**两个独立分母**的命中率 + 单列的边界/缺赔。
+
+        四态口径（每场只进一格）：
+
+          * 实际比分落在**市短**组 → 进市短分母；首选或次选命中则计市短命中；
+          * 实际比分落在**市热**组 → 进市热分母；首选或次选命中则计市热命中；
+          * 边界 / 缺赔 / 无 31 全表 → 进「边界/缺赔」单列，**不进任何分母**；
+          * 两组都不含它 → 进「两者皆非」（口径冲突 `both` 也记在这里，另给计数）。
+
+        分母只算「有 31 全表且该比分有双边赔率」的场次。缺赔与无 pack 的场次
+        在这里是「没数据」，不是「没命中」。
+        """
+        rows = list(items or []) if not isinstance(items, dict) else list(items.values())
+        short_hit = short_n = hot_hit = hot_n = 0
+        edge_or_missing = neither = conflict = 0
+        detail: list[dict[str, Any]] = []
+        total = 0
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            actual = _norm_score(row.get('actual_score'))
+            if not actual or actual in ('➖', '⟖', '?', '无'):
+                continue
+            total += 1
+            pack = DeepSeekAnalyzer.record_31_pack(row)
+            att = DeepSeekAnalyzer.attribute_actual_score(pack, actual)
+            first = str(row.get('predicted_score') or row.get('first_score') or '').strip()
+            second = str(row.get('second_score') or '').strip()
+            hit = bool(actual) and actual in {_norm_score(first), _norm_score(second) if second else ''}
+            verdict = str(att.get('verdict') or '')
+            if verdict == 'short_only':
+                short_n += 1
+                short_hit += 1 if hit else 0
+            elif verdict == 'hot_only':
+                hot_n += 1
+                hot_hit += 1 if hit else 0
+            elif verdict == 'both':
+                conflict += 1
+                neither += 1
+            elif verdict == 'neither':
+                neither += 1
+            else:
+                edge_or_missing += 1
+            detail.append({
+                'match': str(row.get('match') or ''),
+                'actual': actual,
+                'verdict': verdict,
+                'verdict_text': str(att.get('verdict_text') or ''),
+                'first_score': first,
+                'first_side': DeepSeekAnalyzer._attribution_side_label(
+                    DeepSeekAnalyzer.attribute_actual_score(pack, first)) if first else '未形成',
+                'second_score': second,
+                'second_side': DeepSeekAnalyzer._attribution_side_label(
+                    DeepSeekAnalyzer.attribute_actual_score(pack, second)) if second else '未形成',
+                'hit': hit,
+            })
+
+        def _rate(hit: int, denominator: int) -> float | None:
+            return (hit / denominator * 100.0) if denominator else None
+
+        short_rate = _rate(short_hit, short_n)
+        hot_rate = _rate(hot_hit, hot_n)
+        lines = [
+            f'市短命中率: {short_hit}/{short_n} = {short_rate:.2f}%（实际比分落在市短组）'
+            if short_n else '市短命中率: 无可用场次（实际比分落在市短组的 0 场，不进分母）',
+            f'市热命中率: {hot_hit}/{hot_n} = {hot_rate:.2f}%（实际比分落在市热组）'
+            if hot_n else '市热命中率: 无可用场次（实际比分落在市热组的 0 场，不进分母）',
+            f'边界/缺赔: {edge_or_missing} 场（不计入上面两个分母）',
+            f'两者皆非: {neither} 场' + (f'（含口径冲突 {conflict} 场）' if conflict else ''),
+        ]
+        return {
+            'total': total,
+            'attributable': short_n + hot_n,
+            'short': {'hit': short_hit, 'denominator': short_n, 'rate_pct': short_rate},
+            'hot': {'hit': hot_hit, 'denominator': hot_n, 'rate_pct': hot_rate},
+            'edge_or_missing': edge_or_missing,
+            'neither': neither,
+            'conflict': conflict,
+            'rows': detail,
+            'lines': lines,
+        }
+
+    @staticmethod
+    def format_attribution_review_lines(items: Any, indent: str = '  ',
+                                       first_label: str = '预测一',
+                                       second_label: str = '预测二') -> list[str]:
+        """复盘正文的「双口径四态」段：汇总四行 + 逐场归属。
+
+        逐场那两格用 `预测一/预测二`，不用「首选/次选」：复盘出口的措辞铁律
+        禁止那对词（`scripts/scan_report_surfaces.py` 的 BANNED），而且这两个
+        标签也不能和 `候选A…候选B` / `①…②` 撞上——那两个模式要求同向，而
+        已落盘的候选本来就允许跨方向，撞上就会把一个合法记录判成冲突。
+        """
+        summary = DeepSeekAnalyzer.summarize_actual_score_attribution(items)
+        out = [f'{indent}【比分归因·市短/市热 双口径】']
+        for line in summary['lines']:
+            out.append(f'{indent}{line}')
+        if not summary['rows']:
+            out.append(f'{indent}逐场归属: 无可归因场次（无完场比分）')
+            return out
+        out.append(f'{indent}逐场归属:')
+        for row in summary['rows']:
+            tag = {
+                'short_only': '市短', 'hot_only': '市热', 'boundary': '边界',
+                'neither': '两者皆非', 'both': '口径冲突',
+                'no_odds': '缺赔', 'no_pack': '无 31 全表',
+            }.get(str(row.get('verdict') or ''), '无法归因')
+            out.append(
+                f"{indent}  {row.get('match') or '未命名'}｜实际 {row.get('actual')} → {tag}"
+                f"｜{first_label} {row.get('first_score') or '未形成'} 属{row.get('first_side')}"
+                f"｜{second_label} {row.get('second_score') or '未形成'} 属{row.get('second_side')}"
+            )
+        return out
 
 
 

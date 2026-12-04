@@ -591,6 +591,85 @@ def audit_ml(audit: Audit, root: Path, workdir: Path) -> None:
     audit.check('ml:safe-float-garbage', lambda: engine._safe_float('abc'), lambda v: v is None)
 
 
+def audit_score_attribution(audit: Audit, root: Path) -> None:
+    """实际比分出自市短还是市热：归因函数与本场机器学习正文。
+
+    这批守卫盯的是「不知道 ≠ 失败」：缺赔或缺 31 全表时必须报 `no_odds` /
+    `no_pack` 并写「无法归因」，绝不能把「在市短里命中」写成「未命中」。
+    """
+    sys.path.insert(0, str(root))
+    try:
+        pipe = importlib.import_module('blade_deepseek_pipeline')
+    except Exception as exc:  # noqa: BLE001 - audit records failures
+        audit.record('attribution:import', False, f'{type(exc).__name__}: {exc}')
+        return
+    audit.record('attribution:import', True)
+    dsa = pipe.DeepSeekAnalyzer
+    audit.check('attribution:verdicts-registered', lambda: dsa.ATTRIBUTION_VERDICTS,
+                lambda v: v == ('both', 'hot_only', 'short_only', 'boundary', 'neither',
+                                'no_odds', 'no_pack'))
+
+    hot = ['3-2', '1-1', '2-2', '0-2', '0-3', '1-2', '1-3', '0-4', '1-4', '2-3', '负其它']
+    short = ['1-0', '2-0', '2-1', '3-0', '3-1', '4-0', '4-1', '4-2', '胜其它', '0-0',
+             '3-3', '平其它', '0-1', '2-4']
+    market = {
+        '1-0': 14.55, '2-0': 18.30, '2-1': 10.11, '3-0': 27.18, '3-1': 16.45,
+        '4-0': 54.23, '4-1': 32.46, '4-2': 33.36, '胜其它': 47.10,
+        '0-0': 18.05, '3-3': 21.58, '平其它': 72.49, '0-1': 12.84, '2-4': 26.95,
+        '3-2': 16.82, '1-1': 8.05, '2-2': 9.79, '0-2': 14.62, '0-3': 21.06,
+        '1-2': 9.10, '1-3': 13.30, '0-4': 37.63, '1-4': 24.29, '2-3': 14.86,
+        '负其它': 41.07,
+        '5-0': 80.0, '5-1': 70.0, '5-2': 88.0, '0-5': 60.0, '1-5': 44.0, '2-5': 52.0,
+    }
+    jc = dict(market)
+    for i, score in enumerate(hot):
+        jc[score] = round(market[score] - 0.5 * (i + 1), 2)
+    for i, score in enumerate(short):
+        jc[score] = round(market[score] + 0.5 * (i + 1), 2)
+    pack = dsa.build_theo_mkt_31_pack(
+        [], jc_score_odds=jc, extra_market_odds=market,
+        lam_home=1.45, lam_away=1.10,
+        market_provenance={k: 'desktop_cs' for k in market},
+    )
+    audit.check('attribution:short-only', lambda: dsa.attribute_actual_score(pack, '0-0')['verdict'],
+                lambda v: v == 'short_only')
+    audit.check('attribution:hot-only', lambda: dsa.attribute_actual_score(pack, '1-1')['verdict'],
+                lambda v: v == 'hot_only')
+    audit.check('attribution:boundary', lambda: dsa.attribute_actual_score(pack, '5-0')['verdict'],
+                lambda v: v == 'boundary')
+    audit.check('attribution:no-pack', lambda: dsa.attribute_actual_score({}, '0-0')['verdict'],
+                lambda v: v == 'no_pack')
+    audit.check('attribution:no-odds',
+                lambda: dsa.attribute_actual_score(
+                    {**pack, 'rows': [dict(r, market_odds_raw=None) if r.get('score') == '3-3' else r
+                                      for r in pack.get('rows') or []]}, '3-3')['verdict'],
+                lambda v: v == 'no_odds')
+    audit.check('attribution:diff-is-raw-odds', lambda: round(
+        dsa.attribute_actual_score(pack, '0-0')['market_odds']
+        - dsa.attribute_actual_score(pack, '0-0')['jc_odds'], 2),
+                lambda v: v == dsa.attribute_actual_score(pack, '0-0')['diff'])
+    audit.check('attribution:summary-scores-safe',
+                lambda: [dsa.attribute_actual_score(pack, s)['verdict'] for s in ('胜其它', '平其它', '负其它')],
+                lambda v: len(v) == 3 and set(v) <= set(dsa.ATTRIBUTION_VERDICTS))
+
+    info = {'actual_score': '0-0', 'predicted_score': '1-2', 'second_score': '0-1',
+            'theo_mkt_31_pack': pack,
+            'hot_top8_result': {'available': True, 'in_hot8': False, 'rank': 0}}
+    body = '\n'.join(dsa.format_matrix_learning_tg_lines(info, '0-0'))
+    audit.record('attribution:body-says-short', '实际比分 0-0 出自市短' in body)
+    audit.record('attribution:body-never-says-missed', '未命中' not in body and '市热全列未中' not in body)
+    audit.record('attribution:body-has-critical-review',
+                 '批判复盘' in body and '研判对照' in body and '比分归因' in body)
+    unknown_body = '\n'.join(dsa.format_matrix_learning_tg_lines({'actual_score': '2-1'}, '2-1'))
+    audit.record('attribution:no-pack-writes-unknown', '无法归因' in unknown_body)
+    audit.record('attribution:no-pack-never-says-missed',
+                 '未命中' not in unknown_body and '未中' not in unknown_body)
+    audit.check('attribution:hot-top8-keys-unchanged',
+                lambda: set(dsa.build_matrix_learning_report(info, '0-0')),
+                lambda v: {'available', 'actual_score', 'changes_first_score',
+                           'changes_direction', 'score_attribution'} == v)
+
+
 def audit_odds(audit: Audit, root: Path) -> None:
     sys.path.insert(0, str(root))
     math_mod = importlib.import_module('odds_index_math')
@@ -1952,6 +2031,7 @@ def main() -> int:
         audit_commands(audit, root, workdir)
         audit_telegram_status(audit, root)
         audit_ml(audit, root, workdir)
+        audit_score_attribution(audit, root)
         audit_odds(audit, root)
         audit_parse_robustness(audit, root)
         audit_node(audit, root)
