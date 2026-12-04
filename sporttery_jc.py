@@ -117,10 +117,15 @@ def format_merged_heat_jc_tg_lines(table: Any) -> list[str]:
     if not cells:
         lines.append('  暂无可以合并的比分数据（市均榜与竞彩比分赔率都不为空时才成表）')
         return lines
+    # 宽度必须**全部**按显示宽度算，表头也不例外。
+    # 以前这里用 `len('比分') == 2` 当列宽下界，而 `_cell_fit` 按显示宽度判超宽
+    # （`比分` 占 4 列）。当最长比分格是 `1-1`（3 列）时 `widths[0] = max(2, 3) = 3`，
+    # 表头自己就把表炸了：`ValueError: 单元格超宽 显示4>3，拒绝截断: '比分'`。
+    # 39 场实机日志每场一行，就是这个「量宽用 len、填格用显示宽」的两套标尺。
     widths = [
-        max([len('比分'), *(_display_width(c[0]) for c in cells)]),
-        max([len('市热'), *(_display_width(c[1]) for c in cells)]),
-        max([len('竞彩'), *(_display_width(c[2]) for c in cells)]),
+        max([_display_width('比分'), *(_display_width(c[0]) for c in cells)]),
+        max([_display_width('市热'), *(_display_width(c[1]) for c in cells)]),
+        max([_display_width('竞彩'), *(_display_width(c[2]) for c in cells)]),
     ]
     # 列头带单位（`市热`/`竞彩` 已经是单位本身），格子里只放值。
     lines.append(

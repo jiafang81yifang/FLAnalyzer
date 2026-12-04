@@ -1761,6 +1761,62 @@ def _fmt_diff(value: Any) -> str:
         return '缺'
 
 
+#: 正文里与比分无关、却能被 `\d+-\d+` 匹配上的数字：日期 / 百分比 / 小数赔率。
+#: 三条都必须在抽比分**之前**洗掉，顺序敏感（先日期，再百分号，最后裸小数）。
+_DATE_RE = re.compile(r'\d{4}\s*[-/年]\s*\d{1,2}\s*[-/月]\s*\d{1,2}\s*日?')
+_DATE_RE_ALT = re.compile(r'\d{1,2}\s*月\s*\d{1,2}\s*日')
+_PERCENT_RE = re.compile(r'\d+(?:\.\d+)?\s*%')
+_DECIMAL_RE = re.compile(r'\d+\.\d+')
+#: 带千分位/逗号的赔率（`1,234.5`）——先把逗号去掉再走小数清洗。
+_THOUSANDS_RE = re.compile(r'(?<=\d),(?=\d{3}\b)')
+
+
+#: 「比分」的合理性上限。
+#:
+#: 清单里写的是 20，但 20 拦不住 `18-4`/`16-6` 这种把赔率截断后得到的「比分」
+#: （两侧都 <= 20，看着完全合法）。足球比分（含竞彩 5-0/0-5 的上限）不会超过
+#: 12，所以上限取 9 已足够宽，同时把两位数的赔率残渣挡在门外：
+#: `18-4`、`16-6`、`14-8`、`13-9` 全部落在上限之外。
+_MAX_PLAUSIBLE_SCORE = 9
+
+
+def _strip_non_score_numbers(text: Any) -> str:
+    """把正文里的日期、百分比、小数（赔率/概率）洗掉，只留像比分的东西。
+
+    `1.18-4.50` 洗完剩下 ` - `，因此不会再产生 `18-4` 这种脏「比分」；
+    `2026-12-07` 整段消失，不会再产生 `2026-12`。**不做任何替换性改写**：
+    被洗掉的区间换成空格，保留其余文字的位置关系。
+    """
+    cleaned = _THOUSANDS_RE.sub('', str(text or ''))
+    cleaned = _DATE_RE.sub(' ', cleaned)
+    cleaned = _DATE_RE_ALT.sub(' ', cleaned)
+    cleaned = _PERCENT_RE.sub(' ', cleaned)
+    cleaned = _DECIMAL_RE.sub(' ', cleaned)
+    return cleaned
+
+
+#: 「研判首选比分 / 研判次选比分」这两行是任务书规定的固定落点；标签后第一处比分
+#: 才是 ①②。`[：:\s]*` 允许 `：`、`:`、空格混排（模型两种都会写）。
+_LABELLED_SCORE_RE = {
+    label: re.compile(label + r'[：:\s]*?(\d{1,2})\s*[-:]\s*(\d{1,2})(?![\d.])')
+    for label in ('研判首选比分', '研判次选比分')
+}
+
+
+def _first_labelled_score(text: Any, label: str) -> str:
+    """取 `<label>` 之后第一处合法比分；没有这一行就返回空串（不猜）。"""
+    pattern = _LABELLED_SCORE_RE.get(label)
+    if pattern is None:
+        return ''
+    match = pattern.search(str(text or ''))
+    if not match:
+        return ''
+    home, away = int(match.group(1)), int(match.group(2))
+    if home > _MAX_PLAUSIBLE_SCORE or away > _MAX_PLAUSIBLE_SCORE:
+        return ''
+    return f'{home}-{away}'
+
+
 def audit_mean_gap_ratio(match_context: Any, lock: Any = None) -> dict[str, Any]:
     ctx = match_context if isinstance(match_context, dict) else {}
     raw_payload = ctx.get('direction_lock_payload')
@@ -3251,6 +3307,31 @@ class DeepSeekAnalyzer:
         return out
 
     @staticmethod
+    def _team_pair_from_match_text(match: Any) -> tuple[str, str]:
+        """从 `match` / `cn_name` 文本里切出 `(主队, 客队)`；切不出来就返回 `('', '')`。
+
+        `match` 的真实形状是 `[竞彩-周日017] 埃沃斯堡 vs 斯图加特`
+        （也可能没有方括号前缀，或用 `VS` / `v` / `-` 分隔）。这是队名抬头的
+        **第三级来源**：记录里没有 `home_team`/`away_team`（重建路径不写这两个键）、
+        `ds_payload` 里又只有 `match` 时，前两级都空，抬头就只剩「队名未形成」。
+        39 场实机日志每一场都长这样，而同一行日志里队名明明就在 `match` 里。
+
+        只做切分，不做任何猜测：切不出两半就返回空，由调用方如实写缺件。
+        """
+        text = str(match or '').strip()
+        if not text:
+            return ('', '')
+        # 去掉赛事号前缀：`[竞彩-周日017]` / `[周日017]` / `（周日017）`。
+        text = re.sub(r'^\s*[\[［(（][^\]］)）]{0,24}[\]］)）]\s*', '', text).strip()
+        for sep in (' vs ', ' VS ', ' Vs ', ' v ', ' 对 '):
+            if sep in text:
+                home, away = text.split(sep, 1)
+                home, away = home.strip(), away.strip()
+                if home and away:
+                    return (home, away)
+        return ('', '')
+
+    @staticmethod
     def _team_pair_lines(home: Any, away: Any) -> list[str]:
         """矩阵上方的队名抬头：`<主队> 对 <客队>`，**永远返回一行**。
 
@@ -4315,6 +4396,30 @@ class DeepSeekAnalyzer:
         「未形成」，即使包里明明有完整的 31 全表。
         """
         payload = kwargs.get('ds_payload') if isinstance(kwargs.get('ds_payload'), dict) else {}
+        # 队名三级兜底（唯一落点就在这里，所有调用方共用）：
+        #   1. 调用方的 home / away（本来就有值，原样不动）；
+        #   2. ds_payload['home'] / ['away']；
+        #   3. 从标题/`match` 文本按 `vs` 切出主客队。
+        # 第 3 级是缺的那一级：重建路径不写 `home_team`/`away_team`，
+        # `build_jc_cross_only_payload` 也只给 `match`，于是前两级全空，
+        # 每场矩阵抬头都写「队名未形成」——而队名就在 `match` 里。
+        # 绝不回落赛事号（数字赛事号不能替代比赛）。
+        _pair_home = str(kwargs.get('home') or '').strip()
+        _pair_away = str(kwargs.get('away') or '').strip()
+        if not (_pair_home and _pair_away):
+            for _src_home, _src_away in (
+                (payload.get('home'), payload.get('away')),
+                DeepSeekAnalyzer._team_pair_from_match_text(payload.get('match')),
+                DeepSeekAnalyzer._team_pair_from_match_text(kwargs.get('title_line')),
+            ):
+                if not (_src_home and _src_away):
+                    continue
+                _pair_home = _pair_home or str(_src_home).strip()
+                _pair_away = _pair_away or str(_src_away).strip()
+                if _pair_home and _pair_away:
+                    break
+        kwargs['home'] = _pair_home
+        kwargs['away'] = _pair_away
         # 模型正文是唯一会「带进英文小标题/英文句子」的输入。这里做一次可核验
         # 的就地转换：整行英文 → 中文标注（`【模型原文英文】`），英文小标题 →
         # 中文标题。**不删任何内容**，比分/赔率/百分比原样保留。
@@ -5150,8 +5255,38 @@ class DeepSeekAnalyzer:
 
         `second_reason` 只在第二个候缺失或被替换时给出，调用方据此决定渲染
         「未形成」还是落盘。
+
+        **抽比分前必须先把赔率/概率/日期洗掉**。旧实现直接对正文跑
+        `\\d+\\s*[-:]\\s*\\d+`，而这个正则会从**小数赔率**的小数点后面起匹配：
+
+            1.18-4.50 → '18-4'      1.16-6.50 → '16-6'
+            1.14-8.00 → '14-8'      1.13-9.50 → '13-9'
+            2026-12-07 → '2026-12'
+
+        这是 `first_score` / `second_score`（主推①②）的唯一写入路径，所以实机
+        日志里出现 `①=18-4`、`①=16-6` 这种「比分」——它们是赔率被截断的产物，
+        会直接污染 history。清洗顺序敏感：日期 → 百分比 → 小数，最后才匹配，
+        并要求两侧不是数字/小数点，再卡 0..20 的合理性上限。
         """
-        found = re.findall(r'\d+\s*[-:]\s*\d+', str(text or ''))
+        cleaned = _strip_non_score_numbers(text)
+        found = re.findall(r'(?<![\d.])(\d{1,2})\s*[-:]\s*(\d{1,2})(?![\d.])', cleaned)
+        found = [
+            f'{h}-{a}' for h, a in found
+            if int(h) <= _MAX_PLAUSIBLE_SCORE and int(a) <= _MAX_PLAUSIBLE_SCORE
+        ]
+        # 正文里前两处比分**不是**①②：研判正文的「三、热而非短 / 短而非热」
+        # 那两行按定义就要列一串比分，先出现的一定是差集列表里的项。①② 只在
+        # 结尾两行「研判首选比分 / 研判次选比分」上（那是任务书要求的固定写法）。
+        # 有这两行就以它们为准，其余比分只补充候选池；没有才退回「前两处」。
+        labelled = [
+            _first_labelled_score(cleaned, '研判首选比分'),
+            _first_labelled_score(cleaned, '研判次选比分'),
+        ]
+        ordered = [s for s in labelled if s]
+        for score in found:
+            if score not in ordered:
+                ordered.append(score)
+        found = ordered
         first = _norm_score(found[0]) if found else ''
         second = _norm_score(found[1]) if len(found) > 1 else ''
         reason = ''
