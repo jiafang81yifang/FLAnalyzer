@@ -142,12 +142,34 @@ def format_merged_heat_jc_tg_lines(table: Any) -> list[str]:
     return lines
 
 
+#: 比对表第一列允许的两种格子：具体比分 `1-0`，或竞彩三个汇总格 `胜其它/平其它/负其它`。
+#:
+#: 只列「像比分」的判据还不够——`available` / `match_id` / `source` / `latest_odds`
+#: 这些英文元数据键也「像字符串」，旧实现只挡了 `-` 和 `None`，于是它们被当成
+#: 比分印进正文（`available 市热=- 竞彩=1.0`）。这是历史上真的发生过的一类缺陷，
+#: 2026-12-04 的 103 轮验收 R3 模糊测试又把它抓出来一次（第 68、72 轮）。
+#: 判据必须是**白名单**，不是黑名单：认不出的一律不印。
+_SCORE_CELL_RE = None
+
+
+def _score_cell_re():
+    global _SCORE_CELL_RE
+    if _SCORE_CELL_RE is None:
+        import re as _re
+        _SCORE_CELL_RE = _re.compile(r'^\d{1,2}-\d{1,2}$|^(?:胜|平|负)其[它他]$')
+    return _SCORE_CELL_RE
+
+
 def _merged_score_text(score: Any) -> str:
-    """比对表第一列：只要像比分的键。`available`/`match_id` 这类非比分键不印。"""
-    text = str(score or '').strip().replace(':', '-').replace('：', '-')
-    if not text or text in ('-', 'None'):
+    """比对表第一列：只要像比分的键。`available`/`match_id` 这类非比分键不印。
+
+    白名单判据（见 `_score_cell_re`）：具体比分 `1-0`（含 `1:0` / `1：0` 两种写法归一），
+    或竞彩三个汇总格 `胜其它/平其它/负其它`。其余一律返回空串，由调用方跳过该行。
+    """
+    text = str(score or '').strip().replace(':', '-').replace('：', '-').replace(' ', '')
+    if not text:
         return ''
-    return text
+    return text if _score_cell_re().match(text) else ''
 
 
 def _merged_scalar(value: Any) -> str:

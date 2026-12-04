@@ -89,6 +89,49 @@ def test_a1_score_column_is_sized_by_display_width_not_len() -> None:
     assert lines[2].strip().startswith('1-1')
 
 
+def test_a1_metadata_keys_are_never_printed_as_scores() -> None:
+    """第一列是**白名单**：英文元数据键与小写脏值一律不印。
+
+    缺陷来源：`_merged_score_text` 的 docstring 写着「只要像比分的键」，实现里
+    却只挡了 `-` 和 `None`，于是 `available` / `match_id` / `source` / `latest_odds`
+    被当成比分印进正文（`available 市热=- 竞彩=1.0`）。这是历史上真的发生过的一类
+    缺陷，2026-12-04 的 R3 模糊测试又把它抓出来（第 68、72 轮）。
+
+    反证：把 `_SCORE_CELL_RE` 换回「只要非空就返回」→ 本守卫立刻红。
+    """
+    rows = {'rows': [
+        {'score': 'available', 'heat': 0.9, 'jc_odds': 8.0},
+        {'score': 'match_id', 'heat': 0.8, 'jc_odds': 9.0},
+        {'score': 'source', 'heat': 0.7, 'jc_odds': 7.0},
+        {'score': 'latest_odds', 'heat': 0.6, 'jc_odds': 6.0},
+        {'score': '1-0', 'heat': 0.5, 'jc_odds': 5.0},
+        {'score': '胜其它', 'heat': 0.4, 'jc_odds': 4.0},
+        {'score': '0：1', 'heat': 0.3, 'jc_odds': 3.0},
+    ]}
+    body = '\n'.join(jc_mod.format_merged_heat_jc_tg_lines(rows))
+    for meta in ('available', 'match_id', 'source', 'latest_odds'):
+        assert meta not in body, f'元数据键 {meta} 被印成了比分：\n{body}'
+    # 真比分必须还在，且全角冒号已被归一。
+    assert '1-0' in body
+    assert '胜其它' in body
+    assert '0-1' in body
+    assert '0：1' not in body
+
+
+def test_a1_metadata_only_table_says_there_is_nothing_to_merge() -> None:
+    """整张表都是元数据键时，如实写「暂无可以合并的比分数据」，不印空壳表。"""
+    rows = {'rows': [{'score': s, 'heat': 0.5, 'jc_odds': 4.0}
+                     for s in ('available', 'match_id', 'source')]}
+    body = '\n'.join(jc_mod.format_merged_heat_jc_tg_lines(rows))
+    assert '暂无可以合并的比分数据' in body, body
+    assert table_header_absent(body)
+
+
+def table_header_absent(body: str) -> bool:
+    """空壳表的判据：数据表头 `比分  市热  竞彩` 不该出现（段名里有 `市均***竞彩`）。"""
+    return not any(ln.strip().startswith('比分') for ln in body.splitlines())
+
+
 # --------------------------------------------------------------------------- #
 # A2 — 矩阵抬头主客队名均缺失
 # --------------------------------------------------------------------------- #
