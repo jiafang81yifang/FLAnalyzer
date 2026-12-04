@@ -62,7 +62,9 @@ try {
 #   * 实机日志 A1~A4 硬错误修复（合并表列宽按显示宽度、矩阵抬头队名三级兜底、
 #     赔率/日期不再被当成比分、阶段1 bundle 不再每场被重建）；
 #   * 复盘与本场机器学习给出实际比分的市短/市热归因（七种 verdict，缺赔写「无法归因」）。
-$PinCommit = '6ada322df79ebb63a57ca05f8337fb2e5750300a'
+# 2101e2b = r9 定稿：合并表第一列改白名单，英文元数据键不再被当成比分印进正文
+#           （103 轮验收 R3 第 68/72 轮抓到）
+$PinCommit = '2101e2b93032db3997eb8b96cb9bddd8a17f70f4'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
