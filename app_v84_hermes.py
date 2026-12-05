@@ -4773,6 +4773,36 @@ class VEMatchContext:
     raw_data: list[VEScoreNode] = field(default_factory=list)  # 该场的15池数据
 
 
+def _weighted_share(outcome_probs, share_of):
+    """{结果: 概率} 按逐结果结算份额加权，再按总质量归一（矩阵截断的尾部不偏向任何一边）。"""
+    mass = 0.0
+    total = 0.0
+    for outcome, p in outcome_probs.items():
+        p = float(p)
+        mass += p
+        total += p * share_of(outcome)
+    if not mass > 0:
+        raise ValueError('结果分布为空，无法结算')
+    return total / mass
+
+
+def unified_ou_conflict_line(um_over, um_under, independent_verdict):
+    """统一基座与独立计算的大小球方向冲突日志行；不冲突返回 None。
+
+    差距 < 2pp 视作无方向、跟随独立计算，不报冲突（阈值语义保持原样）。
+    """
+    gap = abs(um_over - um_under)
+    if gap < 0.02:
+        return None
+    um_verdict = '大球' if um_over > um_under else '小球'
+    if um_verdict == independent_verdict:
+        return None
+    head = f"      ⚡ [UnifiedMapping·OU冲突] 统一基座={um_verdict}(大{um_over:.1%}/小{um_under:.1%}) vs 独立计算={independent_verdict}"
+    if independent_verdict in ('大球', '小球'):
+        return f"{head}，方向相反，保留独立计算"
+    return f"{head}，独立计算未给出大小方向，保留独立计算"
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # 【UnifiedFootballMappingEngine】足球多维博弈玩法统一映射引擎
 # 由主客队底层进球期望（lambda_h, lambda_a）同时映射推导出：
@@ -4849,42 +4879,39 @@ class UnifiedFootballMappingEngine:
                     else: aw += p
         return {"home_win": round(hw, 4), "draw": round(dr, 4), "away_win": round(aw, 4)}
 
-    def map_over_under(self, matrix, line=2.5):
-        """2. 大小球 (Over/Under) 映射
-
-        【性能优化】使用numpy网格掩码替代双层循环。
-        """
+    def _marginal_by(self, matrix, key):
+        """把比分矩阵按 key(h, a) 汇总成 {值: 概率}（总进球用 h+a，净胜球用 h-a）。"""
         mg = self.max_goals
-        if NUMPY_VEC_AVAILABLE:
-            h_idx, a_idx = np.mgrid[0:mg, 0:mg]
-            over_mask = (h_idx + a_idx) > line
-            over_prob = float(matrix[over_mask].sum())
-        else:
-            over_prob = 0.0
-            for h in range(mg):
-                for a in range(mg):
-                    if (h + a) > line:
-                        over_prob += matrix[h, a]
+        out = {}
+        for h in range(mg):
+            for a in range(mg):
+                k = key(h, a)
+                out[k] = out.get(k, 0.0) + float(matrix[h, a])
+        return out
+
+    def map_over_under(self, matrix, line=2.5):
+        """2. 大小球 (Over/Under) 映射：逐个总进球取 ou_over_under_shares 的大球份额
+        （整数盘走盘各半、四分盘半注拆分），按概率加权。
+        """
+        totals = self._marginal_by(matrix, lambda h, a: h + a)
+        over_prob = _weighted_share(totals, lambda n: ou_over_under_shares(n, line)[0])
         return {"line": line, "over_prob": round(over_prob, 4), "under_prob": round(1.0 - over_prob, 4)}
 
     def map_asian_handicap(self, matrix, handicap=-0.5):
         """3. 亚洲让球盘 (Asian Handicap) 映射
-        以主队让球为例：handicap = -0.5 (主让半球)
-        判定标准：(h + handicap) > a 则上盘赢，否则下盘赢
-
-        【性能优化】使用numpy网格掩码替代双层循环。
+        handicap 主让为负（-0.5 = 主让半球）。逐个净胜球用 AsianHandicapEngine.settle_bet
+        结算（整数盘走盘、四分盘半注拆分），上盘份额取 (1 + 乘数) / 2：
+        走盘 0.5/0.5 分摊，赢半 0.75、输半 0.25，与大小球同一 EV 等价口径。
         """
-        mg = self.max_goals
-        if NUMPY_VEC_AVAILABLE:
-            h_idx, a_idx = np.mgrid[0:mg, 0:mg]
-            cover_mask = (h_idx + handicap) > a_idx
-            home_cover = float(matrix[cover_mask].sum())
-        else:
-            home_cover = 0.0
-            for h in range(mg):
-                for a in range(mg):
-                    if (h + handicap) > a:
-                        home_cover += matrix[h, a]
+        diffs = self._marginal_by(matrix, lambda h, a: h - a)
+
+        def _home_share(d):
+            settle = AsianHandicapEngine.settle_bet(max(d, 0), max(-d, 0), handicap)
+            if settle.get('result') == 'unknown':
+                raise ValueError(f'亚盘无法结算: handicap={handicap!r}')
+            return (1.0 + float(settle['multiplier'])) / 2.0
+
+        home_cover = _weighted_share(diffs, _home_share)
         return {"handicap": handicap, "home_cover_prob": round(home_cover, 4), "away_cover_prob": round(1.0 - home_cover, 4)}
 
     def map_jingcai_handicap(self, matrix, fixed_handicap=-1):
@@ -39551,22 +39578,16 @@ trap_signal: true/false（是否存在陷阱信号）
             market_over_odds=_over_odds, market_under_odds=_under_odds
         )
 
-        # 【UnifiedMapping接入·大小球判定覆写】统一概率基座优先
+        # 【UnifiedMapping接入·大小球一致性核对】判定始终取独立计算；统一基座只用来核对方向，
+        # 方向相反时打印冲突行（差距 < 2pp 视作无方向，不报）。
         try:
             if _unified_ou_override is not None and isinstance(_unified_ou_override, dict):
                 _um_over = float(_unified_ou_override.get('over_prob', 0.0))
                 _um_under = float(_unified_ou_override.get('under_prob', 0.0))
                 if _um_over > 0 and _um_under > 0:
-                    _um_gap = abs(_um_over - _um_under)
-                    if _um_gap < 0.02:
-                        _um_verdict = big_small
-                    else:
-                        _um_verdict = '大球' if _um_over > _um_under else '小球'
-                    _um_edge = _um_gap < 0.05
-                    if _um_gap < 0.02 or _um_verdict == big_small:
-                        pass
-                    else:
-                        print(f"      ⚡ [UnifiedMapping·OU冲突] 统一基座={_um_verdict}(大{_um_over:.1%}/小{_um_under:.1%}) vs 独立计算={big_small}，差距过小或对打时保留独立计算")
+                    _um_conflict = unified_ou_conflict_line(_um_over, _um_under, big_small)
+                    if _um_conflict:
+                        print(_um_conflict)
         except Exception as _um_ou_err:  # noqa: BLE001,S110 - intentional degraded-mode guard or structure-preserving fallback  # nosec B110  # intentional degraded-mode pass fallback
             pass  # 降级保护，保留独立计算结果
         
