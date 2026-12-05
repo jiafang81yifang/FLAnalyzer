@@ -202,18 +202,19 @@ def test_handicap_line_formats_are_signed_integers() -> None:
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize('text,expected', [
-    ('平手', 0.0), ('平/半', 0.25), ('半球', 0.5), ('半/一', 0.75),
-    ('一球', 1.0), ('一/球半', 1.25), ('球半', 1.5), ('球半/两球', 1.75),
-    ('两球', 2.0), ('两球/两球半', 2.25), ('两球半', 2.5),
-    ('两球半/三球', 2.75), ('三球', 3.0), ('三半', 3.5), ('三球半', 3.5),
-    ('三/三半', 3.25), ('四球', 4.0), ('四半', 4.5), ('四球半', 4.5),
-    ('五球', 5.0),
+    # 不带前缀 = 主队让球 → 负数（主让为负，与 settle_bet 同口径）
+    ('平手', 0.0), ('平/半', -0.25), ('半球', -0.5), ('半/一', -0.75),
+    ('一球', -1.0), ('一/球半', -1.25), ('球半', -1.5), ('球半/两球', -1.75),
+    ('两球', -2.0), ('两球/两球半', -2.25), ('两球半', -2.5),
+    ('两球半/三球', -2.75), ('三球', -3.0), ('三半', -3.5), ('三球半', -3.5),
+    ('三/三半', -3.25), ('四球', -4.0), ('四半', -4.5), ('四球半', -4.5),
+    ('五球', -5.0),
     # 繁体「兩」
-    ('兩球', 2.0), ('兩球半', 2.5),
-    # 受让 / 让球前缀
-    ('受半球', -0.5), ('受半/一', -0.75), ('受一球', -1.0),
-    ('受三球', -3.0), ('受三半', -3.5), ('受三/三半', -3.25),
-    ('受兩球', -2.0), ('受让一球', -1.0), ('让一球', 1.0),
+    ('兩球', -2.0), ('兩球半', -2.5),
+    # 受让 = 主队受让 → 正数；「让」前缀与不带前缀同义
+    ('受半球', 0.5), ('受半/一', 0.75), ('受一球', 1.0),
+    ('受三球', 3.0), ('受三半', 3.5), ('受三/三半', 3.25),
+    ('受兩球', 2.0), ('受让一球', 1.0), ('让一球', -1.0),
 ])
 def test_ah_vocabulary_is_compositional(text: str, expected: float) -> None:
     assert okooo.ah_text_to_line(text) == expected
@@ -225,9 +226,10 @@ def test_ah_long_line_is_not_truncated_to_a_short_one() -> None:
     一个更长的盘口被更短的词静默截断，是最危险的一类错误：给出来的是一个
     看起来合法、却整整差两球的数。
     """
-    assert okooo.ah_text_to_line('三球半') == 3.5
-    assert okooo.ah_text_to_line('四球半') == 4.5
-    assert okooo.ah_text_to_line('三球半') != 1.5
+    assert okooo.ah_text_to_line('三球半') == -3.5
+    assert okooo.ah_text_to_line('四球半') == -4.5
+    assert okooo.ah_text_to_line('三球半') != -1.5
+    assert okooo.ah_text_to_line('受三球半') == 3.5
 
 
 def test_ah_unknown_text_returns_none() -> None:
@@ -260,7 +262,7 @@ def test_full_ah_fixture_vocabulary_all_maps() -> None:
 # ---------------------------------------------------------------------------
 
 def test_avg_row_wins_and_disagreement_is_recorded() -> None:
-    """夹具本场：平均指数 受一球(-1.0)，26 家里 14 家 受半/一(-0.75)。
+    """夹具本场：平均指数 受一球(+1.0)，26 家里 14 家 受半/一(+0.75)。
 
     裁决是平均行优先（站方对全部公司的汇总），但分歧必须写出来，
     否则下游会误以为全市场一致。
@@ -268,8 +270,8 @@ def test_avg_row_wins_and_disagreement_is_recorded() -> None:
     parsed = okooo._mobile_ah_line(okooo.decode_okooo_html(AH_FIXTURE.read_bytes()))
     assert parsed['stage'] == 'ok'
     assert parsed['line_source'] == 'avg_row'
-    assert parsed['asian_handicap'] == -1.0
-    assert parsed['mode_line'] == -0.75
+    assert parsed['asian_handicap'] == 1.0
+    assert parsed['mode_line'] == 0.75
     assert parsed['mode_hits'] == '14/26'
     assert 'avg_row' in parsed['line_disagreement']
     assert 'mode' in parsed['line_disagreement']
@@ -284,7 +286,7 @@ def test_mode_is_used_when_avg_row_absent() -> None:
     parsed = okooo._mobile_ah_line(stripped)
     assert parsed['stage'] == 'ok'
     assert parsed['line_source'].startswith('mode(')
-    assert parsed['asian_handicap'] == -0.75
+    assert parsed['asian_handicap'] == 0.75
 
 
 # ---------------------------------------------------------------------------

@@ -98,12 +98,12 @@ def test_ah_tab_reads_25_companies_and_the_avg_row(ah_html: str) -> None:
     assert '平均指数' in str(parsed['avg'].get('name')), parsed['avg'].get('name')
     # 平均指数行：最新 受一球 / 主水 1.90 / 客水 2.55
     assert parsed['avg']['latest'] == {
-        'home_water': 1.9, 'line_text': '受一球', 'line': -1.0, 'away_water': 2.55,
+        'home_water': 1.9, 'line_text': '受一球', 'line': 1.0, 'away_water': 2.55,
     }
     first = parsed['companies'][0]
     assert first['name'] == '澳**票'
-    assert first['start']['line'] == -0.75   # 受半/一
-    assert first['latest']['line'] == -0.5   # 受半球
+    assert first['start']['line'] == 0.75   # 受半/一（主队受让）
+    assert first['latest']['line'] == 0.5   # 受半球（主队受让）
 
 
 def test_ah_tab_keeps_the_company_pid_from_the_row_attributes(ah_html: str) -> None:

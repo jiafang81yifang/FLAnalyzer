@@ -605,8 +605,9 @@ def test_mobile_ah_parser_matches_verified_company_row() -> None:
     latest = okooo._tag_text(cells[2], None, ['xinzhu', 'xin', 'xinke'])
     assert (start['zhu'], start['chu'], start['ke']) == ('1.93', '受半/一', '1.85')
     assert (latest['xinzhu'], latest['xin'], latest['xinke']) == ('2.17', '受半球', '1.61')
-    # 受半球 = 主队受让 0.5 → -0.5 的语汇在此行；整页平均行为受一球。
-    assert okooo.ah_text_to_line('受半球') == -0.5
+    # 受半球 = 主队受让 0.5 → +0.5（主让为负）；整页平均行为受一球 → +1.0。
+    assert okooo.ah_text_to_line('受半球') == 0.5
+    assert parsed['asian_handicap'] == 1.0
 
 
 def test_mobile_ou_parser_reads_line_and_waters() -> None:
@@ -876,7 +877,7 @@ def test_ah_change_timeline_parses_real_rows() -> None:
     assert len(changes) == 8
     first = changes[0]
     assert (first['home_water'], first['line_text'], first['away_water']) == (2.17, '受半球', 1.61)
-    assert first['line'] == -0.5
+    assert first['line'] == 0.5   # 主队受让半球（主让为负口径下为正）
     # the row the user quoted: 2.18 / 受半球 / 1.60 @ 赛前33小时9分
     assert any(
         c['home_water'] == 2.18 and c['line_text'] == '受半球'

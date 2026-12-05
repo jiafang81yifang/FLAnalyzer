@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import pathlib
+import re
 import sys
 from typing import Any
 
@@ -115,7 +116,7 @@ def test_odds_fields_come_from_okooo_and_never_from_500(merged: dict[str, Any]) 
         assert cell['source'] == 'okooo_mobile', (field, cell['source'])
         assert 'm.okooo.com' in cell['url'], (field, cell['url'])
         assert cell['status'] == 0 or cell['status'] == 200
-    assert merged['fields']['asian_handicap']['value'] == -1.0
+    assert merged['fields']['asian_handicap']['value'] == 1.0   # 受一球 = 主队受让
 
 
 def test_score_fields_come_from_500_and_never_from_okooo(merged: dict[str, Any]) -> None:
@@ -330,7 +331,8 @@ def test_tg_lines_show_numbers_and_say_what_is_missing(
     assert '匹配键' in text
     assert 'join 键' not in text, text
     # 5002 这一行必须同时出现两侧的实数字
-    assert '-1' in text            # 亚盘（澳客）
+    # 亚盘（澳客平均行「受一球」= 主队受让 → +1）紧挨大小球（澳客 3.25）
+    assert re.search(r'\|\s*1\|\s*3\.25\|', text), text
     assert '3.25' in text          # 大小球（澳客）
     assert '平手/半球' in text      # 让球标签（500）
     assert '未开赛' in text         # 未开赛比分位
