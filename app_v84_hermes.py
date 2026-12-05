@@ -9117,7 +9117,14 @@ def ensure_models_dir():
 # ─── 【改进】大小球判定逻辑优化 - OU偏差校准 ───
 # 问题: 大小球命中率偏低，实际进球倾向于比OU线高
 # 升级: 引入历史偏差补偿常量
-OU_CALIBRATION_BIAS = 0.15  # 正值表示实际进球倾向于比OU线高
+# ⚠️ 无消费点：`calc_big_small` 走 `OverUnderEngine.predict_ou`，从不读这个常量。
+# 历史上 `analyze_match` 曾把动态校准结果写回这个模块全局（`globals()` 覆写），
+# 那既没有读取点（「生效」是假的），又跨场累积——第二场读第一场写下的值再叠加残差。
+# 该写入已删除；本常量只作为静态回退值传给 `GoalExpectationCalibrator`，
+# 校准结果只作事实记录，**不参与 λ 或大小球判定**——它算的是
+# 「实际总进球 − 冻结预期」，与同一函数里的「λ下限·盘口对齐」同向却无优先级定义，
+# 两层同时改同一方向只会把比分进一步压向 0-0。要接必须先定优先级。
+OU_CALIBRATION_BIAS = 0.15  # 正值表示实际进球倾向于比OU线高（仅供记录，无判定读取点）
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -10350,7 +10357,7 @@ class PureSystemDeterministicEngine:
 # 系统自动剥夺纯数理模型（PSDE）的主导权，强制切换为 DSCV 的防守或反向纠偏结果。
 # ═══════════════════════════════════════════════════════════════════════════════
 
-# 高风险大比分（总进球≥4 或单边≥4）—— Hard Risk Gate 禁止仲裁在否决态强行覆写为此类
+# 高风险大比分（总进球≥4 或单边≥4）—— 仲裁只把它记为候选，本链不覆写比分
 _HARD_RISK_HIGH_SCORE_TOTAL = 4
 
 
@@ -10750,9 +10757,11 @@ class FootballGameTheoryEngine:
 class GoalExpectationCalibrator:
     """进球期望动态校准 - 基于滚动窗口的进球数偏差自动修正。
 
-    原理: 统计近N场的(预期进球 vs 实际进球)偏差，
-    计算滚动校准因子，应用于后续大小球判定。
-    当历史数据不足时回退到静态 OU_CALIBRATION_BIAS。
+    原理: 统计近N场的(实际总进球 - 冻结预期 weighted_goals)偏差，
+    算出滚动偏差值。**该偏差不参与任何判定**：`calc_big_small` 走
+    `OverUnderEngine.predict_ou`，没有读取点。它只作事实记录
+    （`_dynamic_ou_bias` / `_ou_bias_source` → `facts['goal_expectation']`）。
+    历史数据不足 `MIN_SAMPLES` 时偏差为 0.0，调用方回退静态值。
     """
 
     WINDOW_SIZE = 20  # 滚动窗口大小
@@ -10760,15 +10769,17 @@ class GoalExpectationCalibrator:
     MIN_SAMPLES = 5  # 最小样本量
 
     @classmethod
-    def compute_calibration(cls, history_data):
-        """从历史数据计算校准因子。
+    def compute_calibration_with_samples(cls, history_data):
+        """从历史数据计算校准因子，同时回报**参与计算的样本数**。
 
-        Args:
-            history_data: dict {fid: info} 历史记录
+        `compute_calibration` 只返回值，日志因此写不出「样本 7 场」这类可核对读数，
+        只能笼统说「动态校准已生效」。样本数与值必须一起出来。
 
         Returns:
-            float: 校准偏移量（正值=实际进球多于预期，需上调OU判定）
-                   返回0.0表示数据不足，应回退到静态值
+            tuple: (calibration: float, samples: int)
+                   samples 是真正进入 `actual_goals - weighted_goals` 的场次数；
+                   不足 `MIN_SAMPLES` 时返回 (0.0, 实际样本数)——
+                   0.0 表示「无可用偏差」，样本数仍如实回报，调用方据此决定打不打日志。
         """
         try:
             samples = []
@@ -10788,36 +10799,73 @@ class GoalExpectationCalibrator:
                     samples.append(actual_goals - weighted_goals)
 
             if len(samples) < cls.MIN_SAMPLES:
-                return 0.0  # 数据不足，调用方应回退到静态值
+                # 数据不足：0.0 表示「无可用偏差」，样本数照实回报（日志据此不打空读数）。
+                return 0.0, len(samples)
 
             # 取最近N场的平均偏差
             recent = samples[-cls.WINDOW_SIZE:]
             avg_bias = sum(recent) / len(recent)
             # 限幅
             calibration = max(-cls.MAX_CORRECTION, min(cls.MAX_CORRECTION, avg_bias))
-            return round(calibration, 3)
+            return round(calibration, 3), len(recent)
         except Exception as _silent_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             print(f"   ⚠️ [异常已捕获·return 0.0降级 L5442] {_silent_err}")
-            return 0.0
+            return 0.0, 0
+
+    @classmethod
+    def compute_calibration(cls, history_data):
+        """兼容入口：只要值。新代码请用 `compute_calibration_with_samples`。"""
+        return cls.compute_calibration_with_samples(history_data)[0]
 
     @classmethod
     def get_dynamic_ou_bias(cls, history_data, static_bias=0.15):
         """获取动态OU偏差值：优先使用动态校准，不足时回退静态值。
+
+        返回值**不参与任何判定**：`calc_big_small` 走 `OverUnderEngine.predict_ou`，
+        从来不读这个偏差。它只作事实记录（`collect_report_analysis_facts` 从
+        `locals()` 取 `_dynamic_ou_bias` / `_ou_bias_source`）。
 
         Args:
             history_data: dict 历史记录
             static_bias: float 静态回退值
 
         Returns:
-            tuple: (bias_value: float, source: str)
+            tuple: (bias_value: float, source: str, samples: int)
+                   samples 是真正参与计算的场次数，供日志如实写「样本 N 场」。
         """
         try:
-            dynamic_cal = cls.compute_calibration(history_data)
+            dynamic_cal, samples = cls.compute_calibration_with_samples(history_data)
             if dynamic_cal != 0.0:
-                return dynamic_cal, 'dynamic'
-            return static_bias, 'static'
+                return dynamic_cal, 'dynamic', samples
+            return static_bias, 'static', samples
         except Exception:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
-            return static_bias, 'static_fallback'
+            return static_bias, 'static_fallback', 0
+
+
+def _goal_expectation_calibration_line(history_data, static_bias=0.15):
+    """进球期望校准的**如实**日志行，算不出偏差时返回 None（不打空读数）。
+
+    形如
+    `ℹ️ [进球期望校准] 历史偏差=-0.500（实际总进球−冻结预期，样本 7 场）｜仅记录，不参与判定`
+
+    以前这里印的是一句「🎯 动态校准已生效: OU_BIAS=… (来源=dynamic)」——两处都错：
+    那个常量没有任何读取点（所谓已生效不存在），而且偏差被写回模块全局
+    跨场累积。现在只报事实，不承诺任何环节。
+
+    Returns:
+        str | None: 样本足够时为日志行；样本不足或异常时为 None。
+    """
+    try:
+        bias, source, samples = GoalExpectationCalibrator.get_dynamic_ou_bias(
+            history_data, static_bias=static_bias)
+    except Exception:  # noqa: BLE001 - 降级即静默，日志不能影响主流程
+        return None
+    if source != 'dynamic' or not samples:
+        return None
+    return (
+        f"ℹ️ [进球期望校准] 历史偏差={bias:+.3f}"
+        f"（实际总进球−冻结预期，样本 {int(samples)} 场）｜仅记录，不参与判定"
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -11359,6 +11407,112 @@ def check_annihilation(pool15_classified):
     except Exception as annihilation_error:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
         print(f"   ⚠️ [A.R.T.偏差兼容入口] 湮灭停用检查异常: {annihilation_error}")
         return False, None, ''
+
+
+def _art_classify_pool(pool, odds_correct_score=None, synth_market=None):
+    """对一份 15 池做 A.R.T. 分类，并**如实**打印分类摘要。
+
+    以前这段逻辑内联在 `analyze_match` 里，遍历的是
+    `ranked_scores_v15 = []`（信息熵 15 池筛选已停用，被硬赋成空列表），
+    所以循环一次都不跑，每场都打「本场无可分类项（15 池为空，未做分类）」——
+    措辞还暗示「这场刚好没有」。真实情况是**池的来源被停用了**。
+
+    现在按池的实际状态分三种措辞：
+      * 池为空（来源停用）→「未执行：15 池来源已停用…」；
+      * 池非空但一行都分类不出→「本场无可分类项」；
+      * 池非空且分类出结果→印计数。
+
+    Args:
+        pool: `[(score, info), …]`。info 为 dict，可含 theory_prob/prob、
+            market_prob、ibi。market_prob 缺失时用波胆赔率隐含概率或
+            `synth_market` 补齐。
+        odds_correct_score: 波胆赔率，用于补市场隐含概率。
+        synth_market: `{score: prob}` 合成分市场（无波胆赔率时的降级）。
+
+    Returns:
+        list[dict]: 每项 {score, theory_prob, market_prob, ibi, classification}。
+    """
+    pool = list(pool or [])
+    classified = []
+    if not pool:
+        print(
+            "   ℹ️ [A.R.T.分类] 未执行：15 池来源已停用（ranked_scores_v15 恒为空），"
+            "分类/湮灭/分差矩阵三处均跳过"
+        )
+        return classified
+    try:
+        market_implied = {}
+        try:
+            if isinstance(odds_correct_score, dict) and odds_correct_score:
+                _total_inv = 0.0
+                for _odds_value in odds_correct_score.values():
+                    try:
+                        _odds_float = float(_odds_value)
+                        if _odds_float > 0:
+                            _total_inv += 1.0 / _odds_float
+                    except (TypeError, ValueError):
+                        continue
+                if _total_inv > 0:
+                    for _sc in (str(item[0]) for item in pool):
+                        _odds_value = (odds_correct_score.get(_sc)
+                                       or odds_correct_score.get(_sc.replace('-', ':')))
+                        if _odds_value is None:
+                            continue
+                        try:
+                            _odds_float = float(_odds_value)
+                            if _odds_float > 0:
+                                market_implied[_sc] = (1.0 / _odds_float) / _total_inv
+                        except (TypeError, ValueError):
+                            continue
+            elif isinstance(synth_market, dict):
+                market_implied = {
+                    str(_sc): float(_mp or 0.0) for _sc, _mp in synth_market.items()
+                }
+        except Exception as _market_err:  # noqa: BLE001 - 降级：市场概率缺失按中性处理
+            print(f"   ⚠️ [A.R.T.分类] 市场概率构建异常(已降级): {_market_err}")
+            market_implied = {}
+
+        for _sc, _info in pool:
+            _tp = float(_info.get('theory_prob', _info.get('prob', 0))) if isinstance(_info, dict) else 0.0
+            _mp = float(_info.get('market_prob', 0.0) or 0.0) if isinstance(_info, dict) else 0.0
+            if _mp <= 0:
+                _mp = float(market_implied.get(_sc, 0.0) or 0.0)
+            _ibi = float(_info.get('ibi', 0.0) or 0.0) if isinstance(_info, dict) else 0.0
+            if _ibi <= 0 and _mp > 0 and _tp > 0.001:
+                _ibi = _mp / _tp
+            # 市场概率缺失代表数据不可判定，而不是「市场极度低估」；用同值中性化后归入 STABLE。
+            _effective_mp = _mp if _mp > 0 else max(_tp, 0.001)
+            _effective_ibi = _ibi if _ibi > 0 else 1.0
+            _cls = classify_score_logic({
+                'theory_prob': _tp,
+                'market_prob': _effective_mp,
+                'ibi': _effective_ibi,
+            })
+            classified.append({
+                'score': _sc,
+                'theory_prob': _tp,
+                'market_prob': _mp,
+                'ibi': _ibi,
+                'classification': _cls,
+            })
+            if isinstance(_info, dict):
+                _info['art_classification'] = _cls
+                _info['art_ibi'] = _ibi
+    except Exception as _art_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
+        print(f"   ⚠️ [A.R.T.分类] 异常(已降级): {_art_err}")
+        return []
+
+    if classified:
+        _summary = {}
+        for _ac in classified:
+            _cls = _ac['classification']
+            _summary[_cls] = _summary.get(_cls, 0) + 1
+        _bits = ' '.join(f'{_cls}={_n}' for _cls, _n in sorted(_summary.items()))
+        print(f"   🔬 [A.R.T.分类] {_bits}")
+    else:
+        # 池非空但分类不出结果——这才是「本场无可分类项」的合法场景。
+        print(f"   🔬 [A.R.T.分类] 本场无可分类项（池内 {len(pool)} 项均无法分级）")
+    return classified
 # ─── 降维视图格式化器 (Telegram 呈现优化) ───
 class TelegramReportFormatter:
     """
@@ -15884,6 +16038,10 @@ def compute_full_dimension_smoothness(pool15_enriched, ah_signal=None, direction
         elif isinstance(ah_signal, str):
             _ah_dir = ah_signal.lower()
         # 亚盘明确方向时，在均等基础上小幅调整（±0.06），保持总和归一。
+        # ⚠️ 未启用：当前唯一调用点（`FeatureSpaceSnapshot`）只传 pool15_enriched 与
+        # direction_lock_payload，**不传 ah_signal**，所以 `_ah_dir` 恒为空、
+        # 下面两条分支都不执行，方向先验每场都是均等的 0.33/0.33/0.33。
+        # 接上 ah_signal 会改变先验进而影响排名，属于策略变更，不在这里做。
         if _ah_dir in ('home_strengthen', 'home'):
             direction_prior = {'home': 0.39, 'draw': 0.33, 'away': 0.28}
         elif _ah_dir in ('home_weaken', 'away_strengthen', 'away'):
@@ -24562,7 +24720,13 @@ def robust_feature_tensor_imputation(features_dict, match_context):
 def build_synthetic_soft_output(pool15_enriched=None, prob_dict=None,
                                 dps_purified=None, reason="情景软输出"):
     """【合成软输出】纯泊松+DPS+pool15理论加权兜底，不依赖任何 GBDT/XGBoost。
-    为下游 KNN Hard Gate 与 MoE 提供一个软信号参照，避免完全丧失机器学习维度参照。
+
+    产出的是真数据，但**没有下游消费者**：以前这里写着「为下游 KNN Hard Gate 与
+    MoE 提供一个软信号参照」，而 KNN/MoE 都已删除，调用方拿到的
+    `_xgb_scenario_prediction` 也再没有任何读取点。现在结果只进事实包
+    （`anomaly_payload_out['synthetic_soft_output']`），日志如实说它去哪了。
+    打印统一由调用点负责，这里不打印。
+
     产出结构：{available, ranked_scores:[(score,prob)], consensus_top2:[(score,prob)],
              sample_count, model_type, synthetic:True}
     """
@@ -24635,13 +24799,8 @@ def build_synthetic_soft_output(pool15_enriched=None, prob_dict=None,
             "synthetic": True,
             "reason": f"{reason}→已合成泊松+DPS软输出信号",
         })
-        try:
-            _top3 = _ranked[:3]
-            print("   🧩 [合成软输出·降级补位] 原因=" + str(reason) + " | 合成Top3: "
-                  + ", ".join(f"{s}={p:.1%}" for s, p in _top3)
-                  + " | 信号源=泊松0.5+DPS0.3+pool15·0.2（仅供KNN/MoE参照，不决策）")
-        except Exception as _silent_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
-            print(f"   ⚠️ [异常已捕获·pass降级 L17996] {_silent_err}")
+        # 不再在这里打印：唯一调用点（analyze_match）把结果放进事实包并印一行，
+        # 两处都印会让同一场出现两遍同样的读数。
         return _out
     except Exception as _syn_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
         try:
@@ -24704,12 +24863,34 @@ class PhaseSpaceAnalyzer:
 
 
 # ==========================================================================
+# 【DPS禁入汇总】同场同内容只打一次。
+# 统一产出与 DPS 二段各调一次 `DynamicPoolSelector.process_and_filter`，
+# 于是同一场日志里 `🚫 [DPS禁入] 汇总 n=11｜…` 出现两遍、数字完全一样。
+# 缓存按「场次」索引、值是**上一次打过的整行文本**：内容变了就允许再打一次。
+# 有界（`_DPS_BAN_SUMMARY_MAX`），不做一个无界增长的去重表。
+_DPS_BAN_SUMMARY_SEEN: dict[str, str] = {}
+_DPS_BAN_SUMMARY_MAX = 256
+
+
+def _dps_ban_summary_is_new(match_id, line):
+    """这行汇总是否该打：同场同文本 → False；首次或文本变了 → True。"""
+    key = str(match_id or '').strip() or '-'
+    if _DPS_BAN_SUMMARY_SEEN.get(key) == line:
+        return False
+    _DPS_BAN_SUMMARY_SEEN[key] = line
+    _dps_overflow = len(_DPS_BAN_SUMMARY_SEEN) - _DPS_BAN_SUMMARY_MAX
+    if _dps_overflow > 0:
+        for _stale in list(_DPS_BAN_SUMMARY_SEEN)[:_dps_overflow]:
+            _DPS_BAN_SUMMARY_SEEN.pop(_stale, None)
+    return True
+
+
 class DynamicPoolSelector:
     """结合相空间定性，强制提权危险探针，剪枝僵尸节点，交付高纯度15池"""
     @staticmethod
     def process_and_filter(raw_data: list[dict[str, float]],
                            first_score: str | None = None, second_score: str | None = None,
-                           rtm_result: dict | None = None):
+                           rtm_result: dict | None = None, match_id: str | None = None):
         # 【全维度名单过滤·精算表】解析铁锚/诱饵/物理奇点，作为提权/降权依据
         _dps_anchor_set = set()
         _dps_bait_set = set()
@@ -24755,12 +24936,16 @@ class DynamicPoolSelector:
             ))
         _ban_dps_n = int(_ban_dps['theory_le_1'] + _ban_dps['market_0'] + _ban_dps['delta_0'])
         if _ban_dps_n:
-            _legacy_eng_log(
+            _dps_ban_line = (
                 f"   🚫 [DPS禁入] 汇总 n={_ban_dps_n}"
                 f"｜市%0={_ban_dps['market_0']}"
                 f"｜理≤1%={_ban_dps['theory_le_1']}"
                 f"｜Δ0={_ban_dps['delta_0']}（逐条已禁）"
             )
+            # 统一产出与 DPS 二段各调一次这个函数，同场同内容会打两遍完全一样的数。
+            # 按「场次 + 这行文本」判重：内容变了才允许再打一次。
+            if _dps_ban_summary_is_new(match_id, _dps_ban_line):
+                _legacy_eng_log(_dps_ban_line)
 
         # 【模块二集成】K-Means 赔率轨迹聚类，作为额外聚类维度辅助提权/剪枝
         _cluster_res = {"ok": False, "boost_scores": set(), "probe_scores": set(),
@@ -28688,7 +28873,6 @@ def _attach_mobile_lineup(rec, match_id, proxies=None):
     # 手机侧失败：先看**桌面阵容已经抓到的**那份，有就当本场阵容用。
     # 实机日志里同一场既打「⚠️ 手机阵容 不可用」又在下一行打
     # 「📱 桌面阵容 首发=22 …」，然后在报告里标缺——桌面明明已经拿到了。
-    # 两边都失败才写缺，且只告警一次（每场每阶段一条）。
     _desktop = _as_dict(rec.get('desktop_lineup')) or _as_dict(rec.get('lineup_desktop'))
     if _desktop.get('available') or _desktop.get('starters') or _desktop.get('players'):
         rec['mobile_lineup'] = _desktop
@@ -28701,12 +28885,43 @@ def _attach_mobile_lineup(rec, match_id, proxies=None):
                 f"伤停={_absence_count(_desktop)}"
             )
         return _desktop
-    if _six_announce_once(rec, match_id, 'lineup_unavailable'):
+    if rec.get('lineup_desktop_attempted'):
+        # 桌面侧已经试过并且也失败了，这时「两侧均不可用」才是真的。
+        _note_desktop_lineup_failure(rec, match_id, pack)
+    elif _six_announce_once(rec, match_id, 'lineup_mobile_unavailable'):
+        # 桌面侧**还没抓**。以前这里直接说「手机与桌面两侧均不可用」，
+        # 而下一行就是「📱 [桌面阵容] 首发=22」——结论在证据之前下了。
+        # 手机侧失败只能陈述手机侧的事实，桌面侧待抓就写待抓。
         print(
-            f"   ⚠️ [阵容] 手机与桌面两侧均不可用 reason={_pack_reason(pack)}"
-            f"（报告按缺件标注）"
+            f"   ⚠️ [阵容] 手机侧不可用 reason={_pack_reason(pack)}，"
+            f"桌面阵容待抓（报告按缺件标注）"
         )
     return pack
+
+
+def _note_desktop_lineup_failure(rec, match_id, pack=None):
+    """桌面侧阵容抓取失败后调用：**只有这时**才有资格说「两侧均不可用」。
+
+    手机侧失败自己不再下「两侧」的结论（那时桌面还没抓，见
+    `_attach_mobile_lineup`）。同场同阶段只打一次。
+
+    Returns:
+        bool: 本次是否打印了「两侧均不可用」。
+    """
+    rec = rec if isinstance(rec, dict) else {}
+    rec['lineup_desktop_attempted'] = True
+    mobile = _as_dict(rec.get('mobile_lineup'))
+    if mobile.get('available') or mobile.get('players'):
+        # 手机侧已到手，桌面失败不影响本场阵容，不必喊「两侧」。
+        return False
+    if not _six_announce_once(rec, match_id, 'lineup_unavailable'):
+        return False
+    _reason = _pack_reason(pack) if isinstance(pack, dict) and pack else _pack_reason(mobile)
+    print(
+        f"   ⚠️ [阵容] 手机与桌面两侧均不可用 reason={_reason}"
+        f"（报告按缺件标注）"
+    )
+    return True
 
 
 def _attach_mobile_lineup_if_missing(rec, match_id, proxies=None):
@@ -31317,8 +31532,13 @@ class MarketDefenseInsightAnalyzer:
     """市场序防线启示与深盘诱买陷阱分析器。
 
     该模块只负责把市场热度顺位、理论顺位、盘口深度、凯利风险和必发盈亏
-    统一为可审计的风控结果；它不直接改写概率矩阵，最终选分只在主比分出口
-    执行一次防线收敛，避免与旧的多重覆写逻辑发生冲突。
+    统一为可审计的风控结果；它不直接改写概率矩阵。
+
+    ⚠️ `adjusted_selection`（日志里的「防线候选」）**没有决策消费者**：
+    产出后只写进 `anomaly_payload_out['market_defense']` 与 `csp_pipeline`，
+    主比分出口（`execute_15to2_matrix` 五阶绞杀）从未读过它。
+    本类 docstring 以前承诺「最终选分在出口做一次防线收敛」，那是不成立的承诺；
+    已改为如实表述，日志也补了「仅记录，主比分出口未消费」。
     """
 
     def __init__(self, handicap_threshold=1.0, kelly_threshold=1.05, delta_rank_threshold=15):
@@ -31516,6 +31736,10 @@ def analyze_odds_movement(prev_snapshot, curr_snapshot):
 
     返回 dict：
         available: bool, 是否有可对比数据（两个快照都非空且有共同比分）
+        empty_reason: str, 不可对比时的具体原因，三态之一：
+            'no_snapshot'（prev/curr 至少一个为空，首次采集）、
+            'no_common_keys'（两个快照都非空但没有共同比分）、
+            ''（available=True）
         odds_down: list[(score, old, new, delta, pct)] 赔率下降（按降幅绝对值排序）
         odds_up:   list[(score, old, new, delta, pct)] 赔率上升（按升幅排序）
         volatility_index: float, 波动性指数（所有共同比分赔率变化绝对值的标准差）
@@ -31523,9 +31747,14 @@ def analyze_odds_movement(prev_snapshot, curr_snapshot):
         concentration_shift: dict, 概率集中度变化方向汇总
         direction_flow: dict, 主胜/平/客胜方向资金流向判断
         direction_verdict: str, 方向性研判结论文本
+
+    `prev` 只在**同一进程内第二次分析同一场**时才有值（`history[fid]` 上一轮的
+    curr 下沉为 prev）。43 场各分析一次时 prev 恒空——那是第一种原因，
+    不是「没有共同比分」。
     """
     result = {
         'available': False,
+        'empty_reason': '',
         'odds_down': [],
         'odds_up': [],
         'volatility_index': 0.0,
@@ -31538,10 +31767,14 @@ def analyze_odds_movement(prev_snapshot, curr_snapshot):
         prev = _normalize_odds_snapshot(prev_snapshot)
         curr = _normalize_odds_snapshot(curr_snapshot)
         if not prev or not curr:
+            result['empty_reason'] = 'no_snapshot'
             return result
         # 共同比分集合
         _common = [s for s in curr if s in prev]
         if not _common:
+            result['empty_reason'] = 'no_common_keys'
+            result['prev_count'] = len(prev)
+            result['curr_count'] = len(curr)
             return result
 
         _abs_changes = []          # 所有赔率变化绝对值（波动性统计）
@@ -31625,6 +31858,50 @@ def analyze_odds_movement(prev_snapshot, curr_snapshot):
         except Exception as _silent_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             print(f"   ⚠️ [异常已捕获·pass降级 L23781] {_silent_err}")
     return result
+
+
+def _odds_movement_console_line(movement_result):
+    """`📊 [15池赔率波动]` 带读数的那一行；不可对比时返回 None（措辞交给 `_odds_movement_skip_line`）。
+
+    以前不可对比只有一句「首次采集或无共同比分」。实机 43 场每场都印
+    `下降0个 / 上升0个 | 波动指数=0.0000 | 最大降幅=`——那是第三种情况
+    （两个快照都非空、只是键集不重合），既不是「首次采集」，也不是读数。
+    读数一律经 `_or_wu` 兜底：`.get(key, '无')` 救不了「键存在但值是空串」。
+    """
+    if not isinstance(movement_result, dict) or not movement_result.get('available'):
+        return None
+
+    def _or_wu(value):
+        if value is None:
+            return '无'
+        text = str(value).strip()
+        return text or '无'
+
+    _vol = movement_result.get('volatility_index', 0.0)
+    try:
+        _vol_text = f"{float(_vol):.4f}"
+    except (TypeError, ValueError):
+        _vol_text = '0.0000'
+    return (
+        f"📊 [15池赔率波动] 下降{len(movement_result.get('odds_down') or [])}个 / "
+        f"上升{len(movement_result.get('odds_up') or [])}个 | "
+        f"波动指数={_vol_text} | "
+        f"最大降幅={_or_wu(movement_result.get('max_drop_score'))}"
+    )
+
+
+def _odds_movement_skip_line(movement_result):
+    """不可对比时的措辞，三态里剩下的两种：首次采集 / 快照键集不重合。"""
+    movement = movement_result if isinstance(movement_result, dict) else {}
+    if str(movement.get('empty_reason') or '') == 'no_common_keys':
+        prev_n = movement.get('prev_count')
+        curr_n = movement.get('curr_count')
+        return (
+            "📊 [15池赔率波动] 快照键集不重合"
+            f"（prev {prev_n if prev_n is not None else '?'} 项 / "
+            f"curr {curr_n if curr_n is not None else '?'} 项），无法对比"
+        )
+    return "📊 [15池赔率波动] 首次采集，暂无对比数据"
 
 
 def build_odds_movement_tg_section(movement_result, prev_time='', curr_time='',
@@ -38764,80 +39041,27 @@ trap_signal: true/false（是否存在陷阱信号）
         ranked_scores_v15 = []
 
         # 【A.R.T.理论·15池智能分类与湮灭识别】
+        # `ranked_scores_v15` 是**被停用**的 15 池来源（信息熵筛选已禁用，硬赋空列表），
+        # 所以这段目前恒走「未执行」分支。保留调用是为了以后重接；文案如实说是来源停用，
+        # 不再谎称「本场无可分类项」。分类逻辑本身抽在 `_art_classify_pool`，可单测。
         _art_classified_pool15 = []
         _annihilation_triggered = False
         _forced_score = None
         _annihilation_log = ""
         _delta_report = {}
         try:
-            # 优先由波胆赔率构建市场隐含概率；无赔率时降级读取合成市场。
-            _market_implied_probs = {}
-            try:
-                if 'odds_correct_score' in locals() and isinstance(odds_correct_score, dict) and odds_correct_score:
-                    _art_total_inv = 0.0
-                    for _art_odds_value in odds_correct_score.values():
-                        try:
-                            _art_odds_float = float(_art_odds_value)
-                            if _art_odds_float > 0:
-                                _art_total_inv += 1.0 / _art_odds_float
-                        except Exception as _silent_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
-                            print(f"   ⚠️ [异常已捕获·continue降级 L26619] {_silent_err}")
-                            continue
-                    if _art_total_inv > 0:
-                        for _art_sc, _art_info in ranked_scores_v15:
-                            _art_odds_value = odds_correct_score.get(_art_sc) or odds_correct_score.get(str(_art_sc).replace('-', ':'))
-                            if _art_odds_value is None:  # 【Bug8修复】防止float(None)
-                                continue
-                            try:
-                                _art_odds_float = float(_art_odds_value)
-                                if _art_odds_float > 0:
-                                    _market_implied_probs[_art_sc] = (1.0 / _art_odds_float) / _art_total_inv
-                            except Exception as _silent_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
-                                print(f"   ⚠️ [异常已捕获·continue降级 L26628] {_silent_err}")
-                                continue
-                elif isinstance(locals().get('_synth_market'), dict):
-                    _market_implied_probs = {
-                        str(_art_sc): float(_art_mp or 0.0)
-                        for _art_sc, _art_mp in locals()['_synth_market'].items()
-                    }
-            except Exception as _art_market_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
-                print(f"   ⚠️ [A.R.T.分类] 市场概率构建异常(已降级): {_art_market_err}")
-                _market_implied_probs = {}
+            _art_classified_pool15 = _art_classify_pool(
+                ranked_scores_v15,
+                odds_correct_score=odds_correct_score if 'odds_correct_score' in locals() else None,
+                synth_market=locals().get('_synth_market'),
+            )
 
-            for _art_sc, _art_info in ranked_scores_v15:
-                _art_tp = float(_art_info.get('theory_prob', _art_info.get('prob', 0))) if isinstance(_art_info, dict) else 0.0
-                _art_mp = float(_art_info.get('market_prob', 0.0) or 0.0) if isinstance(_art_info, dict) else 0.0
-                if _art_mp <= 0 and '_market_implied_probs' in locals():
-                    _art_mp = float(_market_implied_probs.get(_art_sc, 0.0) or 0.0)
-                _art_ibi = float(_art_info.get('ibi', 0.0) or 0.0) if isinstance(_art_info, dict) else 0.0
-                if _art_ibi <= 0 and _art_mp > 0 and _art_tp > 0.001:
-                    _art_ibi = _art_mp / _art_tp
-                # 市场概率缺失代表数据不可判定，而不是“市场极度低估”；用同值中性化后归入STABLE。
-                _art_effective_mp = _art_mp if _art_mp > 0 else max(_art_tp, 0.001)
-                _art_effective_ibi = _art_ibi if _art_ibi > 0 else 1.0
-                _art_class = classify_score_logic({
-                    'theory_prob': _art_tp,
-                    'market_prob': _art_effective_mp,
-                    'ibi': _art_effective_ibi,
-                })
-                _art_row = {
-                    'score': _art_sc,
-                    'theory_prob': _art_tp,
-                    'market_prob': _art_mp,
-                    'ibi': _art_ibi,
-                    'classification': _art_class,
-                }
-                _art_classified_pool15.append(_art_row)
-                if isinstance(_art_info, dict):
-                    _art_info['art_classification'] = _art_class
-                    _art_info['art_ibi'] = _art_ibi
-
-            # 湮灭检测
+            # 湮灭检测（池为空时 check_annihilation 只回停用说明，不打印）
             _annihilation_triggered, _forced_score, _annihilation_log = check_annihilation(_art_classified_pool15)
             if _annihilation_triggered:
                 print(f"   ⚛️ [A.R.T.湮灭识别] {_annihilation_log}")
 
-            # 提前生成分差聚合矩阵，供 Gemini / DeepSeek 在调用阶段直接读取。
+            # 分差聚合矩阵（池为空时输入为空，不调用分析器）
             try:
                 _art_topo_matrix_input = []
                 for _art_item in _art_classified_pool15:
@@ -38861,21 +39085,6 @@ trap_signal: true/false（是否存在陷阱信号）
             except Exception as _art_delta_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
                 print(f"   ⚠️ [A.R.T.分类] 分差矩阵预计算异常(已降级): {_art_delta_err}")
                 _delta_report = {}
-
-            # 打印分类摘要
-            _art_summary = {}
-            for _ac in _art_classified_pool15:
-                _cls = _ac['classification']
-                _art_summary[_cls] = _art_summary.get(_cls, 0) + 1
-            # 打印分类摘要。`{}` 是内部空对象，不是结论，不该出现在用户日志里：
-            # 没有可分类项时明说「无可分类项」，有才印计数（按类别名排序）。
-            if _art_summary:
-                _art_bits = ' '.join(
-                    f'{_cls}={_n}' for _cls, _n in sorted(_art_summary.items())
-                )
-                print(f"   🔬 [A.R.T.分类] {_art_bits}")
-            else:
-                print("   🔬 [A.R.T.分类] 本场无可分类项（15 池为空，未做分类）")
 
             # 分差聚合仅为描述性输出，不影响决策流；决策统一由 DeviationDrivenEngine 完成。
         except Exception as _art_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
@@ -39119,6 +39328,10 @@ trap_signal: true/false（是否存在陷阱信号）
             _legacy_first_score = first_score
             _legacy_second_score = second_score
             _stage9_ratio_rows = []
+            # 这里的 fallback 才是**实际生效**的那份：`ranked_scores_v15` 恒为空
+            # （只有一个写入点，硬赋 []），所以走 `ranked_scores[:15]`（泊松前 15）。
+            # 与上面 A.R.T. 段用的不是同一份数据——那边直接遍历 `ranked_scores_v15`，
+            # 没有 fallback，因此一次都不执行。两处名字相同、内容不同。
             for _stage9_score, _stage9_info in (ranked_scores_v15 if 'ranked_scores_v15' in locals() and ranked_scores_v15 else ranked_scores[:15]):
                 try:
                     _stage9_row = dict(_stage9_info) if isinstance(_stage9_info, dict) else {}
@@ -39198,6 +39411,8 @@ trap_signal: true/false（是否存在陷阱信号）
         # 【市场序防线启示·统一接入】只构建一次标准化风控结果，供CSP、仲裁、PSDE和TG共同消费。
         _market_defense_result = {'available': False, 'adjusted_selection': {'primary': None, 'secondary': None}}
         try:
+            # 同 39331：`ranked_scores_v15` 恒空，这里实际喂给市场序防线的是
+            # `ranked_scores[:15]`（泊松前 15），与 A.R.T. 段那份不是同一份。
             _md_rank_source = ranked_scores_v15 if 'ranked_scores_v15' in locals() and ranked_scores_v15 else ranked_scores[:15]
             _md_hot, _md_theoretical, _md_market = MarketDefenseInsightAnalyzer.build_market_inputs(
                 ranked_scores=_md_rank_source,
@@ -39228,6 +39443,7 @@ trap_signal: true/false（是否存在陷阱信号）
                 f"陷阱={len(_market_defense_result.get('detected_traps', []))} | "
                 f"防线候选={_market_defense_result.get('adjusted_selection', {})} | "
                 f"强制收敛={_market_defense_result.get('trap_warning_triggered', False)}"
+                f"（仅记录，主比分出口未消费）"
             )
         except Exception as _md_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             print(f"   ⚠️ [市场序防线] 构建异常(已降级，不改变原有决策): {_md_err}")
@@ -39537,27 +39753,30 @@ trap_signal: true/false（是否存在陷阱信号）
             extra_cold = 2
 
         # 步骤6：大小球判断
-        # 【新增技能】GoalExpectationCalibrator 动态校准 OU_CALIBRATION_BIAS
+        # 【进球期望校准】只算出事实、只记事实。**不写 globals()**：
+        # 那个常量没有任何读取点，写它就是「跨场累积但没有消费者」——
+        # 第二场读第一场写下的值再叠加残差，43 场下来是单调漂移的全局量。
+        # 值仍进 `_dynamic_ou_bias` / `_ou_bias_source`，
+        # `collect_report_analysis_facts` 靠 `locals()` 读它写 `facts['goal_expectation']`。
         try:
             _gec_history = load_json(HISTORY_FILE) if os.path.exists(HISTORY_FILE) else {}
-            _dynamic_ou_bias, _ou_bias_source = GoalExpectationCalibrator.get_dynamic_ou_bias(
+            _dynamic_ou_bias, _ou_bias_source, _ou_bias_samples = (
+                GoalExpectationCalibrator.get_dynamic_ou_bias(
+                    _gec_history, static_bias=OU_CALIBRATION_BIAS))
+            _gec_line = _goal_expectation_calibration_line(
                 _gec_history, static_bias=OU_CALIBRATION_BIAS)
-            # 临时覆写全局 OU_CALIBRATION_BIAS（仅当前场次有效）
-            globals()['OU_CALIBRATION_BIAS'] = _dynamic_ou_bias
-            if _ou_bias_source == 'dynamic':
-                print(f"      🎯 [进球期望校准] 动态校准生效: OU_BIAS={_dynamic_ou_bias:+.3f} (来源={_ou_bias_source})")
+            if _gec_line:
+                print(f"      {_gec_line}")
         except Exception as _gec_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             print(f"      ⚠️ [进球期望校准] 异常降级(使用静态值): {_gec_err}")
-        # 【新增技能】StateMagnitudeCalibrator 系统标量动态校准
+        # 【StateMagnitudeCalibrator·标量动态校准】同样只记录，不叠加到任何常量。
+        # 它读 `expected_magnitude` / `predicted_total_goals`，而全仓没有写这两个键的地方，
+        # 所以它恒为 0.0、这一支永不打印——保留调用只为以后重接，不打印任何空读数。
         try:
             _smc_history = _gec_history if '_gec_history' in locals() else (load_json(HISTORY_FILE) if os.path.exists(HISTORY_FILE) else {})
             _smc_calibration = StateMagnitudeCalibrator.compute_calibration(_smc_history)
             if abs(_smc_calibration) > 0.01:
-                # 将标量校准叠加到 OU_CALIBRATION_BIAS（与进球期望校准形成双层补偿）
-                _current_ou_bias = globals().get('OU_CALIBRATION_BIAS', 0.15)
-                globals()['OU_CALIBRATION_BIAS'] = round(_current_ou_bias + _smc_calibration * 0.5, 4)
-                print(f"      📊 [标量动态校准] 系统性残差={_smc_calibration:+.3f} | "
-                      f"OU_BIAS叠加后={globals()['OU_CALIBRATION_BIAS']:+.4f}")
+                print(f"      📊 [标量动态校准] 系统性残差={_smc_calibration:+.3f}｜仅记录，不参与判定")
         except Exception as _smc_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             print(f"      ⚠️ [标量动态校准] 异常(已降级): {_smc_err}")
         # 【UnifiedMapping接入·OverUnderEngine】优先使用统一概率基座的over_under结果
@@ -40489,12 +40708,9 @@ Top5比分及概率：
             _odds_movement_result = analyze_odds_movement(_prev_odds_snapshot, _curr_odds_snapshot)
             history[str(fid)]['odds_movement'] = _odds_movement_result
             if _odds_movement_result.get('available'):
-                print(f"   \U0001f4ca [15池赔率波动] 下降{len(_odds_movement_result.get('odds_down',[]))}个 / "
-                      f"上升{len(_odds_movement_result.get('odds_up',[]))}个 | "
-                      f"波动指数={_odds_movement_result.get('volatility_index',0):.4f} | "
-                      f"最大降幅={_odds_movement_result.get('max_drop_score','无')}")
+                print(f"   {_odds_movement_console_line(_odds_movement_result)}")
             else:
-                print("   \U0001f4ca [15池赔率波动] 首次采集或无共同比分，暂无对比数据")
+                print(f"   {_odds_movement_skip_line(_odds_movement_result)}")
         except Exception as _odds_move_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             _odds_movement_result = {'available': False}
             print(f"   \u26a0\ufe0f [15池赔率波动] 快照轮转/分析异常(已降级): {_odds_move_err}")
@@ -40653,6 +40869,7 @@ Top5比分及概率：
                     _dps_raw_input,
                     first_score=first_score if 'first_score' in locals() else None,
                     second_score=second_score if 'second_score' in locals() else None,
+                    match_id=str(fid) if 'fid' in locals() else None,
                 )
                 # 将过滤后的高纯度阵列转回 pool15_enriched 格式（携带聚类标签）
                 _gemini_pool15_purified = []
@@ -41043,6 +41260,7 @@ Top5比分及概率：
                         first_score=first_score if 'first_score' in locals() else None,
                         second_score=second_score if 'second_score' in locals() else None,
                         rtm_result=_rtm_result,
+                        match_id=str(fid) if 'fid' in locals() else None,
                     )
                     _gemini_pool15_purified2 = []
                     for _dps_node2 in _dps_purified2:
@@ -41385,7 +41603,9 @@ Top5比分及概率：
             except Exception as _pc_kl_exc:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
                 print(f"   ⚠️ [架构升级②·概率簇×KL] 联动异常(已降级): {_pc_kl_exc}")
 
-            # 【情景合成软输出】XGBoost/GBDT 已删除；仅保留规则掩码 + 泊松/DPS 软输出（静默，不刷弃用提示）。
+            # 【情景合成软输出】XGBoost/GBDT 已删除；仅保留规则掩码 + 泊松/DPS 软输出。
+            # 结果只进事实包：`_xgb_scenario_prediction` 没有任何读取点，
+            # 所以日志不再声称「仅供 KNN/MoE 参照」——那两个消费者都不存在。
             _xgb_scenario_prediction = None
             try:
                 _xgb_risk_veto_dir = None
@@ -41425,6 +41645,21 @@ Top5比分及概率：
                     )
                     if _syn_soft and _syn_soft.get('available'):
                         _xgb_scenario_prediction = _syn_soft
+                        # 唯一可追溯的落点：事实包。日志照实说结果去了哪里。
+                        if isinstance(anomaly_payload_out, dict):
+                            anomaly_payload_out['synthetic_soft_output'] = {
+                                'top3': [[s, round(float(p), 4)] for s, p in
+                                         (_syn_soft.get('ranked_scores') or [])[:3]],
+                                'consensus_top2': [[s, round(float(p), 4)] for s, p in
+                                                   (_syn_soft.get('consensus_top2') or [])],
+                                'weights': '泊松0.5+DPS0.3+pool15·0.2',
+                                'model_type': _syn_soft.get('model_type') or 'synthetic_poisson_dps',
+                                'consumers': [],
+                            }
+                            _syn_top3 = (_syn_soft.get('ranked_scores') or [])[:3]
+                            print("   ℹ️ [合成软输出] 泊松+DPS+pool15 加权 Top3: "
+                                  + ", ".join(f"{s}={float(p):.1%}" for s, p in _syn_top3)
+                                  + "（仅入事实包，无下游消费者）")
                 except Exception:  # noqa: BLE001,S110 - intentional degraded-mode guard or structure-preserving fallback  # nosec B110  # intentional degraded-mode pass fallback
                     pass
             except Exception:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
@@ -41907,7 +42142,7 @@ Top5比分及概率：
                 f"形成结论{_subsystem_scan_audit['formed']}条"
             )
 
-            # ═══ 用仲裁结果覆写最终比分（受 Hard Risk Gate 约束：否决态禁止高风险大比分） ═══
+            # ═══ 仲裁结果只进事实包，本链不覆写比分（终裁归 deepseek-flash 的 N9） ═══
             _arbitration_override_flag = False
             if _arbitration_result and _arbitration_result.get('final_first_score'):
                 _arb_first = str(_arbitration_result.get('final_first_score') or '').replace(':', '-').strip()
@@ -41965,12 +42200,16 @@ Top5比分及概率：
                         + '\n' + _cold_note
                     )
                     print(f"   [冷门压赔保留] {' / '.join(_cold_kept)}")
-                # 预检：若比分已是高风险大比分，仅暂存仲裁结果，待 RFDE/HardRiskGate 再决定是否落地
+                # 预检：若比分已是高风险大比分，只记为候选。
+                # 注意 else 分支也只写 suggested_*，不写 first_score——本链任何分支都不覆写比分，
+                # 终裁只归 deepseek-flash 的 N9。这里的 pending_hard_risk_review **只影响方框文案**
+                # （`format_arbitration_box` 把「候选」改成「候选（高风险，待终审）」），
+                # 不代表有后续环节：`apply_hard_risk_gate` 全仓没有调用点。
                 if _is_high_risk_large_score(_arb_first) or _is_high_risk_large_score(_arb_second):
                     _arbitration_result['pending_hard_risk_review'] = True
                     _arbitration_result['scores'] = [_arb_first, _arb_second]
-                    print(f"   ⏸️ [统一收敛仲裁] 产出高风险大比分 {_arb_first}/{_arb_second}，"
-                          f"暂缓覆写，待 Hard Risk Gate 终审")
+                    print(f"   ℹ️ [统一收敛仲裁] 建议比分 {_arb_first}/{_arb_second} 属高风险大比分，"
+                          f"只作候选记录（本链不覆写比分；apply_hard_risk_gate 无调用点）")
                 else:
                     # 终裁只归 deepseek-flash 的 N9。仲裁结果只进事实包，不写 first_score。
                     _arbitration_result['suggested_first'] = _arb_first
