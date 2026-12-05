@@ -126,7 +126,8 @@ def test_map_miss_builds_and_persists_the_mapping(env, capsys) -> None:
     assert entry['evidence'].startswith('time+team+league')
     assert entry['verified_at'].endswith('Z')
     out = capsys.readouterr().out
-    assert '🌍 [市场主源] 新建映射 okooo:1341682 → fixture=1557480' in out
+    assert '🌍 [市场主源] 匹配到 fixture okooo:1341682 → fixture=1557480' in out
+    assert '💾 [市场主源] 已写入映射表 okooo:1341682 → fixture=1557480' in out
 
 
 def test_second_lookup_uses_the_map_and_skips_the_network(env) -> None:

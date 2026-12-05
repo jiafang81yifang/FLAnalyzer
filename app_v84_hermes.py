@@ -1978,11 +1978,12 @@ def api_football_fixture_for_auto(rec, match_obj=None, fetch=None, map_file=None
         if isinstance(winner, dict):
             result['epoch'] = (winner.get('fixture') or {}).get('timestamp')
         print(
-            f'      🌍 [市场主源] 新建映射 {key or cache_key} → fixture={result["fixture_id"]}'
+            f'      🌍 [市场主源] 匹配到 fixture {key or cache_key} → fixture={result["fixture_id"]}'
             f'（时间差 {result.get("kickoff_delta_min")} 分钟，'
             f'队名 {result.get("evidence")}）'
         )
         # 只有三重确认（时间 + 队名 + 联赛映射到）才写；联赛映射不到时不写。
+        # 「匹配到」与「写没写」分两行：上一行只说匹配，落盘与否由下面单独交代。
         if key and league_id is not None:
             table[key] = fixture_id_map.build_entry(
                 fixture_id=str(result['fixture_id']),
@@ -1997,7 +1998,10 @@ def api_football_fixture_for_auto(rec, match_obj=None, fetch=None, map_file=None
                 evidence=f'time+team+league（{result.get("evidence")}）',
                 league=league_name,
             )
-            fixture_id_map.save_map(table, map_file)
+            if fixture_id_map.save_map(table, map_file):
+                print(
+                    f'      💾 [市场主源] 已写入映射表 {key} → fixture={result["fixture_id"]}'
+                )
         elif key:
             print(
                 '      ℹ️ [市场主源] 联赛未映射，本条不写入映射表'

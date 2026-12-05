@@ -319,7 +319,8 @@ def test_exact_table_hit_still_wins_over_similarity(env, capsys) -> None:
     )
     assert got == '1557480'
     out = capsys.readouterr().out
-    assert '新建映射' in out
+    assert '🌍 [市场主源] 匹配到 fixture okooo:1349003 → fixture=1557480' in out
+    assert '💾 [市场主源] 已写入映射表 okooo:1349003 → fixture=1557480' in out
     assert '相似度兜底' not in out
     assert (env / 'fixture_id_map.json').exists()
 
