@@ -1,0 +1,10213 @@
+{
+ "schema_version": 1,
+ "kind": "api_football_teams_snapshot",
+ "note": "来源：API-Football v3 `/teams?league=<id>&season=<season>`（2026-12-05 真实调用，每个联赛 errors=[]）。只存 team.id / team.name，用来离线校验 knowledge_base/team_name_map.json 里的英文别名确实是 API 返回过的名字：不在这份快照里的别名永远不会匹配上任何一场，是臆造值。",
+ "fetched_at": "2026-12-05",
+ "base_url": "https://v3.football.api-sports.io",
+ "leagues": {
+  "英超": {
+   "id": 39,
+   "season": 2026
+  },
+  "英冠": {
+   "id": 40,
+   "season": 2026
+  },
+  "英甲": {
+   "id": 41,
+   "season": 2026
+  },
+  "英乙": {
+   "id": 42,
+   "season": 2026
+  },
+  "英足总杯": {
+   "id": 45,
+   "season": 2026
+  },
+  "英联杯": {
+   "id": 48,
+   "season": 2026
+  },
+  "西甲": {
+   "id": 140,
+   "season": 2026
+  },
+  "西乙": {
+   "id": 141,
+   "season": 2026
+  },
+  "国王杯": {
+   "id": 143,
+   "season": 2026
+  },
+  "德甲": {
+   "id": 78,
+   "season": 2026
+  },
+  "德乙": {
+   "id": 79,
+   "season": 2026
+  },
+  "德国杯": {
+   "id": 81,
+   "season": 2026
+  },
+  "意甲": {
+   "id": 135,
+   "season": 2026
+  },
+  "意乙": {
+   "id": 136,
+   "season": 2026
+  },
+  "意大利杯": {
+   "id": 137,
+   "season": 2026
+  },
+  "法甲": {
+   "id": 61,
+   "season": 2026
+  },
+  "法乙": {
+   "id": 62,
+   "season": 2026
+  },
+  "法国杯": {
+   "id": 66,
+   "season": 2026
+  },
+  "荷甲": {
+   "id": 88,
+   "season": 2026
+  },
+  "荷乙": {
+   "id": 89,
+   "season": 2026
+  },
+  "葡超": {
+   "id": 94,
+   "season": 2026
+  },
+  "葡甲": {
+   "id": 95,
+   "season": 2026
+  },
+  "苏超": {
+   "id": 179,
+   "season": 2026
+  },
+  "比甲": {
+   "id": 144,
+   "season": 2026
+  },
+  "奥甲": {
+   "id": 218,
+   "season": 2026
+  },
+  "瑞士超": {
+   "id": 207,
+   "season": 2026
+  },
+  "丹超": {
+   "id": 119,
+   "season": 2026
+  },
+  "瑞超": {
+   "id": 113,
+   "season": 2026
+  },
+  "挪超": {
+   "id": 103,
+   "season": 2026
+  },
+  "芬超": {
+   "id": 244,
+   "season": 2026
+  },
+  "波兰甲": {
+   "id": 106,
+   "season": 2026
+  },
+  "捷克甲": {
+   "id": 345,
+   "season": 2026
+  },
+  "希腊超": {
+   "id": 197,
+   "season": 2026
+  },
+  "土超": {
+   "id": 203,
+   "season": 2026
+  },
+  "俄超": {
+   "id": 235,
+   "season": 2026
+  },
+  "乌超": {
+   "id": 333,
+   "season": 2026
+  },
+  "以超": {
+   "id": 383,
+   "season": 2026
+  },
+  "欧冠": {
+   "id": 2,
+   "season": 2026
+  },
+  "欧联": {
+   "id": 3,
+   "season": 2026
+  },
+  "欧会杯": {
+   "id": 848,
+   "season": 2026
+  },
+  "中超": {
+   "id": 169,
+   "season": 2026
+  },
+  "中甲": {
+   "id": 170,
+   "season": 2026
+  },
+  "日职": {
+   "id": 98,
+   "season": 2026
+  },
+  "J1联赛": {
+   "id": 98,
+   "season": 2026
+  },
+  "J2联赛": {
+   "id": 99,
+   "season": 2026
+  },
+  "日乙": {
+   "id": 99,
+   "season": 2026
+  },
+  "日联杯": {
+   "id": 100,
+   "season": 2026
+  },
+  "K联赛": {
+   "id": 292,
+   "season": 2026
+  },
+  "韩K联": {
+   "id": 292,
+   "season": 2026
+  },
+  "韩K2联": {
+   "id": 293,
+   "season": 2026
+  },
+  "澳超": {
+   "id": 188,
+   "season": 2026
+  },
+  "美职": {
+   "id": 253,
+   "season": 2026
+  },
+  "美职联": {
+   "id": 253,
+   "season": 2026
+  },
+  "墨超": {
+   "id": 262,
+   "season": 2026
+  },
+  "巴甲": {
+   "id": 71,
+   "season": 2026
+  },
+  "阿甲": {
+   "id": 128,
+   "season": 2026
+  },
+  "智利甲": {
+   "id": 265,
+   "season": 2026
+  },
+  "沙特联": {
+   "id": 307,
+   "season": 2026
+  },
+  "卡塔尔联": {
+   "id": 305,
+   "season": 2026
+  },
+  "阿联酋联": {
+   "id": 301,
+   "season": 2026
+  },
+  "伊朗甲": {
+   "id": 290,
+   "season": 2026
+  }
+ },
+ "teams": {
+  "33": {
+   "name": "Manchester United",
+   "leagues": [
+    "欧冠",
+    "英联杯",
+    "英超"
+   ]
+  },
+  "34": {
+   "name": "Newcastle",
+   "leagues": [
+    "英联杯",
+    "英超"
+   ]
+  },
+  "35": {
+   "name": "Bournemouth",
+   "leagues": [
+    "欧联",
+    "英联杯",
+    "英超"
+   ]
+  },
+  "36": {
+   "name": "Fulham",
+   "leagues": [
+    "英联杯",
+    "英超"
+   ]
+  },
+  "37": {
+   "name": "Huddersfield",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "38": {
+   "name": "Watford",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "39": {
+   "name": "Wolves",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "40": {
+   "name": "Liverpool",
+   "leagues": [
+    "欧冠",
+    "英联杯",
+    "英超"
+   ]
+  },
+  "41": {
+   "name": "Southampton",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "42": {
+   "name": "Arsenal",
+   "leagues": [
+    "欧冠",
+    "英联杯",
+    "英超"
+   ]
+  },
+  "43": {
+   "name": "Cardiff",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "44": {
+   "name": "Burnley",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "45": {
+   "name": "Everton",
+   "leagues": [
+    "英联杯",
+    "英超"
+   ]
+  },
+  "46": {
+   "name": "Leicester",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "47": {
+   "name": "Tottenham",
+   "leagues": [
+    "英联杯",
+    "英超"
+   ]
+  },
+  "48": {
+   "name": "West Ham",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "49": {
+   "name": "Chelsea",
+   "leagues": [
+    "英联杯",
+    "英超"
+   ]
+  },
+  "50": {
+   "name": "Manchester City",
+   "leagues": [
+    "欧冠",
+    "英联杯",
+    "英超"
+   ]
+  },
+  "51": {
+   "name": "Brighton",
+   "leagues": [
+    "欧会杯",
+    "英联杯",
+    "英超"
+   ]
+  },
+  "52": {
+   "name": "Crystal Palace",
+   "leagues": [
+    "欧联",
+    "英联杯",
+    "英超"
+   ]
+  },
+  "53": {
+   "name": "Reading",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "54": {
+   "name": "Birmingham",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "55": {
+   "name": "Brentford",
+   "leagues": [
+    "英联杯",
+    "英超"
+   ]
+  },
+  "56": {
+   "name": "Bristol City",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "57": {
+   "name": "Ipswich",
+   "leagues": [
+    "英联杯",
+    "英超"
+   ]
+  },
+  "58": {
+   "name": "Millwall",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "59": {
+   "name": "Preston",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "60": {
+   "name": "West Brom",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "61": {
+   "name": "Wigan",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "62": {
+   "name": "Sheffield Utd",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "63": {
+   "name": "Leeds",
+   "leagues": [
+    "英联杯",
+    "英超"
+   ]
+  },
+  "64": {
+   "name": "Hull City",
+   "leagues": [
+    "英联杯",
+    "英超"
+   ]
+  },
+  "65": {
+   "name": "Nottingham Forest",
+   "leagues": [
+    "英联杯",
+    "英超"
+   ]
+  },
+  "66": {
+   "name": "Aston Villa",
+   "leagues": [
+    "欧冠",
+    "英联杯",
+    "英超"
+   ]
+  },
+  "67": {
+   "name": "Blackburn",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "68": {
+   "name": "Bolton",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "69": {
+   "name": "Derby",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "70": {
+   "name": "Middlesbrough",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "71": {
+   "name": "Norwich",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "72": {
+   "name": "QPR",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "73": {
+   "name": "Rotherham",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "74": {
+   "name": "Sheffield Wednesday",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "75": {
+   "name": "Stoke City",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "76": {
+   "name": "Swansea",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "77": {
+   "name": "Angers",
+   "leagues": [
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "79": {
+   "name": "Lille",
+   "leagues": [
+    "欧冠",
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "80": {
+   "name": "Lyon",
+   "leagues": [
+    "欧冠",
+    "欧联",
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "81": {
+   "name": "Marseille",
+   "leagues": [
+    "欧联",
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "82": {
+   "name": "Montpellier",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "83": {
+   "name": "Nantes",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "84": {
+   "name": "Nice",
+   "leagues": [
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "85": {
+   "name": "Paris Saint Germain",
+   "leagues": [
+    "欧冠",
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "87": {
+   "name": "Amiens",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "88": {
+   "name": "Caen",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "89": {
+   "name": "Dijon",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "90": {
+   "name": "Guingamp",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "91": {
+   "name": "Monaco",
+   "leagues": [
+    "欧会杯",
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "92": {
+   "name": "Nimes",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "93": {
+   "name": "Reims",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "94": {
+   "name": "Rennes",
+   "leagues": [
+    "欧联",
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "95": {
+   "name": "Strasbourg",
+   "leagues": [
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "96": {
+   "name": "Toulouse",
+   "leagues": [
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "97": {
+   "name": "Lorient",
+   "leagues": [
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "99": {
+   "name": "Clermont Foot",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "101": {
+   "name": "Grenoble",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "102": {
+   "name": "Nancy",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "103": {
+   "name": "Orleans",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "104": {
+   "name": "RED Star FC 93",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "105": {
+   "name": "Valenciennes",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "106": {
+   "name": "Stade Brestois 29",
+   "leagues": [
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "108": {
+   "name": "Auxerre",
+   "leagues": [
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "110": {
+   "name": "Estac Troyes",
+   "leagues": [
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "111": {
+   "name": "Le Havre",
+   "leagues": [
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "112": {
+   "name": "Metz",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "113": {
+   "name": "Niort",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "114": {
+   "name": "Paris FC",
+   "leagues": [
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "115": {
+   "name": "Sochaux",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "116": {
+   "name": "Lens",
+   "leagues": [
+    "欧冠",
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "118": {
+   "name": "Bahia",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "119": {
+   "name": "Internacional",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "120": {
+   "name": "Botafogo",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "121": {
+   "name": "Palmeiras",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "124": {
+   "name": "Fluminense",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "126": {
+   "name": "Sao Paulo",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "127": {
+   "name": "Flamengo",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "128": {
+   "name": "Santos",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "130": {
+   "name": "Gremio",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "131": {
+   "name": "Corinthians",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "132": {
+   "name": "Chapecoense-sc",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "133": {
+   "name": "Vasco DA Gama",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "134": {
+   "name": "Atletico Paranaense",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "135": {
+   "name": "Cruzeiro",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "136": {
+   "name": "Vitoria",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "147": {
+   "name": "Coritiba",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "157": {
+   "name": "Bayern München",
+   "leagues": [
+    "德国杯",
+    "德甲",
+    "欧冠"
+   ]
+  },
+  "158": {
+   "name": "Fortuna Düsseldorf",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "159": {
+   "name": "Hertha BSC",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "160": {
+   "name": "SC Freiburg",
+   "leagues": [
+    "德国杯",
+    "德甲",
+    "欧会杯"
+   ]
+  },
+  "161": {
+   "name": "VfL Wolfsburg",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "162": {
+   "name": "Werder Bremen",
+   "leagues": [
+    "德国杯",
+    "德甲"
+   ]
+  },
+  "163": {
+   "name": "Borussia Mönchengladbach",
+   "leagues": [
+    "德国杯",
+    "德甲"
+   ]
+  },
+  "164": {
+   "name": "FSV Mainz 05",
+   "leagues": [
+    "德国杯",
+    "德甲"
+   ]
+  },
+  "165": {
+   "name": "Borussia Dortmund",
+   "leagues": [
+    "德国杯",
+    "德甲",
+    "欧冠"
+   ]
+  },
+  "166": {
+   "name": "Hannover 96",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "167": {
+   "name": "1899 Hoffenheim",
+   "leagues": [
+    "德国杯",
+    "德甲",
+    "欧联"
+   ]
+  },
+  "168": {
+   "name": "Bayer Leverkusen",
+   "leagues": [
+    "德国杯",
+    "德甲",
+    "欧联"
+   ]
+  },
+  "169": {
+   "name": "Eintracht Frankfurt",
+   "leagues": [
+    "德国杯",
+    "德甲"
+   ]
+  },
+  "170": {
+   "name": "FC Augsburg",
+   "leagues": [
+    "德国杯",
+    "德甲"
+   ]
+  },
+  "171": {
+   "name": "1. FC Nürnberg",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "172": {
+   "name": "VfB Stuttgart",
+   "leagues": [
+    "德国杯",
+    "德甲",
+    "欧冠"
+   ]
+  },
+  "173": {
+   "name": "RB Leipzig",
+   "leagues": [
+    "德国杯",
+    "德甲",
+    "欧冠"
+   ]
+  },
+  "174": {
+   "name": "FC Schalke 04",
+   "leagues": [
+    "德国杯",
+    "德甲"
+   ]
+  },
+  "175": {
+   "name": "Hamburger SV",
+   "leagues": [
+    "德国杯",
+    "德甲"
+   ]
+  },
+  "176": {
+   "name": "VfL Bochum",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "178": {
+   "name": "SpVgg Greuther Fürth",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "179": {
+   "name": "1. FC Magdeburg",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "180": {
+   "name": "1. FC Heidenheim",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "181": {
+   "name": "SV Darmstadt 98",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "182": {
+   "name": "Union Berlin",
+   "leagues": [
+    "德国杯",
+    "德甲"
+   ]
+  },
+  "183": {
+   "name": "Dynamo Dresden",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "185": {
+   "name": "SC Paderborn 07",
+   "leagues": [
+    "德国杯",
+    "德甲"
+   ]
+  },
+  "186": {
+   "name": "FC St. Pauli",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "187": {
+   "name": "MSV Duisburg",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "188": {
+   "name": "Arminia Bielefeld",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "190": {
+   "name": "Erzgebirge Aue",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "191": {
+   "name": "Holstein Kiel",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "192": {
+   "name": "1. FC Köln",
+   "leagues": [
+    "德国杯",
+    "德甲"
+   ]
+  },
+  "193": {
+   "name": "PEC Zwolle",
+   "leagues": [
+    "荷甲"
+   ]
+  },
+  "194": {
+   "name": "Ajax",
+   "leagues": [
+    "欧会杯",
+    "荷甲"
+   ]
+  },
+  "195": {
+   "name": "Willem II",
+   "leagues": [
+    "荷甲"
+   ]
+  },
+  "196": {
+   "name": "Excelsior",
+   "leagues": [
+    "荷甲"
+   ]
+  },
+  "197": {
+   "name": "PSV Eindhoven",
+   "leagues": [
+    "欧冠",
+    "荷甲"
+   ]
+  },
+  "198": {
+   "name": "ADO Den Haag",
+   "leagues": [
+    "荷甲"
+   ]
+  },
+  "199": {
+   "name": "De Graafschap",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "200": {
+   "name": "Vitesse",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "201": {
+   "name": "AZ Alkmaar",
+   "leagues": [
+    "欧联",
+    "荷甲"
+   ]
+  },
+  "202": {
+   "name": "Groningen",
+   "leagues": [
+    "荷甲"
+   ]
+  },
+  "203": {
+   "name": "NAC Breda",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "204": {
+   "name": "VVV Venlo",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "205": {
+   "name": "Fortuna Sittard",
+   "leagues": [
+    "荷甲"
+   ]
+  },
+  "206": {
+   "name": "Heracles",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "207": {
+   "name": "Utrecht",
+   "leagues": [
+    "荷甲"
+   ]
+  },
+  "208": {
+   "name": "Emmen",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "209": {
+   "name": "Feyenoord",
+   "leagues": [
+    "欧冠",
+    "荷甲"
+   ]
+  },
+  "210": {
+   "name": "Heerenveen",
+   "leagues": [
+    "荷甲"
+   ]
+  },
+  "211": {
+   "name": "Benfica",
+   "leagues": [
+    "欧联",
+    "葡超"
+   ]
+  },
+  "212": {
+   "name": "FC Porto",
+   "leagues": [
+    "欧冠",
+    "葡超"
+   ]
+  },
+  "213": {
+   "name": "Feirense",
+   "leagues": [
+    "葡甲"
+   ]
+  },
+  "214": {
+   "name": "Maritimo",
+   "leagues": [
+    "葡超"
+   ]
+  },
+  "215": {
+   "name": "Moreirense",
+   "leagues": [
+    "葡超"
+   ]
+  },
+  "216": {
+   "name": "Portimonense",
+   "leagues": [
+    "葡甲"
+   ]
+  },
+  "217": {
+   "name": "SC Braga",
+   "leagues": [
+    "欧会杯",
+    "葡超"
+   ]
+  },
+  "218": {
+   "name": "Tondela",
+   "leagues": [
+    "葡甲"
+   ]
+  },
+  "223": {
+   "name": "Chaves",
+   "leagues": [
+    "葡甲"
+   ]
+  },
+  "224": {
+   "name": "Vitória SC",
+   "leagues": [
+    "葡超"
+   ]
+  },
+  "225": {
+   "name": "Nacional",
+   "leagues": [
+    "葡超"
+   ]
+  },
+  "226": {
+   "name": "Rio Ave",
+   "leagues": [
+    "葡超"
+   ]
+  },
+  "227": {
+   "name": "Santa Clara",
+   "leagues": [
+    "葡超"
+   ]
+  },
+  "228": {
+   "name": "Sporting CP",
+   "leagues": [
+    "欧冠",
+    "葡超"
+   ]
+  },
+  "229": {
+   "name": "Benfica B",
+   "leagues": [
+    "葡甲"
+   ]
+  },
+  "230": {
+   "name": "Estoril",
+   "leagues": [
+    "葡超"
+   ]
+  },
+  "231": {
+   "name": "Farense",
+   "leagues": [
+    "葡甲"
+   ]
+  },
+  "235": {
+   "name": "Penafiel",
+   "leagues": [
+    "葡甲"
+   ]
+  },
+  "238": {
+   "name": "Academico Viseu",
+   "leagues": [
+    "葡超"
+   ]
+  },
+  "239": {
+   "name": "Academica",
+   "leagues": [
+    "葡甲"
+   ]
+  },
+  "240": {
+   "name": "Arouca",
+   "leagues": [
+    "葡超"
+   ]
+  },
+  "242": {
+   "name": "Famalicao",
+   "leagues": [
+    "葡超"
+   ]
+  },
+  "243": {
+   "name": "FC Porto B",
+   "leagues": [
+    "葡甲"
+   ]
+  },
+  "244": {
+   "name": "Leixoes",
+   "leagues": [
+    "葡甲"
+   ]
+  },
+  "247": {
+   "name": "Celtic",
+   "leagues": [
+    "欧冠",
+    "欧联",
+    "苏超"
+   ]
+  },
+  "249": {
+   "name": "Hibernian",
+   "leagues": [
+    "欧会杯",
+    "苏超"
+   ]
+  },
+  "250": {
+   "name": "Kilmarnock",
+   "leagues": [
+    "苏超"
+   ]
+  },
+  "251": {
+   "name": "ST Mirren",
+   "leagues": [
+    "苏超"
+   ]
+  },
+  "252": {
+   "name": "Aberdeen",
+   "leagues": [
+    "苏超"
+   ]
+  },
+  "253": {
+   "name": "Dundee",
+   "leagues": [
+    "苏超"
+   ]
+  },
+  "254": {
+   "name": "Heart Of Midlothian",
+   "leagues": [
+    "欧会杯",
+    "欧冠",
+    "欧联",
+    "苏超"
+   ]
+  },
+  "256": {
+   "name": "Motherwell",
+   "leagues": [
+    "欧会杯",
+    "苏超"
+   ]
+  },
+  "257": {
+   "name": "Rangers",
+   "leagues": [
+    "欧会杯",
+    "欧联",
+    "苏超"
+   ]
+  },
+  "258": {
+   "name": "ST Johnstone",
+   "leagues": [
+    "苏超"
+   ]
+  },
+  "259": {
+   "name": "Lommel United",
+   "leagues": [
+    "比甲"
+   ]
+  },
+  "260": {
+   "name": "OH Leuven",
+   "leagues": [
+    "比甲"
+   ]
+  },
+  "261": {
+   "name": "KVC Westerlo",
+   "leagues": [
+    "比甲"
+   ]
+  },
+  "266": {
+   "name": "KV Mechelen",
+   "leagues": [
+    "比甲"
+   ]
+  },
+  "274": {
+   "name": "Valur Reykjavik",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "275": {
+   "name": "Stjarnan",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "278": {
+   "name": "Vikingur Reykjavik",
+   "leagues": [
+    "欧会杯",
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "279": {
+   "name": "Consadole Sapporo",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "280": {
+   "name": "Jubilo Iwata",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "281": {
+   "name": "Kashiwa Reysol",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "282": {
+   "name": "Sanfrecce Hiroshima",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "283": {
+   "name": "Shimizu S-pulse",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "284": {
+   "name": "Shonan Bellmare",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "285": {
+   "name": "V-varen Nagasaki",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "286": {
+   "name": "Vegalta Sendai",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "287": {
+   "name": "Urawa",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "288": {
+   "name": "Nagoya Grampus",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "289": {
+   "name": "Vissel Kobe",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "290": {
+   "name": "Kashima",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "291": {
+   "name": "Cerezo Osaka",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "292": {
+   "name": "FC Tokyo",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "293": {
+   "name": "Gamba Osaka",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "294": {
+   "name": "Kawasaki Frontale",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "295": {
+   "name": "Sagan Tosu",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "296": {
+   "name": "Yokohama F. Marinos",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "297": {
+   "name": "FC Gifu",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "298": {
+   "name": "Oita Trinita",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "299": {
+   "name": "Tokushima Vortis",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "300": {
+   "name": "Kanazawa",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "301": {
+   "name": "JEF United Chiba",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "302": {
+   "name": "Kyoto Sanga",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "303": {
+   "name": "Machida Zelvia",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "304": {
+   "name": "Matsumoto Yamaga",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "305": {
+   "name": "Mito Hollyhock",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "306": {
+   "name": "Tokyo Verdy",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "307": {
+   "name": "Yokohama FC",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "308": {
+   "name": "Ventforet Kofu",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "309": {
+   "name": "Renofa Yamaguchi",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "310": {
+   "name": "Fagiano Okayama",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "311": {
+   "name": "Albirex Niigata",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "312": {
+   "name": "Montedio Yamagata",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "313": {
+   "name": "Omiya Ardija",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "314": {
+   "name": "Roasso Kumamoto",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "315": {
+   "name": "Tochigi SC",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "316": {
+   "name": "Avispa Fukuoka",
+   "leagues": [
+    "J1联赛",
+    "日职"
+   ]
+  },
+  "317": {
+   "name": "Kamatamare Sanuki",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "318": {
+   "name": "Ehime FC",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "319": {
+   "name": "Brann",
+   "leagues": [
+    "挪超",
+    "欧会杯"
+   ]
+  },
+  "320": {
+   "name": "Kristiansund BK",
+   "leagues": [
+    "挪超"
+   ]
+  },
+  "321": {
+   "name": "Lillestrom",
+   "leagues": [
+    "挪超",
+    "欧联"
+   ]
+  },
+  "325": {
+   "name": "Tromso",
+   "leagues": [
+    "挪超",
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "326": {
+   "name": "Valerenga",
+   "leagues": [
+    "挪超"
+   ]
+  },
+  "327": {
+   "name": "Bodo/Glimt",
+   "leagues": [
+    "挪超",
+    "欧冠"
+   ]
+  },
+  "329": {
+   "name": "Molde",
+   "leagues": [
+    "挪超"
+   ]
+  },
+  "331": {
+   "name": "Rosenborg",
+   "leagues": [
+    "挪超"
+   ]
+  },
+  "332": {
+   "name": "Sandefjord",
+   "leagues": [
+    "挪超"
+   ]
+  },
+  "333": {
+   "name": "Sarpsborg 08 FF",
+   "leagues": [
+    "挪超"
+   ]
+  },
+  "334": {
+   "name": "Start",
+   "leagues": [
+    "挪超"
+   ]
+  },
+  "336": {
+   "name": "Jagiellonia",
+   "leagues": [
+    "欧联",
+    "波兰甲"
+   ]
+  },
+  "337": {
+   "name": "Slask Wroclaw",
+   "leagues": [
+    "波兰甲"
+   ]
+  },
+  "338": {
+   "name": "Wisla Krakow",
+   "leagues": [
+    "波兰甲"
+   ]
+  },
+  "339": {
+   "name": "Legia Warszawa",
+   "leagues": [
+    "波兰甲"
+   ]
+  },
+  "340": {
+   "name": "Gornik Zabrze",
+   "leagues": [
+    "欧会杯",
+    "欧冠",
+    "欧联",
+    "波兰甲"
+   ]
+  },
+  "341": {
+   "name": "Wisla Plock",
+   "leagues": [
+    "波兰甲"
+   ]
+  },
+  "345": {
+   "name": "Zaglebie Lubin",
+   "leagues": [
+    "波兰甲"
+   ]
+  },
+  "346": {
+   "name": "Korona Kielce",
+   "leagues": [
+    "波兰甲"
+   ]
+  },
+  "347": {
+   "name": "Lech Poznan",
+   "leagues": [
+    "欧冠",
+    "欧联",
+    "波兰甲"
+   ]
+  },
+  "348": {
+   "name": "Pogon Szczecin",
+   "leagues": [
+    "波兰甲"
+   ]
+  },
+  "349": {
+   "name": "Piast Gliwice",
+   "leagues": [
+    "波兰甲"
+   ]
+  },
+  "350": {
+   "name": "Cracovia Krakow",
+   "leagues": [
+    "波兰甲"
+   ]
+  },
+  "354": {
+   "name": "The New Saints",
+   "leagues": [
+    "欧会杯",
+    "欧冠"
+   ]
+  },
+  "356": {
+   "name": "Caernarfon Town",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "357": {
+   "name": "GAP Connah S Quay FC",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "363": {
+   "name": "Hammarby FF",
+   "leagues": [
+    "欧会杯",
+    "欧联",
+    "瑞超"
+   ]
+  },
+  "364": {
+   "name": "Djurgardens IF",
+   "leagues": [
+    "瑞超"
+   ]
+  },
+  "366": {
+   "name": "IFK Goteborg",
+   "leagues": [
+    "欧会杯",
+    "瑞超"
+   ]
+  },
+  "367": {
+   "name": "BK Hacken",
+   "leagues": [
+    "瑞超"
+   ]
+  },
+  "370": {
+   "name": "Sirius",
+   "leagues": [
+    "瑞超"
+   ]
+  },
+  "371": {
+   "name": "IF Brommapojkarna",
+   "leagues": [
+    "瑞超"
+   ]
+  },
+  "372": {
+   "name": "IF Elfsborg",
+   "leagues": [
+    "瑞超"
+   ]
+  },
+  "374": {
+   "name": "Kalmar FF",
+   "leagues": [
+    "瑞超"
+   ]
+  },
+  "375": {
+   "name": "Malmo FF",
+   "leagues": [
+    "瑞超"
+   ]
+  },
+  "376": {
+   "name": "Ostersunds FK",
+   "leagues": [
+    "瑞超"
+   ]
+  },
+  "377": {
+   "name": "AIK Stockholm",
+   "leagues": [
+    "瑞超"
+   ]
+  },
+  "388": {
+   "name": "Bate Borisov",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "394": {
+   "name": "Dinamo Minsk",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "396": {
+   "name": "Sonderjyske",
+   "leagues": [
+    "丹超"
+   ]
+  },
+  "397": {
+   "name": "FC Midtjylland",
+   "leagues": [
+    "丹超",
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "398": {
+   "name": "FC Nordsjaelland",
+   "leagues": [
+    "丹超",
+    "欧会杯"
+   ]
+  },
+  "400": {
+   "name": "FC Copenhagen",
+   "leagues": [
+    "丹超",
+    "欧会杯"
+   ]
+  },
+  "401": {
+   "name": "Randers FC",
+   "leagues": [
+    "丹超"
+   ]
+  },
+  "404": {
+   "name": "AC Horsens",
+   "leagues": [
+    "丹超"
+   ]
+  },
+  "405": {
+   "name": "Odense",
+   "leagues": [
+    "丹超"
+   ]
+  },
+  "406": {
+   "name": "Aarhus",
+   "leagues": [
+    "丹超",
+    "欧会杯",
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "407": {
+   "name": "Brondby",
+   "leagues": [
+    "丹超"
+   ]
+  },
+  "409": {
+   "name": "Dordrecht",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "410": {
+   "name": "GO Ahead Eagles",
+   "leagues": [
+    "荷甲"
+   ]
+  },
+  "411": {
+   "name": "Jong PSV U21",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "412": {
+   "name": "MVV",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "413": {
+   "name": "NEC Nijmegen",
+   "leagues": [
+    "欧冠",
+    "欧联",
+    "荷甲"
+   ]
+  },
+  "414": {
+   "name": "Roda",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "415": {
+   "name": "Twente",
+   "leagues": [
+    "欧会杯",
+    "欧联",
+    "荷甲"
+   ]
+  },
+  "416": {
+   "name": "FC Volendam",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "417": {
+   "name": "Waalwijk",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "418": {
+   "name": "Jong AZ",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "419": {
+   "name": "Almere City FC",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "420": {
+   "name": "Cambuur",
+   "leagues": [
+    "荷甲"
+   ]
+  },
+  "421": {
+   "name": "Den Bosch",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "422": {
+   "name": "FC Eindhoven",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "423": {
+   "name": "FC OSS",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "424": {
+   "name": "Helmond Sport",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "425": {
+   "name": "Jong Ajax",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "426": {
+   "name": "Sparta Rotterdam",
+   "leagues": [
+    "荷甲"
+   ]
+  },
+  "427": {
+   "name": "Telstar",
+   "leagues": [
+    "荷甲"
+   ]
+  },
+  "428": {
+   "name": "Jong Utrecht",
+   "leagues": [
+    "荷乙"
+   ]
+  },
+  "430": {
+   "name": "Bourg-en-bresse 01",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "431": {
+   "name": "Quevilly",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "433": {
+   "name": "Laval",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "434": {
+   "name": "Gimnasia L.P.",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "435": {
+   "name": "River Plate",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "436": {
+   "name": "Racing Club",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "437": {
+   "name": "Rosario Central",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "438": {
+   "name": "Velez Sarsfield",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "440": {
+   "name": "Belgrano Cordoba",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "441": {
+   "name": "Union Santa Fe",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "442": {
+   "name": "Defensa Y Justicia",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "445": {
+   "name": "Huracan",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "446": {
+   "name": "Lanus",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "449": {
+   "name": "Banfield",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "450": {
+   "name": "Estudiantes L.P.",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "451": {
+   "name": "Boca Juniors",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "452": {
+   "name": "Tigre",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "453": {
+   "name": "Independiente",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "455": {
+   "name": "Atletico Tucuman",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "456": {
+   "name": "Talleres Cordoba",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "457": {
+   "name": "Newells Old Boys",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "458": {
+   "name": "Argentinos JRS",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "460": {
+   "name": "San Lorenzo",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "463": {
+   "name": "Aldosivi",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "473": {
+   "name": "Independ. Rivadavia",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "474": {
+   "name": "Sarmiento Junin",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "476": {
+   "name": "Deportivo Riestra",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "478": {
+   "name": "Instituto Cordoba",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "487": {
+   "name": "Lazio",
+   "leagues": [
+    "意大利杯",
+    "意甲"
+   ]
+  },
+  "488": {
+   "name": "Sassuolo",
+   "leagues": [
+    "意大利杯",
+    "意甲"
+   ]
+  },
+  "489": {
+   "name": "AC Milan",
+   "leagues": [
+    "意大利杯",
+    "意甲",
+    "欧联"
+   ]
+  },
+  "490": {
+   "name": "Cagliari",
+   "leagues": [
+    "意大利杯",
+    "意甲"
+   ]
+  },
+  "492": {
+   "name": "Napoli",
+   "leagues": [
+    "意大利杯",
+    "意甲",
+    "欧冠"
+   ]
+  },
+  "494": {
+   "name": "Udinese",
+   "leagues": [
+    "意大利杯",
+    "意甲"
+   ]
+  },
+  "495": {
+   "name": "Genoa",
+   "leagues": [
+    "意大利杯",
+    "意甲"
+   ]
+  },
+  "496": {
+   "name": "Juventus",
+   "leagues": [
+    "意大利杯",
+    "意甲",
+    "欧联"
+   ]
+  },
+  "497": {
+   "name": "AS Roma",
+   "leagues": [
+    "意大利杯",
+    "意甲",
+    "欧冠"
+   ]
+  },
+  "498": {
+   "name": "Sampdoria",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "499": {
+   "name": "Atalanta",
+   "leagues": [
+    "意大利杯",
+    "意甲",
+    "欧会杯"
+   ]
+  },
+  "500": {
+   "name": "Bologna",
+   "leagues": [
+    "意大利杯",
+    "意甲"
+   ]
+  },
+  "502": {
+   "name": "Fiorentina",
+   "leagues": [
+    "意大利杯",
+    "意甲"
+   ]
+  },
+  "503": {
+   "name": "Torino",
+   "leagues": [
+    "意大利杯",
+    "意甲"
+   ]
+  },
+  "504": {
+   "name": "Hellas Verona",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "505": {
+   "name": "Inter",
+   "leagues": [
+    "意大利杯",
+    "意甲",
+    "欧冠"
+   ]
+  },
+  "506": {
+   "name": "Benevento",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "507": {
+   "name": "Ascoli",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "509": {
+   "name": "Cesena",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "511": {
+   "name": "Empoli",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "512": {
+   "name": "Frosinone",
+   "leagues": [
+    "意大利杯",
+    "意甲"
+   ]
+  },
+  "517": {
+   "name": "Venezia",
+   "leagues": [
+    "意大利杯",
+    "意甲"
+   ]
+  },
+  "520": {
+   "name": "Cremonese",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "522": {
+   "name": "Palermo",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "523": {
+   "name": "Parma",
+   "leagues": [
+    "意大利杯",
+    "意甲"
+   ]
+  },
+  "527": {
+   "name": "Virtus Entella",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "528": {
+   "name": "Avellino",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "529": {
+   "name": "Barcelona",
+   "leagues": [
+    "欧冠",
+    "西甲"
+   ]
+  },
+  "530": {
+   "name": "Atletico Madrid",
+   "leagues": [
+    "欧冠",
+    "西甲"
+   ]
+  },
+  "531": {
+   "name": "Athletic Club",
+   "leagues": [
+    "国王杯",
+    "西甲"
+   ]
+  },
+  "532": {
+   "name": "Valencia",
+   "leagues": [
+    "国王杯",
+    "西甲"
+   ]
+  },
+  "533": {
+   "name": "Villarreal",
+   "leagues": [
+    "国王杯",
+    "欧冠",
+    "西甲"
+   ]
+  },
+  "534": {
+   "name": "Las Palmas",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "535": {
+   "name": "Malaga",
+   "leagues": [
+    "国王杯",
+    "西甲"
+   ]
+  },
+  "536": {
+   "name": "Sevilla",
+   "leagues": [
+    "国王杯",
+    "西甲"
+   ]
+  },
+  "537": {
+   "name": "Leganes",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "538": {
+   "name": "Celta Vigo",
+   "leagues": [
+    "国王杯",
+    "欧联",
+    "西甲"
+   ]
+  },
+  "539": {
+   "name": "Levante",
+   "leagues": [
+    "国王杯",
+    "西甲"
+   ]
+  },
+  "540": {
+   "name": "Espanyol",
+   "leagues": [
+    "国王杯",
+    "西甲"
+   ]
+  },
+  "541": {
+   "name": "Real Madrid",
+   "leagues": [
+    "欧冠",
+    "西甲"
+   ]
+  },
+  "542": {
+   "name": "Alaves",
+   "leagues": [
+    "国王杯",
+    "西甲"
+   ]
+  },
+  "543": {
+   "name": "Real Betis",
+   "leagues": [
+    "国王杯",
+    "欧冠",
+    "西甲"
+   ]
+  },
+  "544": {
+   "name": "Deportivo La Coruna",
+   "leagues": [
+    "国王杯",
+    "西甲"
+   ]
+  },
+  "545": {
+   "name": "Eibar",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "546": {
+   "name": "Getafe",
+   "leagues": [
+    "国王杯",
+    "欧会杯",
+    "西甲"
+   ]
+  },
+  "547": {
+   "name": "Girona",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "548": {
+   "name": "Real Sociedad",
+   "leagues": [
+    "欧联",
+    "西甲"
+   ]
+  },
+  "549": {
+   "name": "Beşiktaş",
+   "leagues": [
+    "土超",
+    "欧联"
+   ]
+  },
+  "550": {
+   "name": "Shakhtar Donetsk",
+   "leagues": [
+    "乌超",
+    "欧冠"
+   ]
+  },
+  "551": {
+   "name": "FC Basel 1893",
+   "leagues": [
+    "瑞士超"
+   ]
+  },
+  "553": {
+   "name": "Olympiakos Piraeus",
+   "leagues": [
+    "希腊超",
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "554": {
+   "name": "Anderlecht",
+   "leagues": [
+    "欧联",
+    "比甲"
+   ]
+  },
+  "555": {
+   "name": "CSKA Moscow",
+   "leagues": [
+    "俄超"
+   ]
+  },
+  "556": {
+   "name": "Qarabag",
+   "leagues": [
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "558": {
+   "name": "Spartak Moscow",
+   "leagues": [
+    "俄超"
+   ]
+  },
+  "559": {
+   "name": "FCSB",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "560": {
+   "name": "Slavia Praha",
+   "leagues": [
+    "捷克甲",
+    "欧冠"
+   ]
+  },
+  "561": {
+   "name": "HNK Rijeka",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "562": {
+   "name": "FC Astana",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "563": {
+   "name": "Hapoel Beer Sheva",
+   "leagues": [
+    "以超",
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "564": {
+   "name": "Başakşehir",
+   "leagues": [
+    "土超",
+    "欧会杯"
+   ]
+  },
+  "565": {
+   "name": "BSC Young Boys",
+   "leagues": [
+    "瑞士超"
+   ]
+  },
+  "566": {
+   "name": "Ludogorets",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "567": {
+   "name": "Plzen",
+   "leagues": [
+    "捷克甲",
+    "欧联"
+   ]
+  },
+  "568": {
+   "name": "Sheriff Tiraspol",
+   "leagues": [
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "569": {
+   "name": "Club Brugge KV",
+   "leagues": [
+    "欧冠",
+    "比甲"
+   ]
+  },
+  "571": {
+   "name": "Red Bull Salzburg",
+   "leagues": [
+    "奥甲",
+    "欧联"
+   ]
+  },
+  "572": {
+   "name": "Dynamo Kyiv",
+   "leagues": [
+    "乌超",
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "573": {
+   "name": "FK Partizan",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "574": {
+   "name": "Vardar Skopje",
+   "leagues": [
+    "欧会杯",
+    "欧冠"
+   ]
+  },
+  "575": {
+   "name": "AEK Athens FC",
+   "leagues": [
+    "希腊超",
+    "欧冠"
+   ]
+  },
+  "580": {
+   "name": "Vikingur Gota",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "582": {
+   "name": "Alashkert",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "583": {
+   "name": "Linfield",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "586": {
+   "name": "FK Zalgiris Vilnius",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "587": {
+   "name": "Mariehamn",
+   "leagues": [
+    "芬超"
+   ]
+  },
+  "588": {
+   "name": "Zrinjski",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "591": {
+   "name": "FC Santa Coloma",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "593": {
+   "name": "Europa Fc",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "596": {
+   "name": "Zenit",
+   "leagues": [
+    "俄超"
+   ]
+  },
+  "597": {
+   "name": "Lokomotiv",
+   "leagues": [
+    "俄超"
+   ]
+  },
+  "598": {
+   "name": "FK Crvena Zvezda",
+   "leagues": [
+    "欧会杯",
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "599": {
+   "name": "Zorya Luhansk",
+   "leagues": [
+    "乌超"
+   ]
+  },
+  "600": {
+   "name": "Zulte Waregem",
+   "leagues": [
+    "比甲"
+   ]
+  },
+  "601": {
+   "name": "Austria Vienna",
+   "leagues": [
+    "奥甲",
+    "欧会杯"
+   ]
+  },
+  "602": {
+   "name": "Apollon Limassol",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "603": {
+   "name": "Zlin",
+   "leagues": [
+    "捷克甲"
+   ]
+  },
+  "604": {
+   "name": "Maccabi Tel Aviv",
+   "leagues": [
+    "以超",
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "606": {
+   "name": "FC Lugano",
+   "leagues": [
+    "欧会杯",
+    "瑞士超"
+   ]
+  },
+  "607": {
+   "name": "Konyaspor",
+   "leagues": [
+    "土超"
+   ]
+  },
+  "608": {
+   "name": "HNK Hajduk Split",
+   "leagues": [
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "609": {
+   "name": "Shkendija",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "611": {
+   "name": "Fenerbahçe",
+   "leagues": [
+    "土超",
+    "欧冠"
+   ]
+  },
+  "614": {
+   "name": "AEK Larnaca",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "617": {
+   "name": "Panathinaikos",
+   "leagues": [
+    "希腊超",
+    "欧会杯"
+   ]
+  },
+  "618": {
+   "name": "SCR Altach",
+   "leagues": [
+    "奥甲"
+   ]
+  },
+  "619": {
+   "name": "PAOK",
+   "leagues": [
+    "希腊超",
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "620": {
+   "name": "Dinamo Zagreb",
+   "leagues": [
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "621": {
+   "name": "FC Krasnodar",
+   "leagues": [
+    "俄超"
+   ]
+  },
+  "625": {
+   "name": "Lyngby",
+   "leagues": [
+    "丹超"
+   ]
+  },
+  "628": {
+   "name": "Sparta Praha",
+   "leagues": [
+    "捷克甲",
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "630": {
+   "name": "FC Sion",
+   "leagues": [
+    "欧会杯",
+    "瑞士超"
+   ]
+  },
+  "631": {
+   "name": "Gent",
+   "leagues": [
+    "欧会杯",
+    "比甲"
+   ]
+  },
+  "632": {
+   "name": "Universitatea Craiova",
+   "leagues": [
+    "欧会杯",
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "637": {
+   "name": "Sturm Graz",
+   "leagues": [
+    "奥甲",
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "640": {
+   "name": "Mlada Boleslav",
+   "leagues": [
+    "捷克甲"
+   ]
+  },
+  "644": {
+   "name": "FC Luzern",
+   "leagues": [
+    "瑞士超"
+   ]
+  },
+  "645": {
+   "name": "Galatasaray",
+   "leagues": [
+    "土超",
+    "欧冠"
+   ]
+  },
+  "646": {
+   "name": "Levski Sofia",
+   "leagues": [
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "648": {
+   "name": "Zira",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "649": {
+   "name": "HJK Helsinki",
+   "leagues": [
+    "欧会杯",
+    "芬超"
+   ]
+  },
+  "650": {
+   "name": "VPS",
+   "leagues": [
+    "芬超"
+   ]
+  },
+  "651": {
+   "name": "Ferencvarosi TC",
+   "leagues": [
+    "欧联"
+   ]
+  },
+  "652": {
+   "name": "Shamrock Rovers",
+   "leagues": [
+    "欧会杯",
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "656": {
+   "name": "Slovan Bratislava",
+   "leagues": [
+    "欧冠"
+   ]
+  },
+  "657": {
+   "name": "Beitar Jerusalem",
+   "leagues": [
+    "以超",
+    "欧会杯"
+   ]
+  },
+  "659": {
+   "name": "Valletta FC",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "660": {
+   "name": "FC Vaduz",
+   "leagues": [
+    "欧会杯",
+    "瑞士超"
+   ]
+  },
+  "661": {
+   "name": "FK Liepaja",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "662": {
+   "name": "Kalju Nomme",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "664": {
+   "name": "Kairat Almaty",
+   "leagues": [
+    "欧会杯",
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "667": {
+   "name": "Lincoln Red Imps FC",
+   "leagues": [
+    "欧会杯",
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "669": {
+   "name": "Coleraine FC",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "670": {
+   "name": "Derry City",
+   "leagues": [
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "673": {
+   "name": "Sutjeska",
+   "leagues": [
+    "欧会杯",
+    "欧冠"
+   ]
+  },
+  "679": {
+   "name": "FK Sarajevo",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "682": {
+   "name": "NSI Runavik",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "684": {
+   "name": "FC Differdange 03",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "685": {
+   "name": "Torpedo Kutaisi",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "687": {
+   "name": "Flora Tallinn",
+   "leagues": [
+    "欧会杯",
+    "欧冠"
+   ]
+  },
+  "689": {
+   "name": "SJK",
+   "leagues": [
+    "芬超"
+   ]
+  },
+  "691": {
+   "name": "Milsami Orhei",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "698": {
+   "name": "St Joseph S Fc",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "701": {
+   "name": "KI Klaksvik",
+   "leagues": [
+    "欧会杯",
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "702": {
+   "name": "Vojvodina",
+   "leagues": [
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "709": {
+   "name": "Pyunik Yerevan",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "713": {
+   "name": "Cordoba",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "715": {
+   "name": "Granada CF",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "717": {
+   "name": "Numancia",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "718": {
+   "name": "Oviedo",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "719": {
+   "name": "Tenerife",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "720": {
+   "name": "Valladolid",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "722": {
+   "name": "Albacete",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "723": {
+   "name": "Almeria",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "724": {
+   "name": "Cadiz",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "725": {
+   "name": "Cultural Leonesa",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "726": {
+   "name": "Huesca",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "727": {
+   "name": "Osasuna",
+   "leagues": [
+    "国王杯",
+    "西甲"
+   ]
+  },
+  "728": {
+   "name": "Rayo Vallecano",
+   "leagues": [
+    "国王杯",
+    "西甲"
+   ]
+  },
+  "731": {
+   "name": "Sporting Gijon",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "732": {
+   "name": "Zaragoza",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "733": {
+   "name": "Standard Liege",
+   "leagues": [
+    "比甲"
+   ]
+  },
+  "734": {
+   "name": "Kortrijk",
+   "leagues": [
+    "比甲"
+   ]
+  },
+  "735": {
+   "name": "St. Truiden",
+   "leagues": [
+    "欧会杯",
+    "欧联",
+    "比甲"
+   ]
+  },
+  "736": {
+   "name": "Charleroi",
+   "leagues": [
+    "比甲"
+   ]
+  },
+  "738": {
+   "name": "SK Beveren",
+   "leagues": [
+    "比甲"
+   ]
+  },
+  "740": {
+   "name": "Antwerp",
+   "leagues": [
+    "比甲"
+   ]
+  },
+  "741": {
+   "name": "Cercle Brugge",
+   "leagues": [
+    "比甲"
+   ]
+  },
+  "742": {
+   "name": "Genk",
+   "leagues": [
+    "比甲"
+   ]
+  },
+  "744": {
+   "name": "Eintracht Braunschweig",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "745": {
+   "name": "1. FC Kaiserslautern",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "746": {
+   "name": "Sunderland",
+   "leagues": [
+    "欧联",
+    "英联杯",
+    "英超"
+   ]
+  },
+  "747": {
+   "name": "Barnsley",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "748": {
+   "name": "Burton Albion",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "756": {
+   "name": "Thespakusatsu Gunma",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "757": {
+   "name": "Aalesund",
+   "leagues": [
+    "挪超"
+   ]
+  },
+  "759": {
+   "name": "Viking",
+   "leagues": [
+    "挪超",
+    "欧冠"
+   ]
+  },
+  "761": {
+   "name": "Sporting CP B",
+   "leagues": [
+    "葡甲"
+   ]
+  },
+  "762": {
+   "name": "GIL Vicente",
+   "leagues": [
+    "葡超"
+   ]
+  },
+  "766": {
+   "name": "Halmstad",
+   "leagues": [
+    "瑞超"
+   ]
+  },
+  "779": {
+   "name": "FC Rostov",
+   "leagues": [
+    "俄超"
+   ]
+  },
+  "781": {
+   "name": "Rapid Vienna",
+   "leagues": [
+    "奥甲",
+    "欧会杯"
+   ]
+  },
+  "782": {
+   "name": "Slovan Liberec",
+   "leagues": [
+    "捷克甲"
+   ]
+  },
+  "783": {
+   "name": "FC Zurich",
+   "leagues": [
+    "瑞士超"
+   ]
+  },
+  "784": {
+   "name": "Würzburger Kickers",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "785": {
+   "name": "Karlsruher SC",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "786": {
+   "name": "TSV 1860 München",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "794": {
+   "name": "RB Bragantino",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "797": {
+   "name": "Elche",
+   "leagues": [
+    "国王杯",
+    "西甲"
+   ]
+  },
+  "798": {
+   "name": "Mallorca",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "799": {
+   "name": "Mirandes",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "801": {
+   "name": "Pisa",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "805": {
+   "name": "Kitakyushu",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "810": {
+   "name": "Vizela",
+   "leagues": [
+    "葡甲"
+   ]
+  },
+  "830": {
+   "name": "Beijing Guoan",
+   "leagues": [
+    "中超"
+   ]
+  },
+  "833": {
+   "name": "Shanghai Shenhua",
+   "leagues": [
+    "中超"
+   ]
+  },
+  "834": {
+   "name": "Changchun Yatai",
+   "leagues": [
+    "中甲"
+   ]
+  },
+  "836": {
+   "name": "SHANGHAI SIPG",
+   "leagues": [
+    "中超"
+   ]
+  },
+  "837": {
+   "name": "Tianjin Teda",
+   "leagues": [
+    "中超"
+   ]
+  },
+  "840": {
+   "name": "Henan Jianye",
+   "leagues": [
+    "中超"
+   ]
+  },
+  "844": {
+   "name": "Shandong Luneng",
+   "leagues": [
+    "中超"
+   ]
+  },
+  "848": {
+   "name": "Hangzhou Greentown",
+   "leagues": [
+    "中超"
+   ]
+  },
+  "853": {
+   "name": "CSKA Sofia",
+   "leagues": [
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "861": {
+   "name": "Rayo Majadahonda",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "863": {
+   "name": "Juve Stabia",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "867": {
+   "name": "Lecce",
+   "leagues": [
+    "意大利杯",
+    "意甲"
+   ]
+  },
+  "870": {
+   "name": "Padova",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "876": {
+   "name": "Arezzo",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "895": {
+   "name": "Como",
+   "leagues": [
+    "意大利杯",
+    "意甲",
+    "欧冠"
+   ]
+  },
+  "899": {
+   "name": "Modena",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "939": {
+   "name": "Western Sydney Wanderers",
+   "leagues": [
+    "澳超"
+   ]
+  },
+  "940": {
+   "name": "Perth Glory",
+   "leagues": [
+    "澳超"
+   ]
+  },
+  "941": {
+   "name": "Central Coast Mariners",
+   "leagues": [
+    "澳超"
+   ]
+  },
+  "942": {
+   "name": "Wellington Phoenix",
+   "leagues": [
+    "澳超"
+   ]
+  },
+  "943": {
+   "name": "Sydney",
+   "leagues": [
+    "澳超"
+   ]
+  },
+  "944": {
+   "name": "Melbourne Victory",
+   "leagues": [
+    "澳超"
+   ]
+  },
+  "945": {
+   "name": "Melbourne City",
+   "leagues": [
+    "澳超"
+   ]
+  },
+  "946": {
+   "name": "Newcastle Jets",
+   "leagues": [
+    "澳超"
+   ]
+  },
+  "947": {
+   "name": "Brisbane Roar",
+   "leagues": [
+    "澳超"
+   ]
+  },
+  "948": {
+   "name": "Adelaide United",
+   "leagues": [
+    "澳超"
+   ]
+  },
+  "949": {
+   "name": "Panetolikos",
+   "leagues": [
+    "希腊超"
+   ]
+  },
+  "955": {
+   "name": "Asteras Tripolis",
+   "leagues": [
+    "希腊超"
+   ]
+  },
+  "957": {
+   "name": "Levadiakos",
+   "leagues": [
+    "希腊超"
+   ]
+  },
+  "994": {
+   "name": "Göztepe",
+   "leagues": [
+    "土超"
+   ]
+  },
+  "996": {
+   "name": "Alanyaspor",
+   "leagues": [
+    "土超"
+   ]
+  },
+  "997": {
+   "name": "Gençlerbirliği S.K.",
+   "leagues": [
+    "土超"
+   ]
+  },
+  "998": {
+   "name": "Trabzonspor",
+   "leagues": [
+    "土超",
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "1004": {
+   "name": "Kasımpaşa",
+   "leagues": [
+    "土超"
+   ]
+  },
+  "1007": {
+   "name": "Rizespor",
+   "leagues": [
+    "土超"
+   ]
+  },
+  "1009": {
+   "name": "Erzurumspor FK",
+   "leagues": [
+    "土超"
+   ]
+  },
+  "1011": {
+   "name": "FC ST. Gallen",
+   "leagues": [
+    "欧会杯",
+    "欧联",
+    "瑞士超"
+   ]
+  },
+  "1012": {
+   "name": "FC Thun",
+   "leagues": [
+    "欧会杯",
+    "欧冠",
+    "欧联",
+    "瑞士超"
+   ]
+  },
+  "1013": {
+   "name": "Grasshoppers",
+   "leagues": [
+    "瑞士超"
+   ]
+  },
+  "1014": {
+   "name": "Lausanne",
+   "leagues": [
+    "瑞士超"
+   ]
+  },
+  "1025": {
+   "name": "Wolfsberger AC",
+   "leagues": [
+    "奥甲"
+   ]
+  },
+  "1026": {
+   "name": "Lask Linz",
+   "leagues": [
+    "奥甲",
+    "欧冠"
+   ]
+  },
+  "1028": {
+   "name": "Ried",
+   "leagues": [
+    "奥甲"
+   ]
+  },
+  "1062": {
+   "name": "Atletico-MG",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "1063": {
+   "name": "Saint Etienne",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "1064": {
+   "name": "Platense",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "1065": {
+   "name": "Central Cordoba de Santiago",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "1066": {
+   "name": "Gimnasia M.",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "1072": {
+   "name": "TSV Hartberg",
+   "leagues": [
+    "奥甲"
+   ]
+  },
+  "1079": {
+   "name": "Krylia Sovetov",
+   "leagues": [
+    "俄超"
+   ]
+  },
+  "1080": {
+   "name": "FC Orenburg",
+   "leagues": [
+    "俄超"
+   ]
+  },
+  "1083": {
+   "name": "Rubin",
+   "leagues": [
+    "俄超"
+   ]
+  },
+  "1085": {
+   "name": "Akhmat",
+   "leagues": [
+    "俄超"
+   ]
+  },
+  "1088": {
+   "name": "Dynamo",
+   "leagues": [
+    "俄超"
+   ]
+  },
+  "1120": {
+   "name": "Spartak Trnava",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "1122": {
+   "name": "FK Jablonec",
+   "leagues": [
+    "捷克甲",
+    "欧会杯"
+   ]
+  },
+  "1123": {
+   "name": "Aris Thessalonikis",
+   "leagues": [
+    "希腊超"
+   ]
+  },
+  "1124": {
+   "name": "OFI",
+   "leagues": [
+    "希腊超",
+    "欧联"
+   ]
+  },
+  "1163": {
+   "name": "Ilves",
+   "leagues": [
+    "欧会杯",
+    "芬超"
+   ]
+  },
+  "1164": {
+   "name": "Inter Turku",
+   "leagues": [
+    "欧会杯",
+    "芬超"
+   ]
+  },
+  "1165": {
+   "name": "KuPS",
+   "leagues": [
+    "欧会杯",
+    "欧冠",
+    "欧联",
+    "芬超"
+   ]
+  },
+  "1166": {
+   "name": "Lahti",
+   "leagues": [
+    "芬超"
+   ]
+  },
+  "1168": {
+   "name": "Turku PS",
+   "leagues": [
+    "芬超"
+   ]
+  },
+  "1198": {
+   "name": "Remo",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "1291": {
+   "name": "Chambly Thelle FC",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "1295": {
+   "name": "Lyon Duchere",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "1297": {
+   "name": "PAU",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "1298": {
+   "name": "Le Mans",
+   "leagues": [
+    "法国杯",
+    "法甲"
+   ]
+  },
+  "1299": {
+   "name": "Boulogne",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "1300": {
+   "name": "Concarneau",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "1301": {
+   "name": "Rodez",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "1302": {
+   "name": "Villefranche",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "1303": {
+   "name": "Avranches",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "1304": {
+   "name": "Dunkerque",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "1309": {
+   "name": "Epinal",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "1310": {
+   "name": "Sedan",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "1313": {
+   "name": "Preußen Münster",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "1316": {
+   "name": "Hallescher FC",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "1317": {
+   "name": "SG Sonnenhof Grossaspach",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "1319": {
+   "name": "SV Wehen",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "1320": {
+   "name": "Energie Cottbus",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "1321": {
+   "name": "Hansa Rostock",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "1324": {
+   "name": "VfL Osnabrück",
+   "leagues": [
+    "德乙",
+    "德国杯"
+   ]
+  },
+  "1325": {
+   "name": "FC Carl Zeiss Jena",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "1333": {
+   "name": "AFC Wimbledon",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1334": {
+   "name": "Bristol Rovers",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1335": {
+   "name": "Charlton",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "1336": {
+   "name": "Fleetwood Town",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1337": {
+   "name": "Northampton",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1338": {
+   "name": "Oxford United",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1339": {
+   "name": "Rochdale",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1340": {
+   "name": "Scunthorpe",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1341": {
+   "name": "Southend",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1342": {
+   "name": "Walsall",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1343": {
+   "name": "Bradford",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1344": {
+   "name": "Bury",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1345": {
+   "name": "Chesterfield",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1346": {
+   "name": "Coventry",
+   "leagues": [
+    "英联杯",
+    "英超"
+   ]
+  },
+  "1347": {
+   "name": "Gillingham",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1348": {
+   "name": "Milton Keynes Dons",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1349": {
+   "name": "Oldham",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1350": {
+   "name": "Peterborough",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1351": {
+   "name": "Port Vale",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1352": {
+   "name": "Shrewsbury",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1353": {
+   "name": "Swindon Town",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1354": {
+   "name": "Doncaster",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1355": {
+   "name": "Portsmouth",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "1356": {
+   "name": "Blackpool",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1357": {
+   "name": "Plymouth",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1358": {
+   "name": "Wycombe",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1359": {
+   "name": "Luton",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1360": {
+   "name": "Accrington ST",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1361": {
+   "name": "Colchester",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1362": {
+   "name": "Crawley Town",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1363": {
+   "name": "Crewe",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1364": {
+   "name": "Exeter City",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1365": {
+   "name": "Grimsby",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1366": {
+   "name": "Hartlepool",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1367": {
+   "name": "Newport County",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1368": {
+   "name": "Stevenage",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1369": {
+   "name": "Barnet",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1370": {
+   "name": "Cambridge United",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1371": {
+   "name": "Carlisle",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1372": {
+   "name": "Cheltenham",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1373": {
+   "name": "Leyton Orient",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1374": {
+   "name": "Mansfield Town",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1375": {
+   "name": "Morecambe",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1376": {
+   "name": "Notts County",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1377": {
+   "name": "Yeovil Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1378": {
+   "name": "Forest Green",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1379": {
+   "name": "Lincoln",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "1380": {
+   "name": "Macclesfield",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1381": {
+   "name": "Tranmere",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1386": {
+   "name": "Dundee Utd",
+   "leagues": [
+    "苏超"
+   ]
+  },
+  "1389": {
+   "name": "Falkirk",
+   "leagues": [
+    "苏超"
+   ]
+  },
+  "1393": {
+   "name": "Union St. Gilloise",
+   "leagues": [
+    "欧冠",
+    "欧联",
+    "比甲"
+   ]
+  },
+  "1398": {
+   "name": "WSG Wattens",
+   "leagues": [
+    "奥甲"
+   ]
+  },
+  "1399": {
+   "name": "Austria Lustenau",
+   "leagues": [
+    "奥甲"
+   ]
+  },
+  "1426": {
+   "name": "CSKA 1948",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "1431": {
+   "name": "Qingdao Jonoon",
+   "leagues": [
+    "中超"
+   ]
+  },
+  "1439": {
+   "name": "Meizhou Kejia",
+   "leagues": [
+    "中甲"
+   ]
+  },
+  "1445": {
+   "name": "Heilongjiang Lava Spring",
+   "leagues": [
+    "中甲"
+   ]
+  },
+  "1483": {
+   "name": "NK Varazdin",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "1578": {
+   "name": "Sudtirol",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "1579": {
+   "name": "Monza",
+   "leagues": [
+    "意大利杯",
+    "意甲"
+   ]
+  },
+  "1580": {
+   "name": "Catania",
+   "leagues": [
+    "意大利杯"
+   ]
+  },
+  "1581": {
+   "name": "Carrarese",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "1584": {
+   "name": "Vicenza Virtus",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "1595": {
+   "name": "Seattle Sounders",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1596": {
+   "name": "San Jose Earthquakes",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1597": {
+   "name": "FC Dallas",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1598": {
+   "name": "Orlando City SC",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1599": {
+   "name": "Philadelphia Union",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1600": {
+   "name": "Houston Dynamo",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1601": {
+   "name": "Toronto FC",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1602": {
+   "name": "New York Red Bulls",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1603": {
+   "name": "Vancouver Whitecaps",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1604": {
+   "name": "New York City FC",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1605": {
+   "name": "Los Angeles Galaxy",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1606": {
+   "name": "Real Salt Lake",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1607": {
+   "name": "Chicago Fire",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1608": {
+   "name": "Atlanta United FC",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1609": {
+   "name": "New England Revolution",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1610": {
+   "name": "Colorado Rapids",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1611": {
+   "name": "Sporting Kansas City",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1612": {
+   "name": "Minnesota United FC",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1613": {
+   "name": "Columbus Crew",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1614": {
+   "name": "CF Montreal",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1615": {
+   "name": "DC United",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1616": {
+   "name": "Los Angeles FC",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1617": {
+   "name": "Portland Timbers",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "1620": {
+   "name": "FC Viktoria Köln",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "1621": {
+   "name": "Rot-Weiß Essen",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "1627": {
+   "name": "Eintracht Trier",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "1639": {
+   "name": "FC Saarbrücken",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "1645": {
+   "name": "Lüneburger SK Hansa",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "1655": {
+   "name": "SSV Jeddeloh",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "1660": {
+   "name": "SV Elversberg",
+   "leagues": [
+    "德国杯",
+    "德甲"
+   ]
+  },
+  "1687": {
+   "name": "Catanzaro",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "1693": {
+   "name": "Mantova",
+   "leagues": [
+    "意乙",
+    "意大利杯"
+   ]
+  },
+  "1705": {
+   "name": "Ravenna",
+   "leagues": [
+    "意大利杯"
+   ]
+  },
+  "1710": {
+   "name": "Potenza",
+   "leagues": [
+    "意大利杯"
+   ]
+  },
+  "1818": {
+   "name": "Aldershot Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1819": {
+   "name": "Barrow",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1820": {
+   "name": "Chester",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1821": {
+   "name": "Dagenham & Redbridge",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1822": {
+   "name": "Eastleigh",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1823": {
+   "name": "Gateshead",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1824": {
+   "name": "Guiseley AFC",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1825": {
+   "name": "Maidstone Utd",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1826": {
+   "name": "Southport",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1827": {
+   "name": "Torquay",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1828": {
+   "name": "York",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1829": {
+   "name": "Dover",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1830": {
+   "name": "Boreham Wood",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1831": {
+   "name": "Braintree",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1832": {
+   "name": "Bromley",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1834": {
+   "name": "Solihull Moors",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1835": {
+   "name": "Sutton Utd",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1836": {
+   "name": "Woking",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1837": {
+   "name": "Wrexham",
+   "leagues": [
+    "英冠",
+    "英联杯"
+   ]
+  },
+  "1838": {
+   "name": "Maidenhead",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1839": {
+   "name": "AFC Fylde",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1840": {
+   "name": "Ebbsfleet United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1841": {
+   "name": "FC Halifax Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1842": {
+   "name": "Harrogate Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1843": {
+   "name": "Havant & Wville",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "1844": {
+   "name": "Salford City",
+   "leagues": [
+    "英乙",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "1993": {
+   "name": "Fakel",
+   "leagues": [
+    "俄超"
+   ]
+  },
+  "2006": {
+   "name": "Baltika",
+   "leagues": [
+    "俄超"
+   ]
+  },
+  "2036": {
+   "name": "UNA Strassen",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "2037": {
+   "name": "US Mondorf-les-bains",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "2070": {
+   "name": "Viborg",
+   "leagues": [
+    "丹超"
+   ]
+  },
+  "2073": {
+   "name": "Silkeborg",
+   "leagues": [
+    "丹超"
+   ]
+  },
+  "2075": {
+   "name": "FF Jaro",
+   "leagues": [
+    "芬超"
+   ]
+  },
+  "2077": {
+   "name": "AC Oulu",
+   "leagues": [
+    "芬超"
+   ]
+  },
+  "2082": {
+   "name": "Gnistan",
+   "leagues": [
+    "芬超"
+   ]
+  },
+  "2110": {
+   "name": "Volos NFC",
+   "leagues": [
+    "希腊超"
+   ]
+  },
+  "2143": {
+   "name": "KFUM Oslo",
+   "leagues": [
+    "挪超"
+   ]
+  },
+  "2149": {
+   "name": "Fredrikstad",
+   "leagues": [
+    "挪超"
+   ]
+  },
+  "2159": {
+   "name": "Ham-Kam",
+   "leagues": [
+    "挪超"
+   ]
+  },
+  "2166": {
+   "name": "Orgryte IS",
+   "leagues": [
+    "瑞超"
+   ]
+  },
+  "2170": {
+   "name": "Gais",
+   "leagues": [
+    "欧会杯",
+    "瑞超"
+   ]
+  },
+  "2171": {
+   "name": "Varbergs BoIS FC",
+   "leagues": [
+    "瑞超"
+   ]
+  },
+  "2172": {
+   "name": "Degerfors IF",
+   "leagues": [
+    "瑞超"
+   ]
+  },
+  "2184": {
+   "name": "Servette FC",
+   "leagues": [
+    "瑞士超"
+   ]
+  },
+  "2191": {
+   "name": "Penybont",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "2235": {
+   "name": "FC Ryukyu",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "2236": {
+   "name": "Kagoshima United",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "2240": {
+   "name": "Mjallby AIF",
+   "leagues": [
+    "欧会杯",
+    "欧冠",
+    "欧联",
+    "瑞超"
+   ]
+  },
+  "2241": {
+   "name": "Vasteras SK FK",
+   "leagues": [
+    "瑞超"
+   ]
+  },
+  "2242": {
+   "name": "FC Cincinnati",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "2246": {
+   "name": "CFR 1907 Cluj",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "2249": {
+   "name": "La Fiorita",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "2250": {
+   "name": "Sigma Olomouc",
+   "leagues": [
+    "捷克甲"
+   ]
+  },
+  "2253": {
+   "name": "Hapoel Haifa",
+   "leagues": [
+    "以超"
+   ]
+  },
+  "2257": {
+   "name": "Dunajska Streda",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "2259": {
+   "name": "FK Tobol Kostanay",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "2260": {
+   "name": "Tre Fiori",
+   "leagues": [
+    "欧会杯",
+    "欧冠"
+   ]
+  },
+  "2262": {
+   "name": "Dinamo Tbilisi",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "2270": {
+   "name": "Neftchi Baku",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "2271": {
+   "name": "Petrocub",
+   "leagues": [
+    "欧会杯",
+    "欧冠"
+   ]
+  },
+  "2273": {
+   "name": "FC Levadia Tallinn",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "2278": {
+   "name": "Guadalajara Chivas",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2279": {
+   "name": "Tigres UANL",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2280": {
+   "name": "Club Tijuana",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2281": {
+   "name": "Toluca",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2282": {
+   "name": "Monterrey",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2283": {
+   "name": "Atlas",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2285": {
+   "name": "Santos Laguna",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2286": {
+   "name": "U.N.A.M. - Pumas",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2287": {
+   "name": "Club America",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2288": {
+   "name": "Necaxa",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2289": {
+   "name": "Leon",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2290": {
+   "name": "Club Queretaro",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2291": {
+   "name": "Puebla",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2292": {
+   "name": "CF Pachuca",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2295": {
+   "name": "Cruz Azul",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2298": {
+   "name": "FC Juarez",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2312": {
+   "name": "Atlante FC",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2314": {
+   "name": "Atletico San Luis",
+   "leagues": [
+    "墨超"
+   ]
+  },
+  "2315": {
+   "name": "Colo Colo",
+   "leagues": [
+    "智利甲"
+   ]
+  },
+  "2318": {
+   "name": "Palestino",
+   "leagues": [
+    "智利甲"
+   ]
+  },
+  "2320": {
+   "name": "O'Higgins",
+   "leagues": [
+    "智利甲"
+   ]
+  },
+  "2323": {
+   "name": "Universidad de Chile",
+   "leagues": [
+    "智利甲"
+   ]
+  },
+  "2324": {
+   "name": "Universidad de Concepcion",
+   "leagues": [
+    "智利甲"
+   ]
+  },
+  "2325": {
+   "name": "Everton de Vina",
+   "leagues": [
+    "智利甲"
+   ]
+  },
+  "2326": {
+   "name": "Union La Calera",
+   "leagues": [
+    "智利甲"
+   ]
+  },
+  "2328": {
+   "name": "Huachipato",
+   "leagues": [
+    "智利甲"
+   ]
+  },
+  "2329": {
+   "name": "A. Italiano",
+   "leagues": [
+    "智利甲"
+   ]
+  },
+  "2330": {
+   "name": "Coquimbo Unido",
+   "leagues": [
+    "智利甲"
+   ]
+  },
+  "2331": {
+   "name": "Cobresal",
+   "leagues": [
+    "智利甲"
+   ]
+  },
+  "2337": {
+   "name": "Nublense",
+   "leagues": [
+    "智利甲"
+   ]
+  },
+  "2341": {
+   "name": "D. La Serena",
+   "leagues": [
+    "智利甲"
+   ]
+  },
+  "2390": {
+   "name": "Paks",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "2392": {
+   "name": "Debreceni VSC",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "2402": {
+   "name": "Gyori ETO FC",
+   "leagues": [
+    "欧会杯",
+    "欧冠"
+   ]
+  },
+  "2424": {
+   "name": "Estudiantes de Rio Cuarto",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "2432": {
+   "name": "Barracas Central",
+   "leagues": [
+    "阿甲"
+   ]
+  },
+  "2599": {
+   "name": "Universitatea Cluj",
+   "leagues": [
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "2626": {
+   "name": "Nantong Zhiyun",
+   "leagues": [
+    "中甲"
+   ]
+  },
+  "2703": {
+   "name": "Aluminium Arak",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "2713": {
+   "name": "Fajr Sepasi",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "2714": {
+   "name": "Gol Gohar",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "2716": {
+   "name": "Kheybar Khorramabad",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "2717": {
+   "name": "Malavan",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "2719": {
+   "name": "Nassaji Mazandaran",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "2733": {
+   "name": "Esteghlal FC",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "2734": {
+   "name": "Foolad FC",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "2737": {
+   "name": "Tractor Sazi",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "2738": {
+   "name": "ZOB Ahan",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "2739": {
+   "name": "Esteghlal Khuzestan",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "2741": {
+   "name": "Paykan",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "2742": {
+   "name": "Persepolis FC",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "2743": {
+   "name": "Sanat Naft",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "2744": {
+   "name": "Sepahan FC",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "2745": {
+   "name": "Bucheon FC 1995",
+   "leagues": [
+    "K联赛",
+    "韩K联"
+   ]
+  },
+  "2746": {
+   "name": "Gangwon FC",
+   "leagues": [
+    "K联赛",
+    "韩K联"
+   ]
+  },
+  "2747": {
+   "name": "Daegu FC",
+   "leagues": [
+    "韩K2联"
+   ]
+  },
+  "2748": {
+   "name": "FC Anyang",
+   "leagues": [
+    "K联赛",
+    "韩K联"
+   ]
+  },
+  "2749": {
+   "name": "Seoul E-Land FC",
+   "leagues": [
+    "韩K2联"
+   ]
+  },
+  "2750": {
+   "name": "Daejeon Citizen",
+   "leagues": [
+    "K联赛",
+    "韩K联"
+   ]
+  },
+  "2751": {
+   "name": "Gyeongnam FC",
+   "leagues": [
+    "韩K2联"
+   ]
+  },
+  "2752": {
+   "name": "Busan I Park",
+   "leagues": [
+    "韩K2联"
+   ]
+  },
+  "2753": {
+   "name": "Asan Mugunghwa",
+   "leagues": [
+    "韩K2联"
+   ]
+  },
+  "2756": {
+   "name": "Suwon City FC",
+   "leagues": [
+    "韩K2联"
+   ]
+  },
+  "2757": {
+   "name": "Seongnam FC",
+   "leagues": [
+    "韩K2联"
+   ]
+  },
+  "2758": {
+   "name": "Ansan Greeners",
+   "leagues": [
+    "韩K2联"
+   ]
+  },
+  "2759": {
+   "name": "Gwangju FC",
+   "leagues": [
+    "K联赛",
+    "韩K联"
+   ]
+  },
+  "2760": {
+   "name": "Jeonnam Dragons",
+   "leagues": [
+    "韩K2联"
+   ]
+  },
+  "2761": {
+   "name": "Jeju United FC",
+   "leagues": [
+    "K联赛",
+    "韩K联"
+   ]
+  },
+  "2762": {
+   "name": "Jeonbuk Motors",
+   "leagues": [
+    "K联赛",
+    "韩K联"
+   ]
+  },
+  "2763": {
+   "name": "Incheon United",
+   "leagues": [
+    "K联赛",
+    "韩K联"
+   ]
+  },
+  "2764": {
+   "name": "Pohang Steelers",
+   "leagues": [
+    "K联赛",
+    "韩K联"
+   ]
+  },
+  "2765": {
+   "name": "Suwon Bluewings",
+   "leagues": [
+    "韩K2联"
+   ]
+  },
+  "2766": {
+   "name": "FC Seoul",
+   "leagues": [
+    "K联赛",
+    "韩K联"
+   ]
+  },
+  "2767": {
+   "name": "Ulsan Hyundai FC",
+   "leagues": [
+    "K联赛",
+    "韩K联"
+   ]
+  },
+  "2768": {
+   "name": "Gimcheon Sangmu FC",
+   "leagues": [
+    "K联赛",
+    "韩K联"
+   ]
+  },
+  "2865": {
+   "name": "Al Ain",
+   "leagues": [
+    "阿联酋联"
+   ]
+  },
+  "2869": {
+   "name": "Hatta SC",
+   "leagues": [
+    "阿联酋联"
+   ]
+  },
+  "2870": {
+   "name": "Shabab Al Ahli Dubai",
+   "leagues": [
+    "阿联酋联"
+   ]
+  },
+  "2871": {
+   "name": "Al-Jazira",
+   "leagues": [
+    "阿联酋联"
+   ]
+  },
+  "2872": {
+   "name": "Al-Wasl FC",
+   "leagues": [
+    "阿联酋联"
+   ]
+  },
+  "2873": {
+   "name": "Al-Dhafra",
+   "leagues": [
+    "阿联酋联"
+   ]
+  },
+  "2874": {
+   "name": "Sharjah FC",
+   "leagues": [
+    "阿联酋联"
+   ]
+  },
+  "2875": {
+   "name": "Al Wahda FC",
+   "leagues": [
+    "阿联酋联"
+   ]
+  },
+  "2876": {
+   "name": "Al-Ittihad Kalba",
+   "leagues": [
+    "阿联酋联"
+   ]
+  },
+  "2877": {
+   "name": "Baniyas SC",
+   "leagues": [
+    "阿联酋联"
+   ]
+  },
+  "2879": {
+   "name": "Ajman",
+   "leagues": [
+    "阿联酋联"
+   ]
+  },
+  "2893": {
+   "name": "Al Shahaniya",
+   "leagues": [
+    "卡塔尔联"
+   ]
+  },
+  "2895": {
+   "name": "Al Sadd",
+   "leagues": [
+    "卡塔尔联"
+   ]
+  },
+  "2896": {
+   "name": "Al Ahli Doha",
+   "leagues": [
+    "卡塔尔联"
+   ]
+  },
+  "2897": {
+   "name": "Al-Rayyan SC",
+   "leagues": [
+    "卡塔尔联"
+   ]
+  },
+  "2898": {
+   "name": "Al-Sailiya",
+   "leagues": [
+    "卡塔尔联"
+   ]
+  },
+  "2900": {
+   "name": "Al Wakrah",
+   "leagues": [
+    "卡塔尔联"
+   ]
+  },
+  "2903": {
+   "name": "Al-Gharafa",
+   "leagues": [
+    "卡塔尔联"
+   ]
+  },
+  "2904": {
+   "name": "Al-Duhail SC",
+   "leagues": [
+    "卡塔尔联"
+   ]
+  },
+  "2905": {
+   "name": "Al-Arabi SC",
+   "leagues": [
+    "卡塔尔联"
+   ]
+  },
+  "2907": {
+   "name": "Qatar SC",
+   "leagues": [
+    "卡塔尔联"
+   ]
+  },
+  "2916": {
+   "name": "Al Shamal",
+   "leagues": [
+    "卡塔尔联"
+   ]
+  },
+  "2928": {
+   "name": "Al Khaleej Saihat",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "2929": {
+   "name": "Al-Ahli Jeddah",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "2930": {
+   "name": "Al-Faisaly FC",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "2931": {
+   "name": "Al-Fateh",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "2932": {
+   "name": "Al-Hilal Saudi FC",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "2933": {
+   "name": "Al-Qadisiyah FC",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "2934": {
+   "name": "Al-Ettifaq",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "2936": {
+   "name": "Al Taawon",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "2938": {
+   "name": "Al-Ittihad FC",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "2939": {
+   "name": "Al-Nassr",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "2940": {
+   "name": "Al Shabab",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "2944": {
+   "name": "Al-Fayha",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "2945": {
+   "name": "Al-Hazm",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "2951": {
+   "name": "Abha",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "2994": {
+   "name": "U. Catolica",
+   "leagues": [
+    "智利甲"
+   ]
+  },
+  "3008": {
+   "name": "Aiglon",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3010": {
+   "name": "Anglet Genets",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3011": {
+   "name": "Angoulême",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3012": {
+   "name": "Annecy",
+   "leagues": [
+    "法乙",
+    "法国杯"
+   ]
+  },
+  "3016": {
+   "name": "Avenir Foot Lozère",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3025": {
+   "name": "Biesheim",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3032": {
+   "name": "Challans",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3036": {
+   "name": "Chassieu Décines",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3039": {
+   "name": "Cheminots Paray",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3043": {
+   "name": "Croix Football IC",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3046": {
+   "name": "Entente Crest-Aouste",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3048": {
+   "name": "Etoile Matoury",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3051": {
+   "name": "Fréjus St-Raphaël",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3067": {
+   "name": "Lannion",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3068": {
+   "name": "Le Poiré sur Vie",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3069": {
+   "name": "Le Puy Foot",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3071": {
+   "name": "Limonest",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3083": {
+   "name": "Montluçon",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3090": {
+   "name": "Olympique Marcquois",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3095": {
+   "name": "Pays Neslois",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3098": {
+   "name": "Pontivy GSI",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3101": {
+   "name": "Reipertswiller",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3102": {
+   "name": "Riom",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3109": {
+   "name": "Saint-Omer",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3117": {
+   "name": "St-Pryvé St-Hilaire",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3119": {
+   "name": "Stade Pontivy",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3123": {
+   "name": "Thaon",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3125": {
+   "name": "Toulon",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3127": {
+   "name": "USSA Vertou",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3129": {
+   "name": "Vannes",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3130": {
+   "name": "Vendée Fontenay",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3131": {
+   "name": "Versailles",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3138": {
+   "name": "Vitré",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3144": {
+   "name": "Amnéville",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3152": {
+   "name": "Balma",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3155": {
+   "name": "Bressuire",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3158": {
+   "name": "Caen PTT",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3166": {
+   "name": "Choisy au Bac",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3170": {
+   "name": "Diables Noirs",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3177": {
+   "name": "Feurs",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3179": {
+   "name": "Fleury 91",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3181": {
+   "name": "Furiani-Agliani",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3187": {
+   "name": "Hauts Lyonnais",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3196": {
+   "name": "Les Ulis",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3199": {
+   "name": "Marseille Endoume",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3214": {
+   "name": "Pontarlier",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3218": {
+   "name": "Racing Colombes 92",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3221": {
+   "name": "Rouen",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3226": {
+   "name": "Senlis",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3227": {
+   "name": "Seyssinet-Pariset",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3228": {
+   "name": "Stade Bordelais",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3237": {
+   "name": "Tefana",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3243": {
+   "name": "Vire",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3245": {
+   "name": "APM Metz",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3256": {
+   "name": "Chauny",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3258": {
+   "name": "Club Franciscain",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3279": {
+   "name": "Oberlauterbach",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3300": {
+   "name": "Selongey",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3310": {
+   "name": "TA Rennes",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "3326": {
+   "name": "Dinamo Tirana",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "3327": {
+   "name": "Egnatia Rrogozhinë",
+   "leagues": [
+    "欧会杯",
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "3339": {
+   "name": "Vllaznia Shkodër",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "3342": {
+   "name": "Inter Club d'Escaldes",
+   "leagues": [
+    "欧会杯",
+    "欧冠"
+   ]
+  },
+  "3345": {
+   "name": "Atlètic Club d'Escaldes",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "3364": {
+   "name": "Borac Banja Luka",
+   "leagues": [
+    "欧会杯",
+    "欧冠"
+   ]
+  },
+  "3381": {
+   "name": "Velež",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "3402": {
+   "name": "Omonia Nicosia",
+   "leagues": [
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "3403": {
+   "name": "Pafos",
+   "leagues": [
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "3484": {
+   "name": "GKS Katowice",
+   "leagues": [
+    "欧会杯",
+    "波兰甲"
+   ]
+  },
+  "3491": {
+   "name": "Raków Częstochowa",
+   "leagues": [
+    "欧会杯",
+    "波兰甲"
+   ]
+  },
+  "3499": {
+   "name": "Dila",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "3502": {
+   "name": "FC Iberia 1999",
+   "leagues": [
+    "欧会杯",
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "3528": {
+   "name": "Paide",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "3554": {
+   "name": "Žilina",
+   "leagues": [
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "3573": {
+   "name": "Gaziantep FK",
+   "leagues": [
+    "土超"
+   ]
+  },
+  "3579": {
+   "name": "Amed",
+   "leagues": [
+    "土超"
+   ]
+  },
+  "3588": {
+   "name": "Eyüpspor",
+   "leagues": [
+    "土超"
+   ]
+  },
+  "3603": {
+   "name": "Samsunspor",
+   "leagues": [
+    "土超"
+   ]
+  },
+  "3615": {
+   "name": "Chornomorets",
+   "leagues": [
+    "乌超"
+   ]
+  },
+  "3617": {
+   "name": "Karpaty",
+   "leagues": [
+    "乌超"
+   ]
+  },
+  "3627": {
+   "name": "Kolos Kovalivka",
+   "leagues": [
+    "乌超"
+   ]
+  },
+  "3628": {
+   "name": "FC Kharkiv",
+   "leagues": [
+    "乌超"
+   ]
+  },
+  "3630": {
+   "name": "Obolon'-Brovar",
+   "leagues": [
+    "乌超"
+   ]
+  },
+  "3683": {
+   "name": "Ararat-Armenia",
+   "leagues": [
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "3684": {
+   "name": "FC Noah",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "3713": {
+   "name": "Baník Ostrava",
+   "leagues": [
+    "捷克甲"
+   ]
+  },
+  "3714": {
+   "name": "Bohemians 1905",
+   "leagues": [
+    "捷克甲"
+   ]
+  },
+  "3719": {
+   "name": "Slovácko",
+   "leagues": [
+    "捷克甲"
+   ]
+  },
+  "3720": {
+   "name": "Teplice",
+   "leagues": [
+    "捷克甲"
+   ]
+  },
+  "3723": {
+   "name": "Hradec Králové",
+   "leagues": [
+    "捷克甲",
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "3724": {
+   "name": "Pardubice",
+   "leagues": [
+    "捷克甲"
+   ]
+  },
+  "3733": {
+   "name": "Zbrojovka Brno",
+   "leagues": [
+    "捷克甲"
+   ]
+  },
+  "3740": {
+   "name": "Mornar",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "3741": {
+   "name": "Petrovac",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "3745": {
+   "name": "Dečić",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "3840": {
+   "name": "Bohemians",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "3854": {
+   "name": "Shelbourne",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "3861": {
+   "name": "Hegelmann Litauen",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "3872": {
+   "name": "Kauno Žalgiris",
+   "leagues": [
+    "欧会杯",
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "3874": {
+   "name": "Panevėžys",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "4133": {
+   "name": "HB Torshavn",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "4135": {
+   "name": "Auda",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "4160": {
+   "name": "Rīgas FS",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "4165": {
+   "name": "Vestri",
+   "leagues": [
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "4195": {
+   "name": "Maccabi Haifa",
+   "leagues": [
+    "以超"
+   ]
+  },
+  "4248": {
+   "name": "Radomiak Radom",
+   "leagues": [
+    "波兰甲"
+   ]
+  },
+  "4256": {
+   "name": "Grazer AK",
+   "leagues": [
+    "奥甲"
+   ]
+  },
+  "4257": {
+   "name": "Artis",
+   "leagues": [
+    "捷克甲"
+   ]
+  },
+  "4265": {
+   "name": "Verl",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "4268": {
+   "name": "Waldhof Mannheim",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "4315": {
+   "name": "Blaublitz Akita",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "4317": {
+   "name": "Fujieda MYFC",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "4318": {
+   "name": "Fukushima United",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "4319": {
+   "name": "Gainare Tottori",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "4322": {
+   "name": "Kataller Toyama",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "4323": {
+   "name": "Parceiro Nagano",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "4324": {
+   "name": "Sagamihara",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "4326": {
+   "name": "Vanraure Hachinohe",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "4331": {
+   "name": "Sileks",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "4358": {
+   "name": "Aluminij",
+   "leagues": [
+    "欧会杯",
+    "欧联"
+   ]
+  },
+  "4359": {
+   "name": "Bravo",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "4360": {
+   "name": "Celje",
+   "leagues": [
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "4374": {
+   "name": "Koper",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "4397": {
+   "name": "Siroco Les Abymes",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "4481": {
+   "name": "Bnei Sakhnin",
+   "leagues": [
+    "以超"
+   ]
+  },
+  "4486": {
+   "name": "Hapoel Katamon",
+   "leagues": [
+    "以超"
+   ]
+  },
+  "4488": {
+   "name": "Hapoel Petah Tikva",
+   "leagues": [
+    "以超"
+   ]
+  },
+  "4489": {
+   "name": "Hapoel Ramat Gan",
+   "leagues": [
+    "以超"
+   ]
+  },
+  "4495": {
+   "name": "Maccabi Petah Tikva",
+   "leagues": [
+    "以超"
+   ]
+  },
+  "4501": {
+   "name": "Hapoel Tel Aviv",
+   "leagues": [
+    "以超",
+    "欧会杯"
+   ]
+  },
+  "4505": {
+   "name": "Maccabi Netanya",
+   "leagues": [
+    "以超"
+   ]
+  },
+  "4510": {
+   "name": "Ironi Kiryat Shmona",
+   "leagues": [
+    "以超"
+   ]
+  },
+  "4625": {
+   "name": "Floriana",
+   "leagues": [
+    "欧会杯",
+    "欧冠"
+   ]
+  },
+  "4626": {
+   "name": "Hamrun Spartans",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "4633": {
+   "name": "Zimbru",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "4662": {
+   "name": "União de Leiria",
+   "leagues": [
+    "葡甲"
+   ]
+  },
+  "4665": {
+   "name": "Racing Santander",
+   "leagues": [
+    "国王杯",
+    "西甲"
+   ]
+  },
+  "4677": {
+   "name": "Alfreton Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4678": {
+   "name": "Billericay Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4679": {
+   "name": "Chorley",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4680": {
+   "name": "Hampton & Richmond",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4682": {
+   "name": "Hitchin Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4684": {
+   "name": "Oxford City",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4685": {
+   "name": "Slough Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4686": {
+   "name": "Stockport County",
+   "leagues": [
+    "英甲",
+    "英联杯",
+    "英足总杯"
+   ]
+  },
+  "4687": {
+   "name": "Weston-super-Mare",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4688": {
+   "name": "AFC Telford United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4689": {
+   "name": "Chelmsford City",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4690": {
+   "name": "Dartford",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4691": {
+   "name": "Gainsborough Trinity",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4692": {
+   "name": "Hereford",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4694": {
+   "name": "Hyde United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4695": {
+   "name": "Kidderminster Harriers",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4696": {
+   "name": "Leatherhead",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4699": {
+   "name": "Truro City",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4700": {
+   "name": "Altrincham",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4701": {
+   "name": "Brackley Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4702": {
+   "name": "Chesham United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4703": {
+   "name": "Curzon Ashton",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4704": {
+   "name": "Eastbourne Borough",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4707": {
+   "name": "Spennymoor Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4708": {
+   "name": "St Albans City",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4709": {
+   "name": "Stamford",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4710": {
+   "name": "Stourbridge",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4711": {
+   "name": "Taunton Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4713": {
+   "name": "Whitehawk",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "4716": {
+   "name": "Casa Pia",
+   "leagues": [
+    "葡超"
+   ]
+  },
+  "4724": {
+   "name": "Alverca",
+   "leagues": [
+    "葡超"
+   ]
+  },
+  "4725": {
+   "name": "Amarante",
+   "leagues": [
+    "葡甲"
+   ]
+  },
+  "4744": {
+   "name": "Felgueiras 1932",
+   "leagues": [
+    "葡甲"
+   ]
+  },
+  "4799": {
+   "name": "Torreense",
+   "leagues": [
+    "欧联",
+    "葡甲"
+   ]
+  },
+  "4907": {
+   "name": "Ponferradina",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "4912": {
+   "name": "Khorfakkan",
+   "leagues": [
+    "阿联酋联"
+   ]
+  },
+  "5046": {
+   "name": "Kalamata",
+   "leagues": [
+    "希腊超"
+   ]
+  },
+  "5050": {
+   "name": "Kifisia",
+   "leagues": [
+    "希腊超"
+   ]
+  },
+  "5251": {
+   "name": "Barakaldo",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "5254": {
+   "name": "Castellón",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "5257": {
+   "name": "Conquense",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "5259": {
+   "name": "Don Benito",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "5262": {
+   "name": "FC Cartagena",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "5264": {
+   "name": "Gimnástica Torrelavega",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "5271": {
+   "name": "Navalcarnero",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "5273": {
+   "name": "Poblense",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "5274": {
+   "name": "Real Jaén",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "5277": {
+   "name": "Sant Andreu",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "5279": {
+   "name": "Tudelano",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "5280": {
+   "name": "UD Logroñés",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "5281": {
+   "name": "Unionistas de Salamanca",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "5308": {
+   "name": "Virtus",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "5352": {
+   "name": "Glentoran",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "5354": {
+   "name": "Larne",
+   "leagues": [
+    "欧会杯",
+    "欧冠",
+    "欧联"
+   ]
+  },
+  "5635": {
+   "name": "Concepción",
+   "leagues": [
+    "智利甲"
+   ]
+  },
+  "5648": {
+   "name": "Chengdu Better City",
+   "leagues": [
+    "中超"
+   ]
+  },
+  "5652": {
+   "name": "Dalian Huayi",
+   "leagues": [
+    "中甲"
+   ]
+  },
+  "5684": {
+   "name": "Shenyang Urban",
+   "leagues": [
+    "中超"
+   ]
+  },
+  "5686": {
+   "name": "Sichuan Jiuniu",
+   "leagues": [
+    "中超"
+   ]
+  },
+  "5688": {
+   "name": "Suzhou Dongwu",
+   "leagues": [
+    "中甲"
+   ]
+  },
+  "5695": {
+   "name": "Wuhan Three Towns",
+   "leagues": [
+    "中超"
+   ]
+  },
+  "5902": {
+   "name": "RAAL La Louvière",
+   "leagues": [
+    "比甲"
+   ]
+  },
+  "5914": {
+   "name": "Rochefort",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "6181": {
+   "name": "Ironi Tiberias",
+   "leagues": [
+    "以超"
+   ]
+  },
+  "6343": {
+   "name": "Çorum FK",
+   "leagues": [
+    "土超"
+   ]
+  },
+  "6358": {
+   "name": "Lusitânia Lourosa",
+   "leagues": [
+    "葡甲"
+   ]
+  },
+  "6486": {
+   "name": "Bukovyna",
+   "leagues": [
+    "乌超"
+   ]
+  },
+  "6489": {
+   "name": "Kryvbas KR",
+   "leagues": [
+    "乌超"
+   ]
+  },
+  "6496": {
+   "name": "Polessya",
+   "leagues": [
+    "乌超",
+    "欧会杯"
+   ]
+  },
+  "6501": {
+   "name": "Veres Rivne",
+   "leagues": [
+    "乌超"
+   ]
+  },
+  "6786": {
+   "name": "Akron",
+   "leagues": [
+    "俄超"
+   ]
+  },
+  "6813": {
+   "name": "Dinamo Makhachkala",
+   "leagues": [
+    "俄超"
+   ]
+  },
+  "6822": {
+   "name": "Rodina Moskva",
+   "leagues": [
+    "俄超"
+   ]
+  },
+  "6962": {
+   "name": "Widzew Łódź",
+   "leagues": [
+    "波兰甲"
+   ]
+  },
+  "7060": {
+   "name": "Cheonan City",
+   "leagues": [
+    "韩K2联"
+   ]
+  },
+  "7061": {
+   "name": "Cheongju",
+   "leagues": [
+    "韩K2联"
+   ]
+  },
+  "7076": {
+   "name": "Gimhae City",
+   "leagues": [
+    "韩K2联"
+   ]
+  },
+  "7078": {
+   "name": "Gimpo Citizen",
+   "leagues": [
+    "韩K2联"
+   ]
+  },
+  "7087": {
+   "name": "Hwaseong",
+   "leagues": [
+    "韩K2联"
+   ]
+  },
+  "7098": {
+   "name": "Paju Citizen",
+   "leagues": [
+    "韩K2联"
+   ]
+  },
+  "7117": {
+   "name": "Biwako Shiga",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "7127": {
+   "name": "Iwaki",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "7129": {
+   "name": "Kochi United",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "7135": {
+   "name": "Nara Club",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "7138": {
+   "name": "Osaka",
+   "leagues": [
+    "日联杯"
+   ]
+  },
+  "7145": {
+   "name": "Tochigi City",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "7207": {
+   "name": "Aveley",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7213": {
+   "name": "Bedworth United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7214": {
+   "name": "Berkhamsted",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7216": {
+   "name": "Brentwood Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7217": {
+   "name": "Burgess Hill Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7218": {
+   "name": "Cambridge City",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7224": {
+   "name": "East Grinstead Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7226": {
+   "name": "Frome Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7228": {
+   "name": "Grays Athletic",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7236": {
+   "name": "Ilkeston Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7239": {
+   "name": "Leek Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7242": {
+   "name": "Newcastle Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7247": {
+   "name": "Pontefract Collieries",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7248": {
+   "name": "Romford",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7250": {
+   "name": "Sittingbourne",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7252": {
+   "name": "Stocksbridge Park Steels",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7257": {
+   "name": "Uxbridge",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7259": {
+   "name": "Waltham Abbey",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7261": {
+   "name": "Westfield (Surrey)",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7262": {
+   "name": "Whyteleafe",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7264": {
+   "name": "Witham Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7265": {
+   "name": "Workington",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7266": {
+   "name": "Worksop Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7267": {
+   "name": "Yaxley",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7411": {
+   "name": "Kocaelispor",
+   "leagues": [
+    "土超"
+   ]
+  },
+  "7527": {
+   "name": "Lusail City",
+   "leagues": [
+    "卡塔尔联"
+   ]
+  },
+  "7610": {
+   "name": "AFC Dunstable",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7612": {
+   "name": "AFC Totton",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7615": {
+   "name": "Basingstoke Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7616": {
+   "name": "Bedford Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7617": {
+   "name": "Belper Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7619": {
+   "name": "Bracknell Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7622": {
+   "name": "Bury Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7623": {
+   "name": "Canvey Island",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7627": {
+   "name": "Chertsey Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7628": {
+   "name": "Chichester City",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7629": {
+   "name": "Cirencester Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7631": {
+   "name": "Cleethorpes Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7639": {
+   "name": "Dunston UTS",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7640": {
+   "name": "Evesham United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7641": {
+   "name": "Faversham Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7642": {
+   "name": "Felixstowe & Walton Utd",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7644": {
+   "name": "Halesowen Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7645": {
+   "name": "Hanwell Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7647": {
+   "name": "Haywards Heath Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7649": {
+   "name": "Hullbridge Sports",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7654": {
+   "name": "Maldon & Tiptree",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7655": {
+   "name": "Mangotsfield United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7656": {
+   "name": "Marine",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7658": {
+   "name": "Marske United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7662": {
+   "name": "Ossett United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7663": {
+   "name": "Prescot Cables",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7665": {
+   "name": "Ramsgate",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7668": {
+   "name": "Sholing",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7669": {
+   "name": "Slimbridge",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7671": {
+   "name": "Spalding United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7674": {
+   "name": "Tadcaster Albion",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7675": {
+   "name": "Thame United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7676": {
+   "name": "Three Bridges",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7677": {
+   "name": "Trafford",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7678": {
+   "name": "Ware",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7680": {
+   "name": "Whitstable Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7690": {
+   "name": "AFC Hornchurch",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7691": {
+   "name": "AFC Rushden & Diamonds",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7692": {
+   "name": "Alvechurch",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7693": {
+   "name": "Ashton United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7694": {
+   "name": "Atherton Collieries",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7695": {
+   "name": "Bamber Bridge",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7696": {
+   "name": "Banbury United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7698": {
+   "name": "Basford United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7700": {
+   "name": "Biggleswade Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7701": {
+   "name": "Bishop's Stortford",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7705": {
+   "name": "Bromsgrove Sporting",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7706": {
+   "name": "Buxton",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7707": {
+   "name": "Carshalton Athletic",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7708": {
+   "name": "Cheshunt",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7711": {
+   "name": "Cray Wanderers",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7712": {
+   "name": "Dorchester Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7714": {
+   "name": "Enfield Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7715": {
+   "name": "Farnborough",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7716": {
+   "name": "Folkestone Invicta",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7717": {
+   "name": "Gosport Borough",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7720": {
+   "name": "Hayes & Yeading United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7721": {
+   "name": "Hednesford Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7722": {
+   "name": "Hendon",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7723": {
+   "name": "Horsham",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7725": {
+   "name": "Kingstonian",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7726": {
+   "name": "Lancaster City",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7727": {
+   "name": "Leiston",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7728": {
+   "name": "Lewes",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7730": {
+   "name": "Margate",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7732": {
+   "name": "Merthyr Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7733": {
+   "name": "Mickleover Sports",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7735": {
+   "name": "Needham Market",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7737": {
+   "name": "Peterborough Sports",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7738": {
+   "name": "Poole Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7740": {
+   "name": "Radcliffe",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7741": {
+   "name": "Redditch United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7742": {
+   "name": "Royston Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7743": {
+   "name": "Rushall Olympic",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7744": {
+   "name": "Salisbury",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7745": {
+   "name": "Scarborough Athletic",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7746": {
+   "name": "South Shields",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7748": {
+   "name": "Stafford Rangers",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7750": {
+   "name": "Stratford Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7751": {
+   "name": "Swindon Supermarine",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7752": {
+   "name": "Tamworth",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7753": {
+   "name": "Tiverton Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7754": {
+   "name": "United of Manchester",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7756": {
+   "name": "Warrington Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7757": {
+   "name": "Whitby Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7758": {
+   "name": "Wimborne Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7759": {
+   "name": "Wingate & Finchley",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7760": {
+   "name": "Witton Albion",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7761": {
+   "name": "Worthing",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7762": {
+   "name": "Yate Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "7808": {
+   "name": "ML Vitebsk",
+   "leagues": [
+    "欧会杯",
+    "欧冠"
+   ]
+  },
+  "7848": {
+   "name": "Mirassol",
+   "leagues": [
+    "巴甲"
+   ]
+  },
+  "8146": {
+   "name": "Boston United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8147": {
+   "name": "Chippenham Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8149": {
+   "name": "Dulwich Hamlet",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8157": {
+   "name": "FC Andorra",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "8650": {
+   "name": "Blyth Spartans",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8651": {
+   "name": "Bradford (Park Avenue)",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8653": {
+   "name": "Gloucester City",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8654": {
+   "name": "Kettering Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8655": {
+   "name": "King's Lynn Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8656": {
+   "name": "Leamington",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8657": {
+   "name": "Bath City",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8658": {
+   "name": "Concord Rangers",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8659": {
+   "name": "Dorking Wanderers",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8660": {
+   "name": "Hemel Hempstead Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8661": {
+   "name": "Hungerford Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8662": {
+   "name": "Tonbridge Angels",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8663": {
+   "name": "Wealdstone",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8664": {
+   "name": "Welling United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8665": {
+   "name": "Weymouth",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8671": {
+   "name": "AFC Portchester",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8672": {
+   "name": "AFC Stoneham",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8680": {
+   "name": "Andover New Street",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8681": {
+   "name": "Anstey Nomads",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8685": {
+   "name": "Ascot United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8690": {
+   "name": "Avro",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8693": {
+   "name": "Baffins Milton Rovers",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8699": {
+   "name": "Barton Town Old Boys",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8708": {
+   "name": "Bishop Auckland",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8709": {
+   "name": "Bishop's Cleeve",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8711": {
+   "name": "Boldmere St. Michaels",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8717": {
+   "name": "Brantham Athletic",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8725": {
+   "name": "Broadfields United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8733": {
+   "name": "Camberley Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8737": {
+   "name": "Chatham Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8746": {
+   "name": "Cobham",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8755": {
+   "name": "Coventry United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8760": {
+   "name": "Crowborough Athletic",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8764": {
+   "name": "Desborough Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8773": {
+   "name": "Egham Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8777": {
+   "name": "Erith Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8778": {
+   "name": "Exmouth",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8781": {
+   "name": "Fakenham Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8783": {
+   "name": "Farnham Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8785": {
+   "name": "Flackwell Heath",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8789": {
+   "name": "Garforth Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8793": {
+   "name": "Gorleston",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8795": {
+   "name": "Greenwich Borough",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8810": {
+   "name": "Hanley Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8811": {
+   "name": "Hanworth Villa",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8812": {
+   "name": "Harborough Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8822": {
+   "name": "Hebburn Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8841": {
+   "name": "Knaresborough Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8846": {
+   "name": "Leighton Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8862": {
+   "name": "Lower Breck",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8866": {
+   "name": "Lye Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8870": {
+   "name": "Malvern Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8875": {
+   "name": "Mulbarton Wanderers",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8884": {
+   "name": "Northampton ON Chenecks",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8885": {
+   "name": "Northwich Victoria",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8893": {
+   "name": "Pagham",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8899": {
+   "name": "Plymouth Parkway",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8900": {
+   "name": "Portland United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8903": {
+   "name": "Quorn",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8904": {
+   "name": "Racing Club Warwick",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8907": {
+   "name": "Reading City",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8909": {
+   "name": "Redhill",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8918": {
+   "name": "Rylands",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8928": {
+   "name": "Sheppey United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8929": {
+   "name": "Shepshed Dynamo",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8931": {
+   "name": "Sherwood Colliery",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8932": {
+   "name": "Shildon AFC",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8941": {
+   "name": "Southall",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8945": {
+   "name": "Sporting Khalsa",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8950": {
+   "name": "Stanway Rovers",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8953": {
+   "name": "Stockton Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8955": {
+   "name": "Stotfold",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8964": {
+   "name": "Tadley Calleva",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8970": {
+   "name": "Thornaby",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8981": {
+   "name": "Vauxhall Motors",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8986": {
+   "name": "Walton & Hersham",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "8989": {
+   "name": "Wellingborough Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "9002": {
+   "name": "Windsor",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "9004": {
+   "name": "Winslow United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "9009": {
+   "name": "Woodford Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "9010": {
+   "name": "Worcester City",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "9171": {
+   "name": "Yongin City",
+   "leagues": [
+    "韩K2联"
+   ]
+  },
+  "9238": {
+   "name": "Gobelins",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9246": {
+   "name": "Trélissac",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9267": {
+   "name": "Boulay",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9272": {
+   "name": "Châteaubriant",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9273": {
+   "name": "Cournon",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9283": {
+   "name": "La Baule-Le Pouliguen",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9287": {
+   "name": "Le Touquet",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9288": {
+   "name": "Linas-Montlhery",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9293": {
+   "name": "Montlouis",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9297": {
+   "name": "Nueillaubiers",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9304": {
+   "name": "Sablé",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9309": {
+   "name": "Saint-Pierre Milizac",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9311": {
+   "name": "Stade Plabennec",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9312": {
+   "name": "Sundhoffen",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9314": {
+   "name": "Tourcoing",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9316": {
+   "name": "Vandœuvre",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9349": {
+   "name": "Altglienicke",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "9359": {
+   "name": "Bahlinger SC",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "9380": {
+   "name": "Amorebieta",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9381": {
+   "name": "Atlético Baleares",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9382": {
+   "name": "Badajoz",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9385": {
+   "name": "Coruxo",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9387": {
+   "name": "Gimnástica Segoviana",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9388": {
+   "name": "Guijuelo",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9394": {
+   "name": "Laredo",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9406": {
+   "name": "Peña Sport",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9407": {
+   "name": "Pontevedra",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9408": {
+   "name": "Portugalete",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9410": {
+   "name": "Recreativo Huelva",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9412": {
+   "name": "SS Reyes",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9413": {
+   "name": "Sestao River",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9418": {
+   "name": "Zamora",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9568": {
+   "name": "Inter Miami",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "9569": {
+   "name": "Nashville SC",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "9571": {
+   "name": "Celta de Vigo II",
+   "leagues": [
+    "西乙"
+   ]
+  },
+  "9580": {
+   "name": "Burgos",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "9585": {
+   "name": "Real Sociedad II",
+   "leagues": [
+    "西乙"
+   ]
+  },
+  "9586": {
+   "name": "Real Unión",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9588": {
+   "name": "Salamanca UDS",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9592": {
+   "name": "Prat",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9593": {
+   "name": "Sabadell",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "9605": {
+   "name": "Arosa",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9617": {
+   "name": "UD Ourense",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9623": {
+   "name": "Covadonga",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9627": {
+   "name": "Llanera",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9675": {
+   "name": "Manresa",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9686": {
+   "name": "Alcoyano",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9692": {
+   "name": "Eldense",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "9714": {
+   "name": "RSD Alcalá",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9718": {
+   "name": "Trival Valderas",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9724": {
+   "name": "Atlético Tordesillas",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9736": {
+   "name": "Real Ávila",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9742": {
+   "name": "Antequera",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9750": {
+   "name": "Maracena",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9756": {
+   "name": "Ciudad de Lucena",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9761": {
+   "name": "Lebrijana",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9770": {
+   "name": "Xerez",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9784": {
+   "name": "Manacor",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9787": {
+   "name": "San Rafael",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9791": {
+   "name": "Atlético Paso",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9794": {
+   "name": "Güímar",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9811": {
+   "name": "Deportiva Minera",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9823": {
+   "name": "Águilas",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9827": {
+   "name": "CD Coria",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9843": {
+   "name": "Baztán",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9852": {
+   "name": "Lourdes",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9854": {
+   "name": "Pamplona",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9873": {
+   "name": "Varea",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9885": {
+   "name": "Calamocha",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9886": {
+   "name": "Cuarte",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9891": {
+   "name": "Utebo",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9899": {
+   "name": "Calvo Sotelo",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9907": {
+   "name": "Tarancón",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "9915": {
+   "name": "La Roche VF",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9931": {
+   "name": "Balagne",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9932": {
+   "name": "Cannes",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9969": {
+   "name": "Chambéry",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9973": {
+   "name": "Rumilly Vallières",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "9974": {
+   "name": "Racing Besançon",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "10075": {
+   "name": "Imabari",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "10124": {
+   "name": "Riga",
+   "leagues": [
+    "欧会杯",
+    "欧冠"
+   ]
+  },
+  "10125": {
+   "name": "Europa",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "10139": {
+   "name": "AD Ceuta FC",
+   "leagues": [
+    "国王杯",
+    "西乙"
+   ]
+  },
+  "10155": {
+   "name": "Al Nasr",
+   "leagues": [
+    "阿联酋联"
+   ]
+  },
+  "10157": {
+   "name": "Darlington 1883",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "10159": {
+   "name": "Nuneaton Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "10166": {
+   "name": "Bayonne",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "10388": {
+   "name": "Mes Shahr-e Babak",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "10409": {
+   "name": "Tegevajaro Miyazaki",
+   "leagues": [
+    "J2联赛",
+    "日乙"
+   ]
+  },
+  "10509": {
+   "name": "Al Kholood",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "10511": {
+   "name": "Al Riyadh",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "10513": {
+   "name": "NEOM",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "10669": {
+   "name": "PK-35",
+   "leagues": [
+    "芬超"
+   ]
+  },
+  "11936": {
+   "name": "AFC Emley",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "11986": {
+   "name": "Heaton Stannington",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "11991": {
+   "name": "Holmesdale",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "11996": {
+   "name": "Ipswich Wanderers",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "12028": {
+   "name": "Sileby Rangers",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "12059": {
+   "name": "Croydon Athletic",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "12104": {
+   "name": "London Lions",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "12118": {
+   "name": "Wells City",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "12260": {
+   "name": "Atromitos",
+   "leagues": [
+    "希腊超"
+   ]
+  },
+  "12360": {
+   "name": "Železničar Pančevo",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "12733": {
+   "name": "Ballkani",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "12783": {
+   "name": "Hemelingen",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "12831": {
+   "name": "Phönix Lübeck",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "13626": {
+   "name": "Saint-Renan",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "13630": {
+   "name": "St Ouen l'Aumône",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "13641": {
+   "name": "Brive",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "13654": {
+   "name": "Loon-Plage",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "13688": {
+   "name": "Juventus Papus",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "13691": {
+   "name": "Koetzingue",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "13710": {
+   "name": "Saint-Brieuc",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "13714": {
+   "name": "Tremblay",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "13748": {
+   "name": "Saint-Pauloise",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "13803": {
+   "name": "Vesoul",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "13976": {
+   "name": "Sabah FA",
+   "leagues": [
+    "欧冠"
+   ]
+  },
+  "14281": {
+   "name": "Drita",
+   "leagues": [
+    "欧会杯",
+    "欧冠"
+   ]
+  },
+  "14393": {
+   "name": "Dukagjini",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "14411": {
+   "name": "Hashtag United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "14416": {
+   "name": "Millbrook",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "14428": {
+   "name": "Wythenshawe Amateurs",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "14434": {
+   "name": "Epitsentr Dunayivtsi",
+   "leagues": [
+    "乌超"
+   ]
+  },
+  "14507": {
+   "name": "Marsaxlokk",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "14524": {
+   "name": "Schott Mainz",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "14562": {
+   "name": "Motor Lublin",
+   "leagues": [
+    "波兰甲"
+   ]
+  },
+  "14713": {
+   "name": "Krieschow",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "14826": {
+   "name": "Westfalia Rhynern",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "15110": {
+   "name": "St-Philbert Gd Lieu",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "15115": {
+   "name": "Castanet",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "15130": {
+   "name": "Estrela",
+   "leagues": [
+    "葡超"
+   ]
+  },
+  "15325": {
+   "name": "Tedeón",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "15340": {
+   "name": "Anaitasuna",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "15550": {
+   "name": "Macarthur",
+   "leagues": [
+    "澳超"
+   ]
+  },
+  "15576": {
+   "name": "Malisheva",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "15847": {
+   "name": "Atert Bissen",
+   "leagues": [
+    "欧会杯",
+    "欧冠"
+   ]
+  },
+  "16078": {
+   "name": "HEBC",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "16416": {
+   "name": "Strasbourg Koenigshoffen",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "16417": {
+   "name": "Union Cosnoise",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "16489": {
+   "name": "Austin",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "16591": {
+   "name": "Olympique Cayenne",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "16619": {
+   "name": "Nanjing City",
+   "leagues": [
+    "中甲"
+   ]
+  },
+  "16730": {
+   "name": "Deportes Limache",
+   "leagues": [
+    "智利甲"
+   ]
+  },
+  "16977": {
+   "name": "Montigny",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "16984": {
+   "name": "Brixham",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "16987": {
+   "name": "Jersey Bulls",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "16992": {
+   "name": "North Ferriby",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "16993": {
+   "name": "Prestwich Heys",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "16994": {
+   "name": "Redcar Athletic",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "17072": {
+   "name": "Newmarket",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "17115": {
+   "name": "Wieczysta Kraków",
+   "leagues": [
+    "波兰甲"
+   ]
+  },
+  "17161": {
+   "name": "LNZ Cherkasy",
+   "leagues": [
+    "乌超",
+    "欧会杯"
+   ]
+  },
+  "17162": {
+   "name": "Livyi Bereh",
+   "leagues": [
+    "乌超"
+   ]
+  },
+  "17263": {
+   "name": "Dongguan United",
+   "leagues": [
+    "中甲"
+   ]
+  },
+  "17264": {
+   "name": "Hebei Kungfu",
+   "leagues": [
+    "中甲"
+   ]
+  },
+  "17265": {
+   "name": "Qingdao Youth Island",
+   "leagues": [
+    "中超"
+   ]
+  },
+  "17269": {
+   "name": "Wuxi Wugou",
+   "leagues": [
+    "中甲"
+   ]
+  },
+  "17271": {
+   "name": "Yanbian Longding",
+   "leagues": [
+    "中甲"
+   ]
+  },
+  "17360": {
+   "name": "Bourges Foot 18",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "17535": {
+   "name": "Noja",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "17991": {
+   "name": "Iraklis 1908",
+   "leagues": [
+    "希腊超"
+   ]
+  },
+  "18090": {
+   "name": "Ceuta 6 de Junio",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "18126": {
+   "name": "Chatou",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "18145": {
+   "name": "Perros-Louannec",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "18147": {
+   "name": "SAG Cestas",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "18153": {
+   "name": "Stade Béthunois",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "18159": {
+   "name": "Shams Azar Qazvin",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "18187": {
+   "name": "Sporting Baie-Mahault",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "18201": {
+   "name": "Knowle W",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "18310": {
+   "name": "Charlotte",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "19466": {
+   "name": "SC St. Tönis",
+   "leagues": [
+    "德国杯"
+   ]
+  },
+  "19549": {
+   "name": "Buckhurst Hill",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "19552": {
+   "name": "Falmouth Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "19556": {
+   "name": "Laverstock & Ford",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "20277": {
+   "name": "Cieza",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "20299": {
+   "name": "Chadormalu SC",
+   "leagues": [
+    "伊朗甲"
+   ]
+  },
+  "20406": {
+   "name": "AF Elbasani",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "20573": {
+   "name": "La Tamponnaise",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "20601": {
+   "name": "Le Pays du Valois",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "20611": {
+   "name": "Redcar Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "20787": {
+   "name": "St. Louis City",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "21011": {
+   "name": "Yelimay Semey",
+   "leagues": [
+    "欧会杯"
+   ]
+  },
+  "21262": {
+   "name": "Chongqing Tongliang Long",
+   "leagues": [
+    "中超"
+   ]
+  },
+  "21263": {
+   "name": "Dalian Zhixing",
+   "leagues": [
+    "中超"
+   ]
+  },
+  "21265": {
+   "name": "Yunnan Yukun",
+   "leagues": [
+    "中超"
+   ]
+  },
+  "21595": {
+   "name": "AVS",
+   "leagues": [
+    "葡甲"
+   ]
+  },
+  "21704": {
+   "name": "Frenford",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "21705": {
+   "name": "Harleston Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "21712": {
+   "name": "Real Bedford",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "21953": {
+   "name": "Kudrivka",
+   "leagues": [
+    "乌超"
+   ]
+  },
+  "22039": {
+   "name": "Thionville Lusitanos",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "22040": {
+   "name": "ASPTT Dijon",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "22136": {
+   "name": "Reddis",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "22138": {
+   "name": "Castellonense",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "22145": {
+   "name": "Atlético Melilla",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "22321": {
+   "name": "Dubai United",
+   "leagues": [
+    "阿联酋联"
+   ]
+  },
+  "22569": {
+   "name": "Mijas Las Lagunas",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "22744": {
+   "name": "RC Calais",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "23265": {
+   "name": "Shenzhen Juniors",
+   "leagues": [
+    "中甲"
+   ]
+  },
+  "23268": {
+   "name": "Guangxi Hengchen",
+   "leagues": [
+    "中甲"
+   ]
+  },
+  "23269": {
+   "name": "Guangzhou E-Power",
+   "leagues": [
+    "中甲"
+   ]
+  },
+  "23286": {
+   "name": "Shaanxi Union",
+   "leagues": [
+    "中甲"
+   ]
+  },
+  "24335": {
+   "name": "Bourne Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "24337": {
+   "name": "Cornard United",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "24346": {
+   "name": "Portishead Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "24347": {
+   "name": "South Liverpool",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "24546": {
+   "name": "OCPAM",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "24608": {
+   "name": "Auckland",
+   "leagues": [
+    "澳超"
+   ]
+  },
+  "24612": {
+   "name": "Extremadura 1924",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "25358": {
+   "name": "Grau-du-Roi",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "25484": {
+   "name": "San Diego",
+   "leagues": [
+    "美职",
+    "美职联"
+   ]
+  },
+  "25775": {
+   "name": "Guizhou Zhucheng",
+   "leagues": [
+    "中甲"
+   ]
+  },
+  "26209": {
+   "name": "Abbey Hulton",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "26216": {
+   "name": "Horbury Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "26356": {
+   "name": "Union Brescia",
+   "leagues": [
+    "意大利杯"
+   ]
+  },
+  "26727": {
+   "name": "Atletico Calatayud",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "26738": {
+   "name": "Al Diriyah",
+   "leagues": [
+    "沙特联"
+   ]
+  },
+  "27016": {
+   "name": "Atlas Paillade",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "27020": {
+   "name": "Chalon",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "27026": {
+   "name": "FC 2 Rives 82",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "27035": {
+   "name": "Mazeres",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "27556": {
+   "name": "Ningbo Professional",
+   "leagues": [
+    "中甲"
+   ]
+  },
+  "28341": {
+   "name": "Devizes Town",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "28342": {
+   "name": "Fleetlands",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "28343": {
+   "name": "Wolverhampton City",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "28344": {
+   "name": "St. Blazey",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "28345": {
+   "name": "SE Dons",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "28346": {
+   "name": "Snodland",
+   "leagues": [
+    "英足总杯"
+   ]
+  },
+  "28409": {
+   "name": "Alcazar",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "28410": {
+   "name": "Auriense",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "28411": {
+   "name": "Hortaleza",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "28412": {
+   "name": "Pinatar",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "28413": {
+   "name": "Ribadesella CF",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "28414": {
+   "name": "Talayuela",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "28415": {
+   "name": "Tavernes",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "28423": {
+   "name": "CD San Jose",
+   "leagues": [
+    "国王杯"
+   ]
+  },
+  "28617": {
+   "name": "Baume Dames",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28618": {
+   "name": "Boulazac",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28619": {
+   "name": "Buxerolles",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28620": {
+   "name": "CPB Brequigny",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28621": {
+   "name": "Castelbourgeois",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28622": {
+   "name": "Cheruy",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28623": {
+   "name": "Claira/Laurent",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28624": {
+   "name": "Fecamp",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28625": {
+   "name": "Contres",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28626": {
+   "name": "Firminy",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28627": {
+   "name": "Horizon Patho",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28628": {
+   "name": "Kellermann",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28629": {
+   "name": "La Neuvillette",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28630": {
+   "name": "Macaire",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28631": {
+   "name": "US Vermelles",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28632": {
+   "name": "Violaines",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28633": {
+   "name": "Tinteniac",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28634": {
+   "name": "Yerres Crosne",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28635": {
+   "name": "Verson",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28636": {
+   "name": "Maisons Alfort",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28637": {
+   "name": "Sottevillais",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28638": {
+   "name": "Massay",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28639": {
+   "name": "Veauche",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28640": {
+   "name": "OM Cambrai",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28641": {
+   "name": "Puissalicon",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28642": {
+   "name": "Metz ESAP",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28643": {
+   "name": "RC Chambery",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28644": {
+   "name": "Rhone-Crussol",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28645": {
+   "name": "Talange",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28646": {
+   "name": "Saint Paul en Jarez",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28647": {
+   "name": "Riviera",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28648": {
+   "name": "St Sebastien",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28653": {
+   "name": "Tatinghem",
+   "leagues": [
+    "法国杯"
+   ]
+  },
+  "28654": {
+   "name": "US Montreuil-sur-Mer",
+   "leagues": [
+    "法国杯"
+   ]
+  }
+ },
+ "search_queries": [
+  {
+   "query": "Western United",
+   "results": [
+    [
+     7573,
+     "Western United",
+     "Australia"
+    ],
+    [
+     20370,
+     "Western United W",
+     "Australia"
+    ],
+    [
+     20784,
+     "Western United II",
+     "Australia"
+    ]
+   ]
+  },
+  {
+   "query": "Shenzhen Peng",
+   "results": [
+    [
+     5685,
+     "Shenzhen Pengcheng",
+     "China"
+    ],
+    [
+     27757,
+     "Shenzhen Peng",
+     "China"
+    ]
+   ]
+  },
+  {
+   "query": "Cangzhou Mighty Lions",
+   "results": []
+  }
+ ]
+}

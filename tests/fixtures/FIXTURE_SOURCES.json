@@ -1,5 +1,5 @@
 {
-  "_note": "Provenance for every captured page in this folder. Each entry records the exact URL, the HTTP status and the byte count observed when it was captured from the live site on 2026-11-25. Tests assert against these bytes; do not hand-edit a fixture.",
+  "_note": "Provenance for every captured page in this folder. Each entry records the exact URL, the HTTP status and the byte count observed when it was captured from the live site (2026-11-25 for the Okooo/500 pages; 2026-12-05 for the API-Football team snapshot). Tests assert against these bytes; do not hand-edit a fixture.",
   "okooo_formation_1347776.html": {
     "url": "https://www.okooo.com/soccer/match/1347776/formation/",
     "status": 200,
@@ -258,5 +258,14 @@
     "referer": "https://live.500.com/",
     "note": "HTTP 200 但是限流中间页：没有 datatb，正文末尾 <script>alert(\"checking...\")</script>。同一轮连抓第六张页时出现；隔开重试即恢复。",
     "used_by": "test_500_fallback_fill::test_rate_limit_interstitial_is_its_own_stage / test_rate_limit_is_retried_once_then_reported"
+  },
+  "api_football_teams_snapshot.json": {
+    "url": "https://v3.football.api-sports.io/teams?league=<id>&season=<season>",
+    "status": 200,
+    "bytes": 136893,
+    "encoding": "utf-8",
+    "captured": "2026-12-05",
+    "used_by": "test_api_football_fixture_coverage.py (every English alias in knowledge_base/team_name_map.json must appear here as a real team.name); test_single_file_shipping.py indirect",
+    "note": "One call per league in knowledge_base/league_map.json (61 leagues, every response errors=[]). Only team.id / team.name are kept; the file is a read-only oracle for the lookup table, never sent anywhere."
   }
 }

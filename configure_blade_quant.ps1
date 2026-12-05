@@ -438,7 +438,13 @@ function Test-DeepSeekKey([string]$Key, [int]$ProxyPort = 0) {
 function Test-ApiFootballKey([string]$Key, [int]$ProxyPort = 0) {
     # API-Football（api-sports.io）的 key 走 `x-apisports-key` 头，/status 同时给出
     # 套餐、到期日与当日用量：一次请求三件事。key 绝不打印。
-    $result = @{ Status = 'network'; HttpStatus = 0; Reason = 'unknown'; Plan = ''; End = ''; Used = ''; Limit = '' }
+    #
+    # **HTTP 200 不代表 key 有效**：key 无效 / 未激活 / 被停用 / 套餐到期 / 今日
+    # 配额用尽时，接口照样回 200，把真正的原因放在返回体的 `errors` 里
+    # （例如 `{"token":"Error/Missing application key..."}`）。旧实现只看
+    # 状态码，于是把无效 key 报成「key 有效」并存进 config.env——用户以为配好了，
+    # 程序运行时一次请求都发不出去。这里必须把 `errors` 当作失败判据。
+    $result = @{ Status = 'network'; HttpStatus = 0; Reason = 'unknown'; Plan = ''; End = ''; Used = ''; Limit = ''; Errors = '' }
     if ($Key -eq '') { $result.Reason = 'empty'; return $result }
     $url = $ApiFootballBase + '/status'
     $headers = @{ 'x-apisports-key' = $Key }
@@ -453,13 +459,53 @@ function Test-ApiFootballKey([string]$Key, [int]$ProxyPort = 0) {
                 if ($null -ne $payload) {
                     try { $block = $payload.response } catch { $block = $null }
                 }
-                $result.Status = 'ok'
                 if ($null -ne $block) {
                     try { $result.Plan = [string]$block.subscription.plan } catch { $result.Plan = '' }
                     try { $result.End = [string]$block.subscription.end } catch { $result.End = '' }
                     try { $result.Used = [string]$block.requests.current } catch { $result.Used = '' }
                     try { $result.Limit = [string]$block.requests.limit_day } catch { $result.Limit = '' }
                 }
+                # 返回体 errors：非空即失败。只抽「键=值」文本，绝不回显 key。
+                $errorsText = ''
+                if ($null -ne $payload) {
+                    try {
+                        $errs = $payload.errors
+                        if ($null -ne $errs) {
+                            if ($errs -is [string]) {
+                                $errorsText = ([string]$errs).Trim()
+                            } elseif ($errs -is [System.Management.Automation.PSCustomObject]) {
+                                $parts = New-Object System.Collections.Generic.List[string]
+                                foreach ($prop in $errs.PSObject.Properties) {
+                                    $value = [string]$prop.Value
+                                    if ($value.Trim() -ne '') { $parts.Add([string]$prop.Name + '=' + $value) }
+                                }
+                                $errorsText = ($parts -join '；')
+                            } elseif ($errs -is [System.Collections.IEnumerable]) {
+                                $parts = New-Object System.Collections.Generic.List[string]
+                                foreach ($item in $errs) {
+                                    $value = ([string]$item).Trim()
+                                    if ($value -ne '') { $parts.Add($value) }
+                                }
+                                $errorsText = ($parts -join '；')
+                            }
+                        }
+                    } catch { $errorsText = '' }
+                }
+                if ($errorsText -ne '') {
+                    # 只留原因，不把整段响应体打出去（里面有账户邮箱）。
+                    if ($errorsText.Length -gt 160) { $errorsText = $errorsText.Substring(0, 160) }
+                    $result.Errors = $errorsText
+                    $result.Status = 'invalid'
+                    $result.Reason = 'body_errors'
+                    return $result
+                }
+                if ($null -eq $block) {
+                    # 200 但没有 response 块：接口没给出账户与套餐，不能算「有效」。
+                    $result.Status = 'invalid'
+                    $result.Reason = 'no_response_block'
+                    return $result
+                }
+                $result.Status = 'ok'
                 return $result
             }
             if ($raw.HttpStatus -eq 401 -or $raw.HttpStatus -eq 403) {
@@ -769,6 +815,13 @@ function Read-ApiFootballKey([string]$Current, [int]$ProxyPort) {
             $code = ''
             if ($check.HttpStatus -gt 0) { $code = '（HTTP ' + [string]$check.HttpStatus + '）' }
             Write-Warn ('API-Football 拒绝了这个 key' + $code + '，没有保存。')
+            if ($check.Errors -ne '') {
+                # 200 但返回体带 errors：真正的原因只在这里，必须显示出来。
+                Write-Note ('接口返回：' + $check.Errors)
+            }
+            if ($check.Reason -eq 'no_response_block') {
+                Write-Note '接口回了 200 但没有账户/套餐块，key 视为无效。'
+            }
             Write-Note '请到 dashboard.api-football.com 核对；直接回车可跳过。'
             continue
         }

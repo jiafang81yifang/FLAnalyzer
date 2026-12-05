@@ -292,6 +292,28 @@ Check 'bad-deepseek: reported rejection' ($r.Output -match 'DeepSeek 拒绝了�
 $map9 = Read-ConfigMap (Join-Path $dir9 'config.env')
 Check 'bad-deepseek: not saved' (-not $map9.ContainsKey('DEEPSEEK_API_KEY')) ($map9.Keys -join ',')
 
+# --------------------------------------------------------------------------- #
+Write-Host ''
+Write-Host '-- 9b. HTTP 200 with body errors is rejected (not a valid key)' -ForegroundColor Cyan
+# 真实 API-Football 对「格式对、但没注册」的 key 回 200 + errors.token，
+# 不是 401。旧实现只看状态码，于是把这种 key 报成「key 有效」并存进
+# config.env——用户以为配好了，程序运行时一次请求都发不出去。
+$dir9b = New-TempInstall
+$bodyErrorKey = '00000000000000000000000000000000'
+$r = Invoke-Wizard -WizardPath $Wizard -Dir $dir9b -Stub $Stub -Lines @(
+    '',                 # telegram skip
+    '',                 # deepseek skip
+    $bodyErrorKey,      # api-football: well-formed but unknown -> 200 + errors
+    'y',                # validate
+    '',                 # key prompt again -> empty = skip
+    'y'                 # proxy unset
+)
+Check 'body-errors: exit 0' ($r.ExitCode -eq 0) ("exit=" + $r.ExitCode)
+Check 'body-errors: reported rejection' ($r.Output -match 'API-Football 拒绝了这个 key') $r.Output
+Check 'body-errors: printed the body reason' ($r.Output -match 'Error/Missing application key') $r.Output
+$map9b = Read-ConfigMap (Join-Path $dir9b 'config.env')
+Check 'body-errors: not saved' (-not $map9b.ContainsKey('API_FOOTBALL_KEY')) ($map9b.Keys -join ',')
+
 Write-Host ''
 Write-Host ("TOTAL " + $script:Checks + "  FAIL " + $script:Failures) -ForegroundColor Cyan
 if ($script:Failures -gt 0) { exit 1 }

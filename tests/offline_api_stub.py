@@ -8,7 +8,10 @@ unchanged: it just points its base URLs at this server.
   /user/balance       -> 200 for keys starting with "sk-good", 401 otherwise
   /status             -> 200 for a 32-char lowercase hex key in the
                          `x-apisports-key` header (shape matches the real
-                         API-Football /status), 401 otherwise
+                         API-Football /status), 401 otherwise;
+                         200 **with `errors.token`** for the specific key
+                         `00000000000000000000000000000000` — that is how the
+                         real service answers a well-formed but unknown key
 
 A control port lets tests flip modes (e.g. force connection refusal) without
 restarting, and records every request path so tests can assert the token
@@ -99,7 +102,22 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/status':
             # API-Football 的 /status：key 走 x-apisports-key 头。32 位小写十六进制
             # 视为有效（与真实服务的形状一致），其余 401。
+            #
+            # 但**形状合法不等于 key 有效**：真实服务对「格式对、但没注册/被停用」
+            # 的 key 回 HTTP 200 + `errors.token`，而不是 401。这个桩必须复现它，
+            # 否则「只看状态码」的实现会在离线测试里一路绿，到用户机上把无效 key
+            # 报成「key 有效」并存进 config.env（见 2026-12-05 的向导缺陷）。
             key = (self.headers.get('x-apisports-key') or '').strip()
+            if key == '0' * 32:
+                self._send(200, {
+                    'get': 'status', 'parameters': [], 'errors': {
+                        'token': ('Error/Missing application key. Go to '
+                                  'https://www.api-football.com/documentation-v3 '
+                                  'to learn how to get your API application key.'),
+                    },
+                    'results': 0, 'paging': {'current': 1, 'total': 1}, 'response': [],
+                })
+                return
             if len(key) == 32 and all(c in '0123456789abcdef' for c in key):
                 self._send(200, {
                     'get': 'status', 'parameters': [], 'errors': [], 'results': 0,

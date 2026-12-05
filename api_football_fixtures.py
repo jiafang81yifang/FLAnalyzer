@@ -325,20 +325,129 @@ def seed_map_files(kb_dir: Path | str) -> list[str]:
 
 
 def _team_matches_map(cn_name: str, api_name: str, team_map: dict[str, list[str]]) -> bool:
-    """队名是否在人工对照表里对上（**唯一**的队名判据）。"""
+    """队名是否在人工对照表里对上（**唯一**的队名判据）。
+
+    两级：先用 `cn_name` 本身查表；查不到时再走 `resolve_team_alias` 的单向
+    前缀解析（竞彩把队名截成短名用）。两级都只认**表里已有的**英文别名，
+    绝不跨队猜。
+    """
     if not cn_name or not api_name:
         return False
-    aliases = team_map.get(cn_name) or []
     target = _norm_name(api_name)
-    return any(_norm_name(alias) == target for alias in aliases)
+    for key in (str(cn_name).strip(), resolve_team_alias(cn_name, team_map)):
+        if not key:
+            continue
+        aliases = team_map.get(key) or []
+        if any(_norm_name(alias) == target for alias in aliases):
+            return True
+    return False
 
 
 def _norm_name(text: Any) -> str:
     return re.sub(r'\s+', ' ', str(text or '').strip()).lower()
 
 
+#: 竞彩/澳客列表页把队名截成**最多 3 个汉字**的短名。证据是仓库里两份真实抓包：
+#: `tests/fixtures/okooo_jczq_oddsdata.html` 与 `okooo_jczq_list_20261126.html`
+#: 的 `em.ctrl_homename` / `em.ctrl_awayname`，68 个短名里**没有任何一个超过
+#: 3 个汉字**（`全北现`、`阿尔克`、`鹿岛鹿`、`国际米`、`大阪钢`、`巴黎F`、`AC米`），
+#: 且 30 个正是「表内全名的前 3 个字」（`伯恩茅`→`伯恩茅斯`、`海登海`→`海登海姆`）。
+#: 4 字不是竞彩的规则（4 字是用户日志里另一种展示面），所以这里按 3 字推。
+#:
+#: 注意 `AC米` / `巴黎F` 这类：第 3 个字符是拉丁字母，说明截断按**字符数**而不是
+#: 「汉字数」，所以索引键一律取 `name[:3]`（不区分汉字或拉丁）。
+JC_SHORT_NAME_LEN = 3
+
+
+def _short_name_candidates(cn_name: str, team_map: dict[str, list[str]]) -> list[str]:
+    """`cn_name` 可能是哪个表键的短名：只回**表里已有**的键，且只在该键更长时。
+
+    单向：短名 → 全名。竞彩截到 3 字时，`cn_name` 本身就正好 3 字（`阿尔克`、
+    `全北现`），所以长度**不能**按「> 3」过滤——只要求候选键比 `cn_name` 长。
+    """
+    text = str(cn_name or '').strip()
+    if not text:
+        return []
+    return [
+        key for key in team_map
+        if len(key) > len(text) and key.startswith(text)
+    ]
+
+
+def _same_team(*names: str, team_map: dict[str, list[str]]) -> bool:
+    """几个表键是否指向**同一支** API-Football 球队（共享任一个英文别名）。"""
+    alias_sets = [
+        {_norm_name(a) for a in (team_map.get(str(n or '').strip()) or [])}
+        for n in names
+    ]
+    alias_sets = [s for s in alias_sets if s]
+    if len(alias_sets) < 2:
+        return bool(alias_sets)
+    first = alias_sets[0]
+    return all(s & first for s in alias_sets[1:])
+
+
+def resolve_team_alias(cn_name: Any, team_map: dict[str, list[str]] | None = None) -> str:
+    """竞彩短名 → 表里的全名键；解析不出来返回空串。
+
+    **只在唯一且同队时返回**，三种情况一律返回空串（日志会点名让人确认）：
+
+      1. 名字本身就在表里（不需要解析，调用方直接用原键）；
+      2. 前缀命中**多于一个**表键，且它们不是同一支球队（跨队撞车）；
+      3. 一个都没命中。
+
+    「多于一个但指向同一支球队」是可以的：`斯特拉斯` 前缀同时命中
+    `斯特拉斯`（已在表里）与 `斯特拉斯堡`，两者共享 `Strasbourg`，这是同队。
+    """
+    table = team_map if isinstance(team_map, dict) else load_team_name_map()
+    text = str(cn_name or '').strip()
+    if not text or text in table:
+        return ''
+    candidates = _short_name_candidates(text, table)
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1 and _same_team(*candidates, team_map=table):
+        # 同队多写法：取最短的那个（最贴近竞彩展示名）。
+        return min(candidates, key=lambda key: (len(key), key))
+    return ''
+
+
+def resolve_team_alias_collisions(team_map: dict[str, list[str]] | None = None,
+                                  lengths: tuple[int, ...] = ()) -> dict[str, list[str]]:
+    """会被竞彩短名**跨队**撞上的前缀：`{前缀: [表键, …]}`。
+
+    只列出「前缀命中多个表键且不是同一支球队」的那些。调用方用它把
+    「解析不了、请人工确认」写进日志，而不是静默猜一个。
+
+    `lengths` 默认同时覆盖 3 字与 4 字两种截断面（实测竞彩写 3 字，
+    用户日志里还有一种 4 字展示面；两处都可能撞车）。
+    """
+    table = team_map if isinstance(team_map, dict) else load_team_name_map()
+    cuts = lengths or (JC_SHORT_NAME_LEN, JC_SHORT_NAME_LEN + 1)
+    collisions: dict[str, list[str]] = {}
+    for cut in cuts:
+        buckets: dict[str, list[str]] = {}
+        for key in table:
+            if len(key) <= cut:
+                continue
+            prefix = key[:cut]
+            # 只收全汉字前缀：`FC安养` 这类拉丁开头不参与，避免把 `FC` 当成队名。
+            if not all('\u4e00' <= ch <= '\u9fff' for ch in prefix):
+                continue
+            buckets.setdefault(prefix, []).append(key)
+        for prefix, keys in buckets.items():
+            if len(keys) < 2 or _same_team(*keys, team_map=table):
+                continue
+            collisions[prefix] = sorted(keys)
+    return collisions
+
+
 def _has_team_map_entry(cn_name: str, team_map: dict[str, list[str]]) -> bool:
-    return bool(cn_name) and cn_name in team_map
+    """队名能否匹配上：本身在表里，或能唯一解析成表里某支球队的短名。"""
+    text = str(cn_name or '').strip()
+    if not text:
+        return False
+    return text in team_map or bool(resolve_team_alias(text, team_map))
 
 
 # --------------------------------------------------------------------------- #
@@ -388,6 +497,7 @@ def match_fixture(rec: Any, fixtures: Any, *,
         'fixture_id': '', 'matched': False, 'reason': '', 'candidates': 0,
         'home': '', 'away': '', 'kickoff_delta_min': None, 'nearest': '',
         'unmapped_team': '', 'detail': '', 'evidence': '',
+        'window_candidates': [],
     }
 
     kickoff_epoch = shanghai_to_utc_epoch(
@@ -426,6 +536,9 @@ def match_fixture(rec: Any, fixtures: Any, *,
 
     timed = [item for item in parsed if abs(item['epoch'] - kickoff_epoch) <= tolerance]
     out['candidates'] = len(timed)
+    # 时间窗口内的候选一律带出去：队名核对不了时，日志要能点名「就是这一场」，
+    # 而不是只说「找不到」。这只是**证据**，不是匹配——`matched` 仍为 False。
+    out['window_candidates'] = _window_candidate_rows(timed, kickoff_epoch)
     if not timed:
         if parsed:
             nearest = min(parsed, key=lambda item: abs(item['epoch'] - kickoff_epoch))
@@ -438,13 +551,34 @@ def match_fixture(rec: Any, fixtures: Any, *,
         return out
 
     # 第 2 步：球队。**只查人工对照表**，不做任何相似度推断。
+    # 表里查不到时再走一次单向短名解析（竞彩把队名截成 ≤3 字）；解析出来的
+    # 一定是**表里已有的**全名键，且只在唯一/同队时成立。
+    resolved: dict[str, str] = {}
+    for name in (home_cn, away_cn):
+        if not name:
+            continue
+        if name in team_table:
+            resolved[name] = name
+            continue
+        alias = resolve_team_alias(name, team_table)
+        if alias:
+            resolved[name] = alias
     unmapped = [
         name for name in (home_cn, away_cn)
-        if name and not _has_team_map_entry(name, team_table)
+        if name and name not in resolved
     ]
     if unmapped:
         out['reason'] = 'team_not_in_map'
         out['unmapped_team'] = unmapped[0]
+        # 短名撞车（同一前缀指向不同球队）必须点名，让人确认该配哪一支；
+        # 否则「请补充」这四个字会被读成「表里没写」，而其实是被撞车挡住了。
+        collisions = resolve_team_alias_collisions(team_table)
+        hit = collisions.get(str(unmapped[0] or '').strip()[:JC_SHORT_NAME_LEN])
+        if hit:
+            out['detail'] = (
+                f'短名 {str(unmapped[0]).strip()} 同时可能是 {" / ".join(hit)}，'
+                f'不是同一支球队——不自动补，请确认本场是哪一支'
+            )
         return out
 
     confirmed = [
@@ -465,14 +599,21 @@ def match_fixture(rec: Any, fixtures: Any, *,
         )
         return out
     winner = confirmed[0]
+    # 抬头写**竞彩原始的写法**，括号里补上它是怎么解析到表里的那一支：
+    # `神户胜利(→神户胜利船)`。不写清楚，排障时会以为是表里真有一条「神户胜利」。
+    def _label(cn: str) -> str:
+        key = resolved.get(cn) or cn
+        return f'{cn}(→{key})' if key and key != cn else cn
     out.update({
         'fixture_id': winner['fixture_id'],
         'matched': True,
         'reason': 'ok',
         'home': winner['home'],
         'away': winner['away'],
+        'epoch': winner['epoch'],
         'kickoff_delta_min': round((winner['epoch'] - kickoff_epoch) / 60.0, 2),
-        'evidence': f'{home_cn}/{away_cn} ↔ {winner["home"]}/{winner["away"]}',
+        'evidence': f'{_label(home_cn)}/{_label(away_cn)} ↔ {winner["home"]}/{winner["away"]}',
+        'resolved_teams': dict(resolved),
     })
     return out
 
@@ -485,78 +626,36 @@ def match_fixture(rec: Any, fixtures: Any, *,
 #: 先说清楚这道闸**能证明什么、不能证明什么**：
 #:
 #:   中文队名是**音译**（`摩雷伦斯` = Moreirense、`埃弗顿` = Everton），所以中英
-#:   字符串相似度恒为 0——任何按字符重合的判据都救不了它。能拿到的拉丁证据只有
-#:   两类：英文缩写（`AC米兰` 里的 `AC`、`首尔FC` 里的 `FC`）与意译词
-#:   （`曼城` 的 `城` = City、`热刺` = Spurs）。这两类都不足以单独确认一支球队。
+#:   字符串相似度恒为 0——任何按字符重合的判据都救不了它。唯一的拉丁证据是
+#:   **中文名里直接写着的拉丁串**（`AC米兰` 里的 `AC`、`首尔FC` 里的 `FC`）。
 #:
-#:   所以这里的相似度**不是**「猜队名」：时间窗口 + 联赛 + 主客方向三条硬条件先把
-#:   候选压到 1~2 场，相似度只用来做最后排序与给出可复核的数字。阈值取 0.60，
-#:   意思是「至少命中一个完整词（City/United/AC）或两个意译语素」。
-#:   一条都拿不到时**不匹配**——日志照实写「仅时间与联赛对上」，绝不静默贴赔率。
+#:   **意译词根通道已在 2026-12-05 删除**。旧表把中文语素翻成英文词再跟队名比
+#:   （`巴黎`→paris/psg、`里昂`→lyon……），实测把「巴黎FC」连到
+#:   `Napoli vs Lecce`、「斯特拉斯」连着同一场——两个中文名都落在同一支无关球队
+#:   上，且每次都稳定命中同一场。猜错比不猜危险得多，所以这条通道整条废掉：
+#:   音译名只能靠 `team_name_map.json` 确认。
+#:
+#:   现在相似度只有两档，都要求**中文名里本来就有的拉丁串**与 API 队名逐词相等：
+#:     1. 去掉俱乐部后缀后完全相同 → 1.0（`首尔FC` vs `FC Seoul`）；
+#:     2. 中文名里 ≥3 字母的拉丁片段是 API 队名的一个整词 → 1.0
+#:        （`AC米兰` 的 `AC` == `Milan` 那支队的 `AC`）。
+#:   两个字母的缩写（`FC`/`SC`）**不给分**：它在几十支队名里都出现，不是证据。
+#:
+#:   因此相似度**不是**「猜队名」。时间窗口 + 联赛 + 主客方向三条硬条件先把候选
+#:   压到 1~2 场；相似度过不了闸时**不匹配**，日志照实写「时间与联赛对上了，但
+#:   队名无法核对」，并给出**可直接粘贴的建议条目**（`window_candidate` 那条路，
+#:   见 `format_window_candidate_suggestion`）。
 #:
 #:   命中的条目会打印成可直接粘进 `team_name_map.json` 的建议，人工确认后粘贴；
 #:   程序**不自动写入**（写错一次就永久错）。
 SIMILARITY_THRESHOLD = 0.60
 
-#: 中文队名里这些后缀不参与比较（`足球俱乐部`/`队`）。**不含 `city`/`united`**：
-#: 那两个词正是意译词根要匹配的目标，剔掉它们等于把证据自己删了。
+#: 中文队名里这些后缀不参与比较（`足球俱乐部`/`队`）。
 _TEAM_NOISE = ('足球俱乐部', '俱乐部', '足球', '队')
 #: 拉丁队名的通用后缀：只在「完全相同」那一档里忽略（`X FC` == `X`）。
 _LATIN_NOISE = frozenset({'fc', 'cf', 'sc', 'ac', 'afc', 'cd', 'the', 'club'})
-
-#: 中文语素 → 英文词根。**只收录能唯一指向一个词的意译**，不做拼音表：
-#: `城`=city、`联`=united、`竞技`=atletico/athletic、`流浪者`=rangers……每个词根
-#: 都是某几支队名字里的实词，命中即说明「这两个名字在说同一件事」。
-#: 这张表刻意很小：多收一个不严谨的映射，就等于多一条错配通道。
-_MORPHEME_ROOTS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ('城', ('city',)),
-    ('联', ('united',)),
-    ('流浪者', ('rangers',)),
-    ('流浪', ('rangers', 'wanderers')),
-    ('竞技', ('atletico', 'athletic', 'racing')),
-    ('体育', ('sporting', 'sport')),
-    ('皇家', ('real', 'royal')),
-    ('国际', ('internazionale', 'inter', 'international')),
-    ('米兰', ('milano', 'milan')),
-    ('马德里', ('madrid',)),
-    ('慕尼黑', ('munchen', 'munich')),
-    ('多特蒙德', ('dortmund',)),
-    ('勒沃库森', ('leverkusen',)),
-    ('阿贾克斯', ('ajax',)),
-    ('埃因霍温', ('eindhoven', 'psv')),
-    ('费耶诺德', ('feyenoord',)),
-    ('波尔图', ('porto',)),
-    ('本菲卡', ('benfica',)),
-    ('里斯本', ('sporting', 'lisbon', 'lisboa')),
-    ('凯尔特人', ('celtic',)),
-    ('格拉斯哥', ('glasgow',)),
-    ('圣日耳曼', ('germain',)),
-    ('巴黎', ('paris', 'psg')),
-    ('里昂', ('lyon',)),
-    ('马赛', ('marseille',)),
-    ('摩纳哥', ('monaco',)),
-    ('尤文图斯', ('juventus',)),
-    ('那不勒斯', ('napoli',)),
-    ('罗马', ('roma', 'rome')),
-    ('拉齐奥', ('lazio',)),
-    ('佛罗伦萨', ('fiorentina',)),
-    ('博洛尼亚', ('bologna',)),
-    ('亚特兰大', ('atalanta',)),
-    ('河床', ('river',)),
-    ('博卡', ('boca',)),
-    ('弗拉门戈', ('flamengo',)),
-    ('帕尔梅拉斯', ('palmeiras',)),
-    ('桑托斯', ('santos',)),
-    ('科林蒂安', ('corinthians',)),
-    ('圣保罗', ('paulo',)),
-    ('克鲁塞罗', ('cruzeiro',)),
-    ('水晶宫', ('crystal', 'palace')),
-    ('谢菲尔德', ('sheffield',)),
-    ('诺丁汉', ('nottingham',)),
-    ('莱斯特', ('leicester',)),
-    ('南安普顿', ('southampton',)),
-    ('狼', ('wolves', 'wolverhampton')),
-)
+#: 拉丁片段做证据的最小长度。两字母（`FC`/`SC`）在几十支球队里都出现，不是证据。
+_LATIN_FRAGMENT_MIN = 3
 
 
 def _team_tokens(name: Any) -> list[str]:
@@ -575,31 +674,20 @@ def _latin_fragments(name: Any) -> set[str]:
     return {frag.lower() for frag in re.findall(r'[A-Za-z]{2,}', str(name or ''))}
 
 
-def _morpheme_roots(name: Any) -> set[str]:
-    """中文队名里的意译词根（`曼城` → {'city'}）。"""
-    text = str(name or '')
-    roots: set[str] = set()
-    for cn, words in _MORPHEME_ROOTS:
-        if cn and cn in text:
-            roots.update(words)
-    return roots
-
-
 def team_name_similarity(cn_name: Any, api_name: Any) -> float:
-    """中文队名 ↔ API-Football 队名的相似度（0~1），只算**可复核的拉丁证据**。
+    """中文队名 ↔ API-Football 队名的相似度（0/1），只认**中文名里自带的拉丁串**。
 
-    三条通道，取最大值（每条都给「凭什么」）：
+    两档，都要求拉丁串与 API 队名的某个**整词**相等（不做子串、不做词根翻译）：
 
-      1. 拉丁片段命中：`AC米兰` 的 `AC` 出现在 `AC Milan` 里 → 1.0；
-         `首尔FC` 的 `FC` 出现在 `FC Seoul` 里 → 0.6（`FC` 太泛，只算半个证据）。
-      2. 意译词根命中：`曼城` 的 `城`→`city` 出现在 `Manchester City` 里 → 0.8；
-         命中两个词根再 +0.1（封顶 0.95）。
-      3. 完全相同（去噪声后）→ 1.0。
+      1. 去噪声后整串相同 → 1.0；
+      2. 中文名里长度 ≥3 的拉丁片段等于 API 队名的某个整词 → 1.0。
 
-    **音译对不给分**：`摩雷伦斯`/`Moreirense`、`埃弗顿`/`Everton` 都是 0。这是
-    故意的——它们只能靠 `team_name_map.json` 确认，靠字符/拼音猜就是错配。
-    因此这条函数返回 0 时，`match_fixture_by_similarity` **不会**匹配，只会
-    在日志里写明「时间与联赛对上了，但队名无法核对」。
+    **音译对不给分**：`摩雷伦斯`/`Moreirense`、`埃弗顿`/`Everton`、
+    `阿尔克马`/`AZ Alkmaar` 全是 0。这是故意的——它们只能靠
+    `team_name_map.json` 确认，靠字符/拼音/意译词根猜就是错配
+    （旧版把「巴黎FC」猜到 `Napoli`、「斯特拉斯」猜到同一场，见文件头）。
+
+    返回 0 时 `match_fixture_by_similarity` **不会**匹配，只会写「队名无法核对」。
     """
     cn_text = str(cn_name or '').strip()
     api_text = str(api_name or '').strip()
@@ -611,34 +699,18 @@ def team_name_similarity(cn_name: Any, api_name: Any) -> float:
         return 1.0
 
     api_tokens = set(right)
-    best = 0.0
-    # 1) 拉丁片段。`AC`/`FC` 这类两字母缩写太泛，单独不算对上。
     for frag in _latin_fragments(cn_text):
-        if len(frag) >= 3 and (frag in api_tokens or frag in ''.join(right)):
-            best = max(best, 1.0)
-    # 2) 意译词根
-    roots = _morpheme_roots(cn_text)
-    hits = {root for root in roots if root in api_tokens}
-    if not hits:
-        # 词根可能是词的一部分（`inter` 在 `internazionale` 里）
-        hits = {root for root in roots if any(root in token for token in api_tokens)}
-    if hits:
-        best = max(best, min(0.95, 0.8 + 0.1 * (len(hits) - 1)))
-    return round(best, 4)
+        if len(frag) >= _LATIN_FRAGMENT_MIN and frag in api_tokens:
+            return 1.0
+    return 0.0
 
 
 def similarity_evidence(cn_name: Any, api_name: Any) -> str:
     """相似度是**凭什么**给的，一行中文（日志与建议条目共用）。"""
-    frags = sorted(f for f in _latin_fragments(cn_name))
-    roots = sorted(_morpheme_roots(cn_name))
-    bits = []
-    if frags:
-        bits.append('拉丁片段 ' + '/'.join(frags))
-    if roots:
-        bits.append('意译词根 ' + '/'.join(roots))
-    if not bits:
+    frags = sorted(f for f in _latin_fragments(cn_name) if len(f) >= _LATIN_FRAGMENT_MIN)
+    if not frags:
         return '无拉丁证据（音译名，只能靠对照表确认）'
-    return '、'.join(bits) + f' → {api_name}'
+    return '拉丁片段 ' + '/'.join(frags) + f' → {api_name}'
 
 
 def _direction_matches(cn_home: str, cn_away: str, row_home: str, row_away: str,
@@ -650,8 +722,12 @@ def _direction_matches(cn_home: str, cn_away: str, row_home: str, row_away: str,
     时无法判断方向，返回 True（由相似度与时间窗口决定）。
     """
     def _known(cn: str) -> str:
-        aliases = team_map.get(cn) or []
-        return _norm_name(aliases[0]) if aliases else ''
+        # 短名先解析成表里的全名键，否则 `神户胜利` 永远拿不到 Vissel Kobe 的方向证据。
+        for key in (str(cn or '').strip(), resolve_team_alias(cn, team_map)):
+            aliases = team_map.get(key) or []
+            if aliases:
+                return _norm_name(aliases[0])
+        return ''
 
     known_home = _known(cn_home)
     known_away = _known(cn_away)
@@ -693,6 +769,7 @@ def match_fixture_by_similarity(rec: Any, fixtures: Any, *,
         'home': '', 'away': '', 'kickoff_delta_min': None, 'nearest': '',
         'unmapped_team': '', 'detail': '', 'evidence': '',
         'similarity': 0.0, 'map_suggestion': {},
+        'window_candidates': [], 'cn_home': '', 'cn_away': '',
     }
     kickoff_epoch = shanghai_to_utc_epoch(
         record.get('time') or record.get('match_time') or record.get('kickoff_time')
@@ -702,6 +779,8 @@ def match_fixture_by_similarity(rec: Any, fixtures: Any, *,
         out['reason'] = 'no_kickoff'
         return out
     home_cn, away_cn = _split_teams(record)
+    out['cn_home'] = home_cn
+    out['cn_away'] = away_cn
     # 对照表已经能逐字对上的，就不该走相似度（那是 `match_fixture` 的活）。
     if _has_team_map_entry(home_cn, team_table) and _has_team_map_entry(away_cn, team_table):
         out['reason'] = 'already_mapped'
@@ -710,7 +789,7 @@ def match_fixture_by_similarity(rec: Any, fixtures: Any, *,
     league = str(record.get('league') or record.get('league_name') or '').strip()
     tolerance = max(0, int(tolerance_minutes)) * 60
     scored: list[dict[str, Any]] = []
-    timed_count = 0
+    timed_rows: list[dict[str, Any]] = []
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -728,9 +807,12 @@ def match_fixture_by_similarity(rec: Any, fixtures: Any, *,
             continue
         if abs(epoch - kickoff_epoch) > tolerance:
             continue
-        timed_count += 1
         row_home = str(home_block.get('name') or '')
         row_away = str(away_block.get('name') or '')
+        timed_rows.append({
+            'fixture_id': str(fixture.get('id') or ''),
+            'home': row_home, 'away': row_away, 'epoch': epoch,
+        })
         if not _direction_matches(home_cn, away_cn, row_home, row_away, team_table):
             continue
         sim_home = team_name_similarity(home_cn, row_home)
@@ -747,7 +829,9 @@ def match_fixture_by_similarity(rec: Any, fixtures: Any, *,
             'home': row_home, 'away': row_away, 'epoch': epoch,
             'similarity': score, 'sim_home': sim_home, 'sim_away': sim_away,
         })
+    timed_count = len(timed_rows)
     out['candidates'] = timed_count
+    out['window_candidates'] = _window_candidate_rows(timed_rows, kickoff_epoch)
     passed = [item for item in scored if item['similarity'] >= threshold]
     if not passed:
         out['reason'] = 'similarity_below_threshold'
@@ -777,6 +861,7 @@ def match_fixture_by_similarity(rec: Any, fixtures: Any, *,
         'reason': 'ok',
         'home': winner['home'],
         'away': winner['away'],
+        'epoch': winner['epoch'],
         'kickoff_delta_min': round((winner['epoch'] - kickoff_epoch) / 60.0, 2),
         'similarity': winner['similarity'],
         'evidence': (
@@ -786,15 +871,20 @@ def match_fixture_by_similarity(rec: Any, fixtures: Any, *,
             f'{similarity_evidence(away_cn, winner["away"])}）'
         ),
         'map_suggestion': {
-            home_cn: [winner['home']],
-            away_cn: [winner['away']],
+            (resolve_team_alias(home_cn, team_table) or home_cn): [winner['home']],
+            (resolve_team_alias(away_cn, team_table) or away_cn): [winner['away']],
         },
     })
     return out
 
 
 def format_similarity_log(match: dict[str, Any], league: str = '') -> str:
-    """相似度兜底的一行日志：命中写相似度与可粘贴的建议条目，未命中写原因。"""
+    """相似度兜底的一行日志：命中写相似度与可粘贴的建议条目，未命中写原因。
+
+    未命中时**必须点名窗口内到底是哪几场**（`format_window_candidate_log`）：
+    旧日志只写「时间窗口内 N 场」，读者分不清「没找到」和「找到了但不认」——
+    用户 2026-12-05 的现场就是后者（悉尼FC 的正确 fixture 明明被列出来了）。
+    """
     info = match if isinstance(match, dict) else {}
     prefix = f'league={league} ' if league else ''
     if info.get('matched'):
@@ -808,11 +898,13 @@ def format_similarity_log(match: dict[str, Any], league: str = '') -> str:
         return 'ℹ️ [市场主源] 相似度兜底：记录里没有开球时间'
     if reason == 'similarity_below_threshold':
         detail = str(info.get('detail') or '')
-        return (
+        head = (
             f"ℹ️ [市场主源] 相似度兜底未命中：时间窗口内 {info.get('candidates') or 0} 场，"
             f'没有可核对的队名证据（阈值 {SIMILARITY_THRESHOLD:.2f}）'
             + (f'；{detail}' if detail else '')
         )
+        named = format_window_candidate_log(info)
+        return head + (f'\n      {named}' if named else '')
     if reason == 'ambiguous':
         return (
             'ℹ️ [市场主源] 相似度兜底未命中：多条候选相似度接近，'
@@ -828,6 +920,97 @@ def format_map_suggestion(match: dict[str, Any]) -> str:
     if not isinstance(suggestion, dict) or not suggestion:
         return ''
     return json.dumps(suggestion, ensure_ascii=False, indent=2)
+
+
+def _window_candidate_rows(timed: list[dict[str, Any]], kickoff_epoch: int) -> list[dict[str, Any]]:
+    """时间窗口内的候选，带上 fixture id / 队名 / 时间差（日志与建议条目共用）。"""
+    rows: list[dict[str, Any]] = []
+    for item in timed:
+        rows.append({
+            'fixture_id': str(item.get('fixture_id') or ''),
+            'home': str(item.get('home') or ''),
+            'away': str(item.get('away') or ''),
+            'kickoff_delta_min': round((int(item.get('epoch') or kickoff_epoch) - kickoff_epoch) / 60.0, 2),
+        })
+    rows.sort(key=lambda row: abs(float(row.get('kickoff_delta_min') or 0.0)))
+    return rows
+
+
+def describe_window_candidates(info: dict[str, Any], limit: int = 3) -> str:
+    """窗口候选的一行文字：`1593713 Sydney vs Melbourne Victory（时间差 0 分钟）`。
+
+    用户在日志里必须看到**具体是哪一场**——旧日志只写「时间窗口内 3 场候选」，
+    读者无法判断到底是「没找到」还是「找到了但不认」。
+    """
+    holder = info if isinstance(info, dict) else {}
+    rows = [r for r in (holder.get('window_candidates') or []) if isinstance(r, dict)]
+    if not rows:
+        return ''
+    parts = [
+        f"{row.get('fixture_id') or '-'} {row.get('home') or '?'} vs {row.get('away') or '?'}"
+        f"（时间差 {row.get('kickoff_delta_min')} 分钟）"
+        for row in rows[:limit]
+    ]
+    more = f'…还有 {len(rows) - limit} 场' if len(rows) > limit else ''
+    return '；'.join(parts) + more
+
+
+def format_window_candidate_suggestion(info: dict[str, Any]) -> str:
+    """队名核对不了、但窗口内恰好只剩一个候选时，给**可粘贴**的建议条目。
+
+    这是用户 2026-12-05 的明确要求：
+
+      > 窗口内唯一候选 1593713 Sydney vs Melbourne Victory，因队名不在对照表无法
+      > 确认 —— 要能直接粘进 `team_name_map.json`，不是只告诉我修不了。
+
+    只在「时间窗口内只剩 1 场」时给建议。2 场以上就不知道该配哪一场，宁可不说。
+    建议**只打印、绝不写入**：写错一次就永久错，人工确认仍然必要。
+    """
+    holder = info if isinstance(info, dict) else {}
+    if holder.get('matched'):
+        return ''
+    rows = [r for r in (holder.get('window_candidates') or []) if isinstance(r, dict)]
+    if len(rows) != 1:
+        return ''
+    row = rows[0]
+    home_cn = str(holder.get('cn_home') or '').strip()
+    away_cn = str(holder.get('cn_away') or '').strip()
+    if not (home_cn and away_cn):
+        return ''
+    suggestion = {home_cn: [row.get('home') or ''], away_cn: [row.get('away') or '']}
+    if not all(suggestion[cn][0] for cn in suggestion):
+        return ''
+    return json.dumps(suggestion, ensure_ascii=False, indent=2)
+
+
+def format_window_candidate_log(info: dict[str, Any]) -> str:
+    """窗口内候选的一行日志 + （唯一候选时）可粘贴的建议条目。
+
+    返回空串表示这条日志不该打印（已匹配 / 窗口内没有候选）。
+    """
+    holder = info if isinstance(info, dict) else {}
+    if holder.get('matched'):
+        return ''
+    rows = [r for r in (holder.get('window_candidates') or []) if isinstance(r, dict)]
+    if not rows:
+        return ''
+    listed = describe_window_candidates(holder)
+    if len(rows) == 1:
+        head = (
+            f"ℹ️ [市场主源] 时间窗口内唯一候选 {listed}，"
+            f"但队名不在 team_name_map.json，无法确认（不猜、不贴这场赔率）"
+        )
+    else:
+        head = f"ℹ️ [市场主源] 时间窗口内 {len(rows)} 场候选：{listed}"
+    suggestion = format_window_candidate_suggestion(holder)
+    if suggestion:
+        body = '\n'.join('         ' + line for line in suggestion.splitlines())
+        return (
+            head
+            + '\n      📝 [市场主源] 确认这是本场后，把下面两条粘进 team_name_map.json 的 "teams" 里：\n'
+            + body
+        )
+    return head
 
 
 def _parse_api_date(value: Any) -> datetime | None:
@@ -867,14 +1050,17 @@ def format_match_log(match: dict[str, Any], league: str = '') -> str:
             + (f'，最近一场是 {nearest}' if nearest else '')
         )
     if reason == 'team_not_in_map':
+        detail = str(info.get('detail') or '').strip()
         return (
             f"ℹ️ [市场主源] 未匹配：队名 {info.get('unmapped_team') or '-'} "
             f"不在 team_name_map.json，请补充"
+            + (f'｜{detail}' if detail else '')
         )
     if reason == 'team_mismatch':
+        listed = describe_window_candidates(info) or str(info.get('detail') or '-')
         return (
             f"ℹ️ [市场主源] 未匹配：时间窗口内 {info.get('candidates') or 0} 场候选，"
-            f"队名均不在对照表（{info.get('detail') or '-'}）"
+            f"队名均不在对照表（{listed}）"
         )
     if reason == 'ambiguous':
         return (
@@ -955,153 +1141,507 @@ class FixtureScheduleFetcher:
 EMBEDDED_TEAM_NAME_MAP: dict[str, Any] = {
     "schema_version": 1,
     "kind": "team_name_map",
-    "note": "澳客/500 中文队名 → API-Football 英文队名。这是**唯一**的队名匹配依据（不做拼音/编辑距离相似度）。表里没有的队名一律不匹配，日志会点名「请补充」。confidence=high 的是与 API-Football 官方队名逐一核对过的（本轮用真实 /fixtures 返回核对）；confidence=review 的按常见中文译名收录，**需要用户核对**后才算确认——核对方式：跑一轮，看日志里有没有 `未匹配：队名 X 不在 team_name_map.json，请补充`，或看 31 表来源列是否出现了本该是「外比」却是「澳比」的行。",
+    "note": "澳客/500 竞彩中文队名 → API-Football 官方队名。这是**唯一**的队名匹配依据（不做拼音/编辑距离相似度）。表里没有的队名一律不匹配，日志会点名「请补充」。本轮（2026-12-05）每条英文名都取自 API-Football 真实返回：`/teams?league=<id>&season=<season>` 的 `team.name`，逐条核对后才落表；核对用的原始快照在 tests/fixtures/api_football_teams_snapshot.json，测试会断言本表里的每个英文名都出现在那份快照里（不臆造拉丁名）。team id 也一并记录在 note 之外的快照里，便于复核「这个中文名指的是哪一支球队」。 旧表里三条英文名（深圳新鹏城=Shenzhen Peng City、沧州雄狮=Cangzhou Mighty Lions、西部联=Western United）在 2026-12-05 的联赛名单里查不到（这三支队当季不在对应顶级/次级联赛的 `/teams?league=` 返回里），所以本轮不落表：它们不会出现在任何一场 API-Football 赛程里，留着只会让人以为已覆盖。等它们回到名单里再补。",
     "teams": {
-        "埃弗顿": ["Everton"],
-        "利物浦": ["Liverpool"],
-        "富勒姆": ["Fulham"],
-        "伯恩茅斯": ["Bournemouth"],
-        "布莱顿": ["Brighton", "Brighton & Hove Albion"],
-        "纽卡斯尔": ["Newcastle", "Newcastle United"],
-        "水晶宫": ["Crystal Palace"],
-        "赫尔城": ["Hull City"],
-        "桑德兰": ["Sunderland"],
-        "热刺": ["Tottenham", "Tottenham Hotspur"],
-        "阿森纳": ["Arsenal"],
-        "曼城": ["Manchester City"],
-        "曼联": ["Manchester United"],
-        "切尔西": ["Chelsea"],
-        "阿斯顿维拉": ["Aston Villa"],
-        "西汉姆": ["West Ham", "West Ham United"],
-        "狼队": ["Wolves", "Wolverhampton Wanderers"],
-        "诺丁汉森林": ["Nottingham Forest"],
-        "布伦特福德": ["Brentford"],
-        "莱斯特城": ["Leicester", "Leicester City"],
-        "利兹联": ["Leeds", "Leeds United"],
-        "伯恩利": ["Burnley"],
-        "瓦伦西亚": ["Valencia"],
-        "奥萨苏纳": ["Osasuna"],
-        "拉科鲁尼亚": ["Deportivo La Coruna"],
-        "巴塞罗那": ["Barcelona"],
-        "巴萨": ["Barcelona"],
-        "塞尔塔": ["Celta Vigo"],
-        "比利亚雷亚尔": ["Villarreal"],
-        "皇家社会": ["Real Sociedad"],
-        "塞维利亚": ["Sevilla"],
-        "皇家马德里": ["Real Madrid"],
-        "皇马": ["Real Madrid"],
-        "马竞": ["Atletico Madrid"],
-        "马德里竞技": ["Atletico Madrid"],
-        "毕尔巴鄂竞技": ["Athletic Club", "Athletic Bilbao"],
-        "贝蒂斯": ["Real Betis", "Betis"],
-        "赫塔费": ["Getafe"],
-        "西班牙人": ["Espanyol"],
-        "赫罗纳": ["Girona"],
-        "巴列卡诺": ["Rayo Vallecano"],
-        "阿拉维斯": ["Alaves"],
-        "马略卡": ["Mallorca"],
-        "埃尔切": ["Elche"],
-        "莱万特": ["Levante"],
-        "皇家奥维耶多": ["Real Oviedo"],
-        "拜仁": ["Bayern Munich", "Bayern München"],
-        "拜仁慕尼黑": ["Bayern Munich", "Bayern München"],
-        "多特蒙德": ["Borussia Dortmund", "Dortmund"],
-        "莱比锡红牛": ["RB Leipzig", "Leipzig"],
-        "勒沃库森": ["Bayer Leverkusen", "Leverkusen"],
-        "法兰克福": ["Eintracht Frankfurt", "Frankfurt"],
-        "斯图加特": ["VfB Stuttgart", "Stuttgart"],
-        "沃尔夫斯堡": ["VfL Wolfsburg", "Wolfsburg"],
-        "门兴": ["Borussia Monchengladbach", "Monchengladbach"],
-        "云达不莱梅": ["Werder Bremen", "Bremen"],
-        "弗赖堡": ["Freiburg"],
-        "海登海姆": ["Heidenheim", "1. FC Heidenheim"],
-        "霍芬海姆": ["Hoffenheim"],
-        "美因茨": ["Mainz", "Mainz 05"],
-        "奥格斯堡": ["Augsburg"],
-        "柏林联合": ["Union Berlin", "1. FC Union Berlin"],
-        "波鸿": ["Bochum"],
-        "圣保利": ["St. Pauli", "Sankt Pauli"],
-        "科隆": ["Cologne", "1. FC Koln"],
-        "汉堡": ["Hamburg", "Hamburger SV"],
-        "尤文图斯": ["Juventus"],
-        "国际米兰": ["Inter", "Inter Milan"],
-        "AC米兰": ["AC Milan", "Milan"],
-        "那不勒斯": ["Napoli"],
-        "罗马": ["Roma", "AS Roma"],
-        "拉齐奥": ["Lazio"],
-        "亚特兰大": ["Atalanta"],
-        "佛罗伦萨": ["Fiorentina"],
-        "博洛尼亚": ["Bologna"],
-        "都灵": ["Torino"],
-        "乌迪内斯": ["Udinese"],
-        "热那亚": ["Genoa"],
-        "巴黎圣日耳曼": ["Paris Saint Germain", "PSG"],
-        "马赛": ["Marseille", "Olympique Marseille"],
-        "里昂": ["Lyon", "Olympique Lyonnais"],
-        "摩纳哥": ["Monaco", "AS Monaco"],
-        "里尔": ["Lille", "LOSC Lille"],
-        "尼斯": ["Nice", "OGC Nice"],
-        "朗斯": ["Lens", "RC Lens"],
-        "雷恩": ["Rennes", "Stade Rennais"],
-        "摩雷伦斯": ["Moreirense"],
-        "圣克拉拉": ["Santa Clara"],
-        "本菲卡": ["Benfica"],
-        "波尔图": ["Porto", "FC Porto"],
-        "里斯本竞技": ["Sporting CP", "Sporting Lisbon"],
-        "布拉加": ["Braga", "SC Braga"],
-        "卡萨皮亚": ["Casa Pia"],
-        "阿贾克斯": ["Ajax"],
-        "埃因霍温": ["PSV", "PSV Eindhoven"],
-        "费耶诺德": ["Feyenoord"],
-        "阿尔克马尔": ["AZ Alkmaar", "AZ"],
-        "凯尔特人": ["Celtic"],
-        "格拉斯哥流浪者": ["Rangers"],
-        "加拉塔萨雷": ["Galatasaray"],
-        "费内巴切": ["Fenerbahce"],
-        "贝西克塔斯": ["Besiktas"],
-        "上海海港": ["Shanghai Port", "Shanghai SIPG"],
+        "AC米兰": ["AC Milan"],
+        "FC安养": ["FC Anyang"],
+        "FC达拉斯": ["FC Dallas"],
+        "上海海港": ["SHANGHAI SIPG"],
         "上海申花": ["Shanghai Shenhua"],
+        "不伦瑞克": ["Eintracht Braunschweig"],
+        "不莱梅": ["Werder Bremen"],
+        "东京FC": ["FC Tokyo"],
+        "东京绿茵": ["Tokyo Verdy"],
+        "东莞莞联": ["Dongguan United"],
+        "中央海岸水手": ["Central Coast Mariners"],
+        "乌得勒支": ["Utrecht"],
+        "乌迪内斯": ["Udinese"],
+        "云南玉昆": ["Yunnan Yukun"],
+        "云达不莱梅": ["Werder Bremen"],
+        "亚特兰大": ["Atalanta"],
+        "亚特兰大联": ["Atlanta United FC"],
+        "亨克": ["Genk"],
+        "京都不死鸟": ["Kyoto Sanga"],
+        "什鲁斯伯里": ["Shrewsbury"],
+        "仁川联": ["Incheon United"],
+        "仙台维加泰": ["Vegalta Sendai"],
+        "伊普斯维奇": ["Ipswich"],
+        "休斯顿迪纳摩": ["Houston Dynamo"],
+        "伯恩利": ["Burnley"],
+        "伯恩茅斯": ["Bournemouth"],
+        "伯明翰": ["Birmingham"],
+        "佛罗伦萨": ["Fiorentina"],
+        "光州FC": ["Gwangju FC"],
+        "克莱蒙": ["Clermont Foot"],
+        "克雷塔罗": ["Club Queretaro"],
+        "克雷莫纳": ["Cremonese"],
+        "克鲁": ["Crewe"],
+        "克鲁塞罗": ["Cruzeiro"],
+        "全北现代": ["Jeonbuk Motors"],
+        "全南天龙": ["Jeonnam Dragons"],
+        "八户云雀": ["Vanraure Hachinohe"],
+        "兰斯": ["Reims"],
+        "兹沃勒": ["PEC Zwolle"],
+        "内卡萨": ["Necaxa"],
+        "冈山绿雉": ["Fagiano Okayama"],
+        "凯尔特人": ["Celtic"],
+        "凯泽斯劳滕": ["1. FC Kaiserslautern"],
+        "切塞纳": ["Cesena"],
+        "切尔西": ["Chelsea"],
+        "利兹联": ["Leeds"],
+        "利物浦": ["Liverpool"],
+        "前进之鹰": ["GO Ahead Eagles"],
+        "剑桥联": ["Cambridge United"],
+        "加拉塔萨雷": ["Galatasaray"],
+        "加济安泰普": ["Gaziantep FK"],
+        "加的斯": ["Cadiz"],
+        "勒沃库森": ["Bayer Leverkusen"],
+        "勒芒": ["Le Mans"],
+        "勒阿弗尔": ["Le Havre"],
         "北京国安": ["Beijing Guoan"],
-        "山东泰山": ["Shandong Taishan", "Shandong Luneng"],
-        "成都蓉城": ["Chengdu Rongcheng"],
-        "浙江队": ["Zhejiang", "Zhejiang FC"],
-        "天津津门虎": ["Tianjin Jinmen Tiger", "Tianjin TEDA"],
-        "武汉三镇": ["Wuhan Three Towns"],
-        "长春亚泰": ["Changchun Yatai"],
-        "河南队": ["Henan", "Henan Songshan Longmen"],
-        "梅州客家": ["Meizhou Hakka"],
-        "青岛海牛": ["Qingdao Hainiu"],
-        "深圳新鹏城": ["Shenzhen Peng City"],
-        "沧州雄狮": ["Cangzhou Mighty Lions"],
+        "北安普顿": ["Northampton"],
+        "千叶市原": ["JEF United Chiba"],
+        "华盛顿联": ["DC United"],
+        "南京城市": ["Nanjing City"],
+        "南安普顿": ["Southampton"],
+        "南特": ["Nantes"],
         "南通支云": ["Nantong Zhiyun"],
-        "横滨水手": ["Yokohama F. Marinos"],
-        "川崎前锋": ["Kawasaki Frontale"],
-        "浦和红钻": ["Urawa Red Diamonds"],
-        "鹿岛鹿角": ["Kashima Antlers"],
-        "神户胜利船": ["Vissel Kobe"],
-        "全北现代": ["Jeonbuk Hyundai Motors"],
-        "蔚山现代": ["Ulsan Hyundai"],
-        "首尔FC": ["FC Seoul"],
+        "南锡": ["Nancy"],
+        "博卡青年": ["Boca Juniors"],
+        "博塔弗戈": ["Botafogo"],
+        "博尔顿": ["Bolton"],
+        "博洛尼亚": ["Bologna"],
+        "卡利亚里": ["Cagliari"],
+        "卡坦扎罗": ["Catanzaro"],
+        "卡尔斯鲁厄": ["Karlsruher SC"],
+        "卡斯帕萨": ["Kasımpaşa"],
+        "卡斯特利翁": ["Castellón"],
+        "卡萨皮亚": ["Casa Pia"],
+        "卡迪夫城": ["Cardiff"],
+        "卢顿": ["Luton"],
+        "吉尔维森特": ["GIL Vicente"],
+        "吉林汉姆": ["Gillingham"],
+        "吉马良斯": ["Vitória SC"],
+        "名古屋鲸八": ["Nagoya Grampus"],
+        "哈德斯菲尔德": ["Huddersfield"],
+        "哈茨": ["Heart Of Midlothian"],
+        "哥伦布机员": ["Columbus Crew"],
+        "哥兹特佩": ["Göztepe"],
+        "四川九牛": ["Sichuan Jiuniu"],
+        "国民": ["Nacional"],
+        "国米": ["Inter"],
+        "国际米兰": ["Inter"],
+        "图卢兹": ["Toulouse"],
+        "圣何塞地震": ["San Jose Earthquakes"],
+        "圣保利": ["FC St. Pauli"],
+        "圣保罗": ["Sao Paulo"],
+        "圣克拉拉": ["Santa Clara"],
+        "圣吉尔联": ["Union St. Gilloise"],
+        "圣图尔登": ["St. Truiden"],
+        "圣埃蒂安": ["Saint Etienne"],
+        "圣洛伦索": ["San Lorenzo"],
+        "圣米伦": ["ST Mirren"],
+        "圣约翰斯通": ["ST Johnstone"],
+        "圣菲联合": ["Union Santa Fe"],
+        "圣路易斯城": ["St. Louis City"],
+        "圣路易斯竞技": ["Atletico San Luis"],
+        "圣迭戈FC": ["San Diego"],
+        "坎布尔": ["Cambuur"],
+        "埃克塞尔西奥": ["Excelsior"],
+        "埃克塞特": ["Exeter City"],
+        "埃因霍温": ["PSV Eindhoven"],
+        "埃因霍温FC": ["FC Eindhoven"],
+        "埃尔切": ["Elche"],
+        "埃尔弗斯贝格": ["SV Elversberg"],
+        "埃弗顿": ["Everton"],
+        "埃斯托里尔": ["Estoril"],
+        "埃瓦尔": ["Eibar"],
+        "埃门": ["Emmen"],
+        "城南FC": ["Seongnam FC"],
+        "基尔": ["Holstein Kiel"],
+        "基尔马诺克": ["Kilmarnock"],
+        "堪萨斯城竞技": ["Sporting Kansas City"],
+        "塞尔塔": ["Celta Vigo"],
+        "塞维利亚": ["Sevilla"],
         "墨尔本城": ["Melbourne City"],
         "墨尔本胜利": ["Melbourne Victory"],
-        "悉尼FC": ["Sydney FC"],
-        "西悉尼流浪者": ["Western Sydney Wanderers"],
-        "中央海岸水手": ["Central Coast Mariners"],
-        "阿德莱德联": ["Adelaide United"],
+        "墨西哥美洲": ["Club America"],
+        "夏洛特FC": ["Charlotte"],
+        "多伦多FC": ["Toronto FC"],
+        "多德雷赫特": ["Dordrecht"],
+        "多特": ["Borussia Dortmund"],
+        "多特蒙德": ["Borussia Dortmund"],
+        "大分三神": ["Oita Trinita"],
+        "大宫松鼠": ["Omiya Ardija"],
+        "大巴黎": ["Paris Saint Germain"],
+        "大田市民": ["Daejeon Citizen"],
+        "大连英博": ["Dalian Zhixing"],
+        "大邱FC": ["Daegu FC"],
+        "大阪樱花": ["Cerezo Osaka"],
+        "大阪钢巴": ["Gamba Osaka"],
+        "天津津门虎": ["Tianjin Teda"],
+        "奈梅亨": ["NEC Nijmegen"],
+        "奥克兰FC": ["Auckland"],
+        "奥兰多城": ["Orlando City SC"],
+        "奥德赫弗利": ["OH Leuven"],
+        "奥斯": ["FC OSS"],
+        "奥斯汀FC": ["Austin"],
+        "奥斯纳布吕克": ["VfL Osnabrück"],
+        "奥格斯堡": ["FC Augsburg"],
+        "奥维耶多": ["Oviedo"],
+        "奥萨苏纳": ["Osasuna"],
+        "女王公园": ["QPR"],
+        "威尼斯": ["Venezia"],
+        "威廉二世": ["Willem II"],
+        "威科姆": ["Wycombe"],
+        "安养": ["FC Anyang"],
+        "安德莱赫特": ["Anderlecht"],
+        "安特卫普": ["Antwerp"],
+        "安道尔": ["FC Andorra"],
+        "富勒姆": ["Fulham"],
+        "富山胜利": ["Kataller Toyama"],
+        "富川FC": ["Bucheon FC 1995"],
+        "尤文": ["Juventus"],
+        "尤文图斯": ["Juventus"],
+        "尼斯": ["Nice"],
+        "山东泰山": ["Shandong Luneng"],
+        "山形山神": ["Montedio Yamagata"],
+        "川崎前锋": ["Kawasaki Frontale"],
+        "巴伊亚": ["Bahia"],
+        "巴列卡诺": ["Rayo Vallecano"],
+        "巴利亚多利德": ["Valladolid"],
+        "巴勒莫": ["Palermo"],
+        "巴塞罗那": ["Barcelona"],
+        "巴恩斯利": ["Barnsley"],
+        "巴拉纳竞技": ["Atletico Paranaense"],
+        "巴萨": ["Barcelona"],
+        "巴萨克赛尔": ["Başakşehir"],
+        "巴西国际": ["Internacional"],
+        "巴黎": ["Paris Saint Germain"],
+        "巴黎FC": ["Paris FC"],
+        "巴黎圣日耳曼": ["Paris Saint Germain"],
+        "布伦特福德": ["Brentford"],
+        "布尔戈斯": ["Burgos"],
+        "布拉加": ["SC Braga"],
+        "布拉甘蒂诺": ["RB Bragantino"],
+        "布洛涅": ["Boulogne"],
+        "布莱克本": ["Blackburn"],
+        "布莱克浦": ["Blackpool"],
+        "布莱顿": ["Brighton"],
+        "布里斯托城": ["Bristol City"],
         "布里斯班狮吼": ["Brisbane Roar"],
-        "惠灵顿凤凰": ["Wellington Phoenix"],
-        "珀斯光荣": ["Perth Glory"],
-        "西部联": ["Western United"],
-        "奥克兰FC": ["Auckland FC"],
-        "博卡青年": ["Boca Juniors"],
-        "河床": ["River Plate"],
-        "弗拉门戈": ["Flamengo"],
+        "布雷斯特": ["Stade Brestois 29"],
+        "布雷达": ["NAC Breda"],
+        "布鲁日": ["Club Brugge KV"],
+        "希伯尼安": ["Hibernian"],
+        "希洪竞技": ["Sporting Gijon"],
+        "帕丘卡": ["CF Pachuca"],
         "帕尔梅拉斯": ["Palmeiras"],
+        "帕尔马": ["Parma"],
+        "帕德博恩": ["SC Paderborn 07"],
+        "广岛三箭": ["Sanfrecce Hiroshima"],
+        "广西恒宸": ["Guangxi Hengchen"],
+        "庆南FC": ["Gyeongnam FC"],
+        "延边龙鼎": ["Yanbian Longding"],
+        "弗拉门戈": ["Flamengo"],
+        "弗洛西诺内": ["Frosinone"],
+        "弗赖堡": ["SC Freiburg"],
+        "弗鲁米嫩塞": ["Fluminense"],
+        "彼得堡": ["Peterborough"],
+        "德岛漩涡": ["Tokushima Vortis"],
+        "德比郡": ["Derby"],
+        "德累斯顿": ["Dynamo Dresden"],
+        "恩波利": ["Empoli"],
+        "悉尼FC": ["Sydney"],
+        "惠灵顿凤凰": ["Wellington Phoenix"],
+        "成都蓉城": ["Chengdu Better City"],
+        "托卢卡": ["Toluca"],
+        "拉努斯": ["Lanus"],
+        "拉斯帕尔马斯": ["Las Palmas"],
+        "拉普拉塔体操": ["Gimnasia L.P."],
+        "拉普拉塔大学生": ["Estudiantes L.P."],
+        "拉瓦勒": ["Laval"],
+        "拉科鲁尼亚": ["Deportivo La Coruna"],
+        "拉齐奥": ["Lazio"],
+        "拜仁": ["Bayern München"],
+        "拜仁慕尼黑": ["Bayern München"],
+        "提格雷": ["Tigre"],
+        "摩德纳": ["Modena"],
+        "摩纳哥": ["Monaco"],
+        "摩雷伦斯": ["Moreirense"],
+        "敦刻尔克": ["Dunkerque"],
+        "斯图加特": ["VfB Stuttgart"],
+        "斯托克城": ["Stoke City"],
+        "斯旺西": ["Swansea"],
+        "斯温登": ["Swindon Town"],
+        "斯特拉斯": ["Strasbourg"],
+        "斯特拉斯堡": ["Strasbourg"],
+        "新潟天鹅": ["Albirex Niigata"],
+        "新英格兰革命": ["New England Revolution"],
+        "无锡吴钩": ["Wuxi Wugou"],
+        "昂热": ["Angers"],
+        "明尼苏达联": ["Minnesota United FC"],
+        "普利茅斯": ["Plymouth"],
+        "普埃布拉": ["Puebla"],
+        "普雷斯顿": ["Preston"],
+        "曼城": ["Manchester City"],
+        "曼联": ["Manchester United"],
+        "朗斯": ["Lens"],
+        "本菲卡": ["Benfica"],
+        "札幌冈萨多": ["Consadole Sapporo"],
+        "朴茨茅斯": ["Portsmouth"],
+        "林肯城": ["Lincoln"],
+        "柏太阳神": ["Kashiwa Reysol"],
+        "柏林联合": ["Union Berlin"],
+        "柏林赫塔": ["Hertha BSC"],
+        "查尔顿": ["Charlton"],
+        "标准列日": ["Standard Liege"],
+        "根特": ["Gent"],
+        "格勒诺布尔": ["Grenoble"],
+        "格拉夫夏普": ["De Graafschap"],
+        "格拉斯哥流浪者": ["Rangers"],
+        "格拉纳达": ["Granada CF"],
+        "格林斯比": ["Grimsby"],
+        "格罗宁根": ["Groningen"],
+        "格雷米奥": ["Gremio"],
+        "桑坦德竞技": ["Racing Santander"],
+        "桑德兰": ["Sunderland"],
         "桑托斯": ["Santos"],
+        "桑托斯拉古纳": ["Santos Laguna"],
+        "桑普多利亚": ["Sampdoria"],
+        "梅州客家": ["Meizhou Kejia"],
+        "梅斯": ["Metz"],
+        "梅赫伦": ["KV Mechelen"],
+        "横滨FC": ["Yokohama FC"],
+        "横滨水手": ["Yokohama F. Marinos"],
+        "欧塞尔": ["Auxerre"],
+        "武汉三镇": ["Wuhan Three Towns"],
+        "比利亚雷亚尔": ["Villarreal"],
+        "比勒菲尔德": ["Arminia Bielefeld"],
+        "比萨": ["Pisa"],
+        "毕尔巴鄂": ["Athletic Club"],
+        "毕尔巴鄂竞技": ["Athletic Club"],
+        "水原FC": ["Suwon City FC"],
+        "水原三星": ["Suwon Bluewings"],
+        "水户蜀葵": ["Mito Hollyhock"],
+        "水晶宫": ["Crystal Palace"],
+        "汉堡": ["Hamburger SV"],
+        "汉诺威": ["Hannover 96"],
+        "汉诺威96": ["Hannover 96"],
+        "江原FC": ["Gangwon FC"],
+        "沃伦丹": ["FC Volendam"],
+        "沃尔夫斯堡": ["VfL Wolfsburg"],
+        "沃尔索尔": ["Walsall"],
+        "沃特福德": ["Watford"],
+        "沈阳城市": ["Shenyang Urban"],
+        "沙佩科恩斯": ["Chapecoense-sc"],
+        "沙勒罗瓦": ["Charleroi"],
+        "沙尔克04": ["FC Schalke 04"],
+        "河南队": ["Henan Jianye"],
+        "河床": ["River Plate"],
+        "法兰克福": ["Eintracht Frankfurt"],
+        "法马利康": ["Famalicao"],
+        "波城": ["PAU"],
+        "波尔图": ["FC Porto"],
+        "波特兰伐木者": ["Portland Timbers"],
+        "波鸿": ["VfL Bochum"],
+        "洛杉矶FC": ["Los Angeles FC"],
+        "洛杉矶银河": ["Los Angeles Galaxy"],
+        "洛里昂": ["Lorient"],
+        "流浪者": ["Rangers"],
+        "济州联": ["Jeju United FC"],
+        "浙江队": ["Hangzhou Greentown"],
+        "浦和红钻": ["Urawa"],
+        "浦项制铁": ["Pohang Steelers"],
+        "海伦芬": ["Heerenveen"],
+        "海牙": ["ADO Den Haag"],
+        "海登海姆": ["1. FC Heidenheim"],
+        "清水心跳": ["Shimizu S-pulse"],
+        "温哥华白帽": ["Vancouver Whitecaps"],
+        "湘南比马": ["Shonan Bellmare"],
+        "热刺": ["Tottenham"],
+        "热那亚": ["Genoa"],
+        "牛津联": ["Oxford United"],
+        "特兰米尔": ["Tranmere"],
+        "特内里费": ["Tenerife"],
+        "特尔斯达": ["Telstar"],
+        "特拉布宗": ["Trabzonspor"],
+        "特温特": ["Twente"],
+        "特鲁瓦": ["Estac Troyes"],
+        "独立队": ["Independiente"],
+        "狼队": ["Wolves"],
+        "珀斯光荣": ["Perth Glory"],
+        "班菲尔德": ["Banfield"],
+        "瓜达拉哈拉": ["Guadalajara Chivas"],
+        "瓦伦西亚": ["Valencia"],
+        "瓦尔韦克": ["Waalwijk"],
+        "瓦斯科达伽马": ["Vasco DA Gama"],
+        "甘冈": ["Guingamp"],
+        "甲府风林": ["Ventforet Kofu"],
+        "町田泽维亚": ["Machida Zelvia"],
+        "登博斯": ["Den Bosch"],
+        "皇家奥维耶多": ["Oviedo"],
+        "皇家盐湖城": ["Real Salt Lake"],
+        "皇家社会": ["Real Sociedad"],
+        "皇家贝蒂斯": ["Real Betis"],
+        "皇家马德里": ["Real Madrid"],
+        "皇马": ["Real Madrid"],
+        "磐田喜悦": ["Jubilo Iwata"],
+        "神户胜利船": ["Vissel Kobe"],
+        "福冈黄蜂": ["Avispa Fukuoka"],
+        "福尔柯克": ["Falkirk"],
+        "秋田蓝色闪电": ["Blaublitz Akita"],
+        "科尔多瓦": ["Cordoba"],
+        "科尔多瓦塔列雷斯": ["Talleres Cordoba"],
+        "科尼亚体育": ["Konyaspor"],
         "科林蒂安": ["Corinthians"],
-        "圣保罗": ["Sao Paulo"],
-        "克鲁塞罗": ["Cruzeiro"],
-        "米内罗竞技": ["Atletico Mineiro"],
+        "科特布斯": ["Energie Cottbus"],
+        "科特赖克": ["Kortrijk"],
+        "科罗拉多急流": ["Colorado Rapids"],
+        "科莫": ["Como"],
+        "科贾埃利": ["Kocaelispor"],
+        "科里蒂巴": ["Coritiba"],
+        "科隆": ["1. FC Köln"],
+        "竞技俱乐部": ["Racing Club"],
+        "第戎": ["Dijon"],
+        "米兰": ["AC Milan"],
+        "米内罗竞技": ["Atletico-MG"],
+        "米尔沃尔": ["Millwall"],
+        "米德尔斯堡": ["Middlesbrough"],
+        "米拉索尔": ["Mirassol"],
+        "索肖": ["Sochaux"],
+        "纳什维尔": ["Nashville SC"],
+        "纽伦堡": ["1. FC Nürnberg"],
+        "纽卡斯尔": ["Newcastle"],
+        "纽卡斯尔喷气机": ["Newcastle Jets"],
+        "纽波特": ["Newport County"],
+        "纽约城": ["New York City FC"],
+        "纽约红牛": ["New York Red Bulls"],
+        "纽维尔老男孩": ["Newells Old Boys"],
+        "维冈": ["Wigan"],
+        "维多利亚": ["Vitoria"],
+        "维尔港": ["Port Vale"],
+        "维特斯": ["Vitesse"],
+        "维罗纳": ["Hellas Verona"],
+        "罗德兹": ["Rodez"],
+        "罗瑟汉姆": ["Rotherham"],
+        "罗萨里奥中央": ["Rosario Central"],
+        "罗达": ["Roda"],
+        "罗马": ["AS Roma"],
+        "美因茨": ["FSV Mainz 05"],
+        "考文垂": ["Coventry"],
+        "聚尔特瓦雷赫姆": ["Zulte Waregem"],
+        "色格拉布鲁日": ["Cercle Brugge"],
+        "芝加哥火焰": ["Chicago Fire"],
+        "芬洛": ["VVV Venlo"],
+        "苏州东吴": ["Suzhou Dongwu"],
+        "莱万特": ["Levante"],
+        "莱切": ["Lecce"],
+        "莱加内斯": ["Leganes"],
+        "莱斯特城": ["Leicester"],
+        "莱昂": ["Leon"],
+        "莱比锡": ["RB Leipzig"],
+        "莱比锡红牛": ["RB Leipzig"],
+        "菲尔特": ["SpVgg Greuther Fürth"],
+        "萨姆松体育": ["Samsunspor"],
+        "萨斯菲尔德": ["Velez Sarsfield"],
+        "萨索洛": ["Sassuolo"],
+        "葡萄牙体育": ["Sporting CP"],
+        "蒂华纳": ["Club Tijuana"],
+        "蒙彼利埃": ["Montpellier"],
+        "蒙扎": ["Monza"],
+        "蒙特利尔": ["CF Montreal"],
+        "蒙特雷": ["Monterrey"],
+        "蓝十字": ["Cruz Azul"],
+        "蔚山现代": ["Ulsan Hyundai FC"],
+        "藤枝MYFC": ["Fujieda MYFC"],
+        "西布朗": ["West Brom"],
+        "西悉尼流浪者": ["Western Sydney Wanderers"],
+        "西汉姆": ["West Ham"],
+        "西汉姆联": ["West Ham"],
+        "西班牙人": ["Espanyol"],
+        "西雅图海湾人": ["Seattle Sounders"],
+        "诺丁汉森林": ["Nottingham Forest"],
+        "诺维奇": ["Norwich"],
+        "谢周三": ["Sheffield Wednesday"],
+        "谢菲尔德联": ["Sheffield Utd"],
+        "贝内文托": ["Benevento"],
+        "贝弗伦": ["SK Beveren"],
+        "贝蒂斯": ["Real Betis"],
+        "贝西克塔斯": ["Beşiktaş"],
+        "贵州筑城": ["Guizhou Zhucheng"],
+        "费内巴切": ["Fenerbahçe"],
+        "费城联合": ["Philadelphia Union"],
+        "费耶诺德": ["Feyenoord"],
+        "赫塔费": ["Getafe"],
+        "赫尔城": ["Hull City"],
+        "赫尔蒙德": ["Helmond Sport"],
+        "赫拉克勒斯": ["Heracles"],
+        "赫罗纳": ["Girona"],
+        "辛辛那提FC": ["FC Cincinnati"],
+        "达姆施塔特": ["SV Darmstadt 98"],
+        "迈阿密国际": ["Inter Miami"],
+        "邓迪": ["Dundee"],
+        "邓迪联": ["Dundee Utd"],
+        "那不勒斯": ["Napoli"],
+        "都灵": ["Torino"],
+        "里奥阿维": ["Rio Ave"],
+        "里尔": ["Lille"],
+        "里斯本竞技": ["Sporting CP"],
+        "里昂": ["Lyon"],
+        "里泽体育": ["Rizespor"],
+        "重庆铜梁龙": ["Chongqing Tongliang Long"],
+        "金泉尚武": ["Gimcheon Sangmu FC"],
+        "釜山偶像": ["Busan I Park"],
+        "锡塔德幸运": ["Fortuna Sittard"],
+        "长崎成功丸": ["V-varen Nagasaki"],
+        "长春亚泰": ["Changchun Yatai"],
+        "门兴": ["Borussia Mönchengladbach"],
+        "门兴格拉德巴赫": ["Borussia Mönchengladbach"],
+        "阿伯丁": ["Aberdeen"],
+        "阿尔克马": ["AZ Alkmaar"],
+        "阿尔克马尔": ["AZ Alkmaar"],
+        "阿尔梅勒城": ["Almere City FC"],
+        "阿尔梅里亚": ["Almeria"],
+        "阿尔瓦塞特": ["Albacete"],
+        "阿尔韦卡": ["Alverca"],
+        "阿德莱德联": ["Adelaide United"],
+        "阿拉尼亚体育": ["Alanyaspor"],
+        "阿拉维斯": ["Alaves"],
+        "阿斯顿维拉": ["Aston Villa"],
+        "阿根廷青年人": ["Argentinos JRS"],
+        "阿森纳": ["Arsenal"],
+        "阿特拉斯": ["Atlas"],
+        "阿纳西": ["Annecy"],
+        "阿罗卡": ["Arouca"],
+        "阿贾克斯": ["Ajax"],
+        "阿马多拉": ["Estrela"],
+        "陕西联合": ["Shaanxi Union"],
+        "雷丁": ["Reading"],
+        "雷克瑟姆": ["Wrexham"],
+        "雷恩": ["Rennes"],
+        "雷莫": ["Remo"],
+        "霍芬海姆": ["1899 Hoffenheim"],
+        "青岛海牛": ["Qingdao Jonoon"],
+        "青岛西海岸": ["Qingdao Youth Island"],
+        "韦斯特洛": ["KVC Westerlo"],
+        "飓风": ["Huracan"],
+        "首尔": ["FC Seoul"],
+        "首尔FC": ["FC Seoul"],
+        "马德里竞技": ["Atletico Madrid"],
+        "马拉加": ["Malaga"],
+        "马斯特里赫特": ["MVV"],
+        "马格德堡": ["1. FC Magdeburg"],
+        "马瑟韦尔": ["Motherwell"],
+        "马略卡": ["Mallorca"],
+        "马竞": ["Atletico Madrid"],
+        "马赛": ["Marseille"],
+        "马里迪莫": ["Maritimo"],
+        "鸟栖沙岩": ["Sagan Tosu"],
+        "鹿岛鹿角": ["Kashima"],
+        "鹿特丹斯巴达": ["Sparta Rotterdam"],
+        "麦克阿瑟": ["Macarthur"],
+        "黑龙江冰城": ["Heilongjiang Lava Spring"],
     },
 }
 EMBEDDED_LEAGUE_MAP: dict[str, Any] = {
