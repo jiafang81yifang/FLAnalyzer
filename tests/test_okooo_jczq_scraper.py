@@ -243,7 +243,18 @@ def test_waf_blocked_is_terminal_and_not_retried(monkeypatch: pytest.MonkeyPatch
 
 
 def test_okooo_blocked_detection_agrees(monkeypatch: pytest.MonkeyPatch) -> None:
-    """本模块不另写 blocked 判定：405 页面走 okooo_mobile_cs 的同一条口径。"""
+    """本模块不另写 blocked 判定：405 页面走 okooo_mobile_cs 的同一条口径。
+
+    这条用例曾经会偶发失败。原因不在被测代码，而在桩的范围：`_fetch_detail`
+    在 405 之后会走 cookie 预热（`_warm_session`），那里是
+    `requests.Session()` + `sess.get(...)`，**绕过了 `requests.get` 的 patch**，
+    于是真的发了一次网络请求；那次若命中 CDN 缓存回 200，`info` 就翻成
+    `ok=True / blocked=False`，断言跟着挂。
+
+    修法是把预热会话本身也钉死：patch `Session`，让它的 `get` 返回同一份 405 页面。
+    这样整条链只依赖桩，不再有真实往返——测的是「405 走同一口径」，
+    而不是「这台机器此刻能不能连到 okooo」。
+    """
     class _Resp:
         status_code = 405
         content = _blocked_page().encode('utf-8')
@@ -255,11 +266,22 @@ def test_okooo_blocked_detection_agrees(monkeypatch: pytest.MonkeyPatch) -> None
         def get(self, *a, **k):
             return self
 
+    class _Session:
+        """替身会话：`get` 与 requests.get 返回同一份 405，不留真实出口。"""
+
+        def get(self, *a, **k):
+            return _Resp()
+
+        def close(self) -> None:
+            pass
+
     monkeypatch.setattr(okooo.requests, 'get', lambda *a, **k: _Resp())
+    monkeypatch.setattr(okooo.requests, 'Session', _Session)
     info = okooo._fetch_detail('https://m.okooo.com/match/note.php?MatchID=1', retries=1)
     assert info['blocked'] is True
     assert info['ok'] is False
     assert info['status'] == 405
+    assert info['warm_session_used'] is True, '预热路径必须真的走过，否则这条用例没盖到它'
 
 
 # --------------------------------------------------------------------------- #
