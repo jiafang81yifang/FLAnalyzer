@@ -1775,6 +1775,7 @@ EMBEDDED_LEAGUE_MAP: dict[str, Any] = {
         "中甲": {"id": 170, "season": 2026},
         "日职": {"id": 98, "season": 2026},
         "J1联赛": {"id": 98, "season": 2026},
+        "J联赛": {"id": 98, "season": 2026},
         "J2联赛": {"id": 99, "season": 2026},
         "日乙": {"id": 99, "season": 2026},
         "日联杯": {"id": 100, "season": 2026},

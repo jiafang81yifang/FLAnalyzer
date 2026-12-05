@@ -224,6 +224,48 @@ def decode_okooo_html(raw: Any, headers: Any = None) -> str:
     return text
 
 
+#: 页 title 里 `【…】` 位置上的**非联赛**片段。澳客盈亏页的 title 是
+#: `交易盈亏-海伦芬vs坎布尔【荷甲】-澳客`；`【…】` 里正常是联赛名，但也可能是站点名
+#: 或「澳客」这类噪声，那些一律不算联赛名。
+_LEAGUE_TITLE_NOISE = ('澳客', '交易盈亏', '盈亏', '必发', '竞彩赛事')
+
+#: 联赛名的合理长度（去空白后计数）。长到这以外的不是联赛名，是整段标题。
+_LEAGUE_TITLE_MIN_LEN = 1
+_LEAGUE_TITLE_MAX_LEN = 20
+
+
+def parse_league_from_title(title: Any) -> str:
+    """从澳客页面 `<title>` 里取联赛名；取不到返回 `''`。
+
+    真实标题（2026-12-05 实机日志，格式稳定）：
+
+        交易盈亏-海伦芬vs坎布尔【荷甲】-澳客
+        交易盈亏-广岛三箭vs大阪钢巴【J联赛】-澳客
+
+    联赛名就在 `【…】` 里，因此这一路**不需要新抓任何页面**：盈亏页的 title 本来就
+    已经抓下来打进日志了（`📡 [必发盈亏] 手机盈亏页: … title=…`）。
+
+    **本函数只做字符串提取**，不查 `league_map.json`：名字对不对、有没有 id 是下游
+    `_api_football_league_spec` 的事。这里替下游猜一个 id 只会把数据缺口藏起来。
+
+    返回空串的情形（都如实返回空，不编名字）：
+      * `title` 为空 / 非字符串 / 没有 `【】`；
+      * `【…】` 里是空白，或长度不在 1–20 字符；
+      * `【…】` 里是「澳客」「交易盈亏」这类噪声，或占位符「竞彩赛事」。
+    """
+    if not isinstance(title, str):
+        return ''
+    found = re.search(r'【\s*([^】]*?)\s*】', title)
+    if not found:
+        return ''
+    name = re.sub(r'\s+', ' ', found.group(1)).strip()
+    if not (_LEAGUE_TITLE_MIN_LEN <= len(name) <= _LEAGUE_TITLE_MAX_LEN):
+        return ''
+    if any(noise in name for noise in _LEAGUE_TITLE_NOISE):
+        return ''
+    return name
+
+
 def _tag_text(html: Any, attr: Any, names: Any) -> dict[str, str]:
     """从一段 HTML 里取「标记落在 names 里」的标签文本。
 

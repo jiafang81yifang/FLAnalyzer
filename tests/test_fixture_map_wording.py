@@ -3,11 +3,15 @@
 实机日志里每场成对出现：
 
     🌍 [市场主源] 新建映射 okooo:1335616 → fixture=1570479（…）
-    ℹ️ [市场主源] 联赛未映射，本条不写入映射表（未满足三重确认：时间 + 队名 + 联赛）
+    ℹ️ [市场主源] 联赛名未取到（占位符「竞彩赛事」），本条不写入映射表（未满足三重确认）
 
 前一行说「新建了映射」，后一行说「不写入映射表」。实际是两件事：
-时间 + 队名对上了（匹配到 fixture），但联赛不在 `league_map.json`，三重确认
-不成立，所以没落盘。成功行只能说「匹配到」，落盘与否单独一行。
+时间 + 队名对上了（匹配到 fixture），但联赛那一重不成立，所以没落盘。
+成功行只能说「匹配到」，落盘与否单独一行。
+
+「不写入」的原因有两种，措辞必须分开：占位符「竞彩赛事」是**取数**问题
+（页面没给联赛名），真名查不到才是**数据缺口**（请补 knowledge_base/league_map.json）。
+混在一句「联赛未映射」里，读者会把取数问题读成表缺联赛。
 """
 from __future__ import annotations
 
@@ -42,6 +46,8 @@ REC = {
 
 #: 竞彩赛事的联赛名恒不在 league_map.json——实机 45 场全是这条路径。
 REC_UNMAPPED_LEAGUE = dict(REC, league='竞彩赛事')
+#: 真联赛名，但 `league_map.json` 里确实没有 → 数据缺口，措辞要请人补表。
+REC_REAL_LEAGUE_NOT_IN_MAP = dict(REC, league='测试联赛')
 
 FIXTURES = [{
     'fixture': {'id': 1557480, 'date': KICKOFF_UTC, 'timestamp': KICKOFF_EPOCH},
@@ -57,7 +63,13 @@ NO_MATCH_FIXTURES = [{
 MATCHED_LINE = '🌍 [市场主源] 匹配到 fixture okooo:1341682 → fixture=1557480'
 WRITTEN_LINE = '💾 [市场主源] 已写入映射表 okooo:1341682 → fixture=1557480'
 NOT_WRITTEN_LINE = (
-    'ℹ️ [市场主源] 联赛未映射，本条不写入映射表（未满足三重确认：时间 + 队名 + 联赛）'
+    'ℹ️ [市场主源] 联赛名未取到（占位符「竞彩赛事」），本条不写入映射表'
+    '（未满足三重确认：时间 + 队名 + 联赛）'
+)
+#: 联赛名是真名、但 `league_map.json` 里没有 —— 这是数据缺口，不是取数问题。
+NOT_WRITTEN_REAL_NAME_LINE = (
+    'ℹ️ [市场主源] 联赛「测试联赛」不在 league_map.json，本条不写入映射表'
+    '（未满足三重确认：时间 + 队名 + 联赛）；请补充到 knowledge_base/league_map.json'
 )
 
 
@@ -89,8 +101,8 @@ def env(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_matched_but_league_unmapped_says_matched_not_built(env, capsys) -> None:
-    """匹配成功 + 联赛未映射：说「匹配到」，不说「新建映射」，「不写入」那句仍在。"""
+def test_matched_but_league_placeholder_says_who_is_missing(env, capsys) -> None:
+    """匹配成功 + 联赛是占位符：说「匹配到」，说「联赛名未取到」，不说「新建映射」。"""
     got = app.api_football_fixture_for_auto(REC_UNMAPPED_LEAGUE, {}, fetch=_fetch(FIXTURES))
     assert got == '1557480'
     assert not (env / 'fixture_id_map.json').exists()
@@ -98,6 +110,21 @@ def test_matched_but_league_unmapped_says_matched_not_built(env, capsys) -> None
     assert '新建映射' not in out, out
     assert MATCHED_LINE in out, out
     assert NOT_WRITTEN_LINE in out, out
+    assert '已写入映射表' not in out, out
+    # 占位符不是「表里缺这个联赛」，不许把读者指向 knowledge_base。
+    assert '请补充' not in out, out
+
+
+def test_matched_real_league_missing_from_map_asks_for_the_table(env, capsys) -> None:
+    """匹配成功 + 真联赛名但表里没有：措辞点名联赛名，并请人补 knowledge_base。"""
+    got = app.api_football_fixture_for_auto(REC_REAL_LEAGUE_NOT_IN_MAP, {}, fetch=_fetch(FIXTURES))
+    assert got == '1557480'
+    assert not (env / 'fixture_id_map.json').exists()
+    out = capsys.readouterr().out
+    assert NOT_WRITTEN_REAL_NAME_LINE in out, out
+    assert '请补充到 knowledge_base/league_map.json' in out, out
+    # 真名不缺，就不许说成「联赛名未取到」。
+    assert '联赛名未取到' not in out, out
     assert '已写入映射表' not in out, out
 
 
