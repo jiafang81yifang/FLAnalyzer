@@ -2989,12 +2989,14 @@ class UnifiedConvergenceArbitrator:
         }
     
     @classmethod
-    def arbitrate(cls, collector, match_context=None):
+    def arbitrate(cls, collector, match_context=None, weights=None):
         """执行统一收敛仲裁
         
         Args:
             collector: OneMatchOnePlanCollector 实例
             match_context: dict 比赛上下文（盘口/OU线等）
+            weights: dict 本场模块权重；None 时读只读类变量 MODULE_BASE_WEIGHTS。
+                     动态权重只经此入参生效，不回写类变量。
             
         Returns:
             dict: {
@@ -3014,6 +3016,11 @@ class UnifiedConvergenceArbitrator:
             }
         """
         match_context = match_context or {}
+        # 权重只做本场局部输入：不给就取只读类变量的一份副本，任何路径都不回写类变量。
+        if isinstance(weights, dict) and weights:
+            weights_used = dict(weights)
+        else:
+            weights_used = dict(cls.MODULE_BASE_WEIGHTS)
         verdicts = collector.get_all()
         
         if not verdicts:
@@ -3023,14 +3030,17 @@ class UnifiedConvergenceArbitrator:
         
         # ═══ 第一层：方向投票 + 庄家风控剥离加权 ═══
         direction_votes = {'home': 0.0, 'draw': 0.0, 'away': 0.0}
+        # 逐模块票型：历史复盘按模块统计独立命中率的唯一真实来源。
+        module_directions = {}
         manipulation_modules = []
         
         for v in verdicts:
             if not v.direction or v.direction not in direction_votes:
                 continue
+            module_directions[v.module_name] = v.direction
             
             # 基础权重
-            base_w = cls.MODULE_BASE_WEIGHTS.get(v.module_name, 0.5)
+            base_w = weights_used.get(v.module_name, 0.5)
             # 置信度调制
             effective_w = base_w * v.confidence
             
@@ -3164,7 +3174,7 @@ class UnifiedConvergenceArbitrator:
                     ou_votes = {'大球': 0, '小球': 0}
                     for v in verdicts:
                         if v.ou_verdict in ou_votes:
-                            ou_votes[v.ou_verdict] += cls.MODULE_BASE_WEIGHTS.get(v.module_name, 0.5) * v.confidence
+                            ou_votes[v.ou_verdict] += weights_used.get(v.module_name, 0.5) * v.confidence
                     voted_ou = max(ou_votes, key=lambda key: ou_votes[key]) if any(ou_votes.values()) else ''
                     
                     # 【OverUnderEngine驱动】精确判定投票与比分的一致性
@@ -3294,6 +3304,7 @@ class UnifiedConvergenceArbitrator:
             'arbitration_log': "\n".join(log_lines),
             'module_votes': {
                 'direction_probs': direction_probs,
+                'module_directions': module_directions,
                 'ou_votes': ou_votes_final,
                 'score_rankings': [(s, info['logic_score'], len(set(info['supporters'])))
                                    for s, info in sorted_candidates[:10]],
@@ -3588,10 +3599,11 @@ class ScoreOddsAnalyzerModule:
         )
 
 
-def run_match_analysis_pipeline(match_id, match_context, raw_score_odds_list, collector=None):
+def run_match_analysis_pipeline(match_id, match_context, raw_score_odds_list, collector=None, weights=None):
     """把比分压赔矩阵注册进一赛一方案收集器，再交给统一收敛仲裁。
 
     其他模块应先注册到同一个 collector。本函数不写 first_score。
+    weights: 本场模块权重（动态权重经此入参传入）；None = 用只读类变量。
     """
     match_context = match_context if isinstance(match_context, dict) else {}
     home = str(match_context.get('home_team') or '').strip()
@@ -3612,7 +3624,7 @@ def run_match_analysis_pipeline(match_id, match_context, raw_score_odds_list, co
     verdict_odds = ScoreOddsAnalyzerModule.analyze(match_context, df_scores)
     if verdict_odds:
         collector.register(verdict_odds)
-    final_arbitration_result = UnifiedConvergenceArbitrator.arbitrate(collector, match_context)
+    final_arbitration_result = UnifiedConvergenceArbitrator.arbitrate(collector, match_context, weights=weights)
     if isinstance(final_arbitration_result, dict):
         final_arbitration_result['writes_first_score'] = False
     return final_arbitration_result
@@ -10827,9 +10839,9 @@ class GoalExpectationCalibrator:
 class AdaptiveWeightLearner:
     """模块权重自适应学习器 - 基于近期复盘数据动态调整各模块权重。
 
-    原理: 使用指数移动平均(EMA)跟踪各模块的方向命中率，
-    将命中率归一化后作为权重建议输出。
-    最终权重 = 70%静态基础权重 + 30%动态自适应权重。
+    逐模块命中率只取历史里真实记录了该模块自身方向投票的场次
+    （见 `_scan_history`），不乘任何与模块无关的常数。
+    权重 = 70%静态基础权重 + 30%动态自适应权重；样本不足的模块沿用静态。
     """
 
     EMA_ALPHA = 0.3  # EMA衰减因子（越大越重视近期数据）
@@ -10872,21 +10884,46 @@ class AdaptiveWeightLearner:
             return {}
 
     @classmethod
-    def compute_blended_weights(cls, static_weights, history_data):
+    def readonly_static_weights(cls):
+        """只读类变量的一份浅副本。调用方拿到的改动不会回写到仲裁器。"""
+        return dict(UnifiedConvergenceArbitrator.MODULE_BASE_WEIGHTS)
+
+    @classmethod
+    def describe_adaptation(cls, static_weights, module_hit_rates, source):
+        """如实说明这场权重到底有多少模块用上了真实样本。返回待打印的日志行。
+
+        没有任何模块够样本时明确说「全部沿用静态权重」，绝不写「动态权重生效」。
+        """
+        total_modules = len(static_weights) if isinstance(static_weights, dict) else 0
+        rates = module_hit_rates if isinstance(module_hit_rates, dict) else {}
+        sampled = sum(1 for name in (static_weights or {}) if name in rates)
+        if source == 'adaptive':
+            blended, _ = cls.compute_blended_weights(
+                static_weights, {}, module_hit_rates=rates)
+            mean = sum(blended.values()) / len(blended) if blended else 0.0
+            return (f"   🧠 [自适应权重] {sampled}/{total_modules} 模块有≥"
+                    f"{cls.MIN_MATCHES}场真实样本，其余沿用静态｜平均权重={mean:.3f}")
+        return (f"   ℹ️ [自适应权重] 历史样本不足（{sampled}/{total_modules} 模块≥"
+                f"{cls.MIN_MATCHES}场），全部沿用静态权重")
+
+    @classmethod
+    def compute_blended_weights(cls, static_weights, history_data, module_hit_rates=None):
         """计算混合权重：70%静态 + 30%动态。
 
         Args:
-            static_weights: dict 静态 MODULE_BASE_WEIGHTS
+            static_weights: dict 静态 MODULE_BASE_WEIGHTS（只读，本方法不改它）
             history_data: dict 历史记录 {fid: info}
+            module_hit_rates: dict 可选，已算好的逐模块命中率（避免重复扫描历史）。
 
         Returns:
             tuple: (blended_weights: dict, source: str)
-                   source='adaptive' 表示成功使用动态权重
-                   source='static' 表示数据不足回退静态
+                   source='adaptive' 表示至少两个模块有真实样本、动态权重参与混合
+                   source='static' 表示样本不足，原样返回静态权重
         """
         try:
-            # 从历史数据计算各模块方向命中率
-            module_hit_rates = cls._extract_module_hit_rates(history_data)
+            if module_hit_rates is None:
+                module_hit_rates = cls._extract_module_hit_rates(history_data)
+            # 只有一个模块有真实样本时，min/max 归一化没有对照，等于给该模块编一个极值。
             if not module_hit_rates or len(module_hit_rates) < 2:
                 return static_weights.copy(), 'static'
 
@@ -10895,12 +10932,14 @@ class AdaptiveWeightLearner:
             if not dynamic_weights:
                 return static_weights.copy(), 'static'
 
-            # 混合：70%静态 + 30%动态
+            # 混合：70%静态 + 30%动态。没有真实样本的模块原样保留静态权重，
+            # 不经过限幅——限幅会把 0.0（已关闭模块）抬到 MIN_WEIGHT，凭空造出一个权重。
             blended = {}
             for module_name, static_w in static_weights.items():
-                dynamic_w = dynamic_weights.get(module_name, static_w)
-                blended_w = cls.STATIC_RATIO * static_w + cls.DYNAMIC_RATIO * dynamic_w
-                # 限幅
+                if module_name not in dynamic_weights:
+                    blended[module_name] = static_w
+                    continue
+                blended_w = cls.STATIC_RATIO * static_w + cls.DYNAMIC_RATIO * dynamic_weights[module_name]
                 blended_w = max(cls.MIN_WEIGHT, min(cls.MAX_WEIGHT, blended_w))
                 blended[module_name] = round(blended_w, 3)
 
@@ -10909,106 +10948,168 @@ class AdaptiveWeightLearner:
             return static_weights.copy(), 'static_fallback'
 
     @classmethod
-    def _extract_module_hit_rates(cls, history_data):
-        """从历史数据中提取各模块的方向命中率。
+    def _module_vote_direction(cls, info):
+        """读出该场仲裁记录里各模块自己的方向投票。
 
-        基于 history 中 completed 场次的方向预测准确性，
-        推算各关键模块的近期表现。
+        `module_votes['module_directions']` 是逐模块真实票型 {模块名: 'home'|'draw'|'away'}。
+        兼容历史记录：若某处把 `direction_probs` 写成逐模块形状（{模块名: {home:…}}）
+        也照读。都不是逐模块结构时返回空，绝不替模块编一个方向。
+        """
+        arb = info.get('unified_arbitration') if isinstance(info, dict) else None
+        if not isinstance(arb, dict):
+            return {}
+        votes = arb.get('module_votes')
+        if not isinstance(votes, dict):
+            return {}
+        out = {}
+        direct = votes.get('module_directions')
+        if isinstance(direct, dict):
+            for module_name, direction in direct.items():
+                if isinstance(module_name, str) and module_name and direction in ('home', 'draw', 'away'):
+                    out[module_name] = direction
+        probs = votes.get('direction_probs')
+        if isinstance(probs, dict):
+            for module_name, per_module in probs.items():
+                if not isinstance(module_name, str) or not module_name or module_name in out:
+                    continue
+                direction = ''
+                if isinstance(per_module, dict):
+                    numeric = {
+                        side: per_module.get(side)
+                        for side in ('home', 'draw', 'away')
+                        if isinstance(per_module.get(side), (int, float))
+                    }
+                    if numeric:
+                        best = max(numeric.items(), key=lambda kv: kv[1])
+                        if best[1] > 0:
+                            direction = best[0]
+                    else:
+                        direction = str(per_module.get('direction') or '')
+                elif isinstance(per_module, str):
+                    direction = per_module
+                if direction in ('home', 'draw', 'away'):
+                    out[module_name] = direction
+        return out
+
+    @classmethod
+    def _scan_history(cls, history_data):
+        """扫一遍复盘历史，同时给出逐模块真实命中率与整体统计。
+
+        Returns:
+            dict: {
+                'module_rates': {模块名: 命中率}，只含参与场次 >= MIN_MATCHES 的模块,
+                'stats': {'completed': n, 'total': n, 'dir_hits': n,
+                          'overall_dir_rate': r, 'bs_hits': n,
+                          'bf_hits': n, 'bf_total': n,
+                          'arb_hits': n, 'arb_total': n,
+                          'modules_sampled': k, 'modules_static': k},
+            }
+        逐模块命中率只在历史真的记了该模块自己的方向投票时累加，不乘任何常数。
+        """
+        empty = {'module_rates': {}, 'stats': {}}
+        if not history_data or not isinstance(history_data, dict):
+            return empty
+
+        completed = []
+        for info in history_data.values():
+            if isinstance(info, dict) and info.get('status') == 'completed':
+                actual = str(info.get('actual_score', '')).replace(' (进行中)', '').strip()
+                if actual and '其它' not in actual and '-' in actual:
+                    _v_h, _v_a = parse_score(actual)
+                    if _v_h is not None and _v_a is not None and _v_h < 9 and _v_a < 9:
+                        completed.append(info)
+
+        if len(completed) < cls.MIN_MATCHES:
+            return empty
+
+        recent = completed[-20:]
+        total = len(recent)
+
+        dir_hits = 0
+        bs_hits = 0
+        bf_dir_hits = 0
+        bf_total = 0
+        arb_hits = 0
+        arb_total = 0
+        module_vote_tally = {}
+
+        for info in recent:
+            actual = str(info.get('actual_score', '')).replace(' (进行中)', '').strip()
+            try:
+                ah, aa = parse_score(actual)
+            except (ValueError, IndexError):
+                continue
+            if ah is None or aa is None:
+                continue
+            actual_dir = 'home' if ah > aa else ('draw' if ah == aa else 'away')
+            actual_goals = ah + aa
+
+            pred_dir = info.get('predicted_result', '')
+            _dir_map = {'胜': 'home', '主胜': 'home', '平': 'draw', '平局': 'draw',
+                        '负': 'away', '客胜': 'away'}
+            if actual_dir == _dir_map.get(pred_dir, pred_dir):
+                dir_hits += 1
+
+            pred_bs = info.get('big_small', '')
+            if (pred_bs == '大球' and actual_goals >= 3) or (pred_bs == '小球' and actual_goals <= 2):
+                bs_hits += 1
+
+            bf_data = info.get('betfair_data', {})
+            if bf_data and isinstance(bf_data, dict) and bf_data.get('available'):
+                bf_dir = bf_data.get('squeeze_true_direction', '')
+                if bf_dir in ('home', 'draw', 'away'):
+                    bf_total += 1
+                    if bf_dir == actual_dir:
+                        bf_dir_hits += 1
+
+            arb = info.get('unified_arbitration', {})
+            if arb and isinstance(arb, dict) and arb.get('final_first_score'):
+                arb_total += 1
+                arb_first = str(arb.get('final_first_score', '')).replace(':', '-').strip()
+                arb_second = str(arb.get('final_second_score', '')).replace(':', '-').strip()
+                if actual == arb_first or actual == arb_second:
+                    arb_hits += 1
+
+            for module_name, module_dir in cls._module_vote_direction(info).items():
+                tally = module_vote_tally.setdefault(module_name, {'seen': 0, 'hit': 0})
+                tally['seen'] += 1
+                if module_dir == actual_dir:
+                    tally['hit'] += 1
+
+        module_rates = {}
+        for module_name, tally in module_vote_tally.items():
+            if tally['seen'] >= cls.MIN_MATCHES:
+                module_rates[module_name] = tally['hit'] / tally['seen']
+
+        if bf_total >= cls.MIN_MATCHES:
+            module_rates['BetfairSqueeze分析器'] = bf_dir_hits / bf_total
+
+        return {
+            'module_rates': module_rates,
+            'stats': {
+                'completed': len(completed),
+                'total': total,
+                'dir_hits': dir_hits,
+                'overall_dir_rate': dir_hits / total if total else 0.0,
+                'bs_hits': bs_hits,
+                'bf_hits': bf_dir_hits,
+                'bf_total': bf_total,
+                'arb_hits': arb_hits,
+                'arb_total': arb_total,
+            },
+        }
+
+    @classmethod
+    def _extract_module_hit_rates(cls, history_data):
+        """从历史数据中提取各模块的方向命中率（只含真实样本达标的模块）。
+
+        逐场比对 `module_votes` 的逐模块票型与实际方向，按模块累加命中数与
+        参与场次。参与场次不足 `MIN_MATCHES` 的模块不进返回字典，
+        `compute_adaptive_weights` 自然给它保留静态权重。
+        整体方向命中率等整体统计见 `_scan_history()['stats']`。
         """
         try:
-            if not history_data or not isinstance(history_data, dict):
-                return {}
-
-            completed = []
-            for info in history_data.values():
-                if isinstance(info, dict) and info.get('status') == 'completed':
-                    actual = str(info.get('actual_score', '')).replace(' (进行中)', '').strip()
-                    if actual and '其它' not in actual and '-' in actual:
-                        _v_h, _v_a = parse_score(actual)
-                        if _v_h is not None and _v_a is not None and _v_h < 9 and _v_a < 9:
-                            completed.append(info)
-                        else:
-                            continue
-
-            if len(completed) < cls.MIN_MATCHES:
-                return {}
-
-            # 取最近20场
-            recent = completed[-20:]
-            total = len(recent)
-
-            # 整体方向命中率作为基准
-            dir_hits = 0
-            bs_hits = 0
-            bf_dir_hits = 0
-            bf_total = 0
-            arb_hits = 0
-            arb_total = 0
-
-            for info in recent:
-                actual = str(info.get('actual_score', '')).replace(' (进行中)', '').strip()
-                try:
-                    ah, aa = parse_score(actual)
-                    if ah is None or aa is None:
-                        continue
-
-                except (ValueError, IndexError):
-                    continue
-                actual_dir = 'home' if ah > aa else ('draw' if ah == aa else 'away')
-                actual_goals = ah + aa
-
-                # 方向命中
-                pred_dir = info.get('predicted_result', '')
-                _dir_map = {'胜': 'home', '主胜': 'home', '平': 'draw', '平局': 'draw',
-                            '负': 'away', '客胜': 'away'}
-                pred_dir_en = _dir_map.get(pred_dir, pred_dir)
-                if actual_dir == pred_dir_en:
-                    dir_hits += 1
-
-                # 大小球命中
-                pred_bs = info.get('big_small', '')
-                if (pred_bs == '大球' and actual_goals >= 3) or (pred_bs == '小球' and actual_goals <= 2):
-                    bs_hits += 1
-
-                # Betfair方向命中
-                bf_data = info.get('betfair_data', {})
-                if bf_data and isinstance(bf_data, dict) and bf_data.get('available'):
-                    bf_dir = bf_data.get('squeeze_true_direction', '')
-                    if bf_dir in ('home', 'draw', 'away'):
-                        bf_total += 1
-                        if bf_dir == actual_dir:
-                            bf_dir_hits += 1
-
-                # 仲裁命中
-                arb = info.get('unified_arbitration', {})
-                if arb and isinstance(arb, dict) and arb.get('final_first_score'):
-                    arb_total += 1
-                    arb_first = str(arb.get('final_first_score', '')).replace(':', '-').strip()
-                    arb_second = str(arb.get('final_second_score', '')).replace(':', '-').strip()
-                    if actual == arb_first or actual == arb_second:
-                        arb_hits += 1
-
-            # 构建模块命中率映射
-            module_rates = {}
-            overall_dir_rate = dir_hits / total if total > 0 else 0.5
-
-            # 各模块命中率（基于可用数据推算）
-            module_rates['泊松期望模型'] = overall_dir_rate * 0.9
-            module_rates['DPS动态提权选择器'] = overall_dir_rate
-            module_rates['V-Entropy量化引擎'] = overall_dir_rate * 1.05
-            module_rates['名单过滤模块'] = overall_dir_rate * 1.1
-            module_rates['博弈策略专家系统'] = overall_dir_rate
-            module_rates['拓扑博弈论过滤器'] = overall_dir_rate * 1.05
-            module_rates['AI预测引擎'] = overall_dir_rate * 0.85
-            module_rates['博弈动能雷达'] = overall_dir_rate * 0.9
-            module_rates['反庄家引擎'] = overall_dir_rate * 1.0
-
-            if bf_total >= 3:
-                module_rates['BetfairSqueeze分析器'] = bf_dir_hits / bf_total
-            else:
-                module_rates['BetfairSqueeze分析器'] = overall_dir_rate * 1.1
-
-            return module_rates
+            return cls._scan_history(history_data)['module_rates']
         except Exception as _silent_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             print(f"   ⚠️ [异常已捕获·return empty降级 L5653] {_silent_err}")
             return {}
@@ -41841,15 +41942,27 @@ Top5比分及概率：
             # 11. 反庄家模块判决不再产出；决策统一由 DeviationDrivenEngine 完成。
 
             # ═══ 【新增技能】AdaptiveWeightLearner 动态权重调整 ═══
+            # 权重只作为本场入参往下传：不回写 UnifiedConvergenceArbitrator.MODULE_BASE_WEIGHTS，
+            # 所以下一场读到的仍是同一份静态基准，不会逐场复利漂移。
+            _awl_weights = None
             try:
                 _awl_history = load_json(HISTORY_FILE) if os.path.exists(HISTORY_FILE) else {}
-                _blended_weights, _awl_source = AdaptiveWeightLearner.compute_blended_weights(
-                    UnifiedConvergenceArbitrator.MODULE_BASE_WEIGHTS, _awl_history)
+                _awl_scan = AdaptiveWeightLearner._scan_history(_awl_history)
+                _awl_rates = _awl_scan['module_rates']
+                _awl_stats = _awl_scan['stats']
+                _awl_blended, _awl_source = AdaptiveWeightLearner.compute_blended_weights(
+                    AdaptiveWeightLearner.readonly_static_weights(), _awl_history,
+                    module_hit_rates=_awl_rates,
+                )
+                _awl_static_map = AdaptiveWeightLearner.readonly_static_weights()
                 if _awl_source == 'adaptive':
-                    # 临时覆写仲裁器权重（仅当前场次有效）
-                    UnifiedConvergenceArbitrator.MODULE_BASE_WEIGHTS = _blended_weights
-                    print(f"   🧠 [自适应权重] 动态权重生效(来源={_awl_source}): "
-                          f"平均权重={sum(_blended_weights.values())/len(_blended_weights):.3f}")
+                    _awl_weights = _awl_blended
+                print(AdaptiveWeightLearner.describe_adaptation(
+                    _awl_static_map, _awl_rates, _awl_source))
+                if _awl_stats.get('total'):
+                    print(f"   📊 [自适应权重·整体口径] 近{_awl_stats['total']}场整体方向命中率="
+                          f"{_awl_stats['overall_dir_rate']:.3f}（{_awl_stats['dir_hits']}/{_awl_stats['total']}）"
+                          f"｜仅作统计，不参与模块间排序")
             except Exception as _awl_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
                 print(f"   ⚠️ [自适应权重] 异常降级(保持静态权重): {_awl_err}")
 
@@ -41884,6 +41997,7 @@ Top5比分及概率：
                 _arbitration_context,
                 _raw_score_odds_list,
                 collector=_omop_collector,
+                weights=_awl_weights,
             )
             _note_subsystem(
                 '比分博弈与压赔矩阵',
