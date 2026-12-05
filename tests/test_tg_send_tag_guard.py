@@ -202,17 +202,29 @@ _MARKER_RE = re.compile(r'\[\d+/\d+\]')
 
 
 def _unmark(parts: list[str]) -> list[str]:
-    """剥掉 `send_tg` 插入的页码 `[i/n]`（块首一行，或抬头行之后一行）。"""
+    """剥掉 `send_tg` 插入的页码 `[i/n]`（块首一行，或抬头行之后一行）。
+
+    正文（去掉前导空行后）以 `<pre>` 起头时，`send_tg` 在页码之后多插一个
+    `\\n`（页码与等宽块之间留空行）；这里把那一个也剥掉，其余逐字保留。
+    """
     out = []
     n = len(parts)
     for i, part in enumerate(parts, 1):
         marker = f'[{i}/{n}]'
         if part.startswith(marker + '\n'):
-            out.append(part[len(marker) + 1:])
+            body = part[len(marker) + 1:]
+            if body.lstrip('\n').startswith('<pre>'):
+                assert body.startswith('\n'), f'第 {i} 条页码后缺空行: {part[:80]!r}'
+                body = body[1:]
+            out.append(body)
             continue
         first, _sep, rest = part.partition('\n')
         assert rest.startswith(marker), f'第 {i} 条没有页码 {marker}: {part[:80]!r}'
-        out.append(first + rest[len(marker):])
+        tail = rest[len(marker):]
+        if tail.startswith('\n') and tail[1:].lstrip('\n').startswith('<pre>'):
+            assert tail.startswith('\n\n'), f'第 {i} 条页码后缺空行: {part[:80]!r}'
+            tail = tail[1:]
+        out.append(first + tail)
     return out
 
 
