@@ -47,6 +47,8 @@ MODULES = [
     'fixture_id_map',
     'critical_matrix_engine',
     'market_heat_shortfall',
+    'okooo_api_sniffer',
+    'okooo_sniffed_parser',
 
 ]
 

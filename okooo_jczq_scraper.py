@@ -1,10 +1,18 @@
-"""Okooo 竞足赛程抓取器：requests + bs4，不含 Playwright。
+"""Okooo 竞足赛程抓取器：requests + bs4 快路径，**本文件零 Playwright**。
 
-为什么不是 Playwright
---------------------
+为什么本文件不用 Playwright
+--------------------------
 `https://m.okooo.com/jczq/` 是服务端直出的静态 HTML（实测 200 / 207365 字节 /
 GBK / 23 张卡片），列表 DOM 和每场 31 项竞彩比分赔率都在首屏字节里，不需要跑 JS。
-Playwright 要多下一套 ~150MB 浏览器，安装器也得跟着改，换不来任何数据。
+所以本模块作为**纯 requests 快路径**保留：它必须能在没有任何浏览器内核的机器上跑，
+这是它与 `okooo_api_sniffer`（按需、需要 Playwright 的抓包工具）的分工，也是它
+仍然被 `tests/test_okooo_jczq_scraper.py::test_module_has_no_playwright_dependency`
+独立钉住的原因。
+
+**全仓允许依赖 Playwright**（用户 2026-12-05 明确要求放宽那条守卫）：需要浏览器
+的模块把 `playwright` 放在 `requirements-browser.txt` 里、**惰性导入**，守卫
+`tests/test_okooo_playwright_guard.py` 用 AST 保证没有任何模块在顶层导入它。本模块
+只是这条规则之外的一个更强约定——连函数体里也不出现。
 
 实测补充（2026-11-26）：列表页里 `var oddsData` 一处就带着每场的
 `OddsList.SportteryScore`，也就是竞彩 31 个比分选项的完整赔率——包括市均页面
