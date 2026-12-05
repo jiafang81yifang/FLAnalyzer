@@ -6,33 +6,69 @@
 ``TAIL_MISPRICING`` 三类。本模块是那段代码在本仓的**唯一落点**，逐比分产出信号，
 由 ``app_v84_hermes.py`` 聚合成比赛级特征（``zs_*``）送进 ``feature_vector``。
 
-三处必须先修的事实错误（照抄即死代码）
+**公式逐条照抄用户原文**，只做三处必要的修正（见下）。任何一处偏移都会让阈值
+失去原本的量纲含义，所以这里的算式、常数、判据顺序都按原文，不重新设计。
+
+用户原文的算式（本模块逐字实现）
+--------------------------------
+::
+
+    implied_prob = 1 / odds
+    overround    = Σ(1/odds) − 1
+    fair_prob    = implied_prob / Σ(implied_prob)
+
+    bias = 0.0
+    if score in ANCHOR_SCORES:              bias += 0.25
+    if score in TAIL_SCORES:                bias -= 0.20
+    if model_probs and score in model_probs: bias += (fair_prob − model_p) * 3.0
+
+    value_edge = model_p * odds − 1.0        # 每单位本金的期望收益，不是概率差
+    est_payout_ratio = volume_share * odds
+    kelly = ref_prob * odds                   # 多家逐家算，再取均值/总体标准差
+
+    TRAP_HOT         ⇔ payout_r > payout_cap(0.96)
+                       ∨ (score ∈ ANCHOR ∧ value_edge < −0.12
+                          ∧ k_std > high_dispersion_threshold(0.08))
+    DEFENSIVE_VALUE  ⇔ value_edge > 0.08 ∧ (bf_pnl < 0 ∨ k_std < 0.08*0.5 ∨ 两者都缺)
+    TAIL_MISPRICING  ⇔ score ∈ TAIL ∧ model_p > fair_prob * 1.25
+
+两个变量名沿用用户原文、含义容易被误读
 --------------------------------------
+* ``kelly_mean`` / ``kelly_std``：变量名沿用用户原文，实际算的是 ``ref_prob × 赔率``
+  （期望返还倍数），**不是**凯利比例 ``(p·o−1)/(o−1)``。改名会让「与用户原文逐位
+  相同」这件事失去可核对性，所以保留原名。
+* ``value_edge``：是「每单位本金的期望收益」（``model_p·odds − 1``），**不是**
+  「模型概率 − 公允概率」的概率差。同一个 0.08 在这两个量上差一个数量级。
+
+三处必要修正（用户批准的范围，只有这三处）
+----------------------------------------
 1. **比分名**。用户代码写「其**他**」，全仓 31 项写「其**它**」（
    ``score_matrices.THIRTY_ONE_SCORES``），于是 ``score in TAIL_SCORES`` 对
-   ``胜其它/平其它/负其它`` 三个桶恒为 False，长尾规则只剩 6 个数字比分可能命中。
-   本模块的集合一律用「其它」；``_normalize_score`` 也把「其他」折成「其它」，
-   调用方沿用旧写法时仍能命中。
+   ``胜其它/平其它/负其它`` 三个桶恒为 False，长尾规则只剩 6 个数字比分能可能命中。
+   本模块的集合一律用「其它」；``normalize_score`` 也把「其他」折成「其它」，
+   调用方沿用旧写法时仍能命中。``4-3`` / ``3-4`` 不在竞彩 31 项内，保留在长尾集
+   只为覆盖市场盘面（见 ``score_books.MarketBucketPolicy.keep_43_34``），单列在
+   ``NON_JC31_TAIL_SCORES`` 说明。
 2. **``multi_odds``（多家公司同比分赔率）当前抓取层没有**。
    ``okooo_mobile_cs._parse_cs_datatable`` 在聚合时就把逐家公司原值丢掉了
    （``out['books_avg'][header] = round(sum(values)/len(values), 4)``），只留均值。
-   所以 ``multi_odds`` 是**可选输入**：给了就按家算凯利并给出均值/离散度；
+   所以 ``multi_odds`` 是**可选输入**：给了就按家算 ``kelly`` 并给出均值/离散度；
    没给时 ``kelly_std`` 是 ``None``（不是 0.0），``evidence['multi_odds']`` 写
-   ``'unavailable'``。绝不拿 ``fair_prob × 单家赔率`` 冒充多家离散度——那是
-   ``kelly_mean`` 的单家路径，标准差必须缺。
-3. **逐比分 ``volume_share`` 与 ``bf_pnl`` 也不存在**。``est_payout_ratio`` 需要
-   逐比分成交占比，逐比分必发盈亏同样没有来源：``mobile_exchange_pnl`` 只到
-   胜/平/负三向，且很多场必发段是「暂无数据」。两者缺失时 ``est_payout_ratio`` /
-   ``bf_pnl`` 是 ``None``，``evidence`` 如实标 ``'unavailable'``。
+   ``'unavailable'``。绝不拿单家值冒充多家离散度。
+3. **``DEFENSIVE_VALUE`` 的「两者都缺」那一支是恒真规则**。用户原判据里
+   ``(bf_pnl is None and k_std is None)`` 在生产上恒真（逐比分成交量与多家赔率都
+   拿不到），照抄会让每一个 ``value_edge > 0.08`` 的项都成「防守价值」。改为
+   **要求至少一个真实证据**（``bf_pnl`` 有值 或 ``k_std`` 有值）；两者都缺时给
+   ``NEUTRAL_NO_EVIDENCE``，``reason`` 点名缺的是哪几样。
 
-``DEFENSIVE_VALUE`` 的第三条件必须改
------------------------------------
-用户原逻辑是 ``value_edge > 0.08 and (bf_pnl < 0 or kelly_std 低 or 两者都缺)``。
-最后那个「两者都缺」在生产上**恒真**（逐比分 ``bf_pnl`` 与 ``multi_odds`` 都拿不到），
-于是每一个 ``value_edge > 0.08`` 的项都会被打成 ``DEFENSIVE_VALUE``——又一条恒真规则。
-本模块要求**至少一个真实证据**（``bf_pnl`` 有值 或 ``kelly_std`` 有值）才判
-``DEFENSIVE_VALUE``；两个都缺时给新标签 ``NEUTRAL_NO_EVIDENCE``，``reason`` 里点名
-缺的是哪几样。这是与用户原逻辑**唯一**的一处语义差异，PR body 里单列说明。
+一处判定顺序说明
+----------------
+用户原文给出三条判据但没有给出它们的先后（真实代码是 ``if/elif``，顺序决定
+overlap 时取哪个标签）。本模块的顺序是 ``TRAP_HOT → TAIL_MISPRICING →
+DEFENSIVE_VALUE → NEUTRAL_NO_EVIDENCE``，理由：``value_edge = model_p·odds − 1``
+在长赔率项上会被赔率放大，一条满足 ``model_p > fair_prob × 1.25`` 的长尾几乎必然
+也满足 ``value_edge > 0.08``；若把 ``DEFENSIVE_VALUE`` 排在前面，``TAIL_MISPRICING``
+就永远拿不到标签——那正是本单要消灭的「恒不命中规则」。
 
 依赖
 ----
@@ -54,8 +90,7 @@ NEUTRAL_NO_EVIDENCE = 'NEUTRAL_NO_EVIDENCE'
 #: 没命中任何规则时的标签（不是「中性」，是「没有规则命中」）。
 NO_LABEL = ''
 
-#: 一次判定同时满足多条时取哪个。长尾误价是真实的价格证据（市价 vs 公允价），
-#: 排在「证据不足」之前；「证据不足」只用来兜住本来会被 ``DEFENSIVE_VALUE`` 吃掉的项。
+#: 一次判定同时满足多条时取哪个（理由见模块 docstring 的「一处判定顺序说明」）。
 LABEL_PRIORITY: tuple[str, ...] = (TRAP_HOT, TAIL_MISPRICING, DEFENSIVE_VALUE, NEUTRAL_NO_EVIDENCE)
 
 #: 竞彩 31 项比分盘全集（与 ``score_matrices.THIRTY_ONE_SCORES`` 同集，顺序一致）。
@@ -73,16 +108,13 @@ JC31_SCORES: tuple[str, ...] = (
 #: ``JC31_SCORES`` 的集合视图（判定用）。
 JC31_SET: frozenset[str] = frozenset(JC31_SCORES)
 
-#: 大众锚定比分：散户资金最集中的正路比分，市价系统性偏贵。
+#: 大众锚定比分（用户原文，勿改）。
 ANCHOR_SCORES: frozenset[str] = frozenset({
     '1-0', '2-0', '2-1', '3-0', '3-1', '0-0', '1-1', '2-2',
 })
 
-#: 长尾比分：三个「其它」桶 + 高赔数字比分。
-#: ``4-3`` / ``3-4`` **不在竞彩 31 项内**（31 项主胜只到 5-2、客胜只到 2-5），
-#: 保留它们只为覆盖「市场盘面把 4:3 / 3:4 当独立格」那种报价（见
-#: ``score_books.MarketBucketPolicy.keep_43_34``）；在 31 项口径下它们不会出现，
-#: 命中与否都不影响 31 项聚合。``3-2`` / ``2-3`` / ``4-2`` / ``2-4`` 在 31 项内。
+#: 长尾比分（用户原文的书写形式统一成「其它」）。``3-2/4-2/2-3/2-4`` 在竞彩 31 项内；
+#: ``4-3/3-4`` 不在 31 项内，保留只为市场盘面口径。
 TAIL_SCORES: frozenset[str] = frozenset({
     '胜其它', '平其它', '负其它',
     '3-2', '4-2', '2-3', '2-4',
@@ -99,15 +131,16 @@ _OTHER_ALIASES: dict[str, str] = {
     '负其他': '负其它', '客胜其他': '负其它', '客队其他': '负其它', '客队其它': '负其它',
 }
 
-#: 判定阈值（与用户代码一致，集中在这里便于调用方覆盖）。
-PAYOUT_CAP_DEFAULT = 1.0        # est_payout_ratio 超过 1.0 = 预期赔付高于本金
-VALUE_EDGE_STRONG = 0.08        # 模型正期望门槛
-VALUE_EDGE_TRAP = -0.12         # 锚定项被高估到这个程度才算诱盘
-KELLY_STD_HIGH_DEFAULT = 0.15   # 凯利离散度高：各家对该比分分歧大
-KELLY_STD_LOW_DEFAULT = 0.05    # 凯利离散度低：各家一致，防守信号可信
-TAIL_MULTIPLE_DEFAULT = 1.25    # 长尾：模型概率达到公允价的 1.25 倍
-ANCHOR_BIAS_WEIGHT = 0.12       # 锚定项公允概率的相对上浮（大众压盘）
-TAIL_BIAS_WEIGHT = -0.18        # 长尾项公允概率的相对下调（高赔长尾）
+#: 判定阈值（用户原文的三个数字；低离散度由高离散度 × 0.5 派生，不另立常数）。
+PAYOUT_CAP_DEFAULT = 0.96           # payout_cap
+HIGH_DISPERSION_DEFAULT = 0.08      # high_dispersion_threshold
+LOW_DISPERSION_FACTOR = 0.5         # 用户原文：k_std < high_dispersion_threshold * 0.5
+VALUE_EDGE_STRONG = 0.08            # DEFENSIVE_VALUE 的正期望门槛
+VALUE_EDGE_TRAP = -0.12             # 锚定项被高估到这个程度才算诱盘
+TAIL_MULTIPLE_DEFAULT = 1.25        # 长尾：模型概率达到公允价的 1.25 倍
+ANCHOR_BIAS_DELTA = 0.25            # bias += 0.25（锚定项）
+TAIL_BIAS_DELTA = -0.20             # bias -= 0.20（长尾项）
+MODEL_DIVERGENCE_WEIGHT = 3.0       # bias += (fair_p − model_p) * 3.0
 
 
 def _to_float(value: Any) -> float | None:
@@ -130,8 +163,7 @@ def normalize_score(score: Any) -> str:
         return ''
     if text in _OTHER_ALIASES:
         return _OTHER_ALIASES[text]
-    key = text.replace('：', '-').replace(':', '-').replace(' ', '')
-    return key
+    return text.replace('：', '-').replace(':', '-').replace(' ', '')
 
 
 def is_anchor(score: Any) -> bool:
@@ -160,11 +192,21 @@ def population_std(values: list[float]) -> float | None:
     return float(variance ** 0.5)
 
 
-def _kelly_fraction(model_p: float | None, odd: float | None) -> float | None:
-    """凯利比例 ``(p·o − 1) / (o − 1)``；缺模型概率或赔率非法时 None。"""
-    if model_p is None or odd is None or odd <= 1.0:
-        return None
-    return (model_p * odd - 1.0) / (odd - 1.0)
+def _bias_of(score: str, fair_prob: float, model_p: float | None) -> float:
+    """用户原文三项：锚定 +0.25、长尾 −0.20、市场与模型的背离 ×3.0。
+
+    第三项 ``(fair_p − model_p) * 3.0`` 是这段代码里唯一把「市场与模型背离」折进
+    bias 的地方：市价高于模型（fair_p > model_p）说明该项被市场压得偏热。
+    ``model_p`` 缺失时该项不加（用户原文条件是 ``if model_probs and score in model_probs``）。
+    """
+    bias = 0.0
+    if score in ANCHOR_SCORES:
+        bias += ANCHOR_BIAS_DELTA
+    if score in TAIL_SCORES:
+        bias += TAIL_BIAS_DELTA
+    if model_p is not None:
+        bias += (fair_prob - model_p) * MODEL_DIVERGENCE_WEIGHT
+    return bias
 
 
 def _per_book_odds(multi_odds_for_score: Any) -> list[float]:
@@ -183,15 +225,6 @@ def _per_book_odds(multi_odds_for_score: Any) -> list[float]:
         if value is not None and value > 1.0:
             odds.append(value)
     return odds
-
-
-def _bias_of(score: str, fair_prob: float) -> float:
-    """逐比分偏差：锚定项上浮、长尾项下调，其余为 0。以公允概率为基准，量纲可加。"""
-    if score in ANCHOR_SCORES:
-        return fair_prob * ANCHOR_BIAS_WEIGHT
-    if score in TAIL_SCORES:
-        return fair_prob * TAIL_BIAS_WEIGHT
-    return 0.0
 
 
 def _unavailable(reason: str, **extra: Any) -> dict[str, Any]:
@@ -220,13 +253,13 @@ def analyze_zero_sum_scores(
     bf_pnl: Any = None,
     *,
     payout_cap: float = PAYOUT_CAP_DEFAULT,
+    high_dispersion_threshold: float = HIGH_DISPERSION_DEFAULT,
     value_edge_strong: float = VALUE_EDGE_STRONG,
     value_edge_trap: float = VALUE_EDGE_TRAP,
-    kelly_std_high: float = KELLY_STD_HIGH_DEFAULT,
-    kelly_std_low: float = KELLY_STD_LOW_DEFAULT,
     tail_multiple: float = TAIL_MULTIPLE_DEFAULT,
+    ref_prob_source: str = 'model',
 ) -> dict[str, Any]:
-    """逐比分算零和信号 + 三类标签。
+    """逐比分算零和信号 + 三类标签（公式照用户原文，见模块 docstring）。
 
     参数（后三个在生产链路上恒缺，如实标缺，不造数）::
 
@@ -235,6 +268,11 @@ def analyze_zero_sum_scores(
         multi_odds    {'1-0': [8.4, 8.6, ...]} 多家公司同比分赔率（当前抓取层没有）
         volume_share  {'1-0': 0.04, ...}       逐比分成交占比（全仓无来源）
         bf_pnl        {'1-0': -12000.0, ...}   逐比分必发盈亏（只有三向）
+
+    ``ref_prob_source``：``kelly = ref_prob × odds`` 里的 ``ref_prob`` 取谁。
+    ``'model'``（默认）= ``model_p``；``'fair'`` = ``fair_prob``。用户原文的赋值行
+    不在本仓可见范围内，两种取法都能跑；``'fair'`` 会让 kelly 恒等于
+    ``1/implied_sum``（常数），离散度只剩赔率本身的分歧，故默认取模型概率。
 
     返回::
 
@@ -258,8 +296,8 @@ def analyze_zero_sum_scores(
     volume_in = volume_share if isinstance(volume_share, dict) else {}
     pnl_in = bf_pnl if isinstance(bf_pnl, dict) else {}
 
-    # 先把三张按比分索引的输入都归一到同一套比分名，否则「胜其他 / 胜其它」
-    # 这种写法差异会让证据明明在、却查不到。
+    # 四张按比分索引的输入都归一到同一套比分名，否则「胜其他 / 胜其它」这种写法
+    # 差异会让证据明明在、却查不到。
     probs_by_score = {normalize_score(k): v for k, v in probs_in.items()}
     multi_by_score = {normalize_score(k): v for k, v in multi_in.items()}
     volume_by_score = {normalize_score(k): v for k, v in volume_in.items()}
@@ -273,7 +311,6 @@ def analyze_zero_sum_scores(
         value = _to_float(raw)
         if value is None or value <= 1.0:
             continue
-        # 同一比分两种写法同时出现时取更晚的那个也没意义，按「先给优先」保稳。
         odds_by_score.setdefault(score, value)
     if not odds_by_score:
         return _unavailable('no_usable_market_odds')
@@ -285,13 +322,15 @@ def analyze_zero_sum_scores(
     fair = {score: value / implied_sum for score, value in implied.items()}
     overround = implied_sum - 1.0
 
+    low_dispersion = float(high_dispersion_threshold) * LOW_DISPERSION_FACTOR
     params = {
         'payout_cap': float(payout_cap),
+        'high_dispersion_threshold': float(high_dispersion_threshold),
+        'low_dispersion_threshold': low_dispersion,
         'value_edge_strong': float(value_edge_strong),
         'value_edge_trap': float(value_edge_trap),
-        'kelly_std_high': float(kelly_std_high),
-        'kelly_std_low': float(kelly_std_low),
         'tail_multiple': float(tail_multiple),
+        'ref_prob_source': str(ref_prob_source),
     }
 
     rows: list[dict[str, Any]] = []
@@ -303,24 +342,29 @@ def analyze_zero_sum_scores(
     for score, odd in odds_by_score.items():
         fair_prob = fair[score]
         model_p = _to_float(probs_by_score.get(score))
-        value_edge = (model_p - fair_prob) if model_p is not None else None
-        bias = _bias_of(score, fair_prob)
+        # 用户原文：value_edge = model_p * odds − 1.0（每单位本金的期望收益）
+        value_edge = (model_p * odd - 1.0) if model_p is not None else None
+        bias = _bias_of(score, fair_prob, model_p)
+        ref_prob = fair_prob if ref_prob_source == 'fair' else model_p
 
-        # ——— 凯利：多家 → 均值/离散度；只有市均单家 → 均值有、离散度缺 ———
+        # ——— kelly：用户原文是 ref_prob × odds（期望返还倍数），多家逐家算 ———
         per_book = _per_book_odds(multi_by_score.get(score))
-        kelly_values = [k for k in (_kelly_fraction(model_p, o) for o in per_book) if k is not None]
+        kelly_values = [
+            ref_prob * book_odd for book_odd in per_book
+            if ref_prob is not None
+        ]
         # 一家报价算不出「各家分歧」：样本 < 2 时既不算 multi 证据，也不给 0.0。
         kelly_std = population_std(kelly_values)
         if kelly_values:
             kelly_mean = sum(kelly_values) / len(kelly_values)
             kelly_source = 'multi_odds' if kelly_std is not None else 'single_book'
         else:
-            kelly_mean = _kelly_fraction(model_p, odd)
+            kelly_mean = (ref_prob * odd) if ref_prob is not None else None
             kelly_source = 'single_book' if kelly_mean is not None else 'unavailable'
         if kelly_std is not None:
             any_multi = True
 
-        # ——— 逐比分赔付压力：需要逐比分成交占比（全仓无来源） ———
+        # ——— 逐比分赔付压力：est_payout_ratio = volume_share × odds ———
         share = _to_float(volume_by_score.get(score))
         est_payout_ratio = (share * odd) if share is not None else None
         if est_payout_ratio is not None:
@@ -333,7 +377,7 @@ def analyze_zero_sum_scores(
         anchor = score in ANCHOR_SCORES
         tail = score in TAIL_SCORES
         missing: list[str] = []
-        if not kelly_values:
+        if kelly_std is None:
             missing.append('multi_odds')
         if est_payout_ratio is None:
             missing.append('volume_share')
@@ -342,43 +386,47 @@ def analyze_zero_sum_scores(
 
         label = NO_LABEL
         reason = ''
-        # 1) TRAP_HOT：赔付压力路径，或「锚定项被明显高估 + 各家分歧大」路径
+        # 1) TRAP_HOT：用户原文两条路径
         if est_payout_ratio is not None and est_payout_ratio > payout_cap:
             label = TRAP_HOT
-            reason = f'锚定/热门项赔付压力 {est_payout_ratio:.4f} > 上限 {payout_cap}'
+            reason = f'赔付压力 {est_payout_ratio:.4f} > payout_cap {payout_cap}'
         elif (
             anchor
             and value_edge is not None
             and value_edge < value_edge_trap
             and kelly_std is not None
-            and kelly_std > kelly_std_high
+            and kelly_std > high_dispersion_threshold
         ):
             label = TRAP_HOT
             reason = (
-                f'锚定项被高估：价值边际 {value_edge:+.4f} < {value_edge_trap} 且 '
-                f'凯利离散度 {kelly_std:.4f} > {kelly_std_high}'
+                f'锚定项被高估：value_edge {value_edge:+.4f} < {value_edge_trap} 且 '
+                f'凯利离散度 {kelly_std:.4f} > {high_dispersion_threshold}'
             )
+        # 2) TAIL_MISPRICING：用户原文 model_p > fair_prob × 1.25
         elif tail and model_p is not None and model_p > fair_prob * tail_multiple:
             label = TAIL_MISPRICING
             reason = (
                 f'长尾误价：模型概率 {model_p:.4f} > 公允概率 {fair_prob:.4f} × {tail_multiple}'
             )
+        # 3) DEFENSIVE_VALUE：value_edge > 0.08 且至少一个真实证据
         elif value_edge is not None and value_edge > value_edge_strong:
-            # 2) DEFENSIVE_VALUE：必须有至少一个真实证据
             if score_pnl is not None and score_pnl < 0:
                 label = DEFENSIVE_VALUE
                 reason = f'模型正期望 {value_edge:+.4f} 且庄家在该项盈亏为负（{score_pnl:.2f}）'
-            elif kelly_std is not None and kelly_std <= kelly_std_low:
+            elif kelly_std is not None and kelly_std < low_dispersion:
                 label = DEFENSIVE_VALUE
-                reason = f'模型正期望 {value_edge:+.4f} 且凯利离散度低（{kelly_std:.4f} ≤ {kelly_std_low}）'
+                reason = (
+                    f'模型正期望 {value_edge:+.4f} 且凯利离散度低'
+                    f'（{kelly_std:.4f} < {low_dispersion:.4f}）'
+                )
             elif kelly_std is None and score_pnl is None:
-                # 用户原逻辑这里是 `or 两者都缺` → 恒真。改成「证据不足」标签。
+                # 用户原逻辑的第三支 `(bf_pnl 缺 ∧ k_std 缺)` 恒真 → 恒判防守价值。
                 label = NEUTRAL_NO_EVIDENCE
                 reason = (
                     '模型正期望 {edge:+.4f}，但三样证据全缺（{missing}），'
                     '按原逻辑会无条件判 DEFENSIVE_VALUE；本模块判证据不足'
                 ).format(edge=value_edge, missing='、'.join(missing))
-            # 证据有、但都不支持防守（盈亏不为负且离散度高）→ 不打标签
+            # 证据有、但都不支持防守（盈亏不为负且离散度不低）→ 不打标签
 
         if label:
             counts[label] += 1
