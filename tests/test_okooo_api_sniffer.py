@@ -696,7 +696,7 @@ def _copy_app_tree(dst: Path) -> Path:
         'market_guardrails', 'okooo_analysis_tabs', 'live500_board', 'match_data_matrix',
         'score_books', 'number_text', 'api_football_fixtures', 'fixture_id_map',
         'critical_matrix_engine', 'market_heat_shortfall', 'okooo_jczq_scraper',
-        'okooo_api_sniffer', 'okooo_sniffed_parser',
+        'okooo_api_sniffer', 'okooo_sniffed_parser', 'zero_sum_score',
     ]
     for module in modules:
         source = ROOT / f'{module}.py'
