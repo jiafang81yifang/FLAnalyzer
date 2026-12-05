@@ -64,7 +64,10 @@ try {
 #   * 复盘与本场机器学习给出实际比分的市短/市热归因（七种 verdict，缺赔写「无法归因」）。
 # 2101e2b = r9 定稿：合并表第一列改白名单，英文元数据键不再被当成比分印进正文
 #           （103 轮验收 R3 第 68/72 轮抓到）
-$PinCommit = '2101e2b93032db3997eb8b96cb9bddd8a17f70f4'
+# 24efa11 = r10：澳客移动端接口嗅探器（Playwright 惰性导入，按需 --sniff-okooo /
+#           --parse-okooo-json）+ 抓取值与合成值严格分流（合成分参与则拒绝出结论）
+#           + 内嵌模块 22→24 + 安装提示不再指向不存在的文件
+$PinCommit = '24efa118e0a87461e16ada9f4512cdfea51949bc'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
@@ -76,10 +79,11 @@ $ScraperDepName = 'okooo_mobile_cs.py'
 # 浏览器依赖清单（只有 playwright 一行）。`--sniff-okooo` 的提示会照抄
 # `-m pip install -r requirements-browser.txt`，所以这个文件必须真的落在安装目录里。
 #
-# 注意：它的**缺失不是致命错误**。`$PinCommit` 指向的 commit 早于本文件加入仓库，
-# 从 pin 取它是 404；pin 由协调者决定何时前移，这里不能替它挪。所以这一项走
-# 可缺省下载：取不到就跳过，提示词会自动退回 `-m pip install playwright`
-# （那条在任意目录都能跑，见 okooo_api_sniffer.install_hint）。取得到就用清单。
+# 它**不是必修依赖**：主程序与 `--diagnose` 都不需要 playwright（嗅探器只在 `run()`
+# 里惰性导入），`requirements-browser.txt` 里的 `playwright>=1.40` 也不进
+# `$DepsImportList`，所以不装浏览器的用户不会因为缺这个文件而装不下去。
+# 下载走可缺省分支：取不到只提示一句并跳过，`install_hint()` 会自动退回
+# `-m pip install playwright`（那条在任意目录都能跑）。
 $BrowserReqName = 'requirements-browser.txt'
 $DepsImportList = 'streamlit, pandas, numpy, requests, plotly, schedule, openai, scipy, bs4, httpx, urllib3, tornado'
 
@@ -405,13 +409,13 @@ if (-not (Get-RemoteArtifact -FileName $ScraperDepName -OutFile $ScraperDepFile)
 Write-Ok "$ScraperDepName"
 
 # 浏览器依赖清单：可缺省。`--sniff-okooo` 的提示会照抄 `-r requirements-browser.txt`，
-# 所以要尽力把它放到安装目录里；但当前 pin 早于该文件，取不到是**预期**，不能 Fail，
-# 否则整台机器装不下去。取不到时提示词自动退回 `-m pip install playwright`。
+# 所以要把它放到安装目录里；取不到只提示并跳过，不能 Fail，否则整台机器装不下去
+# （嗅探器是可选工具，主程序与 --diagnose 都不需要它）。
 # 覆盖语义与抓取器一致：每次都无条件取，保证内容与当前发布一致。
 if (Get-RemoteArtifact -FileName $BrowserReqName -OutFile $BrowserReqFile) {
     Write-Ok "$BrowserReqName"
 } else {
-    Write-Note "$BrowserReqName 未随本版发布（当前固定 commit 早于该文件），跳过；嗅探器提示会改用 -m pip install playwright"
+    Write-Note "$BrowserReqName 未取到，跳过；嗅探器提示会改用 -m pip install playwright"
 }
 
 # ---------- 8. 校验程序文件 ----------
