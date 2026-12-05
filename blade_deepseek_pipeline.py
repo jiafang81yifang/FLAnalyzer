@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import re
+import statistics
 from html import escape
 from typing import Any, ClassVar
 
@@ -3358,6 +3359,91 @@ class DeepSeekAnalyzer:
                 'missing': market is None or jc is None,
             })
         return out
+
+    @staticmethod
+    def hot_short_diagnostic(pack: Any) -> dict[str, Any]:
+        """市热/市短两组口径的分布读数。**只读，不改任何判据。**
+
+        为什么要有第二组：`split_hot_short` 的判据是 `市均原始赔率 − 竞彩原始赔率`，
+        而竞彩比分盘返奖率（约 65%）系统性低于境外公司（90-95%），同一项竞彩赔率
+        天然更低。只打这一组，就分不清「某项被资金压热」与「整个竞彩市场的水位差」。
+
+        第二组取 31 全表里已经归一好的两列：`market`（市均，已去水归一到 100）
+        与 `jc_odds_pct`（竞彩，同样归一到 100 基准）——这两列在
+        `build_theo_mkt_31_pack` 里各自归一，量纲一致，符号才有博弈含义。
+
+        返回:
+            {'raw': {...}, 'prob': {...}}
+            每组的 `hot` / `short` / `edge` / `missing` 是**项数**，
+            `hot_median` / `short_median` 是该组差的中位数（无项时为 None）。
+        """
+        p = pack if isinstance(pack, dict) else {}
+        rows = [r for r in (p.get('rows') or []) if isinstance(r, dict)]
+
+        def _f(value: Any) -> float | None:
+            if value is None or isinstance(value, bool):
+                return None
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            return number if math.isfinite(number) else None
+
+        def _bucket(diffs: list[tuple[str, float]]) -> dict[str, Any]:
+            hot = [d for _s, d in diffs if d > 0]
+            short = [d for _s, d in diffs if d < 0]
+            edge = [d for _s, d in diffs if d == 0]
+            return {
+                'hot': len(hot),
+                'short': len(short),
+                'edge': len(edge),
+                'missing': sum(1 for r in rows if r.get('score')) - len(diffs),
+                'hot_median': round(statistics.median(hot), 4) if hot else None,
+                'short_median': round(statistics.median(short), 4) if short else None,
+            }
+
+        raw_diffs: list[tuple[str, float]] = []
+        prob_diffs: list[tuple[str, float]] = []
+        for row in rows:
+            market = _f(row.get('market_odds_raw'))
+            jc = _f(row.get('jc_odds_raw'))
+            if market is not None and jc is not None:
+                raw_diffs.append((str(row.get('score') or ''), market - jc))
+            market_pct = _f(row.get('market'))
+            jc_pct = _f(row.get('jc_odds_pct'))
+            if market_pct is not None and jc_pct is not None:
+                prob_diffs.append((str(row.get('score') or ''), market_pct - jc_pct))
+        return {'raw': _bucket(raw_diffs), 'prob': _bucket(prob_diffs)}
+
+    @staticmethod
+    def format_hot_short_diagnostic(pack: Any) -> list[str]:
+        """两行常驻日志：原始赔率差口径 + 去水概率差口径。
+
+        第一行的形状是用户指定的：
+        `📊 [五阶绞杀·市热市短] 原始赔率差口径: 市热 N / 市短 M | 去水概率差口径: 市热 N' / 市短 M'`
+        两组一起打，下次从日志就能看出「赔率差口径在这个数据源上有没有区分度」，
+        不必再靠反推首选为什么恒为某个比分。**只打点，不改判据。**
+        """
+        diag = DeepSeekAnalyzer.hot_short_diagnostic(pack)
+        raw = diag.get('raw') or {}
+        prob = diag.get('prob') or {}
+
+        def _med(value: Any, digits: int = 2) -> str:
+            return f'{value:+.{digits}f}' if isinstance(value, (int, float)) else '—'
+
+        return [
+            (
+                f'📊 [五阶绞杀·市热市短] 原始赔率差口径: 市热 {raw.get("hot", 0)} / 市短 {raw.get("short", 0)}'
+                f'（缺失 {raw.get("missing", 0)}）'
+                f' | 去水概率差口径: 市热 {prob.get("hot", 0)} / 市短 {prob.get("short", 0)}'
+                f'（缺失 {prob.get("missing", 0)}）'
+            ),
+            (
+                f'📊 [五阶绞杀·市热市短·差中位数] 原始赔率差 热 {_med(raw.get("hot_median"))}'
+                f' / 短 {_med(raw.get("short_median"))}'
+                f' | 去水概率差 热 {_med(prob.get("hot_median"))} / 短 {_med(prob.get("short_median"))}'
+            ),
+        ]
 
     @staticmethod
     def _team_pair_from_match_text(match: Any) -> tuple[str, str]:
