@@ -29368,6 +29368,12 @@ def _six_market_contradiction_line(status):
     return f"      📱 [澳客手机·六盘口矛盾] {int(st.get('count') or 0)}条{gap_text}"
 
 
+# 「六盘口×市均清算v2」的成功行只说清它自己覆盖了哪三项。它判的是记录上的
+# ou / ah / 比分盘三项；六盘口六项齐不齐是「本场缺口横幅」的事，两者可以同时成立。
+# 不写这一句，读者会把「可用」读成「六盘口全齐」。说明只此一处，两个调用点共用。
+SETTLEMENT_V2_SCOPE_NOTE = '（仅覆盖大小球/亚盘/比分盘三项，其余看缺口横幅）'
+
+
 def _print_six_market_contradiction_line(status):
     """打印上面那一行；不可用时同时点名缺哪几块，避免「0 条」被当成没事。"""
     st = status if isinstance(status, dict) else {}
@@ -29550,7 +29556,7 @@ def scrape_okooo_detail(match_id, proxies=None, jc_handicap=None, _water_attempt
                 # 于是 available=True 时打出来的仍是
                 # `status=None ah=None ou=None cs=None cos=None` —— 成功行里全是 None。
                 print(
-                    f"      ✅ [六盘口×市均清算v2] status=可用 "
+                    f"      ✅ [六盘口×市均清算v2] status=可用{SETTLEMENT_V2_SCOPE_NOTE} "
                     f"ah={_set_v2.get('asian_handicap')} ou={_set_v2.get('ou_line')} "
                     f"cs={_set_v2.get('cs_market_count')} "
                     f"cos={_set_v2.get('filtered_company_count', '—')}"
@@ -39689,7 +39695,7 @@ Top5比分及概率：
                     if isinstance(_sv2, dict) and _sv2.get('available'):
                         # 同上一处：读数从返回值本身取（`ledger` 键从未存在过）。
                         print(
-                            f"      ✅ [六盘口×市均清算v2] status=可用 "
+                            f"      ✅ [六盘口×市均清算v2] status=可用{SETTLEMENT_V2_SCOPE_NOTE} "
                             f"ah={_sv2.get('asian_handicap')} ou={_sv2.get('ou_line')} "
                             f"cs={_sv2.get('cs_market_count')}"
                         )
