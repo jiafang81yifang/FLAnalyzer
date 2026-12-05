@@ -27364,14 +27364,12 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
     # 都取不到才交给 `_team_pair_lines` 写「队名未形成」，绝不拿赛事号顶。
     _cm_home_name, _cm_away_name = DeepSeekAnalyzer.resolve_team_pair('', '', match_name)
     if not (_cm_home_name and _cm_away_name):
-        try:
-            _cm_head = str(ai_report or '').strip().splitlines()[0] if str(ai_report or '').strip() else ''
-            _cm_m = re.search(r'([^\s|\[\]]+)\s+vs\s+([^\s|\[\]]+)', _cm_head, re.IGNORECASE)
-            if _cm_m:
-                _cm_home_name = _cm_home_name or _cm_m.group(1).strip()
-                _cm_away_name = _cm_away_name or _cm_m.group(2).strip()
-        except Exception:  # noqa: BLE001,S110 - 取不到队名就不写
-            pass
+        _cm_text = str(ai_report or '').strip()
+        _cm_head = _cm_text.splitlines()[0] if _cm_text else ''
+        _cm_m = re.search(r'([^\s|\[\]]+)\s+vs\s+([^\s|\[\]]+)', _cm_head, re.IGNORECASE)
+        if _cm_m:
+            _cm_home_name = _cm_home_name or _cm_m.group(1).strip()
+            _cm_away_name = _cm_away_name or _cm_m.group(2).strip()
 
     # =====================================================
     # 【第五阶兑底路径已删除】原先 `step3_pool` 为空时，这里会按 step1 的泊松
