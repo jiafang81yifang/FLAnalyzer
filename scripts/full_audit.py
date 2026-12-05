@@ -49,6 +49,7 @@ MODULES = [
     'market_heat_shortfall',
     'okooo_api_sniffer',
     'okooo_sniffed_parser',
+    'zero_sum_score',
 
 ]
 
@@ -355,6 +356,14 @@ def audit_modules(audit: Audit, root: Path) -> None:
         'blade_deepseek_pipeline': ['strip_match_features_from_method'],
         'ProductionRunnerBridge': [],
         'blade_monitor_panel': [],
+        'zero_sum_score': [
+            'analyze_zero_sum_scores',
+            'aggregate_match_features',
+            'JC31_SCORES',
+            'ANCHOR_SCORES',
+            'TAIL_SCORES',
+            'normalize_score',
+        ],
         'market_guardrails': [
             'evaluate_market_guardrails',
             'guardrail_1_macro_dominance',

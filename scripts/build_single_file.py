@@ -40,6 +40,7 @@ MODULES = [
     'market_heat_shortfall',
     'okooo_api_sniffer',
     'okooo_sniffed_parser',
+    'zero_sum_score',
 
 ]
 START = '# >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>'
