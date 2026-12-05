@@ -82,18 +82,24 @@ def test_terminology_note_stays_short() -> None:
 def test_terminology_note_matches_the_module_tables() -> None:
     """提示词里的清单必须和 `score_books` 的真实表逐项一致。
 
-    反证：在常量里把 5:2 写成 5:3 → 本断言变红（提示词与模块口径脱节）。
+    逐格清单放在 `SCORE_BOOK_BOUNDARY_CELLS_NOTE`（随提示词送、落在事实数据之后），
+    口径说明 `SCORE_BOOK_TERMINOLOGY_NOTE` 只描述分档规则。两个常量合起来
+    必须把 31 项口径说全。
+
+    反证：在附表里把 5:2 写成 5:3 → 本断言变红（提示词与模块口径脱节）。
     """
     import score_books as sb
 
     note = bd.SCORE_BOOK_TERMINOLOGY_NOTE
+    appendix = bd.SCORE_BOOK_BOUNDARY_CELLS_NOTE
     for score in sb.JC_FIVE_GOAL_CELLS:
-        assert score in note, f'提示词漏了 {score}'
+        assert score in appendix, f'附表漏了 {score}'
+        assert score not in note, f'口径说明不该在指令段列举比分：{score}'
     # 竞彩三个「其他」与市场四个桶都要点名
     for key in sb.JC_OTHER_KEYS:
         assert key in note, f'提示词漏了 {key}'
     for key in sb.MARKET_BUCKET_KEYS_26:
-        assert key in note, f'提示词漏了 {key}'
+        assert key in note or key in appendix, f'提示词漏了 {key}'
 
 
 def test_note_is_not_injected_into_local_fallback_text(monkeypatch) -> None:

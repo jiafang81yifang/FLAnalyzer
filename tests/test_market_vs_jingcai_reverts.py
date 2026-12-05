@@ -278,7 +278,7 @@ def test_restored_top15_claim_turns_the_guard_red() -> None:
 # --------------------------------------------------------------------------- #
 def test_placeholder_team_line_turns_the_guard_red() -> None:
     module = _mutated_module(
-        [("        return [' 队名未形成（缺主队与客队名）']",
+        [("        return [f' {TEAM_PAIR_NOT_FORMED}']",
           "        return [' 未知 对 未知']")],
         'mut_team_fallback',
     )

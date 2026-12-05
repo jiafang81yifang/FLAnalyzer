@@ -46,13 +46,19 @@ def test_pinned_report_headers_are_not_renamed() -> None:
 
 
 def test_terminology_mandate_lives_in_the_prompt_not_the_header() -> None:
-    """术语要求落在提示词常量里，且常量本身逐条对上事实。"""
+    """术语要求落在提示词常量里，且常量本身逐条对上事实。
+
+    6 个 5 球独立格在附表 `SCORE_BOOK_BOUNDARY_CELLS_NOTE` 里逐字给出
+    （它同样进提示词，只是落在事实数据之后）；口径说明本身只描述分档规则。
+    """
     note = bd.SCORE_BOOK_TERMINOLOGY_NOTE
     assert '「竞彩」专指中国竞彩足球 31 项比分盘' in note
     assert '「市场」专指境外主流公司 25/26 项波胆盘' in note
     assert '不是同义词' in note
+    appendix = bd.SCORE_BOOK_BOUNDARY_CELLS_NOTE
     for score in ('5:0', '5:1', '5:2', '0:5', '1:5', '2:5'):
-        assert score in note
+        assert score in appendix, score
+        assert score not in note, f'指令段不许列举比分：{score}'
 
 
 # --------------------------------------------------------------------------- #
