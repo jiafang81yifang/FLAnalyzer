@@ -75,7 +75,11 @@ try {
 #           + 统一基座大小球/亚盘走盘与半注口径 + 每场申报 API-Football 连通性
 #           + 市均前16 表尾逐项披露被截比分、页码单独成行、横幅只按真实缺口
 #           + 矩阵抬头队名单一来源（数字 Match ID 不再顶替队名）+ 仲裁方向词表
-$PinCommit = 'f008df50fbd8d34aff3b7020b02b1b01f2a528ef'
+# b58abe3 = r13：判定块给出两个比分赛果 + 主推方向 + 大小球（缺项点名不印「-」）
+#           + 零和比分信号接入 ML（zero_sum_score，第 25 个内嵌模块）
+#           + 五阶绞杀补市均输入（首选不再 43 场恒 0-0）+ 市均前16 分母只认市场出处
+#           + 日志如实化十条 + 联赛名从澳客 title 回填 + 平局链按竞彩31项过滤
+$PinCommit = 'b58abe350fe3beeb04374aefd1deb41d4c557747'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
