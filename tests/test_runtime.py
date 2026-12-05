@@ -877,7 +877,7 @@ def test_ah_change_timeline_parses_real_rows() -> None:
     assert len(changes) == 8
     first = changes[0]
     assert (first['home_water'], first['line_text'], first['away_water']) == (2.17, '受半球', 1.61)
-    assert first['line'] == -0.5
+    assert first['line'] == 0.5   # 主队受让半球（主让为负口径下为正）
     # the row the user quoted: 2.18 / 受半球 / 1.60 @ 赛前33小时9分
     assert any(
         c['home_water'] == 2.18 and c['line_text'] == '受半球'
