@@ -2018,6 +2018,44 @@ TG_MATCH_HEADER_RE = re.compile(
     r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}$'
 )
 
+#: 队名切分的分隔符表，**全仓唯一**一份。抬头（`format_tg_match_header`）与
+#: 矩阵抬头（`DeepSeekAnalyzer._team_pair_from_match_text`）都调
+#: `_split_team_pair_text`，绝不各写一份正则：
+#:
+#:   1. 带空格的 `vs` / `VS` / `v` / `对`（数据源两种大小写都出现过）；
+#:   2. **不带空格**的 `vs` / `VS`（`埃沃斯堡VS斯图加特` 是实机 `cn_name` 的真实形状）。
+#:
+#: 第 2 条只要两个字母的 `vs`：`海牙v乌德勒支` 这种单字母小写分隔在中文队名里
+#: 太容易误伤（`国际v米兰` 不是一场比赛），所以不带空格的单字母 `v` 不认，
+#: 宁可在报告里如实写「队名未形成」。
+_TEAM_PAIR_SEP_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r'\s+(?:[Vv][Ss]|[Vv])\s+'),
+    re.compile(r'\s+对\s+'),
+    re.compile(r'\s*[Vv][Ss]\s*'),
+)
+
+#: 队名切不出来时的「未形成」写法，抬头与矩阵抬头共用同一串字面量。
+TEAM_PAIR_NOT_FORMED = '队名未形成（缺主队与客队名）'
+
+
+def _split_team_pair_text(text: Any) -> tuple[str, str]:
+    """把 `主队 <分隔符> 客队` 切成两半；认不出分隔符就返回 `('', '')`。
+
+    只切分、不猜：切出来的任一半为空就当没切出来。分隔符按
+    `_TEAM_PAIR_SEP_RES` 的顺序逐个试，第一个能切出两半的胜出。
+    """
+    cleaned = str(text or '').strip()
+    if not cleaned:
+        return ('', '')
+    for pattern in _TEAM_PAIR_SEP_RES:
+        if not pattern.search(cleaned):
+            continue
+        home, away = pattern.split(cleaned, maxsplit=1)
+        home, away = home.strip(), away.strip()
+        if home and away:
+            return (home, away)
+    return ('', '')
+
 
 def format_tg_match_header(match: Any, kickoff: Any = '', match_no: Any = '') -> str:
     """每场 TG 报告的抬头唯一实现：`[周X NNN] 队名 vs 队名 年-月-日 时间`。
@@ -2050,19 +2088,15 @@ def format_tg_match_header(match: Any, kickoff: Any = '', match_no: Any = '') ->
         found_no = _MATCH_NO_RE.search(existing)
     no_text = found_no.group(0) if found_no else ''
 
-    # 队名：去掉开头的 `[赛号]` 与结尾的开球时间，再统一分隔符为小写 ASCII `vs`。
+    # 队名：去掉开头的 `[赛号]` 与结尾的开球时间，再交给**同一个**切分器。
     teams_raw = re.sub(r'^\s*\[[^\]]{1,16}\]\s*', '', existing).strip()
     teams_raw = re.sub(
         r'\s*\d{4}[-/.]\d{1,2}[-/.]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?\s*$', '', teams_raw
     ).strip()
-    teams_raw = re.sub(r'\s*[Vv][Ss]\s*', ' vs ', teams_raw)
-    if ' vs ' in teams_raw:
-        home, away = teams_raw.split(' vs ', 1)
-        home, away = home.strip(), away.strip()
-    elif teams_raw:
-        home, away = teams_raw, ''          # 只有一边：另一边点名缺失，不猜
-    else:
-        home, away = '', ''
+    home, away = _split_team_pair_text(teams_raw)
+    if not (home and away):
+        # 切不出两半：有文本就按「只有一边」处理，另一边点名缺失；空文本两边都缺。
+        home, away = (teams_raw, '') if teams_raw else ('', '')
 
     stamp = format_kickoff_stamp(kickoff)
 
@@ -3306,25 +3340,24 @@ class DeepSeekAnalyzer:
         """从 `match` / `cn_name` 文本里切出 `(主队, 客队)`；切不出来就返回 `('', '')`。
 
         `match` 的真实形状是 `[竞彩-周日017] 埃沃斯堡 vs 斯图加特`
-        （也可能没有方括号前缀，或用 `VS` / `v` / `-` 分隔）。这是队名抬头的
-        **第三级来源**：记录里没有 `home_team`/`away_team`（重建路径不写这两个键）、
-        `ds_payload` 里又只有 `match` 时，前两级都空，抬头就只剩「队名未形成」。
-        39 场实机日志每一场都长这样，而同一行日志里队名明明就在 `match` 里。
+        （也可能没有方括号前缀）。这是队名抬头的**第三级来源**：记录里没有
+        `home_team`/`away_team`（重建路径不写这两个键）、`ds_payload` 里又只有
+        `match` 时，前两级都空，抬头就只剩「队名未形成」。
+
+        分隔符按实机 `cn_name` 的写法逐类认（见 `_TEAM_PAIR_SEP_RES`）：
+        带空格的 `vs`/`VS`/`v`/`对`，以及**不带空格**的 `VS`（`埃沃斯堡VS斯图加特`
+        是数据源真实给出的形状，39 场实机日志里每一场都是它）。
 
         只做切分，不做任何猜测：切不出两半就返回空，由调用方如实写缺件。
+        这里也是抬头与矩阵的唯一切分口径——两处各写一份，迟早在某个分隔符上
+        分叉，同一份报告就会一边说「队名未形成」一边打出完整队名。
         """
         text = str(match or '').strip()
         if not text:
             return ('', '')
         # 去掉赛事号前缀：`[竞彩-周日017]` / `[周日017]` / `（周日017）`。
         text = re.sub(r'^\s*[\[［(（][^\]］)）]{0,24}[\]］)）]\s*', '', text).strip()
-        for sep in (' vs ', ' VS ', ' Vs ', ' v ', ' 对 '):
-            if sep in text:
-                home, away = text.split(sep, 1)
-                home, away = home.strip(), away.strip()
-                if home and away:
-                    return (home, away)
-        return ('', '')
+        return _split_team_pair_text(text)
 
     @staticmethod
     def _team_pair_lines(home: Any, away: Any) -> list[str]:
@@ -3344,7 +3377,7 @@ class DeepSeekAnalyzer:
             print(f'   ⚠️ [矩阵抬头] 缺{missing}名，按已知队名标注：{known}')
             return [f' {known} 对 未形成（缺{missing}名）']
         print('   ⚠️ [矩阵抬头] 主客队名均缺失，本段抬头写「队名未形成」而不是赛事号')
-        return [' 队名未形成（缺主队与客队名）']
+        return [f' {TEAM_PAIR_NOT_FORMED}']
 
     @staticmethod
     def _src_channel_labels(pack: Any, kwargs: dict[str, Any]) -> tuple[str, str]:
@@ -5878,9 +5911,12 @@ class DeepSeekAnalyzer:
             '这一段只做解读，不选比分：主推赛果、首选波胆、次选波胆由五阶绞杀引擎'
             '给出，你不得另写一份，也不得改写它。不得编造外部数据。'
         )
-        # 两套比分盘的口径必须随提示词一起给模型：它写「其他」比较时容易把
-        # 竞彩与市场的桶当同义词，从而报出一条并不存在的定价错位。
+        # 口径说明随提示词走，但**只描述分档规则，不列举具体比分**。
         task += '\n\n' + SCORE_BOOK_TERMINOLOGY_NOTE
+        # 六个 5 球独立格的逐格清单必须声明（否则模型会把两边「其他」当同义），
+        # 但它落在事实数据**之后**、且明写「不是候选」，避免它成为提示词里
+        # 唯一被列举的比分档位（历史实机日志里正文反复写 5-0/5-1 的结构原因）。
+        body_tail = '\n\n' + SCORE_BOOK_BOUNDARY_CELLS_NOTE
         # 「正文全部中文」是硬性要求，不是风格偏好。必须在提示词里出现——
         # 模型的英文小标题不会因为下游有转换器就消失，先要求、再兜底。
         task += '\n\n' + FULL_CHINESE_DIRECTIVE
@@ -5895,7 +5931,10 @@ class DeepSeekAnalyzer:
                 '不得估算、不得反推、不得用默认盘口或历史均值填补，'
                 '也不得把它们当成已观测到的事实来支撑结论。'
             )
-        messages = assemble_prompt(facts=key_facts, task=task)
+        # 口径附表挂在 `user` 段：`assemble_prompt` 的顺序是 任务 → 事实数据 → user，
+        # 所以它落在事实数据**之后**（这是本次修复的结构要点：6 个 5 球格不再
+        # 出现在提示词开头，不再成为唯一被列举的比分档位）。
+        messages = assemble_prompt(facts=key_facts, task=task, user=body_tail.strip())
         try:
             text = deepseek_chat_completion(
                 messages, model=model, max_retries=1, timeout=timeout,
@@ -7166,9 +7205,13 @@ FULL_CHINESE_DIRECTIVE = (
     '如果某个概念只能用外来词，写成「中文名（原词）」的形式，'
     '且整句仍必须是中文。'
 )
-#: 两边的「其他」桶不是同义词，6 个 5 球比分在竞彩是独立格、在市场不是；
-#: 模型若把两边「其他」直接相减，会写出一条不存在的定价错位。
-#: 正文只说这一段必须记住的事实，不复述整套分析框架。
+#: 两边的「其他」桶不是同义词；竞彩单边 5 球封顶、市场 4 球封顶。
+#:
+#: **这里不列举 6 个 5 球比分**（历史读数：指令块里一共只有 7 个比分 token，
+#: 其中 6 个是这 6 个格，且它们出现在全文 5.4% 处，比任何一档真实候选都早
+#: ——模型于是把「唯一被点名的具体比分」当成候选，正文反复写 5-0/5-1）。
+#: 六个格子的逐字清单在 `SCORE_BOOK_BOUNDARY_CELLS_NOTE`，随提示词一起送，
+#: 但落在事实数据**之后**，并且明写「这是分档边界，不是候选」。
 SCORE_BOOK_TERMINOLOGY_NOTE = (
     '口径约定（必须遵守）：'
     '「竞彩」专指中国竞彩足球 31 项比分盘（主胜 13 = 12 个精确格 + 胜其他；'
@@ -7179,10 +7222,29 @@ SCORE_BOOK_TERMINOLOGY_NOTE = (
     '以及「其他」冷门大比分的归类方式不同。'
     '因此：竞彩的 胜其他/平其他/负其他 与市场的主胜其他/平局其他/客胜其他/任何其他'
     '**不是同义词，不得直接相减**；'
-    '5:0 5:1 5:2 / 0:5 1:5 2:5 这 6 个比分**在竞彩是独立格、在市场没有独立格**，'
-    '不得说市场也报了这 6 个比分。'
+    '竞彩在单边 5 球那一档另有独立格，市场没有对应独立格，不得说市场也报了它们'
+    '（逐格清单见文末《比分盘分档边界》。'
+    '那一节只界定边界，**不是候选清单**，不参与选比分）。'
     '要比较两边「其他」，必须先重分桶到同一口径；'
     '实际开出哪个比分以赛果为准。'
+)
+
+#: 比分盘分档边界的**逐格**清单：随提示词送进模型，但落在事实数据之后。
+#:
+#: 为什么单独一个常量并放在事实之后：
+#:   * 这 6 个格是竞彩独有的独立格，口径上必须逐字声明（写错就是改了规则）；
+#:   * 但它们是**边界定义**，不是候选。历史实现在指令段开头就列举它们，
+#:     提示词里唯一被点名的具体比分只有这一档，模型据此偏好 5 球档。
+#:     移到事实数据之后再明写「不是候选」，同一份提示词里就不存在
+#:     「唯一被列举的比分」这个结构性暗示。
+SCORE_BOOK_BOUNDARY_CELLS_NOTE = (
+    '《比分盘分档边界》（只界定规则，不是候选清单）：'
+    '竞彩单边进球 5 球封顶，因此 5:0 5:1 5:2 与 0:5 1:5 2:5 这 6 个比分'
+    '在竞彩是**独立格**；市场单边 4 球封顶，这 6 个比分在市场没有独立格，'
+    '被归进主胜其他／客胜其他／任何其他。'
+    '本节只说明「哪些比分算独立格、算进哪个桶」，不参与任何选比分判断：'
+    '候选只有事实数据里的 15 池与竞彩 31 项全表，按各自概率排序，'
+    '与本节列举了哪个档位无关。'
 )
 
 
