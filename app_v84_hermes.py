@@ -12840,11 +12840,24 @@ def betfair_null_imputation_smoothing(lam_h, lam_a, euro_odds=None, ou_line=None
     return lam_h, lam_a, '不改写进球期望'
 
 
+def ou_over_under_shares(total_goals, ou_line):
+    """大小球结算份额 (大球, 小球)，λ 下限与衍生盘口共用这一处口径。
+
+    按 OverUnderEngine.settle_ou_bet 的真实盘口结算取大球乘数 m（全赢 1、半赢 0.5、
+    走盘 0、半输 -0.5、全输 -1），映射成 EV 等价份额 ((1 + m) / 2, (1 - m) / 2)，
+    两者相加恒为 1，公平点正好各半。四分盘拆成相邻两个半注：3.25 盘 n==3 是半输
+    （大球份额 0.25），不是 3.5 盘的全输。整数盘、半球盘的份额与逐档 >/</== 比较相同。
+    """
+    mult = OverUnderEngine.settle_ou_bet(total_goals, ou_line).get('over_multiplier', 0.0)
+    return (1.0 + mult) / 2.0, (1.0 - mult) / 2.0
+
+
 def _ou_line_lambda_floor(market_ou_line):
     """大小球 ≥ 3.0 时，λ 总量的硬下限。
 
-    下限取泊松结算里大球概率首次不低于小球的最小总量，与衍生盘口同一口径：
-    总球高于盘口计大球，低于盘口计小球，整数盘走水对半。
+    下限取泊松结算里大球 EV 首次不低于 0 的最小总量，与衍生盘口同一口径
+    （ou_over_under_shares）：四分盘按半注拆开结算，3.25 盘的均衡点约 3.42，
+    不是 3.5 盘的 3.67。
     盘口 3.00 的均衡点约 3.16（系数约 1.05）。扣水净期望 Line−0.25 只有 2.75，
     总量停在 2.85 时反推仍是小球约 57%、大球约 43%，所以不能用扣水线当下限。
     盘口缺失、低于 3.0 或高于 8.0 时不设下限。
@@ -12863,23 +12876,19 @@ def _ou_line_lambda_floor(market_ou_line):
         _ou_line_lambda_floor.__dict__['_cache'] = cache
     if key in cache:
         return cache[key]
+    shares = [ou_over_under_shares(n, key) for n in range(41)]
 
     def _over_minus_under(lam):
         over = 0.0
         under = 0.0
         cum = 0.0
         prob = math.exp(-lam)
-        for n in range(41):
+        for n, (over_share, under_share) in enumerate(shares):
             if n:
                 prob *= lam / n
             cum += prob
-            if n > key:
-                over += prob
-            elif n < key:
-                under += prob
-            else:
-                over += prob * 0.5
-                under += prob * 0.5
+            over += prob * over_share
+            under += prob * under_share
         over += max(0.0, 1.0 - cum)
         return over - under
 
@@ -17989,15 +17998,20 @@ def rebuild_top15_with_matrix(score_matrix, ranked_scores, ev_results=None,
 
 
 def derive_markets_from_matrix(prob_dict, asian_handicap=None, ou_line=None,
-                               lam_h=None, lam_a=None, jc_handicap_int=None):
+                               lam_h=None, lam_a=None, jc_handicap_int=None,
+                               emit_warnings: bool = True):
     """【新增】第三步：衍生盘口映射 - 从波胆矩阵推导所有盘口概率
     
     返回字典包含：
     - 1x2: 胜平负概率 {'home': float, 'draw': float, 'away': float}
     - ou: 大小球概率 {'over': float, 'under': float, 'line': float}
+      （EV 等价份额，按 ou_over_under_shares 的真实盘口结算，四分盘拆半注）
     - ah: 亚洲让球盘概率 {'home_win': float, 'draw': float, 'away_win': float, 'line': float}
     - hdc: 让球胜平负概率 {'home': float, 'draw': float, 'away': float, 'handicap': float}
     - total_goals: 总进球分布 {0: prob, 1: prob, ..., 7: prob}
+
+    emit_warnings=False 时方向自检照常写入 result['direction_sanity']，只是不打印告警，
+    供不被下游消费的占位调用使用。
 
     【漏洞1修复·动态修正λ同步】
     lam_h / lam_a 为当前「修正后的真实λ」（DNA 火力托举后的动态λ，
@@ -18041,13 +18055,9 @@ def derive_markets_from_matrix(prob_dict, asian_handicap=None, ou_line=None,
         
         # 大小球 (Over/Under)。盘口未抓到时不按 2.5 结算。
         if _ou is not None:
-            if total > _ou:
-                result['ou']['over'] += prob
-            elif total < _ou:
-                result['ou']['under'] += prob
-            else:
-                result['ou']['over'] += prob * 0.5
-                result['ou']['under'] += prob * 0.5
+            _over_share, _under_share = ou_over_under_shares(total, _ou)
+            result['ou']['over'] += prob * _over_share
+            result['ou']['under'] += prob * _under_share
         
         # 亚洲让球盘 (Asian Handicap) - 正确三类盘口结算
         # 使用 AsianHandicapEngine.settle_bet() 精确判定五类结果
@@ -18127,7 +18137,8 @@ def derive_markets_from_matrix(prob_dict, asian_handicap=None, ou_line=None,
     # 仅从 prob_dict 反推（受矩阵 max_goals 截断与重归一化残差影响，会在 ∑λ 高位
     # 系统性低估大球），而是用泊松解析解直接积分：
     #   P(总进球 = n) = Σ_{i=0..n} Pois(i; λ_h) · Pois(n-i; λ_a)  （= Pois(n; λ_h+λ_a)）
-    #   P(over) = P(总进球 > line)，整数盘口走水部分对半分摊。
+    #   P(over) = Σ P(n) · 大球份额(n)，份额按 ou_over_under_shares 的真实盘口结算
+    #   （整数盘走水对半，四分盘拆半注：3.25 盘 n==3 半输）。
     # 例如 ∑λ=6.03、line=3.44 时，over ≈ 85%~90%，闭合“大球该高却算成小球”的背离。
     # ======================================================================
     try:
@@ -18147,14 +18158,10 @@ def derive_markets_from_matrix(prob_dict, asian_handicap=None, ou_line=None,
             for _n in range(_MAX_N + 1):
                 _pn = math.exp(-_lam_total) * (_lam_total ** _n) / math.factorial(_n)
                 _cum += _pn
-                if _n > _ou_line_f:
-                    _p_over_true += _pn
-                elif _n < _ou_line_f:
-                    _p_under_true += _pn
-                else:
-                    # 整数盘口走水：对半分摊
-                    _p_over_true += _pn * 0.5
-                    _p_under_true += _pn * 0.5
+                _over_share, _under_share = ou_over_under_shares(_n, _ou_line_f)
+                _p_over_true += _pn * _over_share
+                _p_under_true += _pn * _under_share
+                if _over_share == 0.5:
                     _p_push_true += _pn
             # 截断尾部并入大球
             _tail = max(0.0, 1.0 - _cum)
@@ -18227,7 +18234,7 @@ def derive_markets_from_matrix(prob_dict, asian_handicap=None, ou_line=None,
             sanity['note'] += (f"大盘{_ou_line:.2f}但反推小球({_prob_text(_ou_under)})"
                                f">大球({_prob_text(_ou_over)})，"
                                f"疑似上游λ总量低估; ")
-        if sanity['ah_conflict'] or sanity['ou_conflict']:
+        if emit_warnings and (sanity['ah_conflict'] or sanity['ou_conflict']):
             try:
                 print(f"   ⚠️ [衍生盘口·方向自检] {sanity['note']}")
             except Exception as _silent_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
@@ -37257,7 +37264,7 @@ def analyze_match(m_obj, i=0, total=0, first_leg_score=None, all_first_scores=No
         # 权威版 derived_markets）。此处不传入真实λ，以保留“静默阶段”与“动态修正阶段”的语义区分。
         _silent_ou = standardize_ou_line(ou_line) if ou_line is not None else None
         _silent_ah = standardize_ah_line(asian_handicap) if asian_handicap is not None else None
-        derived_markets = derive_markets_from_matrix(prob_dict, _silent_ah, _silent_ou)
+        derived_markets = derive_markets_from_matrix(prob_dict, _silent_ah, _silent_ou, emit_warnings=False)
 
         # 【四步架构】第四步：异常过滤与价值研判（延迟到ai_fund_signal初始化后执行）
         # → 实际执行位置见下方 "四步架构-第四步延迟执行" 标记
