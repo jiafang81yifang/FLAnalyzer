@@ -238,6 +238,41 @@ def test_real_capture_is_the_only_path_that_produces_a_pick() -> None:
     assert result['首选波胆']
 
 
+def test_partial_capture_does_not_silently_invent_the_missing_markets() -> None:
+    """只有必发比分、没有大小球/亚盘时，绝不许用占位 2.5/1.90 去跑引擎。
+
+    这正是"用户代码原样照抄"的真实缺陷：它不抛异常，而是拿
+    `ou_info = {2.5, 1.90, 1.90}` 与 `default_15 + 0.06` 一起组一个看起来
+    完全正常的 context，然后引擎给出一个**有把握的**主推赛果。实测（同一份
+    只有必发比分的 JSON）：上游代码 → 主推「平」/ 首选「0-0」；本模块 → 拒绝。
+    """
+    dump = {
+        'target_match_url': 'https://m.okooo.com/match/1/',
+        'records': [
+            _record('切换标签页: 必发盈亏/交易', 'https://m.okooo.com/ajax/bifa.json',
+                    {'list': [
+                        {'item': '主胜', 'odds': 2.1, 'percent': 55, 'profit': -8000},
+                        {'item': '平局', 'odds': 3.4, 'percent': 25, 'profit': 6000},
+                        {'item': '客胜', 'odds': 3.6, 'percent': 20, 'profit': 4000},
+                        {'item': '2-1', 'odds': 8.5, 'percent': 9, 'profit': -3000},
+                    ]}),
+        ],
+    }
+    wrapped = parser_mod.OkoooSniffedParser(dump).build_match_context()
+    # 大小球/亚盘根本没抓到：严格模式不许填 2.5/1.90，也不许造 15 个 0.06 的池
+    assert wrapped.provenance['ou_info'] == parser_mod.MISSING
+    assert wrapped.provenance['ah_info'] == parser_mod.MISSING
+    assert wrapped.context.ou_line == 0.0
+    assert wrapped.context.over_odds == 0.0
+    assert wrapped.synthetic_fields == ()
+    assert wrapped.decision_allowed is False
+    # 候选池只放抓到的比分（2-1 是唯一比分项），不是 15 个兜底
+    assert wrapped.context.candidates_15 == ['2-1']
+    result = parser_mod.OkoooSniffedParser(dump).decide()
+    assert result['decision_allowed'] is False
+    assert '主推赛果' not in result
+
+
 def test_report_lines_name_the_synthetic_fields_explicitly() -> None:
     """报告层读到合成标记时必须说明"这是合成/推演，不是抓取值"。"""
     wrapped = parser_mod.OkoooSniffedParser(_dirty_dump()).build_match_context(
