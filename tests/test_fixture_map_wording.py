@@ -25,7 +25,7 @@ if str(ROOT) not in sys.path:
 app = importlib.import_module('app_v84_hermes')
 fmap = importlib.import_module('fixture_id_map')
 
-FAKE_KEY = 'a' * 31 + 'b'  # noqa: S105 - offline test fixture
+FAKE_KEY = 'a' * 31 + 'b'
 
 KICKOFF_CN = '2026-11-29 20:00'
 KICKOFF_UTC = '2026-11-29T12:00:00+00:00'
