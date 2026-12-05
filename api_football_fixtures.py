@@ -294,33 +294,115 @@ def format_map_document(doc: dict[str, Any], key: str) -> str:
     return '\n'.join(lines) + '\n'
 
 
-def seed_map_files(kb_dir: Path | str) -> list[str]:
-    """把内嵌对照表写进 `kb_dir`（安装器调用）。
+def _load_json_doc(path: Path) -> dict[str, Any]:
+    """读整份 JSON 文档（保留 note / 额外顶层字段）。缺失或坏掉 → `{}`。"""
+    try:
+        doc = json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
 
-    语义与安装器补种技能库一致：文件已存在且能解析出非空表 → 一个字节都不动；
-    不存在 / 损坏 / 空表 → 用内嵌数据写。返回每个**动过或没能动**的文件一条说明，
-    全部无需改动时返回空列表。
+
+def _merge_map_payload(file_payload: dict[str, Any],
+                       embedded_payload: dict[str, Any]) -> tuple[dict[str, Any], int, int]:
+    """内嵌 ∪ 文件：**同名键以内嵌为准**，文件独有键原样保留。
+
+    为什么以内嵌为准：内嵌表每一条英文名都用真实
+    `/teams?league=<id>&season=<season>` 的 `team.name` 核对过（见
+    `tests/fixtures/api_football_teams_snapshot.json`）。旧版本写进用户文件的
+    值可能是错的（r10 的 `全北现代 → Jeonbuk Hyundai Motors`，API 实际返回
+    `Jeonbuk Motors`），不覆盖就永远修不掉。
+
+    返回 `(合并结果, 新增键数, 修正键数)`：
+      * 新增 = 内嵌有、文件没有的键；
+      * 修正 = 两边都有但值不同（键顺序不算差异）。
+    """
+    merged: dict[str, Any] = {}
+    added = 0
+    corrected = 0
+    for name, spec in embedded_payload.items():
+        merged[name] = spec
+        if name not in file_payload:
+            added += 1
+        elif file_payload[name] != spec:
+            corrected += 1
+    for name, spec in file_payload.items():
+        # 文件独有：用户自己加的队，一个都不删。
+        if name not in merged:
+            merged[name] = spec
+    return merged, added, corrected
+
+
+def _upgrade_note(added: int, corrected: int, unit: str) -> str:
+    parts: list[str] = []
+    if added:
+        parts.append(f'+{added}{unit}')
+    if corrected:
+        parts.append(f'修正{corrected}条')
+    return '/'.join(parts)
+
+
+def seed_map_files(kb_dir: Path | str) -> list[str]:
+    """把内嵌对照表同步进 `kb_dir`（安装器调用）。
+
+    三种情形，逐文件处理：
+
+      1. **文件缺失 / 损坏 / 空表** → 整份用内嵌数据写，结果 `(已补种)`。
+      2. **文件能解析** → **合并**：结果 = 内嵌表 ∪ 文件表，同名键以内嵌为准，
+         文件独有键（用户自己加的队）原样保留。合并结果与磁盘现有内容完全一致
+         时**一个字节都不动**、也不进结果列表；有变化才写，并报出新增/修正条数。
+      3. 内嵌表为空 → `(无内置对照表)`，不写。
+
+    第 2 条是本轮修的缺陷：旧实现「文件能解析就跳过」，于是从 r10 升级上来的
+    用户永远停在 145 队旧表，`EMBEDDED_TEAM_NAME_MAP` 的 499 队一条都用不上——
+    「装上了但没生效」。
+
+    返回每个**动过或没能动**的文件一条说明，全部无需改动时返回空列表。
     """
     target_dir = Path(kb_dir)
     results: list[str] = []
     plan = (
-        ('team_name_map.json', 'teams', _clean_team_map, EMBEDDED_TEAM_NAME_MAP),
-        ('league_map.json', 'leagues', _clean_league_map, EMBEDDED_LEAGUE_MAP),
+        ('team_name_map.json', 'teams', _clean_team_map, EMBEDDED_TEAM_NAME_MAP, '队'),
+        ('league_map.json', 'leagues', _clean_league_map, EMBEDDED_LEAGUE_MAP, '项'),
     )
-    for name, key, clean, embedded in plan:
+    for name, key, clean, embedded, unit in plan:
         path = target_dir / name
-        if clean(_load_json_map(path, key)):
-            continue
-        if not clean(_payload(embedded, key)):
+        embedded_payload = clean(_payload(embedded, key))
+        if not embedded_payload:
             results.append(f'{name}(无内置对照表)')
+            continue
+        disk_doc = _load_json_doc(path)
+        disk_payload = clean(_payload(disk_doc, key))
+        if not disk_payload:
+            # 缺失 / 损坏 / 空表：没有可保留的用户内容，整份写内嵌。
+            try:
+                target_dir.mkdir(parents=True, exist_ok=True)
+                path.write_text(format_map_document(embedded, key), encoding='utf-8')
+            except OSError as exc:
+                results.append(f'{name}(写入失败:{type(exc).__name__})')
+                continue
+            results.append(f'{name}(已补种)')
+            continue
+
+        merged_payload, added, corrected = _merge_map_payload(disk_payload, embedded_payload)
+        # 顶层字段：schema_version / kind / note 用内嵌的（note 说明文件来源），
+        # 用户自己加的其它顶层字段保留。
+        merged_doc: dict[str, Any] = dict(embedded)
+        for field, value in disk_doc.items():
+            if field not in merged_doc:
+                merged_doc[field] = value
+        merged_doc[key] = merged_payload
+        if merged_doc == disk_doc:
+            # 合并结果与磁盘完全一致：不写、不报（「一个字节都不动」）。
             continue
         try:
             target_dir.mkdir(parents=True, exist_ok=True)
-            path.write_text(format_map_document(embedded, key), encoding='utf-8')
+            path.write_text(format_map_document(merged_doc, key), encoding='utf-8')
         except OSError as exc:
             results.append(f'{name}(写入失败:{type(exc).__name__})')
             continue
-        results.append(f'{name}(已补种)')
+        detail = _upgrade_note(added, corrected, unit) or '说明已更新'
+        results.append(f'{name}(已升级:{detail})')
     return results
 
 
