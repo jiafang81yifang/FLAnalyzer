@@ -859,7 +859,9 @@ REASON_LABELS: dict[str, str] = {
     'okooo_match_id': '澳客场次号',
     # ---- 比分/λ 模块的原因码 ----
     'no_usable_completed_scores': '没有可用完场样本，无法训练',
-    'lambda_not_formed': '进球期望 λ 未形成（上游拒绝补默认值）',
+    'lambda_not_formed': '进球期望 λ 未形成（本场没有可用 λ）',
+    'ml_feature_incomplete': '模型特征不全（λ 已形成，缺盘口列）',
+    'local_poisson': '本地泊松（冻结 λ）',
     'poisson_matrix_empty': '泊松矩阵为空',
     'no_trained_bundle': '尚无训练好的模型包',
     'trained_bundle_loaded': '已载入训练好的模型包',

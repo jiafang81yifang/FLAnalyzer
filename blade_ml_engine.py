@@ -254,44 +254,79 @@ def ensure_ml_bundle(force_train: bool = False) -> dict[str, Any]:
     }
 
 
+#: 调用方可用关键字显式交给 ML 的输入 → 它在 match_info 里的别名。
+#: 冻结 λ 不是特征，不进 feature_vector；它和两列盘口单独走关键字。
+_HANDOFF_ALIASES = {
+    'lam_h': 'lambda_home',
+    'lam_a': 'lambda_away',
+    'ou_line': None,
+    'asian_handicap': 'ah_line',
+}
+
+
+def _ml_inputs(info: dict[str, Any], kwargs: dict[str, Any]) -> dict[str, Any]:
+    """match_info 叠加关键字输入。关键字一旦给出（哪怕是 None）就以它为准，别名一并作废。"""
+    merged = dict(info)
+    for key, alias in _HANDOFF_ALIASES.items():
+        if key in kwargs:
+            merged[key] = kwargs[key]
+            if alias:
+                merged.pop(alias, None)
+    return merged
+
+
+def _gradient_missing_features(bundle: dict[str, Any], info: dict[str, Any]) -> list[str]:
+    """梯度模型要四列（λh/λa/OU/AH）；λ 已形成时，点名缺的是哪几列盘口。"""
+    if not (bundle.get('model_type') == 'gradient_boosting' and bundle.get('home_model') and bundle.get('away_model')):
+        return []
+    lines = (
+        ('ou_line', _safe_float(info.get('ou_line'))),
+        ('asian_handicap', _safe_float(_line_or_none(info.get('asian_handicap'), info.get('ah_line')))),
+    )
+    return [name for name, value in lines if value is None]
+
+
+def _ml_unavailable(reason: str, missing: list[str], lam_h: Any, lam_a: Any, source: str) -> dict[str, Any]:
+    return {
+        'enabled': True,
+        'used': False,
+        'available': False,
+        'reason': reason,
+        'missing': missing,
+        'preferred_score': '',
+        'top_scores': [],
+        'poisson_lambda': {'home': lam_h, 'away': lam_a},
+        'expected_total_goals': None,
+        'source': source,
+    }
+
+
 def predict_match_ml(match_info: Any = None, *args: Any, **kwargs: Any) -> dict[str, Any]:
-    """ML 预测。λ 取不到时如实报 unavailable，绝不按 1.2/0.9 造一个矩阵。"""
-    info = match_info if isinstance(match_info, dict) else {}
+    """ML 预测。λ 取不到时如实报 unavailable，绝不按 1.2/0.9 造一个矩阵。
+
+    原因码各管一件事：
+      - `lambda_not_formed`：本场 λ 真的没有（训练包均值不是本场 λ，不顶替）；
+      - `ml_feature_incomplete`：λ 有，但梯度模型要的盘口列缺；
+      - `poisson_matrix_empty`：λ 有，矩阵没算出来。
+    """
+    info = _ml_inputs(match_info if isinstance(match_info, dict) else {}, kwargs)
+    record_h = _safe_float(_line_or_none(info.get('lam_h'), info.get('lambda_home')))
+    record_a = _safe_float(_line_or_none(info.get('lam_a'), info.get('lambda_away')))
     bundle = load_bundle()
+    source = 'trained_bundle' if bundle else 'record_lambda'
+    lambda_missing = [name for name, value in (('lam_h', record_h), ('lam_a', record_a)) if value is None]
+    if lambda_missing:
+        return _ml_unavailable('lambda_not_formed', lambda_missing, record_h, record_a, source)
     if bundle:
+        feature_missing = _gradient_missing_features(bundle, info)
+        if feature_missing:
+            return _ml_unavailable('ml_feature_incomplete', feature_missing, None, None, source)
         lam_h, lam_a = _predict_lambdas_from_bundle(bundle, info)
-        source = 'trained_bundle'
     else:
-        lam_h = _safe_float(_line_or_none(info.get('lam_h'), info.get('lambda_home')))
-        lam_a = _safe_float(_line_or_none(info.get('lam_a'), info.get('lambda_away')))
-        source = 'record_lambda'
-    if lam_h is None or lam_a is None:
-        return {
-            'enabled': True,
-            'used': False,
-            'available': False,
-            'reason': 'lambda_not_formed',
-            'missing': [name for name, value in (('lam_h', lam_h), ('lam_a', lam_a)) if value is None],
-            'preferred_score': '',
-            'top_scores': [],
-            'poisson_lambda': {'home': lam_h, 'away': lam_a},
-            'expected_total_goals': None,
-            'source': source,
-        }
+        lam_h, lam_a = record_h, record_a
     matrix = calc_bivariate_poisson_matrix(lam_h, lam_a, max_goals=7)
-    if not matrix:
-        return {
-            'enabled': True,
-            'used': False,
-            'available': False,
-            'reason': 'poisson_matrix_empty',
-            'missing': [],
-            'preferred_score': '',
-            'top_scores': [],
-            'poisson_lambda': {'home': lam_h, 'away': lam_a},
-            'expected_total_goals': None,
-            'source': source,
-        }
+    if lam_h is None or lam_a is None or not matrix:
+        return _ml_unavailable('poisson_matrix_empty', [], lam_h, lam_a, source)
     preferred = max(matrix, key=lambda score: matrix[score])
     sorted_scores = sorted(matrix.items(), key=lambda kv: kv[1], reverse=True)[:8]
     return {
