@@ -105,7 +105,9 @@ def _load_playwright() -> Any:
     返回 `async_playwright` 可调用对象。
     """
     try:
-        from playwright.async_api import async_playwright
+        # 类型检查器在没装 playwright 的解释器下会报 reportMissingImports；这是
+        # 本模块**刻意**不在 requirements.txt 里的依赖，忽略即可。
+        from playwright.async_api import async_playwright  # type: ignore[import-not-found]
     except ImportError as exc:  # 没装 wheel
         raise PlaywrightUnavailable(install_hint(str(exc)), install_hint()) from exc
     return async_playwright
