@@ -1279,6 +1279,15 @@ def audit_installer_ships_scraper(audit: Audit, installer_text: str) -> None:
             'ScraperDepName', 'okooo_mobile_cs.py',
             'installer:downloads-scraper-dependency',
         ),
+        # `--sniff-okooo` 的提示会让人 `-m pip install -r requirements-browser.txt`。
+        # 该文件不在安装目录里，照抄就是 Errno 2；提示侧已有降级（见
+        # `okooo_api_sniffer.install_hint`），这里守住安装器一侧：只要发布到安装目录，
+        # 提示就能用带版本约束的清单。取不到不算致命（当前 pin 早于该文件），
+        # 但**下载调用必须存在**，否则 pin 前移后用户依然永远收不到。
+        (
+            'BrowserReqName', 'requirements-browser.txt',
+            'installer:downloads-browser-requirements',
+        ),
     )
     for variable, filename, label in required:
         assignment = _installer_assignment(installer_text, variable, filename)

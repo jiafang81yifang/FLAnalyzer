@@ -19,8 +19,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -391,6 +394,14 @@ else:
 
 
 def test_import_survives_without_playwright_but_run_reports_a_chinese_hint(tmp_path: Path) -> None:
+    """没装 playwright：import 不炸，`run()` 抛中文提示。
+
+    这里只断言**两条分支共有**的部分。具体提示哪一条由
+    `test_install_hint_*` 两条守卫按目录内容分别钉住——这条测试的 cwd 是仓库根，
+    而仓库根**有** `requirements-browser.txt`，所以它会走 `-r` 分支；不要把
+    "必须出现 requirements-browser.txt" 写进这条，否则等于把"文件不存在时的
+    正确降级"排除在外。
+    """
     proc = subprocess.run(
         [sys.executable, '-c', _LAZY_IMPORT_PROBE],
         cwd=str(ROOT), capture_output=True, text=True, timeout=120, check=False,
@@ -401,8 +412,135 @@ def test_import_survives_without_playwright_but_run_reports_a_chinese_hint(tmp_p
     assert 'NO_ERROR' not in proc.stdout
     hint = next(line for line in proc.stdout.splitlines() if line.startswith('HINT:'))
     assert '未安装 playwright' in hint
-    assert 'requirements-browser.txt' in hint
+    assert 'pip install' in hint
     assert 'playwright install chromium' in hint
+
+
+def _run_hint_in(directory: Path, module_dir: Path, cwd: Path | None = None) -> str:
+    """在 `directory` 里当"安装目录"跑一次 `install_hint()`，返回提示原文。
+
+    `sys.path` 指向 `module_dir`（可以是真安装目录里那份模块副本），
+    `sys.argv[0]` 指向 `directory/app_v84_hermes.py`，cwd 默认也是 `directory` ——
+    这正是用户双击/命令行进安装目录后触发的那套相对路径基准。
+    """
+    probe = textwrap.dedent('''
+        import sys
+        sys.path.insert(0, {module_dir!r})
+        sys.argv = [{script!r}]
+        import okooo_api_sniffer as mod
+        print(mod.install_hint())
+    ''').format(module_dir=str(module_dir), script=str(directory / 'app_v84_hermes.py'))
+    proc = subprocess.run(
+        [sys.executable, '-c', probe],
+        cwd=str(cwd or directory), capture_output=True, text=True, timeout=120, check=False,
+        env={k: v for k, v in os.environ.items() if k != 'PYTHONPATH'} | {'PYTHONIOENCODING': 'utf-8'},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return proc.stdout
+
+
+def test_install_hint_falls_back_when_requirements_file_is_absent(tmp_path: Path) -> None:
+    """安装目录里没有 `requirements-browser.txt` 时，提示**不许**再让人 `-r` 它。
+
+    这是用户实测到的缺陷：安装器只下 app / 向导 / 抓取器 / okooo_mobile_cs，
+    没有 `requirements-browser.txt`，照着原提示敲第一条就是
+    `Could not open requirements file: [Errno 2] No such file or directory`。
+    提示词号称"可直接照抄"，就必须先确认文件在；不在则退回不依赖任何本地文件的
+    `-m pip install playwright`。
+
+    夹具照真实安装目录摆：目录里有 `app_v84_hermes.py` 与模块本身，**唯独**没有
+    清单文件；cwd 与 `sys.argv[0]` 都在这个目录里。
+    反证：去掉 `install_hint` 里的存在性探测、永远输出 `-r requirements-browser.txt`
+    → 本条红。
+    """
+    isolated = tmp_path / 'install_dir'
+    isolated.mkdir()
+    shutil.copy2(ROOT / 'okooo_api_sniffer.py', isolated / 'okooo_api_sniffer.py')
+    assert not (isolated / 'requirements-browser.txt').exists(), '夹具目录必须不含该文件'
+
+    hint = _run_hint_in(isolated, module_dir=isolated)
+    assert '-r' not in hint or 'requirements-browser.txt' not in hint, (
+        f'文件不在时提示仍让人 -r 它，照抄必报 Errno 2：\n{hint}'
+    )
+    assert '-m pip install playwright' in hint
+    # 解释器路径仍带引号（可能含空格），命令本身不被整段包成一个字符串
+    assert f'"{sys.executable}" -m pip install playwright' in hint
+    assert 'playwright install chromium' in hint
+
+
+def test_install_hint_uses_the_relative_form_inside_the_install_dir(tmp_path: Path) -> None:
+    """文件就在当前目录时，用最短的 `-r requirements-browser.txt`（用户要求的形态）。
+
+    这条同时钉住"不要因为探测就把相对写法一律换成绝对路径"：pip 按 cwd 解析相对
+    路径，装完在安装目录里照抄是最常见的用法。
+    """
+    isolated = tmp_path / 'install_dir'
+    isolated.mkdir()
+    shutil.copy2(ROOT / 'okooo_api_sniffer.py', isolated / 'okooo_api_sniffer.py')
+    shutil.copy2(ROOT / 'requirements-browser.txt', isolated / 'requirements-browser.txt')
+
+    hint = _run_hint_in(isolated, module_dir=isolated)
+    assert '-m pip install -r requirements-browser.txt' in hint
+    assert 'playwright install chromium' in hint
+
+
+def test_install_hint_uses_an_absolute_path_when_cwd_differs_from_the_install_dir(
+    tmp_path: Path,
+) -> None:
+    """文件在安装目录、但用户在**别的目录**启动时，相对写法会失败，必须换绝对路径。
+
+    这条是被守卫抓出来的真实缺陷：`pip -r` 按 cwd 解析，而模块能找到文件并不等于
+    `-r` 能找到。此时给出带引号的绝对路径，照抄仍然能跑。
+    """
+    install_dir = tmp_path / 'install_dir'
+    install_dir.mkdir()
+    shutil.copy2(ROOT / 'okooo_api_sniffer.py', install_dir / 'okooo_api_sniffer.py')
+    shutil.copy2(ROOT / 'requirements-browser.txt', install_dir / 'requirements-browser.txt')
+    elsewhere = tmp_path / 'elsewhere'
+    elsewhere.mkdir()
+
+    hint = _run_hint_in(install_dir, module_dir=install_dir, cwd=elsewhere)
+    expected = f'-m pip install -r "{install_dir / "requirements-browser.txt"}"'
+    assert expected in hint, hint
+    assert 'playwright install chromium' in hint
+
+
+def test_installer_download_list_ships_the_requirements_file() -> None:
+    """安装器必须真的去取 `requirements-browser.txt`（锚在调用上，不是字符串出现）。
+
+    这条守的是"两条腿走路"：
+      * 只改提示不改安装器 → 用户在目录里永远看不到清单，提示只能一直降级；
+      * 只改安装器不改提示 → 提示仍写 `-r`，文件即使在了也可能被旧版本覆盖前的
+        窗口期坑到（且 pin 早于该文件时就是 404）。
+    所以两处必须同时成立，各有一条守卫。
+
+    锚定 `Get-RemoteArtifact -FileName $BrowserReqName` 这个**调用**，不是
+    `requirements-browser.txt` 这个字符串：后者出现在注释或 `$BrowserReqName = '...'`
+    赋值里就够骗过一个子串检查，而用户仍然收不到文件（这条教训
+    `full_audit._installer_download_call` 的 docstring 已记录过一次）。
+    """
+    installer = (ROOT / 'install_blade_quant.ps1').read_text(encoding='utf-8-sig')
+    assert re.search(
+        r"^\s*\$BrowserReqName\s*=\s*'requirements-browser\.txt'\s*$",
+        installer, re.MULTILINE,
+    ), '安装器缺少 $BrowserReqName 赋值'
+    assert re.search(
+        r'Get-RemoteArtifact\s+-FileName\s+\$BrowserReqName\b', installer
+    ), '安装器只是提到了文件名，却没有真正调用 Get-RemoteArtifact 去取它'
+    # 目标路径必须落在安装目录里，而不是当前工作目录
+    assert re.search(
+        r'^\s*\$BrowserReqFile\s*=\s*Join-Path\s+\$InstallDir\s+\$BrowserReqName\s*$',
+        installer, re.MULTILINE,
+    ), '下载目标没有 Join-Path $InstallDir，装完用户目录里不会有它'
+    # 该项是**可缺省**的：pin 早于该文件时取不到，不能因此让整个安装 Fail
+    block = installer[installer.index('$BrowserReqName ='):]
+    browser_section = block[block.index('if (Get-RemoteArtifact -FileName $BrowserReqName'):]
+    head = browser_section[:browser_section.index('\n}') + 2]
+    head = head.split('\n}', 1)[0]
+    assert 'Fail ' not in head, (
+        'requirements-browser.txt 缺失时必须跳过而不是 Fail：当前 pin 早于该文件，'
+        '强 Fail 会让整台机器装不下去'
+    )
 
 
 def test_parser_module_never_needs_playwright() -> None:
@@ -636,7 +774,12 @@ def test_cli_sniff_okooo_without_playwright_gives_a_chinese_hint_and_nonzero_exi
     combined = proc.stdout + proc.stderr
     assert proc.returncode != 0, combined[-3000:]
     assert '未安装 playwright' in combined
-    assert 'requirements-browser.txt' in combined
+    # 这个 tmp 目录里**没有** requirements-browser.txt（`_copy_app_tree` 只拷模块），
+    # 正是真实安装目录的形状：提示必须退回不依赖本地文件的那条，否则用户照抄报 Errno 2。
+    assert '-m pip install playwright' in combined
+    assert '-r requirements-browser.txt' not in combined, (
+        f'提示让人 -r 一个不存在的文件，照抄必报 Errno 2：\n{combined[-800:]}'
+    )
     assert 'Traceback' not in combined
 
 

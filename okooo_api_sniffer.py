@@ -85,12 +85,66 @@ class PlaywrightUnavailable(RuntimeError):
         self.command = command
 
 
+def _requirements_browser_arg() -> str | None:
+    """返回一个**真能 `-r` 到**的 `requirements-browser.txt` 参数；找不到返回 None。
+
+    为什么不能直接写死 `-r requirements-browser.txt`：`pip -r` 是按**当前工作目录**
+    解析相对路径的。安装目录里只有安装器下载的几个文件，`requirements-browser.txt`
+    可能并不在其中（当前 pin 就早于该文件），用户照抄就会得到
+    `Could not open requirements file: [Errno 2] No such file or directory`。
+    提示词号称"可直接照抄"，那就必须先确认文件在。
+
+    查找顺序与"能不能跑"直接对应：
+      1. 当前工作目录 —— pip 就是按它解析的，命中时用最短的
+         `-r requirements-browser.txt`（正是用户要求的形态）；
+      2. 本模块所在目录 / `sys.argv[0]` 所在目录 —— 命中时改用**带引号的绝对路径**，
+         因为此时相对写法的解析基准（cwd）并不是那个目录，照抄仍会失败。
+    """
+    try:
+        if Path('requirements-browser.txt').is_file():
+            return 'requirements-browser.txt'
+    except OSError:
+        pass
+
+    directories: list[Path] = []
+    try:
+        directories.append(Path(__file__).resolve().parent)
+    except (NameError, OSError, ValueError):
+        pass  # 内嵌执行时 __file__ 形如 <embedded:okooo_api_sniffer>，解析不了
+    argv0 = str(sys.argv[0] or '') if sys.argv else ''
+    if argv0:
+        try:
+            directories.append(Path(argv0).resolve().parent)
+        except (OSError, ValueError):
+            pass
+    for directory in directories:
+        candidate = directory / 'requirements-browser.txt'
+        try:
+            if candidate.is_file():
+                return f'"{candidate}"'
+        except OSError:
+            continue
+    return None
+
+
 def install_hint(reason: str = '') -> str:
-    """返回那条中文可执行提示（安装命令用当前解释器的真实路径，不用占位符）。"""
+    """返回那条中文可执行提示（用当前解释器的真实路径，且**保证照抄能跑**）。
+
+    两条路径：
+      * 找得到 `requirements-browser.txt` → `-m pip install -r requirements-browser.txt`
+      * 找不到 → `-m pip install playwright`（不依赖任何本地文件，任意目录可用）
+    pip 走 `"{exe}" -m pip`：只给解释器路径加引号（它可能含空格），命令本身仍是一串
+    普通参数；整段加引号会被 PowerShell 当成一个字符串参数传出去。
+    """
     exe = sys.executable or 'python'
+    req = _requirements_browser_arg()
+    if req is not None:
+        install_line = f'"{exe}" -m pip install -r {req}'
+    else:
+        install_line = f'"{exe}" -m pip install playwright'
     lines = [
         '未安装 playwright，无法嗅探澳客移动端接口。',
-        f'请先运行："{exe}" -m pip install -r requirements-browser.txt',
+        f'请先运行：{install_line}',
         f'再安装浏览器内核："{exe}" -m playwright install chromium',
     ]
     if reason:
