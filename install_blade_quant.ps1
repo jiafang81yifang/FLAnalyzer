@@ -70,7 +70,12 @@ try {
 # 8eea4d8 = r11：API-Football 补源真正发得出去（队名表 145→499、竞彩截断队名
 #           单向解析、撞车不自动补、窗口候选点名）+ 覆盖安装时对照表会升级而不是
 #           沿用旧表 + 提示词不再把 5 球档当成唯一被列举的候选 + 队名可得性单一真相
-$PinCommit = '8eea4d82c34ec0b7417f91df44171a2fcfa3a829'
+# f008df5 = r12：亚盘符号统一「主让为负」（「受X」为正，7 场主客对调修好）
+#           + 大小球四分盘按半注结算（3.25 盘下限 3.672→3.4175，不再当 3.5 盘）
+#           + 统一基座大小球/亚盘走盘与半注口径 + 每场申报 API-Football 连通性
+#           + 市均前16 表尾逐项披露被截比分、页码单独成行、横幅只按真实缺口
+#           + 矩阵抬头队名单一来源（数字 Match ID 不再顶替队名）+ 仲裁方向词表
+$PinCommit = 'f008df50fbd8d34aff3b7020b02b1b01f2a528ef'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
