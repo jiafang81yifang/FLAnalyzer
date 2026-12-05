@@ -2849,6 +2849,55 @@ def ou_verdict_from_score_safe(score_str, ou_line):
         return ''
 
 
+#: 仲裁方向唯一词表。`final_direction` 用中文三态（`resolve_direction` 的返回约定），
+#: `direction_code` 用英文方向码；两者只能经这张表互转。
+ARBITRATION_DIRECTION_CODES = {'胜': 'home', '平': 'draw', '负': 'away'}
+ARBITRATION_DIRECTION_LABELS = {'home': '主胜', 'draw': '平局', 'away': '客胜'}
+
+
+def arbitration_direction_code(direction):
+    """`胜/平/负`（或已是 `home/draw/away`）→ 英文方向码；认不出返回空串。"""
+    text = str(direction or '').strip()
+    if text in ARBITRATION_DIRECTION_CODES:
+        return ARBITRATION_DIRECTION_CODES[text]
+    lowered = text.lower()
+    return lowered if lowered in ARBITRATION_DIRECTION_LABELS else ''
+
+
+def apply_arbitration_direction(result, direction):
+    """把一个方向同时写进 `final_direction`（中文）与 `direction_code`（英文）。
+
+    认不出的方向不写，返回 False，原结果不动。
+    """
+    code = arbitration_direction_code(direction)
+    if not code or not isinstance(result, dict):
+        return False
+    result['direction_code'] = code
+    result['final_direction'] = next(cn for cn, en in ARBITRATION_DIRECTION_CODES.items() if en == code)
+    return True
+
+
+def arbitration_macro_direction(arb):
+    """仲裁结果 → `主胜/平局/客胜`，供动态交叉验证取宏观方向。
+
+    先读 `direction_code`，再读 `final_direction`（中文或旧英文形态）。仲裁结果在、
+    方向却认不出时打 ⚠️ 并返回空串，由调用方换下一来源。
+    """
+    if not isinstance(arb, dict):
+        return ''
+    raw_code = str(arb.get('direction_code') or '').strip()
+    raw_dir = str(arb.get('final_direction') or '').strip()
+    for value in (raw_code, raw_dir):
+        code = arbitration_direction_code(value)
+        if code:
+            return ARBITRATION_DIRECTION_LABELS[code]
+    shown = repr(raw_dir) if raw_dir else '<空>（仲裁未形成方向）'
+    if raw_code:
+        shown += f"，direction_code={raw_code!r}"
+    print(f"   ⚠️ [宏观方向] 仲裁方向词表无法识别：{shown}，改用下一来源")
+    return ''
+
+
 class UnifiedConvergenceArbitrator:
     """统一收敛仲裁引擎
     
@@ -2947,7 +2996,8 @@ class UnifiedConvergenceArbitrator:
             dict: {
                 'lock_type': str,            # V16.31 审计日志，只读方向锁
                 'lock_speech': str,          # 同一套话术模板原句
-                'final_direction': str,      # 最终方向
+                'final_direction': str,      # 最终方向（胜/平/负）
+                'direction_code': str,       # 同一方向的英文码（home/draw/away）
                 'final_first_score': str,    # 最终首选比分
                 'final_second_score': str,   # 最终次选比分
                 'final_ou': str,             # 最终大小球
@@ -3232,6 +3282,7 @@ class UnifiedConvergenceArbitrator:
             'lock_type': lock_type,
             'lock_speech': lock_speech,
             'final_direction': voted_direction,
+            'direction_code': arbitration_direction_code(voted_direction),
             'final_first_score': final_first,
             'final_second_score': final_second,
             'final_ou': final_ou,
@@ -3262,6 +3313,7 @@ class UnifiedConvergenceArbitrator:
             'lock_type': '',
             'lock_speech': '',
             'final_direction': '',
+            'direction_code': '',
             'final_first_score': '',
             'final_second_score': '',
             'final_ou': '',
@@ -33323,6 +33375,63 @@ def _deterministic_judgment_lines(judge_pack, rec=None, payload=None, bundle=Non
     return lines
 
 
+ARBITRATION_BOX_MIN_INNER = 60
+
+
+def format_arbitration_box(result, n_modules, convergence_pct, first, second, override=None):
+    """控制台【统一收敛仲裁引擎】方框：每行按显示宽度补到同一内宽，每行以 `║` 收尾。
+
+    宽度一律用 `score_matrices._display_width`（CJK/emoji 记 2 列，`✔`/`✖` 记 1 列），
+    内宽取 `ARBITRATION_BOX_MIN_INNER` 与最长内容 + 2 的较大者——数值位数变化
+    不改变行宽，只有超长内容（如架构解析）会把整框一起撑宽。
+    `override` 为 `(原首选, 原次选, 新首选, 新次选)` 时多打一行范式覆写。
+
+    仲裁结果不写 first_score，框里的比分只是候选：终裁是后面的「第三步矩阵结果」。
+    `pending_hard_risk_review` 为真时标「高风险，待终审」。
+    """
+    from score_matrices import _display_width
+
+    result = result if isinstance(result, dict) else {}
+    logic = result.get('logic_consistency') or {}
+    ratio_audit = result.get('mean_gap_ratio_audit') or {}
+    candidate = '候选（高风险，待终审）' if result.get('pending_hard_risk_review') else '候选'
+    rows = [
+        f"参与模块: {n_modules}个 | 收敛度: {convergence_pct:.1f}%",
+        f"方向: {result.get('final_direction', '')} | 大小球: {result.get('final_ou', '')}",
+        f"审计日志: {result.get('lock_type') or '未形成'}",
+    ]
+    if result.get('lock_speech'):
+        rows.append(f"架构解析: {result.get('lock_speech')}")
+    rows.append(f"均差比值: {ratio_audit.get('fuse') or '未形成'}")
+    rows.append(f"{candidate}: {first} | 备选: {second or '-'}")
+    rows.append('说明: 本框为候选，终裁以第三步矩阵结果为准')
+    if override:
+        old_first, old_second, new_first, new_second = override
+        rows.append(f"↑ 范式覆写: 原{old_first}/{old_second} → 新{new_first}/{new_second}")
+    rows.append(f"庄家风控剥离: {'✔已执行' if result.get('manipulation_stripped') else '✖未触发'}")
+    margin = MathUtils.safe_float(logic.get('direction_margin', 0), 0.0)
+    rows.append(
+        f"方向一致性: {'✔' if logic.get('direction_unanimous') else '✖'}(margin={margin:.2f})"
+    )
+    header = '🎯 【统一收敛仲裁引擎】一赛一方案结果'
+    inner = max(
+        ARBITRATION_BOX_MIN_INNER,
+        max(_display_width(text) for text in (header, *rows)) + 2,
+    )
+
+    def _row(text):
+        pad = inner - 1 - _display_width(text)
+        return '║ ' + text + ' ' * pad + '║'
+
+    return [
+        '╔' + '═' * inner + '╗',
+        _row(header),
+        '╠' + '═' * inner + '╣',
+        *(_row(text) for text in rows),
+        '╚' + '═' * inner + '╝',
+    ]
+
+
 def _stage2_verdict_line(sent, reason, cn_name='', fid='', alert_sent=None):
     """阶段2 每个终点的唯一一行结论，成功失败都写。
 
@@ -41717,9 +41826,7 @@ Top5比分及概率：
                             print(f"   🔒 [方向锁] 统一仲裁 {_arb_first or '-'}/{_arb_second or '-'} → {_arb_a or '-'}/{_arb_b or '-'}")
                             _arb_first, _arb_second = _arb_a or '', _arb_b or ''
                         _arb_lock = DeepSeekAnalyzer.matrix_direction_lock(_arb_lp)
-                        _arb_dir = {'胜': 'home', '平': 'draw', '负': 'away'}.get(_arb_lock.get('direction'))
-                        if _arb_dir:
-                            _arbitration_result['final_direction'] = _arb_dir
+                        apply_arbitration_direction(_arbitration_result, _arb_lock.get('direction'))
                         _lock_type, _lock_speech = UnifiedConvergenceArbitrator._v1631_lock_speech(_arb_lock)
                         _arbitration_result['lock_type'] = _lock_type
                         _arbitration_result['lock_speech'] = _lock_speech
@@ -41775,29 +41882,17 @@ Top5比分及概率：
 
                 _convergence_pct = _arbitration_result.get('convergence_score', 0) * 100
                 _n_modules = _omop_collector.module_count()
-                _logic_ok = _arbitration_result.get('logic_consistency', {})
                 _manip_stripped = _arbitration_result.get('manipulation_stripped', False)
 
-                print("   \n   ╔════════════════════════════════════════════════════════════╗")
-                print("   ║ 🎯 【统一收敛仲裁引擎】一赛一方案结果                       ║")
-                print("   ╠════════════════════════════════════════════════════════════╣")
-                print(f"   ║ 参与模块: {_n_modules}个 | 收敛度: {_convergence_pct:.1f}%                   ║")
-                print(f"   ║ 方向: {_arbitration_result.get('final_direction','')} | "
-                      f"大小球: {_arbitration_result.get('final_ou','')}                  ║")
-                print(f"   ║ 审计日志: {_arbitration_result.get('lock_type') or '未形成'}")
-                if _arbitration_result.get('lock_speech'):
-                    print(f"   ║ 架构解析: {_arbitration_result.get('lock_speech')}")
-                _ratio_audit = _arbitration_result.get('mean_gap_ratio_audit') or {}
-                print(f"   ║ 均差比值: {_ratio_audit.get('fuse') or '未形成'}")
-                print(f"   ║ 首选: {_arb_first} | 次选: {_arb_second or '-'}                        ║")
+                _box_override = None
                 if _arbitration_override_flag and (_old_first != first_score or _old_second != second_score):
-                    print(f"   ║ ↑ 范式覆写: 原{_old_first}/{_old_second} → 新{first_score}/{second_score}  ║")
-                _strip_icon = '\u2714已执行' if _manip_stripped else '\u2716未触发'
-                print(f"   ║ 庄家风控剥离: {_strip_icon}                        ║")
-                _dir_icon = '\u2714' if _logic_ok.get('direction_unanimous') else '\u2716'
-                print(f"   ║ 方向一致性: {_dir_icon}("
-                      f"margin={_logic_ok.get('direction_margin',0):.2f})                ║")
-                print("   ╚════════════════════════════════════════════════════════════╝")
+                    _box_override = (_old_first, _old_second, first_score, second_score)
+                print("   ")
+                for _box_line in format_arbitration_box(
+                    _arbitration_result, _n_modules, _convergence_pct,
+                    _arb_first, _arb_second, override=_box_override,
+                ):
+                    print(f"   {_box_line}")
 
                 try:
                     from ProductionRunnerBridge import attach_engine_clearing
@@ -41832,7 +41927,7 @@ Top5比分及概率：
                 try:
                     _conv_score = _arbitration_result.get('convergence_score', 0)
                     _manip_modules = _arbitration_result.get('manipulation_modules', [])
-                    _voted_dir = _arbitration_result.get('final_direction', '')
+                    _voted_dir = _arbitration_result.get('direction_code', '')
                     # 构建 match_context 供 AntiConsensusDetector 三维度检测
                     _anti_consensus_ctx = {
                         'h2h_data': data_500.get('head_to_head', []) if isinstance(data_500, dict) else [],
@@ -42416,7 +42511,6 @@ Top5比分及概率：
             # ── 宏观大方向：GBDT 已弃用，不再优先读 blended_wdl。
             # 顺序：统一收敛仲裁 → 主链路 pred_dir_str → dir_scores 兜底 ──
             _dscv_dir_map = {'胜': '主胜', '平': '平局', '负': '客胜'}
-            _dscv_eng_dir_map = {'home': '主胜', 'draw': '平局', 'away': '客胜'}
             _dscv_direction_cn = ''
             _dscv_dir_source = ''
             _dscv_lp = lookup_direction_lock_payload(
@@ -42440,16 +42534,13 @@ Top5比分及概率：
                 if _dscv_kept_in and len(_dscv_kept_in) != len(_dscv_incoming):
                     print(f"   🔒 [方向锁] 交叉验证只留{_dscv_direction_cn} {len(_dscv_incoming)}→{len(_dscv_kept_in)}")
                     _dscv_incoming = _dscv_kept_in
-            # ① 统一收敛仲裁引擎 final_direction（'home'/'draw'/'away'）
+            # ① 统一收敛仲裁引擎：direction_code（home/draw/away），再退 final_direction（胜/平/负）
             try:
                 if not _dscv_direction_cn:
                     _dscv_arb = _arbitration_result if '_arbitration_result' in locals() else None
-                    if isinstance(_dscv_arb, dict):
-                        _dscv_direction_cn = _dscv_eng_dir_map.get(
-                            str(_dscv_arb.get('final_direction', '') or '').strip().lower(), ''
-                        )
-                        if _dscv_direction_cn:
-                            _dscv_dir_source = '统一收敛仲裁'
+                    _dscv_direction_cn = arbitration_macro_direction(_dscv_arb)
+                    if _dscv_direction_cn:
+                        _dscv_dir_source = '统一收敛仲裁'
             except Exception:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
                 if not _dscv_direction_cn:
                     _dscv_direction_cn = ''
