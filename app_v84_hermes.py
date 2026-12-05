@@ -13855,6 +13855,33 @@ SHIELDING_IBI_GOLD_HIGH = 5.0             # 掩护识别IBI黄金区间上限
 DRAW_CROSS_IBI_LINK_GAP = 0.35            # 交叉配对IBI联动判定门槛（相对差比）
 DRAW_CROSS_DELTA_DIVERGE = 2.0            # 交叉配对偏差背离门槛（百分点）
 
+# 平局链的竞彩口径：竞彩 31 项比分盘里的平局格只有 0-0/1-1/2-2/3-3，
+# 4-4 及以上统一归「平其它」。这是全仓唯一口径，函数内不另写字面量。
+DRAW_CHAIN_JC_SCORES_FALLBACK = ('0-0', '1-1', '2-2', '3-3')
+
+
+def draw_chain_jc_scores():
+    """平局链允许的比分（按进球数升序）。
+
+    首选 `score_matrices.THIRTY_ONE_SCORES`——那份 31 项是竞彩口径的唯一来源；
+    单文件内嵌环境下取不到该模块时，退回与它同值的本地常量。
+    注意：判据是「竞彩 31 项里的平局」，不是「本场概率前 31 项里的平局」。
+    """
+    scores = list(DRAW_CHAIN_JC_SCORES_FALLBACK)
+    try:
+        from score_matrices import THIRTY_ONE_SCORES as _jc31_scores
+        _derived = [
+            str(sc) for sc in _jc31_scores
+            if str(sc).count('-') == 1
+            and str(sc).split('-')[0].isdigit()
+            and str(sc).split('-')[0] == str(sc).split('-')[1]
+        ]
+        if _derived:
+            scores = _derived
+    except Exception:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
+        scores = list(DRAW_CHAIN_JC_SCORES_FALLBACK)
+    return tuple(sorted(set(scores), key=lambda sc: int(sc.split('-')[0])))
+
 
 
 
@@ -14992,7 +15019,11 @@ def detect_draw_deterrence(pool15_enriched, odds_correct_score=None, lam_h=None,
             'cross_pairs': [dict],                # 【架构升级③】0-0×2-2 / 1-1×3-3条件交叉配对分析
             'report_lines': [str],                # 中文报告行（TG/AI直接使用）
             'summary': str,                       # 一句话中文结论
+            'excluded_non_jc': [str],             # 池里被口径过滤掉的非竞彩平局（如 4-4）
         }
+    口径：平局链只谈竞彩 31 项比分盘里有的平局（0-0/1-1/2-2/3-3）。
+    入参池是「概率前 31 项」而非「竞彩 31 项」，所以高进球期望场次会把 4-4
+    之类非竞彩比分排进来；这些项不入链，但计入 excluded_non_jc 如实披露。
     全程降级保护：任何异常均返回 available=False 的空结构，不影响主流程。
     """
     result = {
@@ -15000,13 +15031,15 @@ def detect_draw_deterrence(pool15_enriched, odds_correct_score=None, lam_h=None,
         'deterrence_targets': [], 'decoy_draws': [],
         'decay_analysis': [], 'distortion_steps': [],
         'cross_pairs': [],
-        'cross_features': {},
+        'cross_features': {}, 'excluded_non_jc': [],
         'report_lines': [], 'summary': '平局链节点不足，未执行阻吓识别。',
     }
     try:
         if not pool15_enriched:
             return result
+        _jc_draw_scores = set(draw_chain_jc_scores())
         lookup = {}
+        excluded_non_jc = []
         for item in pool15_enriched:
             try:
                 sc = str(item.get('score', '')).replace(':', '-').strip()
@@ -15016,6 +15049,9 @@ def detect_draw_deterrence(pool15_enriched, odds_correct_score=None, lam_h=None,
                     and _draw_parts[0].isdigit()
                     and _draw_parts[0] == _draw_parts[1]
                 ):
+                    if sc not in _jc_draw_scores:
+                        excluded_non_jc.append(sc)
+                        continue
                     lookup[sc] = {
                         'score': sc,
                         'theory': float(item.get('theory', item.get('theory_prob', 0.0)) or 0.0),
@@ -15026,6 +15062,8 @@ def detect_draw_deterrence(pool15_enriched, odds_correct_score=None, lam_h=None,
             except Exception as _silent_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
                 print(f"   ⚠️ [异常已捕获·continue降级 L7686] {_silent_err}")
                 continue
+        excluded_non_jc = sorted(set(excluded_non_jc), key=lambda sc: int(sc.split('-')[0]))
+        result['excluded_non_jc'] = excluded_non_jc
         chain = sorted(lookup, key=lambda sc: int(sc.split('-')[0]))
         if len(chain) < 2:
             return result
@@ -15286,6 +15324,11 @@ def detect_draw_deterrence(pool15_enriched, odds_correct_score=None, lam_h=None,
         # ── 中文报告行（TG/AI直接使用，全部中文） ──
         report_lines = ['🧊【平局形态阻吓识别 · 0-0→1-1→2-2→3-3专项】']
         report_lines.append(f"  平局链: {'→'.join(chain)} | 链均IBI={avg_draw_ibi:.2f} | 链均偏差={avg_draw_delta:+.2f}%")
+        if excluded_non_jc:
+            report_lines.append(
+                f"  （平局链已按竞彩 31 项口径过滤，剔除非竞彩项 {','.join(excluded_non_jc)}；"
+                f"竞彩平局只有 0-0/1-1/2-2/3-3，更高比分归「平其它」）"
+            )
         for st in decay_analysis:
             td = f"{st['theory_decay']:.2f}倍" if st['theory_decay'] is not None else '∞'
             md = f"{st['market_decay']:.2f}倍" if st['market_decay'] is not None else '∞'
@@ -15349,6 +15392,12 @@ def detect_draw_deterrence(pool15_enriched, odds_correct_score=None, lam_h=None,
             )
         else:
             summary = '平局阻吓识别：平局链衰减平滑，未发现机构阻吓形态。'
+
+        # 口径披露：池里混进了竞彩没有的平局（如 4-4），链不算它，但要说出来。
+        if excluded_non_jc:
+            summary += (
+                f"（平局链已按竞彩 31 项口径过滤，剔除非竞彩项 {','.join(excluded_non_jc)}）"
+            )
 
         # 【架构升级③】交叉配对结论并入 summary
         try:
