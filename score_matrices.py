@@ -1134,6 +1134,11 @@ class GoalOddsMatrix:
     """该场有真实市均报价的项数（分母，用来判断「前 16 不足」）。"""
     jc_keys: frozenset[str] = frozenset()
     """竞彩侧有价的比分集合（只做完整性提示，不参与排名）。"""
+    excluded: tuple[tuple[str, float], ...] = ()
+    """有真实市均但排在前 N 之外、没进表的 (比分, 市均赔率)，按赔率升序。
+
+    表尾必须逐项点名：不写出来，读者看到大片 ``—`` 只会当成「没抓到」。
+    """
 
     @property
     def is_short(self) -> bool:
@@ -1171,6 +1176,12 @@ def build_goal_odds_matrix(
     # 赔率升序 = 最被看好在前；同赔率按 31 项全集顺序，保证确定性
     ordered = sorted(clean_market.items(), key=lambda kv: (kv[1], _SCORE_INDEX[kv[0]]))
     selected = tuple(ordered[:top_n])
+    excluded = tuple(ordered[top_n:])
+    if len(selected) + len(excluded) != len(clean_market):  # pragma: no cover - 切片恒等
+        raise MatrixIntegrityError(
+            f"[矩阵熔断] 市均前16：入围 {len(selected)} + 未入表 {len(excluded)} "
+            f"≠ 市均 {len(clean_market)}"
+        )
 
     buckets: dict[str, list[tuple[str, float]]] = {}
     for score, odd in selected:
@@ -1225,6 +1236,7 @@ def build_goal_odds_matrix(
         pages=tuple(pages),
         available_market_count=len(clean_market),
         jc_keys=frozenset(str(k).replace(':', '-') for k in (jc_odds or {})),
+        excluded=excluded,
     )
 
 
@@ -1288,6 +1300,56 @@ def _goal_column_width(matrix: GoalOddsMatrix) -> int:
     return max(_GOAL_COL_MIN_WIDTH, longest + 2)
 
 
+GOAL_MATRIX_EMPTY_LEGEND = f'{GOAL_MATRIX_EMPTY} = 该格无入围项（不是未抓取）'
+"""``—`` 的唯一解释，全表只写一次（不在格子里逐个重复）。"""
+
+_GOAL_NOTE_HEAD = '  注：'
+_GOAL_NOTE_INDENT = ' ' * _display_width(_GOAL_NOTE_HEAD)
+
+
+def _goal_matrix_tail_note(
+    matrix: GoalOddsMatrix, *, table_width: int, has_empty: bool,
+) -> list[str]:
+    """表尾注：截断时逐项点名未入表的比分；有空格时解释一次 ``—``。
+
+    注释在网格**之外**（不含 ``|``），按表的显示宽度换行——放不下就折行，
+    绝不缩成「等 N 项」。
+    """
+    total = matrix.available_market_count
+    if total != len(matrix.selected) + len(matrix.excluded):
+        raise MatrixIntegrityError(
+            f"[矩阵熔断] 市均前16：市均 {total} 项 ≠ 入围 {len(matrix.selected)}"
+            f" + 未入表 {len(matrix.excluded)}"
+        )
+    lines: list[str] = []
+    if matrix.excluded:
+        current = (
+            f"{_GOAL_NOTE_HEAD}市均 {total} 项，按赔率取前 {len(matrix.selected)}；"
+            f"未入表 {len(matrix.excluded)} 项："
+        )
+        fresh = True
+        tokens = [f'{score} {odd:.2f}' for score, odd in matrix.excluded]
+        for index, token in enumerate(tokens):
+            if index < len(tokens) - 1:
+                token += ' /'
+            candidate = current + token if fresh else f'{current} {token}'
+            if _display_width(candidate) > table_width and current.strip():
+                lines.append(current)
+                candidate = _GOAL_NOTE_INDENT + token
+            current, fresh = candidate, False
+        lines.append(current)
+    elif matrix.is_short:
+        lines.append(
+            f"{_GOAL_NOTE_HEAD}真实市均仅 {total} 项，前 16 不足"
+            f"（已按实际 {len(matrix.selected)} 项出表）"
+        )
+    if has_empty:
+        lines.append(
+            (_GOAL_NOTE_INDENT if lines else _GOAL_NOTE_HEAD) + GOAL_MATRIX_EMPTY_LEGEND
+        )
+    return lines
+
+
 def format_goal_odds_matrix_tg(matrix: GoalOddsMatrix, max_len: int = 4096) -> list[str]:
     """渲染【市均前16·进球赔率矩阵】，两页用 ``\\x0c`` 分隔。
 
@@ -1339,12 +1401,13 @@ def format_goal_odds_matrix_tg(matrix: GoalOddsMatrix, max_len: int = 4096) -> l
             lines.append(' ' * 6 + '|' + '|'.join(odds_cells) + '|')
         pages.append('\n'.join(lines))
 
-    if matrix.is_short:
-        note = (
-            f"  注：真实市均仅 {matrix.available_market_count} 项，前 16 不足"
-            f"（已按实际 {len(matrix.selected)} 项出表）"
-        )
-        pages[-1] = pages[-1] + '\n' + note
+    note_lines = _goal_matrix_tail_note(
+        matrix,
+        table_width=_display_width(head),
+        has_empty=any(GOAL_MATRIX_EMPTY in page for page in pages),
+    )
+    if note_lines:
+        pages[-1] = pages[-1] + '\n' + '\n'.join(note_lines)
     for page in pages:
         for line in page.splitlines():
             if len(line) > max_len:
