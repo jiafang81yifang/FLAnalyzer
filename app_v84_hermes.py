@@ -21,7 +21,7 @@ from urllib.parse import urlsplit, urlunsplit
 # an older release) is ignored in favour of the embedded copy, which is the
 # authoritative version of this build. BLADE_PREFER_SIBLING_MODULES=1 flips that for
 # local development (edited a module, have not rebuilt yet).
-_FLANALYZER_EMBEDDED_BUILD_ID = 'c58efb28d21302883c4542c73024703bf9411006cb1323dc08e870f3d456f575'
+_FLANALYZER_EMBEDDED_BUILD_ID = '7f07302b4c70257966c10866044f861e3db8f8b8525e9bac85cedc34f6b43a49'
 _FLANALYZER_EMBEDDED_HASHES = {
     "blade_deepseek_pipeline": "e42ad9026b9dd8e76f85c4832b77daa279138a8ffbc9bb172f873e87ef5f674d",
     "blade_ml_engine": "fd51cc5a251b9a1e4d4625fbab4f938e1f8d1b37b637e90ef751bbe39beaf4eb",
