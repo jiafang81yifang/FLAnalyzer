@@ -290,18 +290,29 @@ def test_installer_seeds_both_tables_byte_identical_to_the_repository(tmp_path: 
     }
 
 
-def test_installer_never_touches_a_user_table_and_repairs_a_corrupt_one(tmp_path: Path) -> None:
+def test_installer_keeps_user_teams_and_repairs_a_corrupt_league_table(tmp_path: Path) -> None:
+    """用户自己加的队必须留着；坏掉的联赛表要补种。
+
+    旧语义是「文件能解析就一个字节都不动」，那会把从 r10 升级上来的用户永远
+    钉在 145 队旧表上（PR #61 的 499 队一条都用不上）。现在改成合并：
+    文件独有键保留、同名键以内嵌为准、合并后有变化才写。这条钉住「保留用户内容」
+    这一半；升级那一半在 `tests/test_team_map_upgrade.py`。
+    """
     install = tmp_path / 'install'
     kb = install / 'knowledge_base'
     kb.mkdir(parents=True)
     shutil.copy2(APP, install / 'app_v84_hermes.py')
-    user_table = '{"teams": {"我的队": ["My FC"]}}'
-    (kb / 'team_name_map.json').write_text(user_table, encoding='utf-8')
+    (kb / 'team_name_map.json').write_text('{"teams": {"我的队": ["My FC"]}}', encoding='utf-8')
     (kb / 'league_map.json').write_text('{"leagues": {}}', encoding='utf-8')
     line = _seed(tmp_path, install)
-    assert 'team_name_map.json' not in line, line
+    assert 'team_name_map.json(已升级:' in line, line
     assert 'league_map.json(已补种)' in line, line
-    assert (kb / 'team_name_map.json').read_text(encoding='utf-8') == user_table
+    # 用户自己加的队还在，内嵌的 499 队也进来了。
+    upgraded = json.loads((kb / 'team_name_map.json').read_text(encoding='utf-8'))
+    assert upgraded['teams']['我的队'] == ['My FC']
+    assert len(upgraded['teams']) == len(REPO_TEAMS) + 1
+    for cn, aliases in REPO_TEAMS.items():
+        assert upgraded['teams'][cn] == aliases, cn
     assert (kb / 'league_map.json').read_bytes() == (KB / 'league_map.json').read_bytes()
 
 

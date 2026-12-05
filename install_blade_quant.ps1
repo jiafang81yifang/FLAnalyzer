@@ -534,7 +534,9 @@ for name in ('statistical_skills.json', 'strategy_skills.json'):
 # team_name_map.json / league_map.json: API-Football 的队名与联赛对照表。
 # 数据取自 app 内嵌的 api_football_fixtures 模块（_sources 里那一份），不联网。
 # 只执行这一个纯标准库模块，不导入 app 本体；写盘语义由模块自己的
-# seed_map_files 决定：已存在且能解析出非空表就不动，否则写内嵌数据。
+# seed_map_files 决定写盘语义：缺失/损坏/空表 → 整份补种；能解析 → **合并**
+# （内嵌表 ∪ 文件表，同名键以内嵌为准，文件独有键保留），合并后有变化才写。
+# 老版本留下的 145 队旧表因此会升级到当前内嵌表，用户自己加的队不会被删。
 try:
     module_source = ''
     for node in ast.walk(tree):
