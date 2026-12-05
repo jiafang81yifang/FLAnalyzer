@@ -605,8 +605,9 @@ def test_mobile_ah_parser_matches_verified_company_row() -> None:
     latest = okooo._tag_text(cells[2], None, ['xinzhu', 'xin', 'xinke'])
     assert (start['zhu'], start['chu'], start['ke']) == ('1.93', '受半/一', '1.85')
     assert (latest['xinzhu'], latest['xin'], latest['xinke']) == ('2.17', '受半球', '1.61')
-    # 受半球 = 主队受让 0.5 → -0.5 的语汇在此行；整页平均行为受一球。
-    assert okooo.ah_text_to_line('受半球') == -0.5
+    # 受半球 = 主队受让 0.5 → +0.5（主让为负）；整页平均行为受一球 → +1.0。
+    assert okooo.ah_text_to_line('受半球') == 0.5
+    assert parsed['asian_handicap'] == 1.0
 
 
 def test_mobile_ou_parser_reads_line_and_waters() -> None:

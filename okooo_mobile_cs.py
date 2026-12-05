@@ -1699,18 +1699,20 @@ def _ah_term_value(term: str) -> float | None:
 
 
 def ah_text_to_line(text: Any) -> float | None:
-    """把亚盘中文盘口（含「受」前缀）换成以主队为基准的有符号盘口。
+    """把亚盘中文盘口（含「受」前缀）换成以主队为基准的有符号盘口（主让为负）。
 
-    「受半/一」= 主队受让 0.75 → -0.75；「半/一」= 主队让 0.75 → +0.75。
-    `X/Y` 是两档之间的中间值：(X + Y) / 2，例如 三/三半 = (3.0+3.5)/2 = 3.25。
+    「受半/一」= 主队受让 0.75 → +0.75；「半/一」= 主队让 0.75 → -0.75。
+    口径与 `AsianHandicapEngine.settle_bet`（虚拟净胜 = ΔG + line）、500 亚盘 `ref`
+    （「受半球」= 0.500）、竞彩 `Boundary.SportteryWDL`（+1 = 主队受让）一致。
+    `X/Y` 是两档之间的中间值：(X + Y) / 2，例如 受三/三半 = +3.25。
     认不出的写法返回 None，绝不用猜测值凑数。
     """
     raw = str(text or '').strip().replace(' ', '')
     if not raw:
         return None
-    negative = raw.startswith('受')
-    body = raw[1:] if negative else raw
-    # 「让球」前缀与不写前缀同义（主队让球为正）。
+    receiving = raw.startswith('受')
+    body = raw[1:] if receiving else raw
+    # 「让球」前缀与不写前缀同义（主队让球为负）。
     body = re.sub(r'^让(球)?', '', body)
     body = body.replace('讓', '让')
     if not body:
@@ -1727,7 +1729,9 @@ def ah_text_to_line(text: Any) -> float | None:
         line = _ah_term_value(body)
         if line is None:
             return None
-    return -line if negative else line
+    if line == 0.0:
+        return 0.0
+    return line if receiving else -line
 
 
 def _first_avg_index_row(html: Any) -> dict[str, Any]:
@@ -1860,7 +1864,7 @@ def _mobile_ah_line(html: Any) -> dict[str, Any]:
     out['company_rows'] = len(per_row)
     pick = next((r for r in per_row if '平均' in r['name']), per_row[0])
     # 公司众数是另一路独立意见，无论最终用哪一路都要记下来，供日志指出分歧。
-    # 本场真实分歧（okooo_mobile_ah.html）：平均指数 受一球(-1.0)，26 家里 14 家 受半/一(-0.75)。
+    # 本场真实分歧（okooo_mobile_ah.html）：平均指数 受一球(+1.0)，26 家里 14 家 受半/一(+0.75)。
     # 裁决：**平均行优先**。它是站方自己对全部公司的汇总，与桌面波胆页
     # `correct_score_page_avg` 的「平均值」是同一层级的概念；众数只是「最多公司怎么说」，
     # 会把 14/26 当成全体。分歧本身不隐藏——写进 `line_disagreement`，
