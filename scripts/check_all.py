@@ -28,6 +28,10 @@ PYTHON_FILES = [
     'score_books.py',
     'number_text.py',
     'market_guardrails.py',
+    'critical_matrix_engine.py',
+    'market_heat_shortfall.py',
+    'okooo_api_sniffer.py',
+    'okooo_sniffed_parser.py',
 
 ]
 

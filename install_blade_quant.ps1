@@ -73,6 +73,14 @@ $ConfigName = 'configure_blade_quant.ps1'
 # 磁盘上没有同名 .py 时它会撞上 app 里的内嵌副本，而内嵌副本没有这些新符号。
 $ScraperName = 'okooo_jczq_scraper.py'
 $ScraperDepName = 'okooo_mobile_cs.py'
+# 浏览器依赖清单（只有 playwright 一行）。`--sniff-okooo` 的提示会照抄
+# `-m pip install -r requirements-browser.txt`，所以这个文件必须真的落在安装目录里。
+#
+# 注意：它的**缺失不是致命错误**。`$PinCommit` 指向的 commit 早于本文件加入仓库，
+# 从 pin 取它是 404；pin 由协调者决定何时前移，这里不能替它挪。所以这一项走
+# 可缺省下载：取不到就跳过，提示词会自动退回 `-m pip install playwright`
+# （那条在任意目录都能跑，见 okooo_api_sniffer.install_hint）。取得到就用清单。
+$BrowserReqName = 'requirements-browser.txt'
 $DepsImportList = 'streamlit, pandas, numpy, requests, plotly, schedule, openai, scipy, bs4, httpx, urllib3, tornado'
 
 $RunClock = [System.Diagnostics.Stopwatch]::StartNew()
@@ -114,6 +122,7 @@ $AppFile = Join-Path $InstallDir $AppName
 $ConfigScript = Join-Path $InstallDir $ConfigName
 $ScraperFile = Join-Path $InstallDir $ScraperName
 $ScraperDepFile = Join-Path $InstallDir $ScraperDepName
+$BrowserReqFile = Join-Path $InstallDir $BrowserReqName
 $StartBat = Join-Path $InstallDir 'start.cmd'
 $ConfigEnv = Join-Path $InstallDir 'config.env'
 
@@ -394,6 +403,16 @@ if (-not (Get-RemoteArtifact -FileName $ScraperDepName -OutFile $ScraperDepFile)
     Fail "下载 okooo_mobile_cs.py 失败。请检查网络，或打开 Clash 后重跑这条命令。"
 }
 Write-Ok "$ScraperDepName"
+
+# 浏览器依赖清单：可缺省。`--sniff-okooo` 的提示会照抄 `-r requirements-browser.txt`，
+# 所以要尽力把它放到安装目录里；但当前 pin 早于该文件，取不到是**预期**，不能 Fail，
+# 否则整台机器装不下去。取不到时提示词自动退回 `-m pip install playwright`。
+# 覆盖语义与抓取器一致：每次都无条件取，保证内容与当前发布一致。
+if (Get-RemoteArtifact -FileName $BrowserReqName -OutFile $BrowserReqFile) {
+    Write-Ok "$BrowserReqName"
+} else {
+    Write-Note "$BrowserReqName 未随本版发布（当前固定 commit 早于该文件），跳过；嗅探器提示会改用 -m pip install playwright"
+}
 
 # ---------- 8. 校验程序文件 ----------
 Write-Step "校验程序文件"
