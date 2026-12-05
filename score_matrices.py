@@ -807,42 +807,70 @@ def _provenance_of(rec: Mapping[str, Any] | None) -> dict[str, str]:
     }
 
 
+def _books_market_keys(rec: Mapping[str, Any] | None) -> set[str]:
+    """``correct_score_books_avg``（原始市均页）里赔率 > 1 的比分集合。
+
+    这是 ``correct_score_page_avg`` 的**唯一地面真值**：page_avg 是 merge_cs31
+    的 31 键合并结果，缺的项由竞彩官方补位，值等于竞彩价；books_avg 才是澳客
+    市均真正报价过的那几项。值为 None / 解析不了 / <= 1 的键一律不算报价。
+    """
+    record = rec if isinstance(rec, Mapping) else {}
+    books = record.get('correct_score_books_avg')
+    if not isinstance(books, Mapping) or not books:
+        return set()
+    keys: set[str] = set()
+    for score, odd in books.items():
+        key = str(score).replace(':', '-').strip()
+        raw = odd.get('odds') if isinstance(odd, Mapping) else odd
+        try:
+            value = float(raw) if raw is not None else None
+        except (TypeError, ValueError, OverflowError):
+            value = None
+        if key and value is not None and value > 1:
+            keys.add(key)
+    return keys
+
+
+def _market_evidenced_scores(rec: Mapping[str, Any] | None) -> set[str] | None:
+    """市均有真实报价的比分集合；``None`` 表示「无从判断」（按全部有市均处理）。
+
+    判据只有两层，且**顺序不可换**：
+      1. ``rec['correct_score_books_avg']`` 非空 → 它的键（赔率 > 1）就是市均
+         覆盖集。page_avg 里不在这个集合里的项是竞彩官方补位，不是市均报价。
+      2. books 缺失、``rec['cs31_provenance']`` 非空 → 按出处判：标
+         ``jc_official`` / ``jc`` / ``竞彩`` 的算填充，其余算市均
+         （``desktop_cs`` 在这里只表示「非竞彩」，不是独立证据）。
+      3. 两者都缺 → ``None``：老记录无从判断，按「全部有市均」处理，不猜。
+
+    为什么 provenance 不能排在前面：``cs31_provenance`` 记的是
+    ``odds_correct_score`` 那个向量（市场主源合并结果，本场 28 项全
+    ``api_football``），而矩阵读的是 ``correct_score_page_avg``（澳客 25 项 +
+    竞彩 6 项 = 31）。两个向量范围不同，拿 A 表的出处去删 B 表的行，会把竞彩
+    补位的 6 格当成市均报价——海伦芬 对 坎布尔 那场的表尾就是这么写错的。
+    """
+    books_keys = _books_market_keys(rec)
+    if books_keys:
+        return books_keys
+    provenance = _provenance_of(rec)
+    if provenance:
+        return {
+            score for score, label in provenance.items()
+            if label not in JC_PROVENANCE_LABELS
+        }
+    return None
+
+
 def _jc_filled_scores(rec: Mapping[str, Any] | None) -> list[str]:
     """记录里「市均其实来自竞彩官方」的比分（merge_cs31 的填充项）。
 
-    出处来源三层，与 ``blade_deepseek_pipeline.resolve_cs31_provenance`` 同一判据：
-      1. ``rec['cs31_provenance']`` 显式出处（新记录）；
-      2. 没有出处表时从 ``rec['correct_score_books_avg']``（原始市均页的键集）
-         反推：在键集里 = desktop_cs，不在 = jc_official（老记录）；
-      3. 两者都没有 —— 无从判断，返回空列表（按「全部有市均」处理，不猜）。
-
-    不反推的后果是实测出来的：老记录把合并后的 31 键整表当成市均，那 9 项的
-    Δ 恒为 0，直接触发 D1 熔断，三套矩阵在老比赛上永远出不来。
+    由 :func:`_market_evidenced_scores` 单独定义口径，这里只做 31 项全集上的
+    差集，保证「市均有价」与「竞彩填充」两套名单永远互补、不会各说一套。
+    二者都缺（老记录）时返回空列表：按「全部有市均」处理，不新增熔断。
     """
-    record = rec if isinstance(rec, Mapping) else {}
-    provenance = _provenance_of(record)
-    if provenance:
-        return sorted(
-            score for score, label in provenance.items()
-            if label in JC_PROVENANCE_LABELS and score in set(THIRTY_ONE_SCORES)
-        )
-    books = record.get('correct_score_books_avg')
-    if isinstance(books, Mapping) and books:
-        page_keys: set[str] = set()
-        for score, odd in books.items():
-            key = str(score).replace(':', '-').strip()
-            raw = odd.get('odds') if isinstance(odd, Mapping) else odd
-            try:
-                value = float(raw) if raw is not None else None
-            except (TypeError, ValueError, OverflowError):
-                value = None
-            if key and value is not None and value > 1:
-                page_keys.add(key)
-        if page_keys:
-            return sorted(
-                s for s in THIRTY_ONE_SCORES if s not in page_keys
-            )
-    return []
+    evidenced = _market_evidenced_scores(rec)
+    if evidenced is None:
+        return []
+    return [score for score in THIRTY_ONE_SCORES if score not in evidenced]
 
 
 def _jc_odds_of(value: Any) -> Any:
@@ -931,8 +959,8 @@ def market_odds_from_rec(rec: Mapping[str, Any] | None) -> dict[str, Any]:
 
     返回的是记录里那条**合并后**的 31 键向量（merge_cs31 的产物）。其中由竞彩
     填充的比分，值等于竞彩价——调用方必须同时取 :func:`_jc_filled_scores` 并
-    把它们作为 ``unpriced_scores`` 传给 :func:`build_score_matrices`，否则这 9 项
-    的 Δ 会恒为 0，把 Top-8 占满（实测四份真实抓包全部如此）。
+    把它们从市均里剔出去，否则这 9 项的 Δ 会恒为 0，把 Top-8 占满（实测四份
+    真实抓包全部如此）。
     """
     record = rec if isinstance(rec, Mapping) else {}
     for key in MATRIX_MARKET_KEYS:
@@ -974,9 +1002,11 @@ def build_matrices_from_rec(
     缺任何一项都由 build_score_matrices / _parse_odds 熔断，本函数不补齐、
     不给默认值、不吞异常。
 
-    ``cs31_provenance`` 里标为竞彩来源的比分作为 ``unpriced_scores`` 传入：
-    它们在市均向量里只是竞彩价的副本，没有真实市均价，因此不参与 Δ/Top-8/池均。
-    记录没有 ``cs31_provenance`` 时无从判断，按「全部有市均」处理（老记录）。
+    ``unpriced_scores`` 由 :func:`_jc_filled_scores` 单点给出：市均向量里没有
+    市场出处证据的比分（竞彩官方补位）不参与 Δ/Top-8/池均。判据的优先级见
+    :func:`_market_evidenced_scores`——``correct_score_books_avg`` 永远优先于
+    ``cs31_provenance``，因为后者记的是市场主源合并后的另一个向量。
+    两者都缺时无从判断，按「全部有市均」处理（老记录）。
     """
     record = rec if isinstance(rec, Mapping) else {}
     resolved_id = match_id
@@ -1139,6 +1169,19 @@ class GoalOddsMatrix:
 
     表尾必须逐项点名：不写出来，读者看到大片 ``—`` 只会当成「没抓到」。
     """
+    jc_only: tuple[str, ...] = ()
+    """只由竞彩官方报价补进 page_avg、没有任何市场出处证据的比分。
+
+    它们不计入分母、不参与排序、也不进「未入表」名单——只打一行日志点名。
+    海伦芬 对 坎布尔 那场的 6 个 5 球格（`5-0/5-1/5-2/0-5/1-5/2-5`）就是这一档：
+    page_avg 里是竞彩官方价（500.00 这类整数），被当成市均印进了「未入表」。
+    """
+    denominator_note: str = ''
+    """分母构成的一句话（只在分母与澳客 books 键数不同时才写）。
+
+    表尾「市均 N 项」必须能对上日志里的 `cs市均`：相等时不必解释，不等时
+    用这一句说明分母由哪几块拼成（澳客 books 几项 + 外源几项）。
+    """
 
     @property
     def is_short(self) -> bool:
@@ -1153,15 +1196,21 @@ def build_goal_odds_matrix(
     home: str = '',
     away: str = '',
     top_n: int = GOAL_MATRIX_TOP_N,
+    jc_only: Sequence[str] = (),
+    denominator_note: str = '',
 ) -> GoalOddsMatrix:
     """按真实市均赔率取前 N 项，装进两页四列的目标版式。
 
     ``market_odds`` 必须是**只有真实市均报价**的那些项（竞彩填充项已在调用方
-    按 provenance 剔除）；本函数再兜一层：值必须能解析成 > 1 的有限数，
-    解析不了直接熔断，绝不跳过或补 0。
+    按 :func:`_market_evidenced_scores` 剔除）；本函数再兜一层：值必须能解析成
+    > 1 的有限数，解析不了直接熔断，绝不跳过或补 0。
 
     ``jc_odds`` 目前只用于校验该比分在竞彩侧也有价（列里要显示市均赔率，
     不需要竞彩价）；缺失不影响排名。
+
+    ``jc_only`` / ``denominator_note`` 只带呈现信息：前者是「只由竞彩补位、
+    不计入市均」的比分（日志点名用），后者是分母构成的一句话（表尾用）。
+    二者都不参与排序，也不影响 ``available_market_count``。
     """
     clean_market: dict[str, float] = {}
     for score, raw in (market_odds or {}).items():
@@ -1237,6 +1286,8 @@ def build_goal_odds_matrix(
         available_market_count=len(clean_market),
         jc_keys=frozenset(str(k).replace(':', '-') for k in (jc_odds or {})),
         excluded=excluded,
+        jc_only=tuple(jc_only),
+        denominator_note=denominator_note,
     )
 
 
@@ -1307,6 +1358,53 @@ _GOAL_NOTE_HEAD = '  注：'
 _GOAL_NOTE_INDENT = ' ' * _display_width(_GOAL_NOTE_HEAD)
 
 
+def _jc_only_scores(
+    rec: Mapping[str, Any] | None, market: Mapping[str, Any],
+) -> list[str]:
+    """page_avg 里只由竞彩补位、没有任何市场出处证据的比分（31 项顺序）。
+
+    它们**不计入市均分母、不参与排序、不进「未入表」名单**，只打一行日志点名。
+    判据来自 :func:`_market_evidenced_scores`；无从判断（老记录）时返回空表。
+    """
+    evidenced = _market_evidenced_scores(rec)
+    if evidenced is None:
+        return []
+    keys = {str(s).replace(':', '-').strip() for s in (market or {})}
+    return [
+        score for score in THIRTY_ONE_SCORES
+        if score in keys and score not in evidenced
+    ]
+
+
+def _market_denominator_note(
+    rec: Mapping[str, Any] | None, market_keys: Sequence[str],
+) -> str:
+    """分母构成的一句话：只在「市均 N 项」与澳客 books 键数不同时才写。
+
+    表尾的 N 必须能和日志里的 `cs市均`（= ``len(correct_score_books_avg)``）
+    对上。数量相等时无需解释（构成可以不同：分母里可以有外源补的项，澳客也
+    可以有不在竞彩 31 项内的键）；不等时说清分母由哪几块拼成——澳客 books
+    键内几项 + 外源几项，以及澳客另几个键为何不计入。
+    """
+    books = _books_market_keys(rec)
+    if not books:
+        return ''
+    keys = {str(k).replace(':', '-').strip() for k in market_keys}
+    total = len(keys)
+    books_in_pool = books & set(THIRTY_ONE_SCORES)
+    from_books = len(books_in_pool & keys)
+    from_external = total - from_books
+    books_outside_pool = len(books - set(THIRTY_ONE_SCORES))
+    if len(books) == total and not books_outside_pool and not from_external:
+        return ''
+    note = f"{_GOAL_NOTE_HEAD}分母 {total} 项 = 澳客 books {len(books)} 键内 {from_books} 项"
+    if from_external:
+        note += f" + 外源 {from_external} 项"
+    if books_outside_pool:
+        note += f"（澳客另 {books_outside_pool} 键不在竞彩31项内，不计入）"
+    return note
+
+
 def _goal_matrix_tail_note(
     matrix: GoalOddsMatrix, *, table_width: int, has_empty: bool,
 ) -> list[str]:
@@ -1347,6 +1445,8 @@ def _goal_matrix_tail_note(
         lines.append(
             (_GOAL_NOTE_INDENT if lines else _GOAL_NOTE_HEAD) + GOAL_MATRIX_EMPTY_LEGEND
         )
+    if matrix.denominator_note:
+        lines.append(matrix.denominator_note)
     return lines
 
 
@@ -1422,7 +1522,12 @@ def format_goal_odds_matrix_messages(
     match_id: str | None = None,
     max_len: int = 4096,
 ) -> list[str]:
-    """生产入口：记录 -> 两页进球赔率矩阵（``\\x0c`` 分隔，send_tg 会切成两条）。"""
+    """生产入口：记录 -> 两页进球赔率矩阵（``\\x0c`` 分隔，send_tg 会切成两条）。
+
+    市均口径由 :func:`_market_evidenced_scores` 单点定义：``page_avg`` 里没有
+    市场出处证据的比分（竞彩官方补位的格子）不计入分母、不参与排序、不进
+    「未入表」名单，只在这里打一行日志点名。
+    """
     record = rec if isinstance(rec, Mapping) else {}
     resolved_id = match_id or str(
         record.get('id') or record.get('match') or record.get('cn_name') or ''
@@ -1432,6 +1537,12 @@ def format_goal_odds_matrix_messages(
     except MatrixIntegrityError as exc:
         return [f"【市均前16·进球赔率矩阵】\n  未形成（{exc}）"]
     unpriced = set(_jc_filled_scores(record))
+    jc_only = _jc_only_scores(record, market)
+    if jc_only:
+        print(
+            f"📉 [市均前16] 竞彩独有 {len(jc_only)} 格不计入市均: "
+            + '/'.join(jc_only)
+        )
     real_market = {s: v for s, v in market.items() if s not in unpriced}
     jc = {}
     try:
@@ -1443,6 +1554,8 @@ def format_goal_odds_matrix_messages(
     try:
         matrix = build_goal_odds_matrix(
             real_market, jc, match_id=resolved_id, home=home, away=away,
+            jc_only=jc_only,
+            denominator_note=_market_denominator_note(record, list(real_market)),
         )
     except MatrixIntegrityError as exc:
         return [f"【市均前16·进球赔率矩阵】\n  未形成（{exc}）"]

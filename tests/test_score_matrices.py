@@ -954,8 +954,14 @@ def test_record_without_provenance_and_without_books_treats_all_as_priced() -> N
 
 
 def test_all_unpriced_fuses_instead_of_emitting_all_none() -> None:
-    """31 项全被判为无价：直接熔断，不出全 None 的表。"""
+    """31 项全被判为无价：直接熔断，不出全 None 的表。
+
+    判据顺序（``_market_evidenced_scores``）是 books_avg 优先、provenance 兜底，
+    所以这里必须先把 books_avg 摘掉，否则那份 25 键原始市均页会（正确地）
+    赢过被改写成全 jc_official 的出处表，22 项照旧算有价。
+    """
     rec = _real_rec()
+    rec.pop('correct_score_books_avg')
     rec['cs31_provenance'] = {s: 'jc_official' for s in sm.THIRTY_ONE_SCORES}
     with pytest.raises(sm.MatrixIntegrityError, match='全部无市均报价'):
         sm.build_matrices_from_rec(rec)
