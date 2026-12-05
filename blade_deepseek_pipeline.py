@@ -2152,6 +2152,324 @@ def is_tg_match_title_line(line: Any) -> bool:
     )
 
 
+# ═══════════════════════════════════════════════════════════════════════════
+# 唯一判定块：首选比分 / 次选比分 / 主推方向 / 大小球，四项必填
+#
+# 用户要求（2026-12-05）：「系统识别判定必须给出 2 个比分赛果和其他预判赛果。」
+# 一份报告里必须同时看得到①②两个比分、③主推方向、④大小球；任何一项取不到都
+# **点名缺哪个输入**，绝不印 `-`、空串或「未形成」了事。
+#
+# 本块只做**组织与渲染**，不新增任何产出比分的路径：
+#   * 比分来自五阶绞杀引擎（唯一产出点），回落值是仲裁自己算的 `final_*_score`；
+#   * 方向优先用引擎的「主推赛果」，引擎没给才由首选比分反推，并自报家门
+#     （`source['direction'] == 'derived_from_primary'`），让读者知道这是推导的；
+#   * 大小球只用真实盘口线，缺线就点名，不编 2.5。
+# ═══════════════════════════════════════════════════════════════════════════
+
+#: 判定块的四项，顺序即渲染顺序。
+FINAL_JUDGEMENT_FIELDS: tuple[str, ...] = (
+    'primary_score', 'secondary_score', 'direction', 'ou',
+)
+
+#: 渲染「缺 X」时用的字段名。`ou` 写 `ou_line`：缺的是盘口线这个**输入**，
+#: 不是「大小球」这个结论，报告要指出该去补哪一格数据。
+_FJ_MISSING_LABELS: dict[str, str] = {
+    'primary_score': '首选比分',
+    'secondary_score': '次选比分',
+    'direction': '主推方向',
+    'ou': 'ou_line',
+}
+
+#: 渲染 ⚠️ 汇总行时用的字段名（这里说的是「缺哪一项结论」）。
+_FJ_FIELD_LABELS: dict[str, str] = {
+    'primary_score': '首选比分',
+    'secondary_score': '次选比分',
+    'direction': '主推方向',
+    'ou': '大小球',
+}
+
+#: `source` 里每个取值的可读名。`''` 表示这一项没有出处（即缺失）。
+_FJ_SOURCE_LABELS: dict[str, str] = {
+    'critical_matrix': '五阶绞杀',
+    'arbitration': '仲裁',
+    'derived_from_primary': '由首选比分反推',
+    'over_under_engine': 'OverUnderEngine',
+    'score_vs_line': '比分×盘口线',
+    '': '未取到',
+}
+
+_OU_TEXT_TO_VERDICT: dict[str, str] = {
+    '大': '大', '大球': '大',
+    '小': '小', '小球': '小',
+    '走': '走', '走水': '走',
+}
+
+
+def _fj_clean(value: Any) -> str:
+    return str(value or '').replace('：', '-').replace(':', '-').strip()
+
+
+def _fj_ou_verdict_from_scores(scores: list[str], line: Any) -> tuple[str, str]:
+    """按**真实盘口线**判大/小/走；返回 `(verdict, 缺失原因)`。
+
+    判据复用 `convergence_arbitrator.ou_verdict`（与仲裁方框的大小球同一口径），
+    这里不另写一套阈值。缺线时返回空判决 + 原因，**不回落 2.5**。
+    """
+    try:
+        from convergence_arbitrator import ou_verdict
+    except Exception as exc:  # noqa: BLE001 - 模块缺失时如实说缺，不自己编一套判据
+        return '', f'大小球判定模块不可用（{type(exc).__name__}）'
+    detail = ou_verdict([s for s in scores if s], line)
+    if detail.get('available'):
+        return str(detail.get('verdict') or ''), ''
+    reason = str(detail.get('reason') or '')
+    if reason.startswith('line_not_'):
+        return '', '盘口线未取到'
+    if reason == 'no_parsable_scores':
+        return '', '没有比分可供大小球判定'
+    return '', f'盘口线不可用（{reason or "未给出原因"}）'
+
+
+def build_final_judgement(critical_matrix: Any, arbitration_result: Any, ou_line: Any, *,
+                          match_name: str = '', match_id: str = '',
+                          ou_pred: Any = '', absent_reason: Any = '') -> dict[str, Any]:
+    """组装**唯一判定块**：首选比分 / 次选比分 / 主推方向 / 大小球，四项必填。
+
+    Args:
+        critical_matrix: 五阶绞杀引擎结果（`run_critical_matrix` 的返回）。
+        arbitration_result: 统一收敛仲裁结果（`final_first_score` / `final_second_score`）。
+        ou_line: 本场真实大小球盘口线；缺就是 None，**绝不**用 2.5 顶。
+        match_name / match_id: 只做追溯，不参与取值。
+        ou_pred: `calc_big_small` 的判决（`大球`/`小球`/`未知`）。有它就用它，
+            没有才由「比分 × 盘口线」推导，`source['ou']` 会写清是哪一种。
+        absent_reason: 引擎没给主推赛果时写进 payload 的那句内部原因
+            （`predicted_result_absent_reason`）。它会出现在报告的缺件说明里，
+            不再只躺在 payload 里。
+
+    Returns:
+        `{'available', 'primary_score', 'secondary_score', 'direction', 'ou',
+        'missing', 'missing_detail', 'source', 'lines'}`。
+
+    取值优先级（每一步都记进 `source`）：
+
+        | 字段 | 首选 | 回落 | 都没有 |
+        |---|---|---|---|
+        | primary_score | 五阶绞杀 `首选波胆` | 仲裁 `final_first_score` | missing 点名 |
+        | secondary_score | 五阶绞杀 `次选波胆` | 仲裁 `final_second_score` | missing 点名 |
+        | direction | 五阶绞杀 `主推赛果` | 由首选比分反推（自报家门） | missing 点名 |
+        | ou | `calc_big_small` 判决 | 比分×盘口线 | missing 点名（缺线明说） |
+
+    次选比分**必须与首选不同**：同一比分当次选等于只给了一个，因此相同即视为缺，
+    继续往回落；回落值也与首选相同时同样算缺。
+    """
+    cm = critical_matrix if isinstance(critical_matrix, dict) else {}
+    arb = arbitration_result if isinstance(arbitration_result, dict) else {}
+    cm_ok = bool(cm.get('available'))
+
+    judgement: dict[str, Any] = {
+        'available': False,
+        'primary_score': '',
+        'secondary_score': '',
+        'direction': '',
+        'ou': '',
+        'missing': [],
+        'missing_detail': {},
+        'source': {field: '' for field in FINAL_JUDGEMENT_FIELDS},
+        'lines': [],
+        'ou_line': None,
+        'match_name': str(match_name or ''),
+        'match_id': str(match_id or ''),
+    }
+    source = judgement['source']
+    detail = judgement['missing_detail']
+
+    _cm_reason = str(cm.get('reason') or '').strip()
+    _absent = str(absent_reason or '').strip()
+
+    # ---- ① 首选比分 ------------------------------------------------------
+    primary = _fj_clean(cm.get('首选波胆')) if cm_ok else ''
+    if primary:
+        source['primary_score'] = 'critical_matrix'
+    else:
+        primary = _fj_clean(arb.get('final_first_score'))
+        if primary:
+            source['primary_score'] = 'arbitration'
+    judgement['primary_score'] = primary
+
+    # ---- ② 次选比分（必须与首选不同） ------------------------------------
+    _secondary_notes: list[str] = []
+    secondary = ''
+    _cm_second = _fj_clean(cm.get('次选波胆')) if cm_ok else ''
+    if _cm_second and primary and _cm_second == primary:
+        _secondary_notes.append(
+            f'五阶绞杀的两个比分同为 {primary}（次选比分与首选比分相同，不能重复）'
+        )
+        _cm_second = ''
+    if _cm_second:
+        secondary = _cm_second
+        source['secondary_score'] = 'critical_matrix'
+    else:
+        _arb_second = _fj_clean(arb.get('final_second_score'))
+        if _arb_second and primary and _arb_second == primary:
+            _secondary_notes.append(f'仲裁的次选比分也与首选比分相同（{primary}）')
+            _arb_second = ''
+        if _arb_second:
+            secondary = _arb_second
+            source['secondary_score'] = 'arbitration'
+    judgment_note = '；'.join(_secondary_notes)
+    if not secondary:
+        detail['secondary_score'] = (
+            f'{judgment_note}；两个来源都未给出' if judgment_note else '两个来源都未给出'
+        )
+    judgement['secondary_score'] = secondary
+
+    if not primary:
+        detail['primary_score'] = '两个来源都未给出'
+        if _cm_reason:
+            detail['primary_score'] += f'；引擎原因={_cm_reason}'
+
+    # ---- ③ 主推方向：引擎优先，引擎没给才反推 ----------------------------
+    _cm_dir = str(cm.get('主推赛果') or '').strip() if cm_ok else ''
+    if _cm_dir in ('胜', '平', '负'):
+        judgement['direction'] = _cm_dir
+        source['direction'] = 'critical_matrix'
+    elif primary:
+        derived = _score_wdl(primary)
+        if derived in ('胜', '平', '负'):
+            judgement['direction'] = derived
+            # 自报家门：这是**推导**的方向，不是引擎给的，读者必须看得出来。
+            source['direction'] = 'derived_from_primary'
+    if not judgement['direction']:
+        detail['direction'] = _absent or (
+            f'五阶绞杀未给出主推赛果（{_cm_reason or "engine_unavailable"}），'
+            '且没有首选比分可供反推'
+        )
+
+    # ---- ④ 大小球：只认真实盘口线 ---------------------------------------
+    _line = _num_or_none(ou_line)
+    if _line is not None and _line <= 0:
+        _line = None
+    judgement['ou_line'] = _line
+    if _line is None:
+        detail['ou'] = '盘口线未取到'
+    else:
+        _pred = _OU_TEXT_TO_VERDICT.get(str(ou_pred or '').strip(), '')
+        if _pred:
+            judgement['ou'] = _pred
+            source['ou'] = 'over_under_engine'
+        else:
+            _verdict, _why = _fj_ou_verdict_from_scores(
+                [primary, secondary], _line,
+            )
+            if _verdict:
+                judgement['ou'] = _verdict
+                source['ou'] = 'score_vs_line'
+            else:
+                detail['ou'] = _why or '大小球未给出结论'
+
+    # ---- 汇总 ------------------------------------------------------------
+    judgement['missing'] = [f for f in FINAL_JUDGEMENT_FIELDS if not judgement.get(f)]
+    judgement['available'] = not judgement['missing']
+    judgement['lines'] = format_final_judgement_lines(judgement, ou_line=_line)
+    return judgement
+
+
+def _fj_ou_text(value: str, ou_line: Any) -> str:
+    """大小球取值行：`小（盘口 3.50）` / `小（盘口线未取到）`。
+
+    缺线时**不写任何数字**——报告里一旦出现 2.5，下游就会把它当成真实盘口。
+    """
+    if value.startswith('未形成'):
+        return value
+    line = _num_or_none(ou_line)
+    if line is None or line <= 0:
+        return f'{value}（盘口线未取到）'
+    return f'{value}（盘口 {float(line):.2f}）'
+
+
+def _fj_label_cell(label: Any, width: int = 8) -> str:
+    """把标签补到统一**显示宽度**（`_display_width`，不是 `len`）。
+
+    `首选比分` 是 4 个 CJK = 8 列；`大小球` 是 3 个 CJK = 6 列，差 2 列。补一
+    个全角空格（U+3000）而不是两个半角空格，是为了与用户样例逐字一致
+    （`大小球　: 小（盘口 3.50）`）——两者在等宽终端里都占 2 列，但样例给的是前者。
+    差 1 列（奇数）时只能补半角空格，否则会多出 1 列把冒号推歪。
+    """
+    text = str(label or '')
+    gap = width - _display_width(text)
+    if gap <= 0:
+        return text
+    full, half = divmod(gap, 2)
+    return text + '\u3000' * full + ' ' * half
+
+
+def _fj_field_line(judgement: Any, field: str, label: str, ou_line: Any = None) -> str:
+    """一行「标签: 值」；缺值时写 `未形成（缺 X，原因）`，**绝不**留空或印 `-`。"""
+    j = judgement if isinstance(judgement, dict) else {}
+    value = str(j.get(field) or '').strip()
+    if not value:
+        why = str((j.get('missing_detail') or {}).get(field) or '').strip()
+        missing_label = _FJ_MISSING_LABELS.get(field, field)
+        value = f'未形成（缺 {missing_label}{"，" + why if why else ""}）'
+    elif field == 'direction' and str((j.get('source') or {}).get('direction') or '') == 'derived_from_primary':
+        # 方向只有一处出处：引擎给了就是引擎的；这里是引擎没给、由首选比分反推的
+        # 那一种，必须在行内明写，读者才不会把它当成引擎的判决。
+        value = f'{value}（由首选比分反推）'
+    if field == 'ou':
+        value = _fj_ou_text(value, ou_line)
+    return f' {_fj_label_cell(label)}: {value}'
+
+
+def format_final_judgement_lines(judgement: Any, *, ou_line: Any = None) -> list[str]:
+    """把判定块渲染成中文等宽行：四字段 + 来源，共 **5** 行（齐全时）。
+
+    等宽对齐按显示宽度算（`_display_width`，与 `score_matrices._display_width`
+    同一实现——那边 import 本模块，这里不能反向 import）。
+
+    标题行 `🎯【最终判定】` 由 `format_final_judgement_section` 加：本函数只负责
+    五个内容行，方框/正文两处都能直接复用它而不必再切一次标题。
+
+    缺项时对应行写 `未形成（缺 X，原因）`，末尾多一行 `⚠️ 本场判定不完整：缺 …`。
+    任何情况下都不会出现空值、`-`、`None`。
+    """
+    j = judgement if isinstance(judgement, dict) else {}
+    if ou_line is None:
+        ou_line = j.get('ou_line')
+
+    lines = [
+        _fj_field_line(j, 'primary_score', '首选比分'),
+        _fj_field_line(j, 'secondary_score', '次选比分'),
+        _fj_field_line(j, 'direction', '主推方向'),
+        _fj_field_line(j, 'ou', '大小球', ou_line),
+    ]
+
+    source = j.get('source') if isinstance(j.get('source'), dict) else {}
+    primary_src = _FJ_SOURCE_LABELS.get(str(source.get('primary_score') or ''), '未取到')
+    second_src = _FJ_SOURCE_LABELS.get(str(source.get('secondary_score') or ''), '未取到')
+    # 两个比分同源时写成一个 `比分=`；不同源时**分别点名**，让读者看得出是哪一个
+    # 回落了。措辞必须带上「比分」二字（`首选比分=…`）：报告里「首选」「次选」
+    # 这两个裸词只允许出现在固定的比分字段短语里（合规检查 E6），裸写会被判成
+    # 推荐话术。
+    score_src = (
+        primary_src if primary_src == second_src
+        else f'首选比分={primary_src}，次选比分={second_src}'
+    )
+    direction_src = _FJ_SOURCE_LABELS.get(str(source.get('direction') or ''), '未取到')
+    ou_src = _FJ_SOURCE_LABELS.get(str(source.get('ou') or ''), '未取到')
+    lines.append(f' 来源: 比分={score_src} / 方向={direction_src} / 大小球={ou_src}')
+
+    missing = [str(m) for m in (j.get('missing') or []) if str(m)]
+    if missing:
+        names = ' / '.join(_FJ_FIELD_LABELS.get(m, m) for m in missing)
+        lines.append(f'⚠️ 本场判定不完整：缺 {names}')
+    return lines
+
+
+def format_final_judgement_section(judgement: Any, **kwargs: Any) -> list[str]:
+    """正文里的一节：标题 + `format_final_judgement_lines`。"""
+    return ['🎯【最终判定】', *format_final_judgement_lines(judgement, **kwargs)]
+
+
 class DeepSeekAnalyzer:
     """Deterministic analyzer/formatter surface used by app_v84_hermes."""
 
@@ -5310,6 +5628,48 @@ class DeepSeekAnalyzer:
                 _cm_block, home=kwargs.get('home'), away=kwargs.get('away'),
             )))
 
+        # 3g) 【最终判定】：唯一判定块 —— 首选比分 / 次选比分 / 主推方向 / 大小球，
+        #     四项必填。位置在【五阶绞杀研判】之后、研判正文之前（用户指定）。
+        #     引擎那一段只逐个念「主推/首选/次选」，看不出「有没有凑齐四项」；
+        #     这一节把它们和大小球放在一起，缺哪一项当场点名。
+        #
+        #     只在**本场真的有判定输入**时出这一节（显式传入的判定块 / 引擎结果 /
+        #     仲裁结果 / 盘口线四者之一）。一份只有矩阵、没有任何判定输入的装配
+        #     并没有「本场判定」可言，硬塞一节四项全缺只会是噪音。
+        _fj_block = kwargs.get('final_judgement')
+        if not isinstance(_fj_block, dict) and isinstance(payload, dict):
+            _fj_block = payload.get('final_judgement')
+        _fj_arb = kwargs.get('unified_arbitration')
+        if not isinstance(_fj_arb, dict) and isinstance(payload, dict):
+            _fj_arb = payload.get('unified_arbitration')
+        _fj_ou_line = kwargs.get('ou_line')
+        if _fj_ou_line is None and isinstance(payload, dict):
+            _fj_ou_line = payload.get('ou_line')
+        _fj_ou_pred = kwargs.get('ou_pred')
+        if _fj_ou_pred in (None, '') and isinstance(payload, dict):
+            _fj_ou_pred = payload.get('big_small') or payload.get('predicted_ou')
+        _fj_absent = kwargs.get('predicted_result_absent_reason')
+        if not _fj_absent and isinstance(payload, dict):
+            _fj_absent = payload.get('predicted_result_absent_reason')
+        _fj_has_input = (
+            isinstance(_fj_block, dict)
+            or (isinstance(_cm_block, dict) and bool(_cm_block))
+            or (isinstance(_fj_arb, dict) and bool(_fj_arb))
+            or _fj_ou_line is not None
+        )
+        if _fj_has_input:
+            if not isinstance(_fj_block, dict):
+                # 调用方没带判定块：就地带引擎结果与仲裁结果现装一份，不打印空节。
+                _fj_block = build_final_judgement(
+                    _cm_block, _fj_arb, _fj_ou_line,
+                    ou_pred=_fj_ou_pred,
+                    absent_reason=_fj_absent,
+                )
+            _fj_lines = _as_lines(kwargs.get('final_judgement_tg_lines'))
+            if not _fj_lines:
+                _fj_lines = format_final_judgement_section(_fj_block)
+            sections.append('\n'.join(_fj_lines))
+
         # 4) 市热超理论专表（生产传 mkt_over_theo_tg_lines；以前没读，整段消失）
         _pos_lines = _as_lines(kwargs.get('mkt_over_theo_tg_lines'))
         if not _pos_lines and isinstance(payload, dict):
@@ -5404,6 +5764,9 @@ class DeepSeekAnalyzer:
         '市均前15·进球赔率矩阵',
         '【市热·市短分布｜冷门窗口】',
         '【市短 / 市热 研判】',
+        # 唯一判定块。它夹在【五阶绞杀研判】与研判正文之间，不登记就会把
+        # 【五阶绞杀研判】那一节的边界算到判定的行上去。
+        '【最终判定】',
     )
     REGISTERED_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
         REQUIRED_TG_SECTIONS + OPTIONAL_TG_SECTIONS
