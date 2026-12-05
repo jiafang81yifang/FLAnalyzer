@@ -4990,8 +4990,86 @@ class CoreQuantEngine:
       p_theory 降序硬排序与魔法乘数干预）
     """
 
+    # ── 百分点刻度常量 ────────────────────────────────────────────────
+    # evaluate_deviation_tiers 的 `theory` / `market` 一律是**百分点**
+    # （8.5 = 8.5%），`deviation = market - theory` 因而也是百分点差。
+    # 这些阈值只在这个刻度下有物理意义：百分点差理论上限 100，所以
+    # 「差值 > 200」这种判据在本刻度下恒假。
+    TIER1_MIN_DEV_PP = 3.0     # 市场比理论高 3 个百分点以上
+    TIER1_MIN_IBI = 2.0
+    TIER1_MAX_IBI = 6.58
+    TIER2_MAX_IBI = 1.0
+    #: 全系统统一硬阀门：IBI > 6.58 无条件剔除（DeviationDrivenEngine 同值）
+    IBI_HARD_CAP = 6.58
+
     def __init__(self, max_goals=8):
         self.max_goals = int(max_goals)
+
+    @staticmethod
+    def _assert_percentage_point_scale(pool_records):
+        """入口守卫：本函数的 `theory` / `market` 必须是百分点刻度（8.5 = 8.5%）。
+
+        历史缺陷的成因正是「两种刻度都被静默接受」：调用方按百分点传
+        8.5 / 12.0，函数里又乘了一次 100，真实 3.5 个百分点被写成
+        `deviation = 350`，于是 `deviation > 200`（本意「偏差极大」）实际
+        只要求相差 2 个百分点，判据被静默放宽 100 倍。
+
+        所以这里不再猜刻度，直接判死并点名：
+
+        * 任一项 > 100 —— 不可能是百分点（概率合计只有 100）；
+        * 整池最大 theory <= 1.0 且理论合计 <= 1.5 —— 这是小数刻度（各项和为 1）。
+
+        为什么合计也要看：100 个比分各占 1.0% 是**合法**的百分点池（合计 100），
+        只看「每项 <= 1」会把它误判成小数刻度。真实 15 池的理论合计实测在
+        57-96 之间，`<= 1.5` 只可能是小数额度。
+
+        两种情况都抛 `ValueError`，消息里点明「百分点」，调用方一眼能改。
+        """
+        theories: list[float] = []
+        for item in (pool_records or []):
+            if not isinstance(item, dict):
+                continue
+            for key, alias in (('theory_prob', 'theory'), ('market_prob', 'market')):
+                raw = item.get(key)
+                if raw is None:
+                    raw = item.get(alias, 0.0)
+                try:
+                    value = float(raw)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if value == 0.0 or not math.isfinite(value):
+                    continue
+                if value > 100.0:
+                    raise ValueError(
+                        'evaluate_deviation_tiers 的入参必须是百分点刻度'
+                        f'（8.5 = 8.5%），收到 {key}={value!r} > 100：'
+                        '调用方传的是小数刻度？请先乘 100 再传入'
+                    )
+                if key == 'theory_prob':
+                    theories.append(value)
+        if theories:
+            _theory_total = sum(theories)
+            if max(theories) <= 1.0 and _theory_total <= 1.5:
+                raise ValueError(
+                    'evaluate_deviation_tiers 的入参必须是百分点刻度'
+                    f'（8.5 = 8.5%），整池最大 theory={max(theories)!r}、'
+                    f'理论合计={_theory_total!r}：这是小数刻度（分数）。'
+                    '本函数只接受百分点，不接受两种刻度混用'
+                )
+
+    @staticmethod
+    def deviation_readings(theory, market):
+        """把一对**百分点**概率折成 `(deviation, ibi)`。
+
+        `deviation` 是百分点差，与入参同刻度，**不再乘 100**（乘 100 就是
+        本缺陷本身：真实 3.5 个百分点变成 350）。公开出来是为了让刻度可被
+        直接钉死——落在 UNKNOWN 的记录不会出现在分级结果里，只能从这里读。
+        """
+        theory = float(theory)
+        market = float(market)
+        deviation = market - theory
+        ibi = (market / theory) if theory > 0 else 0.0
+        return deviation, ibi
 
     def calculate_bivariate_poisson(self, lam_h, lam_a, rho=0.0):
         """生成双变量泊松比分概率矩阵 (返回 { 'h-a': prob })
@@ -5087,10 +5165,18 @@ class CoreQuantEngine:
     def evaluate_deviation_tiers(pool_records):
         """
         核心决策层：Deviation + IBI 双轨分级裁决
-        - TIER_1_KILL (必杀层): 偏差极大 (市场高估/低估明显) 且 机构防备适中 (2.0 <= IBI <= 7.58)
-        - TIER_2_DEFENSE (防御层): 偏差为负 且 IBI 冰封 (< 1.0)
+
+        【单位·硬约定】`theory` / `market` 均为**百分点**（8.5 = 8.5%），
+        `deviation = market - theory` 是**百分点差**。入参若带小数刻度
+        （0.085 = 8.5%）由 `_assert_percentage_point_scale` 直接抛
+        `ValueError` 点名，绝不静默接受第二种刻度。
+
+        - TIER_1_KILL (必杀层): 市场比理论高 TIER1_MIN_DEV_PP=3.0 个百分点以上，
+          且机构防备适中 (TIER1_MIN_IBI=2.0 <= IBI <= TIER1_MAX_IBI=6.58)
+        - TIER_2_DEFENSE (防御层): 偏差为负 且 IBI 冰封 (< TIER2_MAX_IBI=1.0)
         - UNKNOWN: 剔除混沌或无效项
         """
+        CoreQuantEngine._assert_percentage_point_scale(pool_records)
         classified = []
         for item in pool_records:
             try:
@@ -5098,22 +5184,26 @@ class CoreQuantEngine:
                 theory = float(item.get('theory_prob', item.get('theory', 0.0)))
                 market = float(item.get('market_prob', item.get('market', 0.0)))
 
-                # 统一计算 Deviation（百分点差）与 IBI
-                deviation = (market - theory) * 100.0
-                ibi = (market / theory) if theory > 0 else 0.0
+                # Deviation 是百分点差，与入参同刻度（这里**不乘 100**）。
+                deviation, ibi = CoreQuantEngine.deviation_readings(theory, market)
 
-                # 统一硬阀门：IBI > 7.58 无条件剔除
-                if ibi > 6.58:
+                # 统一硬阀门：IBI > 6.58 无条件剔除
+                if ibi > CoreQuantEngine.IBI_HARD_CAP:
                     continue
 
                 tier = 'UNKNOWN'
                 score_weight = 0.0
 
                 # 双轨判定逻辑
-                if deviation > 200.0 and 2.0 <= ibi <= 6.58:
+                if (deviation > CoreQuantEngine.TIER1_MIN_DEV_PP
+                        and CoreQuantEngine.TIER1_MIN_IBI <= ibi <= CoreQuantEngine.TIER1_MAX_IBI):
                     tier = 'TIER_1_KILL'
                     score_weight = math.log1p(deviation) * ibi
-                elif deviation < 0.0 and ibi < 1.0:
+                elif deviation < 0.0 and ibi < CoreQuantEngine.TIER2_MAX_IBI:
+                    # 在 theory > 0 时 `deviation < 0` 与 `ibi < 1.0` 完全等价
+                    # （market < theory ⟺ market/theory < 1 ⟺ (market−theory)*100 < 0）。
+                    # 这两个条件保留双写是为了与给定文档的分级判据逐字一致，
+                    # 不是笔误；合并成一条会改变「判据原文」的定义，故不做。
                     tier = 'TIER_2_DEFENSE'
                     score_weight = 1.0 / (ibi + 0.1)
 
@@ -6115,7 +6205,9 @@ def run_ventropy_pipeline(ranked_scores, pool15_enriched, league_name, anomaly_p
             primary = tier_1[0]['option']
             secondary = _same_direction_pick(primary, tier_1[1:] + tier_2 + classified[1:])
             log = (
-                'Deviation>200且IBI处于2.0-6.58黄金防备区间，市场显著错价，双轨裁决锁定必杀层目标。'
+                f'Deviation>{CoreQuantEngine.TIER1_MIN_DEV_PP:g} 个百分点且IBI处于'
+                f'{CoreQuantEngine.TIER1_MIN_IBI:g}-{CoreQuantEngine.TIER1_MAX_IBI:g}黄金防备区间，'
+                '市场显著错价，双轨裁决锁定必杀层目标。'
                 + ('' if secondary != 'N/A' else f'（同向且不同比分的候选不足2个，只出{primary}一个比分）')
             )
         elif tier_2:
