@@ -29374,6 +29374,35 @@ def _six_market_contradiction_line(status):
 SETTLEMENT_V2_SCOPE_NOTE = '（仅覆盖大小球/亚盘/比分盘三项，其余看缺口横幅）'
 
 
+def _settlement_v2_cs_text(rec, board=None):
+    """成功行里 `cs=` 的唯一渲染点：两个口径分开写，谁也不冒充谁。
+
+    `board['cs_market_count']` 是 `len(correct_score_page_avg)`，而那个键装的是
+    `merge_cs31(page_avg, books_avg, jc)` 的**合并后**结果——市均报 25 项时它可以是
+    31，因为缺的 6 项由竞彩官方补位。同一场日志里还会并列出现「市均 25」「合并 31」
+    「出处表 desktop_cs 0 / jc_official 0」四个数，旧文案只写一个 `cs=31`，
+    读者读成「市均覆盖 31 项」就与「books=25」自相矛盾。
+
+    所以这里写两个数、两个标签：
+      * `cs市均` —— `correct_score_books_avg` 的键数，**原始市均报价**覆盖的项；
+      * `cs合并` —— `cs_market_count`，市均 + 竞彩补位后的 31 池项数。
+
+    `cs_market_count` 的定义一个字都不动（下游测试钉着它等于 `len(cs_books)`），
+    只在打印层把口径摊开。市均键集缺失时写 `未落盘`，不拿合并数顶替——那正是
+    这次要修的毛病。
+    """
+    board = board if isinstance(board, dict) else {}
+    record = rec if isinstance(rec, dict) else {}
+    merged = board.get('cs_market_count')
+    merged_text = str(merged) if merged is not None else '未取到'
+    books = record.get('correct_score_books_avg')
+    if isinstance(books, dict) and books:
+        return f'cs市均={len(books)}/cs合并={merged_text}'
+    if isinstance(books, dict):
+        return f'cs市均=0/cs合并={merged_text}'
+    return f'cs市均=未落盘/cs合并={merged_text}'
+
+
 def _print_six_market_contradiction_line(status):
     """打印上面那一行；不可用时同时点名缺哪几块，避免「0 条」被当成没事。"""
     st = status if isinstance(status, dict) else {}
@@ -29558,8 +29587,7 @@ def scrape_okooo_detail(match_id, proxies=None, jc_handicap=None, _water_attempt
                 print(
                     f"      ✅ [六盘口×市均清算v2] status=可用{SETTLEMENT_V2_SCOPE_NOTE} "
                     f"ah={_set_v2.get('asian_handicap')} ou={_set_v2.get('ou_line')} "
-                    f"cs={_set_v2.get('cs_market_count')} "
-                    f"cos={_set_v2.get('filtered_company_count', '—')}"
+                    f"{_settlement_v2_cs_text(result, _set_v2)}"
                 )
             else:
                 print(
@@ -39697,7 +39725,7 @@ Top5比分及概率：
                         print(
                             f"      ✅ [六盘口×市均清算v2] status=可用{SETTLEMENT_V2_SCOPE_NOTE} "
                             f"ah={_sv2.get('asian_handicap')} ou={_sv2.get('ou_line')} "
-                            f"cs={_sv2.get('cs_market_count')}"
+                            f"{_settlement_v2_cs_text(rec, _sv2)}"
                         )
                     else:
                         print(

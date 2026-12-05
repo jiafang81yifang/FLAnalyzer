@@ -36,17 +36,28 @@ APP_SOURCE = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
 #: 是因为读者看的是这一行，不是记录里的键。
 SCOPE_ITEMS = ('大小球', '亚盘', '比分盘')
 
+#: 用户那场真实日志的形状：市均报 25 项，竞彩补位 6 项后合并成 31 项。
+#: 两个数刻意不相等——相等的话「口径分开写」这件事根本测不出来。
+CS_BOOKS_KEYS = tuple(f'{i}-{i % 3}' for i in range(25))
+CS_MERGED_KEYS = tuple(f'{i}-{i % 3}' for i in range(31))
+
 
 def _stub_scrape(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """把抓取全部短路成「三项都在」，只留下真实的分支与打印。"""
+    """把抓取全部短路成「三项都在」，只留下真实的分支与打印。
+
+    这里给的是**合并后**（`correct_score_page_avg`，31 键）与**原始市均**
+    （`correct_score_books_avg`，25 键）两套键集，形状与用户那场一致。
+    """
     monkeypatch.setenv('OKOOO_CACHE_DIR', str(tmp_path / 'cache'))
     monkeypatch.setattr(
         app, 'scrape_okooo_mobile_cs_zuizhi',
         lambda *a, **k: {
             'available': True,
             'correct_score_channel': 'okooo_cs',
-            # 比分盘在场（第三项）；给两项就够让 v2 判 available。
-            'correct_score_page_avg': {'1-0': 8.0, '2-1': 9.0},
+            # merge_cs31 的产物：市均 25 + 竞彩补位 6。
+            'correct_score_page_avg': {k: 8.0 for k in CS_MERGED_KEYS},
+            # 原始市均键集，只覆盖 25 项。
+            'correct_score_books_avg': {k: 8.0 for k in CS_BOOKS_KEYS},
         },
     )
     monkeypatch.setattr(
@@ -98,7 +109,28 @@ def _assert_line_names_scope(line: str) -> None:
     assert '三项' in line, f'成功行没说只覆盖三项：{line}'
     assert '缺口横幅' in line, f'成功行没指向缺口横幅：{line}'
     # 一行的要求：不许换行成两行（splitlines 已保证），也别长到读不下去。
-    assert len(line) <= 120, f'成功行过长（{len(line)} 字），已经读不成一行：{line}'
+    # 140 是「说明 + 三个读数」都在最长形态（ah=-0.75 等）下的上限，不是随手取的值。
+    assert len(line) <= 140, f'成功行过长（{len(line)} 字），已经读不成一行：{line}'
+
+
+def _assert_line_separates_cs_gauges(line: str) -> None:
+    """`cs` 必须两个口径分开写：市均值与合并值，各自带不同标签。
+
+    只判 `cs=` 存在是不够的——旧行本来就有 `cs=31`，那正是被投诉的那一行。
+    这里要求两个标签同时在场、且各自后面跟着自己的数。
+    """
+    assert 'cs市均=' in line, f'成功行没写市均口径：{line}'
+    assert 'cs合并=' in line, f'成功行没写合并口径：{line}'
+    assert 'cs市均=' + str(len(CS_BOOKS_KEYS)) in line, (
+        f'市均口径不是原始市均键数 {len(CS_BOOKS_KEYS)}：{line}'
+    )
+    assert 'cs合并=' + str(len(CS_MERGED_KEYS)) in line, (
+        f'合并口径不是 cs_market_count {len(CS_MERGED_KEYS)}：{line}'
+    )
+    # 一个数糊弄两个口径：`cs=31` 这种裸写法不许回来。
+    assert 'cs=31' not in line and ' cs=' not in line, f'成功行又把两个口径揉成一个数：{line}'
+    # 恒为占位的假读数。
+    assert 'cos=' not in line, f'`cos=` 恒为占位（无写入点），不该留在成功行：{line}'
 
 
 def test_success_line_says_it_only_covers_three_items(
@@ -107,6 +139,64 @@ def test_success_line_says_it_only_covers_three_items(
 ) -> None:
     """成功行必须自己写明覆盖面：大小球/亚盘/比分盘三项，其余看缺口横幅。"""
     _assert_line_names_scope(_success_line(monkeypatch, tmp_path, capsys))
+
+
+def test_success_line_separates_the_two_cs_gauges(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """同一场「市均 25 / 合并 31」必须写清两个口径，读者才不会以为市均覆盖 31 项。"""
+    _assert_line_separates_cs_gauges(_success_line(monkeypatch, tmp_path, capsys))
+
+
+def test_merging_the_two_cs_gauges_turns_the_guard_red(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """反证：把这个渲染点退回「只打合并数」，上面那条必须红。
+
+    退法就是改打印层（`_settlement_v2_cs_text` 换成旧写法），判据与
+    `cs_market_count` 一个字不动——证明这条守卫钉的是口径可见性，不是别的。
+    """
+    monkeypatch.setattr(
+        app, '_settlement_v2_cs_text',
+        lambda rec, board=None: f"cs={(board or {}).get('cs_market_count')}",
+        raising=False,
+    )
+    line = _success_line(monkeypatch, tmp_path, capsys)
+    assert 'status=可用' in line
+    with pytest.raises(AssertionError):
+        _assert_line_separates_cs_gauges(line)
+
+
+def test_missing_raw_books_are_not_papered_over(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """市均原始键集没落盘时写「未落盘」，绝不拿合并数顶替市均值。"""
+    _stub_scrape(monkeypatch, tmp_path)
+    text = app._settlement_v2_cs_text(
+        {'correct_score_page_avg': {k: 8.0 for k in CS_MERGED_KEYS}},
+        {'cs_market_count': len(CS_MERGED_KEYS)},
+    )
+    assert 'cs市均=未落盘' in text, text
+    assert 'cs合并=31' in text, text
+    # 反证：把「未落盘」当成一个键数去糊弄，读起来就成了市均 31 项。
+    assert 'cs市均=31' not in text, text
+
+
+def test_market_count_definition_is_untouched() -> None:
+    """`cs_market_count` 的定义不许跟着文案一起改（下游按 len(cs_books) 钉着）。"""
+    import odds_index_math
+    rec = {
+        'ou_line': 2.5, 'asian_handicap': -0.5,
+        'correct_score_page_avg': {k: 8.0 for k in CS_MERGED_KEYS},
+        'correct_score_books_avg': {k: 8.0 for k in CS_BOOKS_KEYS},
+    }
+    board = odds_index_math.apply_six_cs_settlement_v2_to_rec(rec)
+    assert board['cs_market_count'] == len(CS_MERGED_KEYS) == 31
+    # 打印层用的是另一份键集，两者互不覆盖。
+    assert app._settlement_v2_cs_text(rec, board) == 'cs市均=25/cs合并=31'
 
 
 def test_removing_the_scope_note_turns_the_guard_red(
