@@ -5401,6 +5401,9 @@ class DeepSeekAnalyzer:
             'boards_line': board_line,
             'cs31_line': cs31_line,
             'matrix_line': matrix_line,
+            # 「数据源有缺口」的唯一判据：只数 `  · ` 缺口行，赛前状态行不算。
+            'matrix_has_gap': bool(gap_rows),
+            'matrix_gap_count': len(gap_rows),
             'status_line': status_line,
             'lines': sub_lines,
             'banner': banner,
@@ -5467,6 +5470,9 @@ class DeepSeekAnalyzer:
           structural    boards 里结构性不可达的那部分
           transient     boards 里属于我方解析/抓取的那部分
           cs31          31 全表的缺项描述（审计给的原样字符串）
+          matrix_has_gap / matrix_gap_count
+                        数据源矩阵里真正的缺口行（`  · ` 开头）有没有 / 几行；
+                        赛前状态行不计入
           summary       一行摘要，用于日志
           banner        报告顶部横幅正文（多行，空字符串表示不缺任何东西）
           prompt_block  送进模型提示词的缺失数据块（空字符串表示不缺任何东西）
@@ -5486,7 +5492,7 @@ class DeepSeekAnalyzer:
             summary_bits.append(f'六盘口缺{len(boards)}/6')
         if cs31:
             summary_bits.append('31全表比分选项未齐')
-        if gap.get('matrix_line'):
+        if gap.get('matrix_has_gap'):
             summary_bits.append('数据源有缺口')
         if gap.get('status_line'):
             summary_bits.append('赛前状态已披露')
@@ -5524,6 +5530,8 @@ class DeepSeekAnalyzer:
             'structural': structural,
             'transient': transient,
             'cs31': cs31,
+            'matrix_has_gap': bool(gap.get('matrix_has_gap')),
+            'matrix_gap_count': int(gap.get('matrix_gap_count') or 0),
             'summary': summary,
             'header': gap['header'],
             'banner': '\n'.join(banner_lines),

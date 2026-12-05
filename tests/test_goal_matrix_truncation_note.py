@@ -177,6 +177,14 @@ def test_note_is_outside_pre_but_in_the_same_message_right_after_the_table() -> 
 # --------------------------------------------------------------------------- #
 # 4. send_tg 页码标记：单独成行，与后续 <pre> 之间至少一个空行
 # --------------------------------------------------------------------------- #
+@pytest.fixture(autouse=True)
+def _isolate_tg_delivery_state():
+    """send_tg 的「本轮不可达」是进程级状态，用例之间必须隔离。"""
+    app.reset_tg_delivery_state()
+    yield
+    app.reset_tg_delivery_state()
+
+
 def _send(html: str, monkeypatch) -> list[str]:
     posts: list[str] = []
 
