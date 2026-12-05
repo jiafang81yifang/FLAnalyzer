@@ -2095,8 +2095,14 @@ def format_tg_match_header(match: Any, kickoff: Any = '', match_no: Any = '') ->
     ).strip()
     home, away = _split_team_pair_text(teams_raw)
     if not (home and away):
-        # 切不出两半：有文本就按「只有一边」处理，另一边点名缺失；空文本两边都缺。
-        home, away = (teams_raw, '') if teams_raw else ('', '')
+        # 切不出两半：**两边都写缺**，与矩阵抬头的事实保持同一口径。
+        # 这里曾经把整串当「只有一边」处理（`甲-乙 vs 未形成（缺队名）`），
+        # 而矩阵抬头同时写「缺主队与客队名」——同一份报告两句话打架。
+        # 只保留「确实只有一个队名」这一种一边情形（原文里不含任何分隔符）。
+        home, away = ('', '')
+        if teams_raw and not any(p.search(teams_raw) for p in _TEAM_PAIR_SEP_RES) \
+                and not re.search(r'[-–—/]', teams_raw):
+            home, away = teams_raw, ''
 
     stamp = format_kickoff_stamp(kickoff)
 

@@ -133,6 +133,27 @@ def test_untokenizable_match_text_says_missing_everywhere() -> None:
     assert '对 未形成' not in text
 
 
+@pytest.mark.parametrize('title', [
+    '[竞彩-周日017] 埃沃斯堡-斯图加特',   # 破折号：不是受支持的分隔符
+    '[竞彩-周日017] 埃沃斯堡/斯图加特',
+])
+def test_unsupported_separator_also_says_missing_on_both_sides(title: str) -> None:
+    """分隔符认不出时，抬头也必须写「vs 未形成（缺队名）」，与矩阵抬头同时缺。
+
+    反证（修前读数）：这两个输入下抬头写成
+    `[周日017] 埃沃斯堡-斯图加特 vs 未形成（缺队名）`——把整串当成了「主队名」，
+    而 6 段矩阵同时写「队名未形成（缺主队与客队名）」，一处有、一处没有。
+    """
+    text, _log = _render(title)
+    assert '队名未形成（缺主队与客队名）' in text
+    first = text.splitlines()[0]
+    # 抬头按既有契约写 `未形成（缺队名）`（两边都缺时不印 `vs`）。
+    assert '未形成（缺队名）' in first, first
+    # 抬头里不许把整串当队名印出来。
+    assert '埃沃斯堡-斯图加特' not in first, first
+    assert '埃沃斯堡/斯图加特' not in first, first
+
+
 def test_split_helper_handles_the_real_cn_name_shapes() -> None:
     """队名切分必须认实机 `cn_name` 的写法。"""
     assert DSA._team_pair_from_match_text('[竞彩-周日017] 埃沃斯堡VS斯图加特') == (
