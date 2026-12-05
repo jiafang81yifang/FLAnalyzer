@@ -4886,6 +4886,42 @@ class DeepSeekAnalyzer:
     def build_batch_anti_homogen_pack(*args: Any, **kwargs: Any) -> dict[str, Any]:
         return {'available': True, 'homogenized': False, 'items': []}
 
+    #: TG 行里「未连通（…）」的短原因，键是 app `api_football_check_lines` 的 reason_code。
+    _API_FOOTBALL_TG_REASONS: ClassVar[dict[str, str]] = {
+        'bad_key_shape': 'key 形态不合法',
+        'network': '网络失败',
+        'unauthorized': '401 key 被拒绝',
+        'quota_exhausted': '429 当日配额已用尽',
+        'body_errors': '接口返回报错',
+        'http_error': '接口状态异常',
+        'probe_error': '探测异常',
+    }
+
+    @staticmethod
+    def api_football_status_tg_line(payload: Any) -> str:
+        """每场 TG 报告里的 API-Football 连通行。只读 `payload['api_football_status']`。
+
+        键缺失（老 bundle、本进程没抓过这一场）写「本次未探测」，绝不留空、
+        绝不默认成已连通。结构里本来就不带 key，这里也只读结论与用量。
+        """
+        holder = payload if isinstance(payload, dict) else {}
+        status = holder.get('api_football_status')
+        code = str(status.get('reason_code') or '') if isinstance(status, dict) else ''
+        if not code:
+            return 'API-Football：本次未探测'
+        if code == 'ok' and status.get('ok') is True:
+            used, limit = status.get('used'), status.get('limit')
+            if isinstance(used, int) and isinstance(limit, int):
+                return f'API-Football：已连通（今日 {used}/{limit}）'
+            return 'API-Football：已连通'
+        if code == 'missing_key':
+            return 'API-Football：未配置 key — 市场数据仅澳客'
+        reason = DeepSeekAnalyzer._API_FOOTBALL_TG_REASONS.get(code, '原因未识别')
+        http_status = status.get('http_status')
+        if code == 'http_error' and isinstance(http_status, int) and http_status != 200:
+            reason = f'接口状态码 {http_status}'
+        return f'API-Football：未连通（{reason}）— 市场数据仅澳客'
+
     @staticmethod
     def build_deepseek_only_tg_sections(*args: Any, **kwargs: Any) -> list[str]:
         """按读取顺序组装 DeepSeek-only TG 报告。
@@ -5008,6 +5044,10 @@ class DeepSeekAnalyzer:
             title_text = format_tg_match_header(
                 _title_src, kickoff=_title_kick, match_no=_title_no,
             )
+        # API-Football 连通行紧跟抬头、每场都在，跟抬头一起挂进第一节第 1 页。
+        title_text = '\n'.join(
+            part for part in (title_text, DeepSeekAnalyzer.api_football_status_tg_line(payload)) if part
+        )
         title_pending = bool(title_text)
 
         # 1) 31 项对比表：优先用调用方已渲染好的行，否则按 pack 现渲染。
