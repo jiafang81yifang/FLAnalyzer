@@ -33,19 +33,36 @@ analyze = zss.analyze_zero_sum_scores
 aggregate = zss.aggregate_match_features
 
 # --------------------------------------------------------------------------- #
-# 样例（5 项、不含三个「其它」桶、multi_odds 4 家）
+# 用户原始样例（2026-12-05 用户消息逐字照抄，五项、三样证据齐全）
 # --------------------------------------------------------------------------- #
-#: 5 项比分盘。列在这里也列在 PR body 里，原文到手后直接替换这两个常量。
-SAMPLE_ODDS = {'1-0': 8.0, '2-0': 12.0, '2-1': 9.0, '1-1': 6.5, '0-0': 10.0}
-#: 模型逐比分概率（冻结 λ 泊松量级）。
-SAMPLE_PROBS = {'1-0': 0.16, '2-0': 0.02, '2-1': 0.10, '1-1': 0.14, '0-0': 0.15}
-#: 4 家公司同比分报价（只给三项，其余走单家路径）。
-#: `1-0` / `1-1` 收敛（低离散度），`2-0` 极端分化（高离散度）。
-SAMPLE_MULTI_ODDS = {
-    '1-0': [7.9, 8.0, 8.1, 8.0],
-    '2-0': [1.5, 12.0, 40.0, 30.0],
-    '1-1': [6.4, 6.5, 6.6, 6.5],
-}
+#: 用户原文的 ``sample_scores``，一行不改。
+USER_SAMPLE_SCORES = [
+    {"score": "1-0", "odds": 6.2, "multi_odds": [6.0, 6.3, 6.1, 6.5], "volume_share": 0.17, "bf_pnl": 4500},
+    {"score": "2-0", "odds": 6.8, "multi_odds": [6.5, 7.2, 6.4, 7.3], "volume_share": 0.16, "bf_pnl": 8200},
+    {"score": "1-1", "odds": 6.5, "multi_odds": [6.4, 6.5, 6.6, 6.5], "volume_share": 0.11, "bf_pnl": -9500},
+    {"score": "0-1", "odds": 11.5, "multi_odds": [11.0, 11.5, 11.2, 11.4], "volume_share": 0.05, "bf_pnl": -6200},
+    {"score": "2-1", "odds": 8.5, "multi_odds": [8.2, 8.8, 8.4, 8.6], "volume_share": 0.12, "bf_pnl": 2100},
+]
+#: 用户原文的 ``pred_probs``，一行不改。
+USER_PRED_PROBS = {"1-0": 0.14, "2-0": 0.11, "1-1": 0.17, "0-1": 0.10, "2-1": 0.10}
+
+#: 拆成模块入参（用户原文是「一个比分一条记录」，模块按比分索引）。
+SAMPLE_ODDS = {row['score']: row['odds'] for row in USER_SAMPLE_SCORES}
+SAMPLE_PROBS = dict(USER_PRED_PROBS)
+SAMPLE_MULTI_ODDS = {row['score']: list(row['multi_odds']) for row in USER_SAMPLE_SCORES}
+SAMPLE_VOLUME_SHARE = {row['score']: row['volume_share'] for row in USER_SAMPLE_SCORES}
+SAMPLE_BF_PNL = {row['score']: row['bf_pnl'] for row in USER_SAMPLE_SCORES}
+
+
+def _user_sample(*, with_multi=True, with_volume=True, with_pnl=True) -> dict:
+    """用用户原文那五项跑一遍，可按证据逐项开关（用来分别验证各条路径）。"""
+    return analyze(
+        SAMPLE_ODDS,
+        SAMPLE_PROBS,
+        SAMPLE_MULTI_ODDS if with_multi else None,
+        SAMPLE_VOLUME_SHARE if with_volume else None,
+        SAMPLE_BF_PNL if with_pnl else None,
+    )
 
 
 def _row(result: dict, score: str) -> dict:
@@ -118,8 +135,8 @@ def test_kelly_is_ref_prob_times_odds_not_the_kelly_fraction() -> None:
     expected = [SAMPLE_PROBS['1-0'] * odd for odd in books]
     assert row['kelly_mean'] == pytest.approx(sum(expected) / len(expected), abs=1e-12)
     assert row['kelly_std'] == pytest.approx(zss.population_std(expected), abs=1e-12)
-    # 与凯利比例 (p·o−1)/(o−1) 不同值（后者在这组输入上约 0.083）
-    fraction = (SAMPLE_PROBS['1-0'] * 8.0 - 1.0) / (8.0 - 1.0)
+    # 与凯利比例 (p·o−1)/(o−1) 不同值（后者在这组输入上约 0.0156）
+    fraction = (SAMPLE_PROBS['1-0'] * SAMPLE_ODDS['1-0'] - 1.0) / (SAMPLE_ODDS['1-0'] - 1.0)
     assert row['kelly_mean'] != pytest.approx(fraction, abs=1e-3)
 
 
@@ -212,51 +229,57 @@ def _user_reference(market_odds, model_probs, multi_odds=None, volume_share=None
         out.append({
             'score': score, 'odds': odds, 'implied_prob': implied[score], 'fair_prob': fair_p,
             'kelly_mean': k_mean, 'kelly_std': k_std, 'est_payout_ratio': payout_r,
-            'bias': bias, 'value_edge': value_edge, 'label': label,
+            'bf_pnl': pnl, 'bias': bias, 'value_edge': value_edge, 'label': label,
         })
     return out
 
 
-NUMERIC_FIELDS = ('odds', 'implied_prob', 'fair_prob', 'kelly_mean',
-                  'est_payout_ratio', 'bias', 'value_edge')
+NUMERIC_FIELDS = ('odds', 'implied_prob', 'fair_prob', 'kelly_mean', 'kelly_std',
+                  'est_payout_ratio', 'bf_pnl', 'bias', 'value_edge')
 
 
-def test_matches_user_reference_except_the_evidence_label() -> None:
-    """同一份输入（含 4 家 multi_odds）：数值逐位相同，标签差异只在证据缺失那一支。"""
-    ours = analyze(SAMPLE_ODDS, SAMPLE_PROBS, SAMPLE_MULTI_ODDS)
-    ref = _user_reference(SAMPLE_ODDS, SAMPLE_PROBS, SAMPLE_MULTI_ODDS)
+def _assert_numerically_identical(ours: dict, ref: list[dict]) -> None:
+    """逐位比对：9 个数值列 abs=1e-12 全同（含 est_payout_ratio / bf_pnl）。"""
     assert [r['score'] for r in ours['scores']] == [r['score'] for r in ref]
-
-    differing = []
     for mine, theirs in zip(ours['scores'], ref):
         for field in NUMERIC_FIELDS:
             if mine[field] is None or theirs[field] is None:
                 assert mine[field] is theirs[field], (mine['score'], field)
             else:
                 assert mine[field] == pytest.approx(theirs[field], abs=1e-12), (mine['score'], field)
-        if mine['label'] != theirs['label']:
-            differing.append((mine['score'], theirs['label'], mine['label']))
 
-    for score, user_label, our_label in differing:
-        assert (user_label, our_label) == ('DEFENSIVE_VALUE', 'NEUTRAL_NO_EVIDENCE'), (
-            score, user_label, our_label
-        )
-    # 这批输入确实触发了那条差异，否则上面的循环是空转
-    assert differing, '样例没有触发证据缺失差异'
-    labels = {r['label'] for r in ours['scores']}
-    assert 'TRAP_HOT' in labels and 'DEFENSIVE_VALUE' in labels
+
+def test_matches_user_reference_on_the_user_sample_verbatim() -> None:
+    """用户原文那五项（三样证据齐全）：**每一条数值与标签都与用户原逻辑相同**。
+
+    这份数据三样证据都有，所以那条「两者都缺」的恒真分支根本走不到——
+    差异为零。这是「公式照抄」最直接的证据。
+    """
+    ours = _user_sample()
+    ref = _user_reference(SAMPLE_ODDS, SAMPLE_PROBS, SAMPLE_MULTI_ODDS,
+                          SAMPLE_VOLUME_SHARE, SAMPLE_BF_PNL)
+    _assert_numerically_identical(ours, ref)
+    assert [r['label'] or '—' for r in ours['scores']] == [r['label'] or '—' for r in ref]
+    # 用户样例确实把三类规则都点亮了，否则上面的相等是空转
+    labels = [r['label'] for r in ours['scores']]
+    assert labels == ['TRAP_HOT', 'TRAP_HOT', 'DEFENSIVE_VALUE', 'DEFENSIVE_VALUE', 'TRAP_HOT']
 
 
 def test_matches_user_reference_numerically_without_any_evidence() -> None:
     """三样证据全缺时数值仍逐位相同（只有标签从 DEFENSIVE_VALUE 变成证据不足）。"""
-    ours = analyze(SAMPLE_ODDS, SAMPLE_PROBS)
+    ours = _user_sample(with_multi=False, with_volume=False, with_pnl=False)
     ref = _user_reference(SAMPLE_ODDS, SAMPLE_PROBS)
-    for mine, theirs in zip(ours['scores'], ref):
-        for field in NUMERIC_FIELDS:
-            if mine[field] is None or theirs[field] is None:
-                assert mine[field] is theirs[field], (mine['score'], field)
-            else:
-                assert mine[field] == pytest.approx(theirs[field], abs=1e-12), (mine['score'], field)
+    _assert_numerically_identical(ours, ref)
+    differing = [
+        (mine['score'], theirs['label'], mine['label'])
+        for mine, theirs in zip(ours['scores'], ref)
+        if mine['label'] != theirs['label']
+    ]
+    for score, user_label, our_label in differing:
+        assert (user_label, our_label) == ('DEFENSIVE_VALUE', 'NEUTRAL_NO_EVIDENCE'), (
+            score, user_label, our_label
+        )
+    assert differing, '样例没有触发证据缺失差异'
 
 
 def test_only_the_tail_bucket_name_differs_on_a_qita_row() -> None:
@@ -367,7 +390,7 @@ def test_value_edge_without_any_evidence_is_neutral_not_defensive() -> None:
 
 
 def test_evidence_flags_are_unavailable_when_nothing_is_supplied() -> None:
-    result = analyze(SAMPLE_ODDS, SAMPLE_PROBS)
+    result = _user_sample(with_multi=False, with_volume=False, with_pnl=False)
     assert result['evidence'] == {
         'multi_odds': 'unavailable',
         'payout': 'unavailable',
@@ -375,7 +398,7 @@ def test_evidence_flags_are_unavailable_when_nothing_is_supplied() -> None:
     }
     row = _row(result, '1-0')
     # 单家路径：kelly_mean = model_p × 市均赔率（用户原文），但没有离散度
-    assert row['kelly_mean'] == pytest.approx(SAMPLE_PROBS['1-0'] * 8.0, abs=1e-12)
+    assert row['kelly_mean'] == pytest.approx(SAMPLE_PROBS['1-0'] * SAMPLE_ODDS['1-0'], abs=1e-12)
     assert row['kelly_std'] is None
     assert row['kelly_source'] == 'single_book'
 
@@ -435,6 +458,66 @@ def test_evidence_present_but_high_dispersion_and_positive_pnl_is_not_defensive(
 # --------------------------------------------------------------------------- #
 # 6. TRAP_HOT 两条路径（用户原文）
 # --------------------------------------------------------------------------- #
+def test_user_sample_trap_hot_is_triggered_by_payout_pressure_not_dispersion() -> None:
+    """用户原文那份样例：三条 ``TRAP_HOT`` 全部走**赔付压力**路径，不是凯利分歧路径。
+
+    实算：``kelly_std`` 五条分别 0.0269 / 0.0443 / 0.0120 / 0.0192 / 0.0224，**全部
+    < 0.08**；``est_payout_ratio`` 是 1.054 / 1.088 / 0.715 / 0.575 / 1.020。
+    所以 ``1-0`` / ``2-0`` / ``2-1`` 命中只能来自第一条路径——这条断言就是防止把
+    两条判据混为一谈（把锚定+分歧那条当作解释，会得出错误的因果）。
+    """
+    result = _user_sample()
+    rows = {r['score']: r for r in result['scores']}
+
+    trap = [s for s, r in rows.items() if r['label'] == zss.TRAP_HOT]
+    assert sorted(trap) == ['1-0', '2-0', '2-1']
+    for score in trap:
+        row = rows[score]
+        assert row['est_payout_ratio'] > zss.PAYOUT_CAP_DEFAULT, score
+        assert row['kelly_std'] < zss.HIGH_DISPERSION_DEFAULT, score
+        assert '赔付压力' in row['reason'], score
+        assert '锚定项被高估' not in row['reason'], score
+
+    # 1-0 虽然是锚定项、value_edge 也确实 < −0.12，但离散度不够 → 第二条不成立
+    anchor_row = rows['1-0']
+    assert anchor_row['is_anchor'] is True
+    assert anchor_row['value_edge'] < zss.VALUE_EDGE_TRAP
+    assert anchor_row['kelly_std'] < zss.HIGH_DISPERSION_DEFAULT
+
+
+def test_user_sample_defensive_value_is_triggered_by_negative_bf_pnl() -> None:
+    """用户原文那份样例：``DEFENSIVE_VALUE`` 两条都由 ``bf_pnl < 0`` 命中。"""
+    result = _user_sample()
+    rows = {r['score']: r for r in result['scores']}
+    defensive = [s for s, r in rows.items() if r['label'] == zss.DEFENSIVE_VALUE]
+    assert sorted(defensive) == ['0-1', '1-1']
+    for score in defensive:
+        row = rows[score]
+        assert row['value_edge'] > zss.VALUE_EDGE_STRONG, score
+        assert row['bf_pnl'] is not None and row['bf_pnl'] < 0, score
+        assert '盈亏为负' in row['reason'], score
+
+
+def test_user_sample_has_no_neutral_no_evidence_because_all_evidence_is_present() -> None:
+    """三样证据齐全时「证据不足」一条都不该有——这是那条修正只在缺证据时生效的证明。"""
+    result = _user_sample()
+    assert result['counts'][zss.NEUTRAL_NO_EVIDENCE] == 0
+    assert result['evidence'] == {
+        'multi_odds': 'available', 'payout': 'available', 'bf_pnl': 'available',
+    }
+
+
+def test_same_user_sample_with_all_evidence_removed_turns_defensive_value_into_neutral() -> None:
+    """同五项、只把三样证据撤掉：两条 DEFENSIVE_VALUE 变成「证据不足」，其余不变。"""
+    full = _user_sample()
+    bare = _user_sample(with_multi=False, with_volume=False, with_pnl=False)
+    full_labels = [r['label'] for r in full['scores']]
+    bare_labels = [r['label'] for r in bare['scores']]
+    assert full_labels == ['TRAP_HOT', 'TRAP_HOT', 'DEFENSIVE_VALUE', 'DEFENSIVE_VALUE', 'TRAP_HOT']
+    # 撤掉证据后 TRAP_HOT 只剩锚定+分歧那条（本样例离散度不够）→ 0 条
+    assert bare_labels == ['', '', zss.NEUTRAL_NO_EVIDENCE, zss.NEUTRAL_NO_EVIDENCE, '']
+
+
 def test_trap_hot_via_payout_pressure() -> None:
     """路径一：``est_payout_ratio > 0.96``，对任意比分生效（不限于锚定项）。"""
     result = analyze({'4-2': 8.0, '2-0': 12.0}, {'4-2': 0.05, '2-0': 0.02},
@@ -511,7 +594,7 @@ def test_aggregate_counts_match_the_per_score_labels() -> None:
 
 
 def test_aggregate_scalar_fields_are_the_board_aggregates() -> None:
-    result = analyze(SAMPLE_ODDS, SAMPLE_PROBS, SAMPLE_MULTI_ODDS)
+    result = _user_sample()
     features = aggregate(result)
     assert features['zs_overround'] == pytest.approx(result['overround'], abs=1e-9)
     anchor = sum(r['fair_prob'] for r in result['scores'] if r['is_anchor'])
@@ -532,16 +615,20 @@ def test_aggregate_scalar_fields_are_the_board_aggregates() -> None:
 
 
 def test_aggregate_evidence_flags_track_what_is_actually_missing() -> None:
-    bare = aggregate(analyze(SAMPLE_ODDS, SAMPLE_PROBS))
+    bare = aggregate(_user_sample(with_multi=False, with_volume=False, with_pnl=False))
     assert (bare['zs_evidence_multi_odds'], bare['zs_evidence_payout'],
             bare['zs_evidence_bf_pnl']) == (0, 0, 0)
-    with_multi = aggregate(analyze(SAMPLE_ODDS, SAMPLE_PROBS, SAMPLE_MULTI_ODDS))
+    with_multi = aggregate(_user_sample(with_volume=False, with_pnl=False))
     assert with_multi['zs_evidence_multi_odds'] == 1
     assert with_multi['zs_evidence_payout'] == 0
-    with_payout = aggregate(analyze(SAMPLE_ODDS, SAMPLE_PROBS, volume_share={'1-0': 0.05}))
+    with_payout = aggregate(_user_sample(with_multi=False, with_pnl=False))
     assert with_payout['zs_evidence_payout'] == 1
-    with_pnl = aggregate(analyze(SAMPLE_ODDS, SAMPLE_PROBS, bf_pnl={'1-0': -500.0}))
+    with_pnl = aggregate(_user_sample(with_multi=False, with_volume=False))
     assert with_pnl['zs_evidence_bf_pnl'] == 1
+    # 用户原文那份三样齐全
+    full = aggregate(_user_sample())
+    assert (full['zs_evidence_multi_odds'], full['zs_evidence_payout'],
+            full['zs_evidence_bf_pnl']) == (1, 1, 1)
 
 
 # --------------------------------------------------------------------------- #
@@ -556,9 +643,12 @@ def test_unavailable_board_yields_no_zs_keys_at_all() -> None:
 
 
 def test_zero_is_not_used_as_a_placeholder_for_missing_evidence() -> None:
-    features = aggregate(analyze(SAMPLE_ODDS, SAMPLE_PROBS))
+    features = aggregate(_user_sample(with_multi=False, with_volume=False, with_pnl=False))
     assert features['zs_evidence_multi_odds'] == 0
     assert features['zs_overround'] != 0.0
+    # 用户原文那份：三样证据都在，开关必须是 1
+    full = aggregate(_user_sample())
+    assert full['zs_evidence_multi_odds'] == 1
 
 
 # --------------------------------------------------------------------------- #
@@ -582,7 +672,7 @@ def test_no_top_level_numpy_or_pandas_import() -> None:
 
 
 def test_to_frame_degrades_to_list_of_dicts_without_pandas(monkeypatch) -> None:
-    result = analyze(SAMPLE_ODDS, SAMPLE_PROBS)
+    result = _user_sample()
     monkeypatch.setitem(sys.modules, 'pandas', None)
     rows = zss.to_frame(result)
     assert isinstance(rows, list)
@@ -594,11 +684,14 @@ def test_analyze_is_pure_and_does_not_mutate_inputs() -> None:
     odds = dict(SAMPLE_ODDS)
     probs = dict(SAMPLE_PROBS)
     multi = {k: list(v) for k, v in SAMPLE_MULTI_ODDS.items()}
-    first = analyze(odds, probs, multi)
-    second = analyze(odds, probs, multi)
+    vol = dict(SAMPLE_VOLUME_SHARE)
+    pnl = dict(SAMPLE_BF_PNL)
+    first = analyze(odds, probs, multi, vol, pnl)
+    second = analyze(odds, probs, multi, vol, pnl)
     assert first == second
     assert odds == SAMPLE_ODDS and probs == SAMPLE_PROBS
     assert multi == SAMPLE_MULTI_ODDS
+    assert vol == SAMPLE_VOLUME_SHARE and pnl == SAMPLE_BF_PNL
 
 
 def test_jc31_scores_match_score_matrices() -> None:
