@@ -3,7 +3,7 @@
 两个根因，都是「仓库里能跑、用户机上不能」：
 
 1. **API-Football 对照表只在 git 仓库里。** `knowledge_base/team_name_map.json`
-   （499 队）与 `league_map.json`（61 联赛）既没被安装器写出，也没被单文件版内嵌，
+   （499 队）与 `league_map.json`（62 联赛）既没被安装器写出，也没被单文件版内嵌，
    用户机上 `load_team_name_map()` 是 `{}`，每场 `team_not_in_map`，补源整块跳过。
    现在两张表内嵌在 `api_football_fixtures` 里：文件非空以文件为准，缺失/损坏/空表
    回落内嵌；安装器从内嵌数据补种（不联网）。
@@ -96,7 +96,7 @@ def _last_json(proc: subprocess.CompletedProcess) -> Any:
 # 第一部分：对照表随程序分发
 # =========================================================================== #
 def test_single_file_in_an_empty_dir_has_the_full_repository_tables(tmp_path: Path) -> None:
-    """空目录 + 单文件：499 队 / 61 联赛，且逐条与仓库 knowledge_base 相同。"""
+    """空目录 + 单文件：499 队 / 全表联赛，且逐条与仓库 knowledge_base 相同。"""
     _install_single(tmp_path)
     code = LOADER_PRELUDE + textwrap.dedent('''
         import api_football_fixtures as af
@@ -108,7 +108,7 @@ def test_single_file_in_an_empty_dir_has_the_full_repository_tables(tmp_path: Pa
     out = _last_json(_run_python(tmp_path, code))
     assert len(out['teams']) == len(REPO_TEAMS)
     assert len(out['teams']) >= 499, len(out['teams'])
-    assert len(out['leagues']) == 61
+    assert len(out['leagues']) == len(REPO_LEAGUES)
     assert out['teams'] == REPO_TEAMS
     assert out['leagues'] == REPO_LEAGUES
     assert sum(len(v) for v in out['teams'].values()) == sum(len(v) for v in REPO_TEAMS.values())
@@ -327,7 +327,10 @@ def test_check_api_football_in_an_empty_dir_names_tables_and_the_missing_key(tmp
         env=_single_file_env(), capture_output=True, text=True, timeout=180, check=False,
     )
     lines = proc.stdout.splitlines()
-    assert f'对照表: 队名 {len(REPO_TEAMS)} 队（来源: 内嵌）｜联赛 61 项（来源: 内嵌）' in lines, proc.stdout[-3000:]
+    assert (
+        f'对照表: 队名 {len(REPO_TEAMS)} 队（来源: 内嵌）｜联赛 {len(REPO_LEAGUES)} 项（来源: 内嵌）'
+        in lines
+    ), proc.stdout[-3000:]
     assert '状态: 无 key，未启用——不会向 API-Football 发任何请求，市场数据只用澳客（这不是匹配失败）' in lines
     assert lines[-1] == '结论: ❌ 未连通（无 key：请运行 configure_blade_quant.ps1 配置 API_FOOTBALL_KEY）'
     assert not any('匹配不可能成功' in ln for ln in lines)
@@ -340,7 +343,9 @@ def test_self_check_warns_when_the_team_table_is_empty(monkeypatch, tmp_path: Pa
     result = app.api_football_check_lines(key='')
     assert result['maps']['teams'] == 0
     assert result['maps']['team_source'] == 'empty'
-    assert '对照表: 队名 0 队（来源: 无）｜联赛 61 项（来源: 文件）' in result['lines'], result['lines']
+    assert (
+        f'对照表: 队名 0 队（来源: 无）｜联赛 {len(REPO_LEAGUES)} 项（来源: 文件）' in result['lines']
+    ), result['lines']
     assert any(ln.startswith('⚠️ 队名对照表为空：API-Football 匹配不可能成功') for ln in result['lines'])
     assert result['lines'][-1].startswith('结论: ❌ 未连通'), '结论仍须是最后一行'
 
