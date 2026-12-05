@@ -25741,8 +25741,10 @@ def run_structured_parsing_order(prob_dict, odds_correct_score, odds_1x2_dict,
         # 庄家视角：每个比分的“盈利贡献”≈ 理论概率×赔率-1（若有波胆赔率）；
         # 风险敲口 = 理论概率高但赔率压得深的比分（庄家主动防守的方向）。
         cs_diag = {'available': False}
+        # 理论侧全量数字比分方向分布：`prob_dict` 是 Dixon-Coles 数字矩阵（无其它桶），
+        # 三向归一。② 胜平负比较的是「1x2 去水三向占比」vs 这份三向分布，两边
+        # 分母都是三向合计、基准一致，所以**这份必须保持全量口径**，不能跟着 ① 收窄。
         _dir_theory = {'home': 0.0, 'draw': 0.0, 'away': 0.0}
-        _dir_market = {'home': 0.0, 'draw': 0.0, 'away': 0.0}
         _risk_scores = []       # (score, 理论%, 市场隐含%, 赔率, 风险敲口强度)
         _profit_rows = []
         _cs_market_raw = {}
@@ -25754,7 +25756,6 @@ def run_structured_parsing_order(prob_dict, odds_correct_score, odds_1x2_dict,
                         _cs_market_raw[str(_sc).replace(':', '-').strip()] = 1.0 / _odv
                 except Exception:  # noqa: BLE001,S112 - intentional degraded-mode guard or structure-preserving fallback  # nosec B112  # intentional degraded-mode continue fallback
                     continue
-        _cs_market_total = sum(_cs_market_raw.values())
         for _sc, _p in prob_dict.items():
             try:
                 _scs = str(_sc).replace(':', '-').strip()
@@ -25765,50 +25766,155 @@ def run_structured_parsing_order(prob_dict, odds_correct_score, odds_1x2_dict,
                     continue
                 _d = 'home' if _hg > _ag else ('away' if _hg < _ag else 'draw')
                 _dir_theory[_d] += float(_p)
-                _mk_p = (_cs_market_raw.get(_scs, 0.0) / _cs_market_total) if _cs_market_total > 0 else None
-                if _mk_p is not None:
-                    _dir_market[_d] += _mk_p
-                    # 庄家盈利期望（每1单位投注流入该比分时庄家的期望盈亏）
-                    _odds_v = 1.0 / max(_mk_p * _cs_market_total, eps) if _cs_market_total > 0 else 0.0
-                    _bk_profit = 1.0 - float(_p) * _odds_v
-                    _profit_rows.append((_scs, round(_bk_profit, 4)))
-                    # 风险敲口：理论高但市场隐含被压低（赔率偏高不敢收集）或反之
-                    if float(_p) >= 0.04:
-                        _risk_gap = _mk_p - float(_p)
-                        _risk_scores.append((_scs, round(float(_p) * 100, 2),
-                                             round(_mk_p * 100, 2), round(_odds_v, 2),
-                                             round(_risk_gap * 100, 2)))
             except Exception:  # noqa: BLE001,S112 - intentional degraded-mode guard or structure-preserving fallback  # nosec B112  # intentional degraded-mode continue fallback
                 continue
-        # 庄家最大风险敲口方向 = 市场隐含占比相对理论超配最多的方向（收集了超额投注）
         _theory_total = sum(_dir_theory.values()) or 1.0
         _dir_theory_n = {k: v / _theory_total for k, v in _dir_theory.items()}
-        _market_total = sum(_dir_market.values())
+
+        # ── ① 的比较口径：两边必须同分母 ──
+        # 「胜其它/平其它/负其它」在竞彩 31 项里各属于一个方向，但 `prob_dict`
+        # （Dixon-Coles 数字比分矩阵）**没有**它们。给它们编一个理论概率就是造假，
+        # 所以这里不动 `prob_dict` 的构造，只把比较的**分母**限定在同一批比分上。
+        # 过去市场侧拿 `sum(_cs_market_raw.values())`（**含**三个其它桶）做分母、
+        # 理论侧只对数字比分累加：海伦芬一局实测两边分母 0.9854 / 0.7432，
+        # 其它桶占 0.2568（25.7% 的分母没有理论值）。gap 因此由桶的挤占结构决定
+        # 而不是由真实博弈决定——理论主胜 66% 的场次被判成「客胜被超配」。
+        #
+        # 主方案 = **共同比分集**：只比较「既有理论值、又有市均报价」的数字比分，
+        # 两边各自按这批比分重新归一。选它而不是「先剔其它桶、各自按全集归一」，
+        # 是因为后者仍保留「只有一边有报价」的比分（理论有而市均没抓到、或市均
+        # 抓到而矩阵 max_goals 之外），那部分差价与博弈无关，会冒充博弈差价。
+        # 退路（`_CS_MIN_COMMON` 以下或某个方向在共同集里没有理论值）：两边都只
+        # 剔掉三个其它桶，各自按自己的数字比分全集归一。退路仍远比修前好（分母
+        # 不再含其它桶），但会混入单边报价，所以只在共同集不足以支撑三向比较时用。
+        # 三个其它桶在任何一种口径下都不进 dir_gaps，只在 `excluded_buckets` 记账。
+        _CS_MIN_COMMON = 6   # 少于 6 个共同比分时，三向 gap 的抽样噪声盖过信号
+        _cs_theory_dir = {'home': 0.0, 'draw': 0.0, 'away': 0.0}
+        _cs_market_dir = {'home': 0.0, 'draw': 0.0, 'away': 0.0}
+        _cs_common_scores = []
+        # prob_dict 的键在真实链路上是 '1-0'，但历史调用方也有 '1:0' 形态，
+        # 这里统一成 `-` 形态再取交集，避免同一场比分因为分隔符不同被判成「没有理论值」。
+        _prob_by_score = {}
+        for _pk, _pv in prob_dict.items():
+            try:
+                _prob_by_score[str(_pk).replace(':', '-').strip()] = float(_pv)
+            except Exception:  # noqa: BLE001,S112 - intentional degraded-mode guard or structure-preserving fallback  # nosec B112  # intentional degraded-mode continue fallback
+                continue
+        _cs_market_numeric = {_k: _v for _k, _v in _cs_market_raw.items() if '其' not in _k}
+        for _scs, _mv in _cs_market_numeric.items():
+            try:
+                _hg, _ag = parse_score(_scs)
+                if _hg is None or _ag is None:
+                    continue
+            except Exception:  # noqa: BLE001,S112 - intentional degraded-mode guard or structure-preserving fallback  # nosec B112  # intentional degraded-mode continue fallback
+                continue
+            _p = _prob_by_score.get(_scs, 0.0)
+            _d = 'home' if _hg > _ag else ('away' if _hg < _ag else 'draw')
+            if _scs in _prob_by_score:
+                _cs_common_scores.append((_scs, _d, _p))
+                _cs_theory_dir[_d] += _p
+                _cs_market_dir[_d] += _mv
+        _cs_scope = 'common_scores'
+        if (len(_cs_common_scores) < _CS_MIN_COMMON
+                or min(_cs_theory_dir.values()) <= 0
+                or sum(_cs_market_dir.values()) <= 0):
+            _cs_scope = 'numeric_each_side'
+            _cs_theory_dir = dict(_dir_theory)
+            _cs_market_dir = {'home': 0.0, 'draw': 0.0, 'away': 0.0}
+            _cs_common_scores = []
+            for _scs, _mv in _cs_market_numeric.items():
+                try:
+                    _hg, _ag = parse_score(_scs)
+                    if _hg is None or _ag is None:
+                        continue
+                except Exception:  # noqa: BLE001,S112 - intentional degraded-mode guard or structure-preserving fallback  # nosec B112  # intentional degraded-mode continue fallback
+                    continue
+                _d = 'home' if _hg > _ag else ('away' if _hg < _ag else 'draw')
+                _cs_market_dir[_d] += _mv
+                if _scs in _prob_by_score:
+                    _cs_common_scores.append((_scs, _d, _prob_by_score[_scs]))
+        _cs_excluded = [str(_k).replace(':', '-').strip() for _k in _cs_market_raw
+                        if '其' in str(_k)]
+        _cs_theory_total = sum(_cs_theory_dir.values())
+        _cs_market_total = sum(_cs_market_dir.values())
+        _dir_theory_cs_n = ({k: v / _cs_theory_total for k, v in _cs_theory_dir.items()}
+                            if _cs_theory_total > 0 else dict(_cs_theory_dir))
+        _dir_market_n = ({k: v / _cs_market_total for k, v in _cs_market_dir.items()}
+                         if _cs_market_total > 0 else dict(_cs_market_dir))
+        # 每个比分的市场隐含占比也用 ① 的同一分母，risk_knock_scores 的排序才与
+        # dir_gaps 同基准（x[4] = 市场% − 理论%，两边必须同集）。
+        for _scs, _d, _p in _cs_common_scores:
+            _mk_p = (_cs_market_raw[_scs] / _cs_market_total) if _cs_market_total > 0 else 0.0
+            # 庄家盈利期望（每1单位投注流入该比分时庄家的期望盈亏）
+            _odds_v = 1.0 / max(_cs_market_raw[_scs], eps)
+            _bk_profit = 1.0 - _p * _odds_v
+            _profit_rows.append((_scs, round(_bk_profit, 4)))
+            # 风险敲口：理论高但市场隐含被压低（赔率偏高不敢收集）或反之
+            if _p >= 0.04:
+                _risk_gap = _mk_p - _p
+                _risk_scores.append((_scs, round(_p * 100, 2),
+                                     round(_mk_p * 100, 2), round(_odds_v, 2),
+                                     round(_risk_gap * 100, 2)))
+        # 相对分配：市场占比减理论占比。正=市场比理论多分配（相对超配），负=少分配（相对欠配）。
+        # 注意这**不是**绝对敞口：三向 gap 之和恒为 0，所以它回答的是「相对理论，钱往哪偏」，
+        # 不是「庄家最大风险敲口在哪」。字段名按实际含义命名（rel_overweight/rel_underweight），
+        # 旧名 bookmaker_max_exposure_dir / bookmaker_profit_cushion_dir 保留为别名，
+        # 下游 `_shield_dir` / ② 的 matrix_support 因此一个字都不用改。
         _overload_dir, _shield_dir = '', ''
-        if _market_total > 0.5:
-            _dir_market_n = {k: v / _market_total for k, v in _dir_market.items()}
-            _gaps = {k: _dir_market_n[k] - _dir_theory_n[k] for k in _dir_theory_n}
-            _overload_dir = max(_gaps, key=lambda key: _gaps[key])   # 市场超配（庄家风险最大→防守端）
-            _shield_dir = min(_gaps, key=lambda key: _gaps[key])     # 市场欠配（庄家盈利垫→可能被阻吓端）
+        if _cs_market_total > 0.5:
+            _gaps = {k: _dir_market_n[k] - _dir_theory_cs_n[k] for k in _cs_theory_dir}
+            _overload_dir = max(_gaps, key=lambda key: _gaps[key])   # 相对超配（市场比理论多分配）
+            _shield_dir = min(_gaps, key=lambda key: _gaps[key])     # 相对欠配（市场比理论少分配）
+            # 绝对口径：市场自己最热/最冷的方向，与理论无关。给读者另一个视角，不改任何判据。
+            _abs_hot_dir = max(_dir_market_n, key=lambda key: _dir_market_n[key])
+            _abs_cold_dir = min(_dir_market_n, key=lambda key: _dir_market_n[key])
             cs_diag = {
                 'available': True,
-                'dir_theory': {k: round(v, 4) for k, v in _dir_theory_n.items()},
+                # dir_theory / dir_market / dir_gaps 三者同一分母（共同比分集），
+                # 直接相减才有意义。全量数字比分的三向归一另记 dir_theory_all_scores，
+                # 供 ② 与外部核对（口径不同，不可与 dir_market 相减）。
+                'dir_theory': {k: round(v, 4) for k, v in _dir_theory_cs_n.items()},
+                'dir_theory_all_scores': {k: round(v, 4) for k, v in _dir_theory_n.items()},
                 'dir_market': {k: round(v, 4) for k, v in _dir_market_n.items()},
                 'dir_gaps': {k: round(v, 4) for k, v in _gaps.items()},
+                'denominator': {
+                    'scope': _cs_scope,
+                    'common_scores': len(_cs_common_scores),
+                    'theory_total': round(_cs_theory_total, 4),
+                    'market_total': round(_cs_market_total, 4),
+                    'market_all_items_total': round(sum(_cs_market_raw.values()), 4),
+                },
+                'excluded_buckets': _cs_excluded,
+                'rel_overweight_dir': _overload_dir,
+                'rel_underweight_dir': _shield_dir,
+                # 旧字段名 = 别名（同值），下游继续读这两个键，语义见上面的注释。
                 'bookmaker_max_exposure_dir': _overload_dir,
                 'bookmaker_profit_cushion_dir': _shield_dir,
+                'abs_hot_dir': _abs_hot_dir,
+                'abs_cold_dir': _abs_cold_dir,
                 'risk_knock_scores': sorted(_risk_scores, key=lambda x: x[4])[:5],
                 'bookmaker_profit_rows': sorted(_profit_rows, key=lambda x: x[1])[:5],
             }
             _dir_cn = {'home': '主胜', 'draw': '平局', 'away': '客胜'}
             rl.append(
-                f"  ①比分盈利矩阵：市场超配方向={_dir_cn.get(_overload_dir, _overload_dir)}"
-                f"（庄家最大风险敲口），欠配方向={_dir_cn.get(_shield_dir, _shield_dir)}"
-                f"（庄家盈利垫/疑似阻吓端）"
+                f"  ①比分盈利矩阵：相对理论，市场多分配={_dir_cn.get(_overload_dir, _overload_dir)}"
+                f"（{_gaps[_overload_dir]*100:+.2f}pp），少分配={_dir_cn.get(_shield_dir, _shield_dir)}"
+                f"（{_gaps[_shield_dir]*100:+.2f}pp）；"
+                f"绝对敞口: 最热={_dir_cn.get(_abs_hot_dir, _abs_hot_dir)}"
+                f"({_dir_market_n[_abs_hot_dir]*100:.2f}%) / 最冷={_dir_cn.get(_abs_cold_dir, _abs_cold_dir)}"
+                f"({_dir_market_n[_abs_cold_dir]*100:.2f}%)；口径=相对分配，不是绝对敞口"
+            )
+            _scope_cn = ('两侧同一批共同比分' if _cs_scope == 'common_scores'
+                         else '两侧各自剔除其它桶后归一')
+            rl.append(
+                f"     口径：{_scope_cn}（共同比分{len(_cs_common_scores)}个，"
+                f"理论{_cs_theory_total:.4f}/市场{_cs_market_total:.4f}同分母）；"
+                f"{'/'.join(_cs_excluded) or '无'}无对应理论值，不参与比较"
             )
         else:
             cs_diag = {'available': False, 'reason': '波胆赔率缺失，仅用理论矩阵方向分布'}
             cs_diag['dir_theory'] = {k: round(v, 4) for k, v in _dir_theory_n.items()}
+            cs_diag['excluded_buckets'] = _cs_excluded
             rl.append('  ①比分盈利矩阵：波胆赔率缺失，降维反推仅基于理论矩阵方向分布')
 
         # ──── 第2步：胜平负（高维反推 vs 1x2 市场定价） ────

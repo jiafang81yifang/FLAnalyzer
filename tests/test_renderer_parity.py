@@ -371,6 +371,14 @@ EXEMPT: dict[tuple[str, str], str] = {
         '现在没有第二个渲染同一批 Δ 的出口，对账会退化成自比，所以豁免而不是硬配一个假搭档。'
         '它自己的 pp 单位仍由 tests/test_score_books.py 的 Δ 断言钉住。'
     ),
+    ('app_v84_hermes', 'run_structured_parsing_order'): (
+        '① 那行的 +5.69pp / −8.75pp 不是另一个渲染出口的重复：这里是**唯一**一处'
+        '把 dir_gaps 印成 pp 的地方（dir_gaps 本身是分数，×100 后由格式化产出）。'
+        '没有第二个函数渲染同一份 dir_gaps，硬配对账只会自比。'
+        '它的单位与数值由 tests/test_structured_parsing_denominator.py 直接钉住：'
+        '`test_dir_gaps_sum_to_zero_and_cover_exactly_three_directions` 核 dir_gaps，'
+        '`test_report_line_says_relative_not_absolute_exposure` 核这行文案的口径声明。'
+    ),
 }
 
 
