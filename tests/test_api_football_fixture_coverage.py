@@ -312,3 +312,148 @@ def test_similarity_only_accepts_a_long_latin_fragment() -> None:
     assert af.team_name_similarity('Sporting CP 里斯本', 'Sporting CP') == 1.0
     assert af.team_name_similarity('AC米兰', 'AC Milan') == 0.0
     assert af.team_name_similarity('首尔FC', 'FC Seoul') == 0.0
+
+
+# --------------------------------------------------------------------------- #
+# 4. 竞彩截断队名：长名必须能靠「短名 → 表里全名」的单向解析匹配上
+# --------------------------------------------------------------------------- #
+#: 竞彩/澳客列表页把队名截成短名。规则**不是假设出来的**，是从仓库里两份真实
+#: 抓包推出来的：`tests/fixtures/okooo_jczq_oddsdata.html` 与
+#: `okooo_jczq_list_20261126.html` 的 `em.ctrl_homename` / `em.ctrl_awayname`
+#: 一共 68 个短名，**没有一个超过 3 个汉字**，其中 30 个正是表内全名的前 3 个字：
+#:
+#:     伯恩茅 → 伯恩茅斯    海登海 → 海登海姆    全北现 → 全北现代
+#:     阿尔克 → 阿尔克马    鹿岛鹿 → 鹿岛鹿角    国际米 → 国际米兰
+#:     大阪钢 → 大阪钢巴    巴黎F  → 巴黎FC      AC米  → AC米兰
+#:
+#: `AC米` / `巴黎F` 说明截断按**字符数**而不是汉字数（第 3 个字符是拉丁字母）。
+#: 用户实机日志里另有一批 4 字写法（`神户胜利`），所以解析同时认 3 字与 4 字两面。
+TRUNCATION_FIXTURES = (
+    ('神户胜利', '神户胜利船'),
+    ('中央海岸', '中央海岸水手'),
+    ('云达不莱', '云达不莱梅'),
+    ('京都不死', '京都不死鸟'),
+    ('伊普斯维', '伊普斯维奇'),
+    ('加拉塔萨', '加拉塔萨雷'),
+    ('全北现', '全北现代'),
+    ('阿尔克', '阿尔克马'),
+    ('鹿岛鹿', '鹿岛鹿角'),
+    ('国际米', '国际米兰'),
+    ('大阪钢', '大阪钢巴'),
+    ('巴黎F', '巴黎FC'),
+    ('AC米', 'AC米兰'),
+    ('伯恩茅', '伯恩茅斯'),
+    ('海登海', '海登海姆'),
+    ('勒沃库', '勒沃库森'),
+)
+
+
+@pytest.mark.parametrize(('short', 'full'), TRUNCATION_FIXTURES)
+def test_short_name_resolves_to_the_table_key(short: str, full: str) -> None:
+    """竞彩短名必须解析到表里那一条全名（单向：短名 → 全名）。"""
+    table = af.load_team_name_map()
+    assert af.resolve_team_alias(short, table) == full, af.resolve_team_alias(short, table)
+    assert af._has_team_map_entry(short, table) is True
+
+
+def test_short_name_reaches_the_real_fixture() -> None:
+    """端到端：`广岛三箭 vs 神户胜利`（4 字截断）真的能匹配上 Vissel Kobe 那场。"""
+    rec = {'match': '广岛三箭 vs 神户胜利', 'home_team': '广岛三箭', 'away_team': '神户胜利',
+           'time': '2026-05-06 14:00'}
+    fixtures = [
+        _row(1504794, 'Sanfrecce Hiroshima', 'Vissel Kobe', epoch=1778047200, league_id=98),
+    ]
+    out = af.match_fixture(rec, fixtures)
+    assert out['matched'] is True, out
+    assert out['fixture_id'] == '1504794'
+    assert out['resolved_teams']['神户胜利'] == '神户胜利船'
+    # 抬头要点名「是怎么解析到这一支的」，否则会以为是表里真有一条「神户胜利」。
+    assert '神户胜利(→神户胜利船)' in af.format_match_log(out)
+
+
+def test_replay_of_the_seven_logged_matches_all_match() -> None:
+    """实机日志里那七场逐场 `matched=True`（fixture_id / API 队名都是真值）。
+
+    队名混用了竞彩短名（`神户胜利` / `斯特拉斯` / `阿尔克马`）与全名，
+    覆盖 3 字截断、4 字截断、以及「表键本身就是短名」三种情形。
+    """
+    cases = (
+        ('广岛三箭 vs 神户胜利', 1504794, 'Sanfrecce Hiroshima', 'Vissel Kobe', 98),
+        ('全北现代 vs 仁川联', 1507049, 'Jeonbuk Motors', 'Incheon United', 292),
+        ('悉尼FC vs 墨尔本胜利', 1630344, 'Sydney', 'Melbourne Victory', 874),
+        ('巴黎FC vs 勒芒', 603048, 'Paris FC', 'Le Mans', 667),
+        ('斯特拉斯 vs 洛里昂', 1387971, 'Strasbourg', 'Lorient', 61),
+        ('阿尔克马 vs 埃因霍温', 1599182, 'AZ Alkmaar', 'PSV Eindhoven', 543),
+        ('海伦芬 vs 坎布尔', 872421, 'Heerenveen', 'Cambuur', 88),
+    )
+    for text, fid, home_en, away_en, league_id in cases:
+        home_cn, away_cn = [p.strip() for p in text.split(' vs ', 1)]
+        rec = {'match': text, 'home_team': home_cn, 'away_team': away_cn,
+               'time': '2026-05-06 14:00'}
+        fixtures = [{'fixture': {'id': fid, 'date': '2026-05-06T06:00:00+00:00',
+                                 'timestamp': 1778047200},
+                     'league': {'id': league_id, 'name': 'x', 'season': 2026},
+                     'teams': {'home': {'id': 1, 'name': home_en},
+                               'away': {'id': 2, 'name': away_en}}}]
+        out = af.match_fixture(rec, fixtures)
+        assert out['matched'] is True, (text, out)
+        assert out['fixture_id'] == str(fid), (text, out)
+
+
+def test_every_long_name_has_a_matchable_truncated_form() -> None:
+    """**守卫**：表里每个长名要么自己有可匹配的截断形，要么在已知碰撞白名单里。
+
+    改坏这里会红：从表里删掉 `神户胜利船`，`神户胜利` 就再也没有可解析的全名；
+    或者把 `resolve_team_alias` 改回「只认 > 3 字」，3 字截断面整批失效。
+    """
+    table = af.load_team_name_map()
+    collisions = af.resolve_team_alias_collisions(table)
+    bad: list[str] = []
+    for key in table:
+        if len(key) <= 4:
+            continue
+        forms = {key[:3], key[:4]} | {key}
+        if any(af._has_team_map_entry(form, table) for form in forms):
+            continue
+        if any(form in collisions for form in forms):
+            continue
+        bad.append(key)
+    assert not bad, f'这些长名没有任何可匹配的截断形，也不在碰撞白名单里：{bad}'
+
+
+def test_colliding_prefixes_are_never_auto_filled() -> None:
+    """**守卫**：跨队撞车的短名一个都不许自动解析（防将来为了指标好看硬塞）。
+
+    两组用户点名的（4 字面）与全部 3 字面撞车都必须在列，且都解析为空。
+    """
+    table = af.load_team_name_map()
+    collisions = af.resolve_team_alias_collisions(table)
+    # 用户点名的两组 4 字撞车。
+    assert collisions.get('圣路易斯') == ['圣路易斯城', '圣路易斯竞技'], collisions.get('圣路易斯')
+    assert collisions.get('拉普拉塔') == ['拉普拉塔体操', '拉普拉塔大学生'], collisions.get('拉普拉塔')
+    # 3 字面里 `墨尔本`（城/胜利）是最容易被"补上"的那一组。
+    assert collisions.get('墨尔本') == ['墨尔本城', '墨尔本胜利'], collisions.get('墨尔本')
+    for prefix in ('圣路易斯', '拉普拉塔', '墨尔本', '亚特兰', '埃因霍', '纽卡斯', '洛杉矶'):
+        assert af.resolve_team_alias(prefix, table) == '', prefix
+        assert af._has_team_map_entry(prefix, table) is False, prefix
+
+
+def test_collision_is_named_in_the_log_not_silently_dropped() -> None:
+    """撞车的短名走「不在表里」路线，但日志必须点名它可能是哪几支球队。"""
+    rec = {'match': '圣路易斯 vs 波特兰伐木者', 'time': KICKOFF_CN, 'league': '美职'}
+    fixtures = [_row(1, 'St. Louis City', 'Portland Timbers', league_id=253)]
+    out = af.match_fixture(rec, fixtures)
+    assert out['matched'] is False
+    assert out['reason'] == 'team_not_in_map'
+    assert out['unmapped_team'] == '圣路易斯'
+    log = af.format_match_log(out)
+    assert '圣路易斯城' in log and '圣路易斯竞技' in log, log
+    assert '不自动补' in log, log
+
+
+def test_resolution_is_one_way_and_never_shadows_an_existing_key() -> None:
+    """表里已有的键绝不被「解析」改写：`斯特拉斯`/`阿尔克马` 本身就是表键。"""
+    table = af.load_team_name_map()
+    for key in ('斯特拉斯', '阿尔克马', '阿尔克马尔', '海伦芬', '巴黎FC', '勒芒'):
+        assert key in table, key
+        assert af.resolve_team_alias(key, table) == '', key

@@ -325,20 +325,129 @@ def seed_map_files(kb_dir: Path | str) -> list[str]:
 
 
 def _team_matches_map(cn_name: str, api_name: str, team_map: dict[str, list[str]]) -> bool:
-    """队名是否在人工对照表里对上（**唯一**的队名判据）。"""
+    """队名是否在人工对照表里对上（**唯一**的队名判据）。
+
+    两级：先用 `cn_name` 本身查表；查不到时再走 `resolve_team_alias` 的单向
+    前缀解析（竞彩把队名截成短名用）。两级都只认**表里已有的**英文别名，
+    绝不跨队猜。
+    """
     if not cn_name or not api_name:
         return False
-    aliases = team_map.get(cn_name) or []
     target = _norm_name(api_name)
-    return any(_norm_name(alias) == target for alias in aliases)
+    for key in (str(cn_name).strip(), resolve_team_alias(cn_name, team_map)):
+        if not key:
+            continue
+        aliases = team_map.get(key) or []
+        if any(_norm_name(alias) == target for alias in aliases):
+            return True
+    return False
 
 
 def _norm_name(text: Any) -> str:
     return re.sub(r'\s+', ' ', str(text or '').strip()).lower()
 
 
+#: 竞彩/澳客列表页把队名截成**最多 3 个汉字**的短名。证据是仓库里两份真实抓包：
+#: `tests/fixtures/okooo_jczq_oddsdata.html` 与 `okooo_jczq_list_20261126.html`
+#: 的 `em.ctrl_homename` / `em.ctrl_awayname`，68 个短名里**没有任何一个超过
+#: 3 个汉字**（`全北现`、`阿尔克`、`鹿岛鹿`、`国际米`、`大阪钢`、`巴黎F`、`AC米`），
+#: 且 30 个正是「表内全名的前 3 个字」（`伯恩茅`→`伯恩茅斯`、`海登海`→`海登海姆`）。
+#: 4 字不是竞彩的规则（4 字是用户日志里另一种展示面），所以这里按 3 字推。
+#:
+#: 注意 `AC米` / `巴黎F` 这类：第 3 个字符是拉丁字母，说明截断按**字符数**而不是
+#: 「汉字数」，所以索引键一律取 `name[:3]`（不区分汉字或拉丁）。
+JC_SHORT_NAME_LEN = 3
+
+
+def _short_name_candidates(cn_name: str, team_map: dict[str, list[str]]) -> list[str]:
+    """`cn_name` 可能是哪个表键的短名：只回**表里已有**的键，且只在该键更长时。
+
+    单向：短名 → 全名。竞彩截到 3 字时，`cn_name` 本身就正好 3 字（`阿尔克`、
+    `全北现`），所以长度**不能**按「> 3」过滤——只要求候选键比 `cn_name` 长。
+    """
+    text = str(cn_name or '').strip()
+    if not text:
+        return []
+    return [
+        key for key in team_map
+        if len(key) > len(text) and key.startswith(text)
+    ]
+
+
+def _same_team(*names: str, team_map: dict[str, list[str]]) -> bool:
+    """几个表键是否指向**同一支** API-Football 球队（共享任一个英文别名）。"""
+    alias_sets = [
+        {_norm_name(a) for a in (team_map.get(str(n or '').strip()) or [])}
+        for n in names
+    ]
+    alias_sets = [s for s in alias_sets if s]
+    if len(alias_sets) < 2:
+        return bool(alias_sets)
+    first = alias_sets[0]
+    return all(s & first for s in alias_sets[1:])
+
+
+def resolve_team_alias(cn_name: Any, team_map: dict[str, list[str]] | None = None) -> str:
+    """竞彩短名 → 表里的全名键；解析不出来返回空串。
+
+    **只在唯一且同队时返回**，三种情况一律返回空串（日志会点名让人确认）：
+
+      1. 名字本身就在表里（不需要解析，调用方直接用原键）；
+      2. 前缀命中**多于一个**表键，且它们不是同一支球队（跨队撞车）；
+      3. 一个都没命中。
+
+    「多于一个但指向同一支球队」是可以的：`斯特拉斯` 前缀同时命中
+    `斯特拉斯`（已在表里）与 `斯特拉斯堡`，两者共享 `Strasbourg`，这是同队。
+    """
+    table = team_map if isinstance(team_map, dict) else load_team_name_map()
+    text = str(cn_name or '').strip()
+    if not text or text in table:
+        return ''
+    candidates = _short_name_candidates(text, table)
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1 and _same_team(*candidates, team_map=table):
+        # 同队多写法：取最短的那个（最贴近竞彩展示名）。
+        return min(candidates, key=lambda key: (len(key), key))
+    return ''
+
+
+def resolve_team_alias_collisions(team_map: dict[str, list[str]] | None = None,
+                                  lengths: tuple[int, ...] = ()) -> dict[str, list[str]]:
+    """会被竞彩短名**跨队**撞上的前缀：`{前缀: [表键, …]}`。
+
+    只列出「前缀命中多个表键且不是同一支球队」的那些。调用方用它把
+    「解析不了、请人工确认」写进日志，而不是静默猜一个。
+
+    `lengths` 默认同时覆盖 3 字与 4 字两种截断面（实测竞彩写 3 字，
+    用户日志里还有一种 4 字展示面；两处都可能撞车）。
+    """
+    table = team_map if isinstance(team_map, dict) else load_team_name_map()
+    cuts = lengths or (JC_SHORT_NAME_LEN, JC_SHORT_NAME_LEN + 1)
+    collisions: dict[str, list[str]] = {}
+    for cut in cuts:
+        buckets: dict[str, list[str]] = {}
+        for key in table:
+            if len(key) <= cut:
+                continue
+            prefix = key[:cut]
+            # 只收全汉字前缀：`FC安养` 这类拉丁开头不参与，避免把 `FC` 当成队名。
+            if not all('\u4e00' <= ch <= '\u9fff' for ch in prefix):
+                continue
+            buckets.setdefault(prefix, []).append(key)
+        for prefix, keys in buckets.items():
+            if len(keys) < 2 or _same_team(*keys, team_map=table):
+                continue
+            collisions[prefix] = sorted(keys)
+    return collisions
+
+
 def _has_team_map_entry(cn_name: str, team_map: dict[str, list[str]]) -> bool:
-    return bool(cn_name) and cn_name in team_map
+    """队名能否匹配上：本身在表里，或能唯一解析成表里某支球队的短名。"""
+    text = str(cn_name or '').strip()
+    if not text:
+        return False
+    return text in team_map or bool(resolve_team_alias(text, team_map))
 
 
 # --------------------------------------------------------------------------- #
@@ -442,13 +551,34 @@ def match_fixture(rec: Any, fixtures: Any, *,
         return out
 
     # 第 2 步：球队。**只查人工对照表**，不做任何相似度推断。
+    # 表里查不到时再走一次单向短名解析（竞彩把队名截成 ≤3 字）；解析出来的
+    # 一定是**表里已有的**全名键，且只在唯一/同队时成立。
+    resolved: dict[str, str] = {}
+    for name in (home_cn, away_cn):
+        if not name:
+            continue
+        if name in team_table:
+            resolved[name] = name
+            continue
+        alias = resolve_team_alias(name, team_table)
+        if alias:
+            resolved[name] = alias
     unmapped = [
         name for name in (home_cn, away_cn)
-        if name and not _has_team_map_entry(name, team_table)
+        if name and name not in resolved
     ]
     if unmapped:
         out['reason'] = 'team_not_in_map'
         out['unmapped_team'] = unmapped[0]
+        # 短名撞车（同一前缀指向不同球队）必须点名，让人确认该配哪一支；
+        # 否则「请补充」这四个字会被读成「表里没写」，而其实是被撞车挡住了。
+        collisions = resolve_team_alias_collisions(team_table)
+        hit = collisions.get(str(unmapped[0] or '').strip()[:JC_SHORT_NAME_LEN])
+        if hit:
+            out['detail'] = (
+                f'短名 {str(unmapped[0]).strip()} 同时可能是 {" / ".join(hit)}，'
+                f'不是同一支球队——不自动补，请确认本场是哪一支'
+            )
         return out
 
     confirmed = [
@@ -469,6 +599,11 @@ def match_fixture(rec: Any, fixtures: Any, *,
         )
         return out
     winner = confirmed[0]
+    # 抬头写**竞彩原始的写法**，括号里补上它是怎么解析到表里的那一支：
+    # `神户胜利(→神户胜利船)`。不写清楚，排障时会以为是表里真有一条「神户胜利」。
+    def _label(cn: str) -> str:
+        key = resolved.get(cn) or cn
+        return f'{cn}(→{key})' if key and key != cn else cn
     out.update({
         'fixture_id': winner['fixture_id'],
         'matched': True,
@@ -477,7 +612,8 @@ def match_fixture(rec: Any, fixtures: Any, *,
         'away': winner['away'],
         'epoch': winner['epoch'],
         'kickoff_delta_min': round((winner['epoch'] - kickoff_epoch) / 60.0, 2),
-        'evidence': f'{home_cn}/{away_cn} ↔ {winner["home"]}/{winner["away"]}',
+        'evidence': f'{_label(home_cn)}/{_label(away_cn)} ↔ {winner["home"]}/{winner["away"]}',
+        'resolved_teams': dict(resolved),
     })
     return out
 
@@ -586,8 +722,12 @@ def _direction_matches(cn_home: str, cn_away: str, row_home: str, row_away: str,
     时无法判断方向，返回 True（由相似度与时间窗口决定）。
     """
     def _known(cn: str) -> str:
-        aliases = team_map.get(cn) or []
-        return _norm_name(aliases[0]) if aliases else ''
+        # 短名先解析成表里的全名键，否则 `神户胜利` 永远拿不到 Vissel Kobe 的方向证据。
+        for key in (str(cn or '').strip(), resolve_team_alias(cn, team_map)):
+            aliases = team_map.get(key) or []
+            if aliases:
+                return _norm_name(aliases[0])
+        return ''
 
     known_home = _known(cn_home)
     known_away = _known(cn_away)
@@ -731,8 +871,8 @@ def match_fixture_by_similarity(rec: Any, fixtures: Any, *,
             f'{similarity_evidence(away_cn, winner["away"])}）'
         ),
         'map_suggestion': {
-            home_cn: [winner['home']],
-            away_cn: [winner['away']],
+            (resolve_team_alias(home_cn, team_table) or home_cn): [winner['home']],
+            (resolve_team_alias(away_cn, team_table) or away_cn): [winner['away']],
         },
     })
     return out
@@ -910,9 +1050,11 @@ def format_match_log(match: dict[str, Any], league: str = '') -> str:
             + (f'，最近一场是 {nearest}' if nearest else '')
         )
     if reason == 'team_not_in_map':
+        detail = str(info.get('detail') or '').strip()
         return (
             f"ℹ️ [市场主源] 未匹配：队名 {info.get('unmapped_team') or '-'} "
             f"不在 team_name_map.json，请补充"
+            + (f'｜{detail}' if detail else '')
         )
     if reason == 'team_mismatch':
         listed = describe_window_candidates(info) or str(info.get('detail') or '-')
