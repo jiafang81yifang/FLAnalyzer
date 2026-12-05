@@ -2039,6 +2039,15 @@ _TEAM_PAIR_SEP_RES: tuple[re.Pattern[str], ...] = (
 #: 队名切不出来时的「未形成」写法，抬头与矩阵抬头共用同一串字面量。
 TEAM_PAIR_NOT_FORMED = '队名未形成（缺主队与客队名）'
 
+#: 一整串纯数字是数据源的 Match ID（澳客 `1335616`、500/API 的 fixture id），
+#: 不是对阵文本：它不许充当 `match`，也不许被当成「只有一边的队名」印出来。
+_BARE_MATCH_ID_RE = re.compile(r'^\s*\d+\s*$')
+
+
+def is_bare_match_id(text: Any) -> bool:
+    """`text` 是不是一串纯数字的 Match ID（空串不算）。"""
+    return bool(_BARE_MATCH_ID_RE.match(str(text if text is not None else '')))
+
 
 def _split_team_pair_text(text: Any) -> tuple[str, str]:
     """把 `主队 <分隔符> 客队` 切成两半；认不出分隔符就返回 `('', '')`。
@@ -2077,7 +2086,10 @@ def format_tg_match_header(match: Any, kickoff: Any = '', match_no: Any = '') ->
     `📌` 前缀（旧版本落盘的抬头）在这里被剥掉，不会被带进 Telegram。
     """
     existing = str(match or '').strip()
-    if TG_MATCH_HEADER_RE.match(existing):
+    if TG_MATCH_HEADER_RE.match(existing) and not any(
+        is_bare_match_id(side) for side in DeepSeekAnalyzer._team_pair_from_match_text(
+            re.sub(r'\s*\d{4}-\d{2}-\d{2} \d{2}:\d{2}$', '', existing))
+    ):
         return existing
     # 旧抬头：`📌 [周五002] 队名 vs 队名 2026-11-28 03:30`。剥掉 📌 继续解析，
     # 让历史记录里的成品抬头也能被规整成新形状，而不是原样漏出去。
@@ -2096,6 +2108,8 @@ def format_tg_match_header(match: Any, kickoff: Any = '', match_no: Any = '') ->
         r'\s*\d{4}[-/.]\d{1,2}[-/.]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?\s*$', '', teams_raw
     ).strip()
     home, away = _split_team_pair_text(teams_raw)
+    if is_bare_match_id(teams_raw) or is_bare_match_id(home) or is_bare_match_id(away):
+        teams_raw, home, away = '', '', ''
     if not (home and away):
         # 切不出两半：**两边都写缺**，与矩阵抬头的事实保持同一口径。
         # 这里曾经把整串当「只有一边」处理（`甲-乙 vs 未形成（缺队名）`），
@@ -2266,7 +2280,8 @@ class DeepSeekAnalyzer:
                 by_dir[row['wdl']].append(row)
 
         lines = [head]
-        lines.extend(DeepSeekAnalyzer._team_pair_lines(kwargs.get('home'), kwargs.get('away')))
+        lines.extend(DeepSeekAnalyzer._team_pair_lines(
+            kwargs.get('home'), kwargs.get('away'), kwargs.get('match_id')))
         # 口径来源必须写在段里：这一段永远是**赔率差口径**（市均原始赔率 − 竞彩
         # 原始赔率）。同一份报告里若还有资金口径的市短，两者各自成段、各自带来源行，
         # 永不混排——混排会让读者以为「市短 8 项」是一个数，其实是两把尺子各数一遍。
@@ -2336,7 +2351,8 @@ class DeepSeekAnalyzer:
             return [head, f"  未形成（{p.get('reason') or '没有市场高于理论的选项'}）"]
         # 矩阵上方必须能单独看到这一场是谁：抬头行跟在段标题后、网格前。
         lines = [head]
-        lines.extend(DeepSeekAnalyzer._team_pair_lines(kwargs.get('home'), kwargs.get('away')))
+        lines.extend(DeepSeekAnalyzer._team_pair_lines(
+            kwargs.get('home'), kwargs.get('away'), kwargs.get('match_id')))
         lines.append(f"  输入=31全表 项数={len(pos)}")
         counts = {'胜': 0, '平': 0, '负': 0}
 
@@ -3216,7 +3232,7 @@ class DeepSeekAnalyzer:
         # 抬头与会话口径：标题 → `队名 对 队名` → 口径行（三行都在表格之前）。
         # 它们都是**散文行**（不是表体行），因此 `_pre_row_flags` 的「连续等宽
         # 表体」判据与 #53 的等宽块归属都不受影响：网格仍从列组行开始。
-        lines.extend(DeepSeekAnalyzer._team_pair_lines(home, away))
+        lines.extend(DeepSeekAnalyzer._team_pair_lines(home, away, kwargs.get('match_id')))
         lines.append(DeepSeekAnalyzer._theo_mkt_31_caliber_line(
             cells, source_label, channel_label,
         ))
@@ -3368,12 +3384,54 @@ class DeepSeekAnalyzer:
         return _split_team_pair_text(text)
 
     @staticmethod
-    def _team_pair_lines(home: Any, away: Any) -> list[str]:
+    def match_text_or_empty(*candidates: Any) -> str:
+        """第一个真正的对阵文本；空串与数字 Match ID 一律跳过，全跳过就返回 `''`。
+
+        `match` 字段的唯一取法：`cn_name` / `rec['match']` 里任一处被写成了
+        Match ID，都不能让这串数字顶替队名去建表、切抬头。
+        """
+        for cand in candidates:
+            text = str(cand or '').strip()
+            if text and not is_bare_match_id(text):
+                return text
+        return ''
+
+    @staticmethod
+    def bare_match_id(*candidates: Any) -> str:
+        """第一个数字 Match ID（供「记录里只有 Match ID」的告警点名），没有就 `''`。"""
+        for cand in candidates:
+            if is_bare_match_id(cand):
+                return str(cand).strip()
+        return ''
+
+    @staticmethod
+    def resolve_team_pair(home: Any = '', away: Any = '', *texts: Any) -> tuple[str, str]:
+        """矩阵抬头队名的兜底链：显式 `home`/`away` 优先，缺的那一半依次从对阵文本切。
+
+        文本按传入顺序逐个走 `_team_pair_from_match_text`（同一个切分口径）；
+        数字 Match ID 切不出两半，天然被跳过。
+        """
+        h = str(home or '').strip()
+        a = str(away or '').strip()
+        for text in texts:
+            if h and a:
+                break
+            th, ta = DeepSeekAnalyzer._team_pair_from_match_text(text)
+            if th and ta:
+                h = h or th
+                a = a or ta
+        return (h, a)
+
+    @staticmethod
+    def _team_pair_lines(home: Any, away: Any, match_id: Any = '') -> list[str]:
         """矩阵上方的队名抬头：`<主队> 对 <客队>`，**永远返回一行**。
 
         用户要求「所有矩阵图上方都有对战球队名称」。取不到队名时**绝不**回落成
         赛事号（数字赛事号不能替代比赛）：按现有可用字段写成可读标注，并记一条
         日志，让排障者知道这一行为什么不是队名。缺一半时保留已知那一半。
+
+        `match_id` 只影响日志：调用方确认记录里**只有**数字 Match ID 时传进来，
+        告警就点明这一点，而不是笼统的「均缺失」。
         """
         h = str(home or '').strip()
         a = str(away or '').strip()
@@ -3384,7 +3442,13 @@ class DeepSeekAnalyzer:
             missing = '客队' if h else '主队'
             print(f'   ⚠️ [矩阵抬头] 缺{missing}名，按已知队名标注：{known}')
             return [f' {known} 对 未形成（缺{missing}名）']
-        print('   ⚠️ [矩阵抬头] 主客队名均缺失，本段抬头写「队名未形成」而不是赛事号')
+        if is_bare_match_id(match_id):
+            print(
+                f'   ⚠️ [矩阵抬头] 记录里只有 Match ID（{str(match_id).strip()}），没有队名，'
+                '本段抬头写「队名未形成」'
+            )
+        else:
+            print('   ⚠️ [矩阵抬头] 主客队名均缺失，本段抬头写「队名未形成」而不是赛事号')
         return [f' {TEAM_PAIR_NOT_FORMED}']
 
     @staticmethod
@@ -3429,7 +3493,7 @@ class DeepSeekAnalyzer:
         )
         lines = [head]
         lines.extend(DeepSeekAnalyzer._team_pair_lines(
-            kwargs.get('home'), kwargs.get('away'),
+            kwargs.get('home'), kwargs.get('away'), kwargs.get('match_id'),
         ))
         lines.append(
             f' 口径：胜→平→负排序｜市均={market_label}｜共{len(computed)}项/{len(rows)}'
@@ -4030,7 +4094,8 @@ class DeepSeekAnalyzer:
         r = result if isinstance(result, dict) else {}
         missing = [str(m) for m in (r.get('missing') or [])]
         lines: list[str] = ['🎯【五阶绞杀研判】']
-        lines.extend(DeepSeekAnalyzer._team_pair_lines(kwargs.get('home'), kwargs.get('away')))
+        lines.extend(DeepSeekAnalyzer._team_pair_lines(
+            kwargs.get('home'), kwargs.get('away'), kwargs.get('match_id')))
 
         if not r.get('available'):
             reason = str(r.get('reason') or '未形成')
@@ -4112,7 +4177,8 @@ class DeepSeekAnalyzer:
         head = '💰【市热·市短｜资金口径】'
         f = fund if isinstance(fund, dict) else {}
         lines = [head]
-        lines.extend(DeepSeekAnalyzer._team_pair_lines(kwargs.get('home'), kwargs.get('away')))
+        lines.extend(DeepSeekAnalyzer._team_pair_lines(
+            kwargs.get('home'), kwargs.get('away'), kwargs.get('match_id')))
         if not f.get('available'):
             reason = str(f.get('reason') or 'no_fund_data')
             detail = str(f.get('detail') or '')
@@ -4290,7 +4356,8 @@ class DeepSeekAnalyzer:
         """
         research = DeepSeekAnalyzer.build_hot_short_research(pack)
         lines = ['🧠【市短 / 市热 研判】']
-        lines.extend(DeepSeekAnalyzer._team_pair_lines(kwargs.get('home'), kwargs.get('away')))
+        lines.extend(DeepSeekAnalyzer._team_pair_lines(
+            kwargs.get('home'), kwargs.get('away'), kwargs.get('match_id')))
 
         short_lead = research['short_lead']
         hot_lead = research['hot_lead']
@@ -4395,7 +4462,8 @@ class DeepSeekAnalyzer:
 
         lines = [head]
         # 矩阵上方必须能单独看到这一场是谁（用户要求）：抬头行在段标题之后。
-        lines.extend(DeepSeekAnalyzer._team_pair_lines(kwargs.get('home'), kwargs.get('away')))
+        lines.extend(DeepSeekAnalyzer._team_pair_lines(
+            kwargs.get('home'), kwargs.get('away'), kwargs.get('match_id')))
         lines.append(f' 市热({len(hot)})：{_counts_text(hot_lead)}｜{_head_text(hot_lead)}')
         lines.append(' 市热比分：' + ('/'.join(hot_seq) if hot_seq else '无'))
         lines.append(f' 市短({len(short)})：{_counts_text(short_lead)}｜{_head_text(short_lead)}')
@@ -4513,7 +4581,8 @@ class DeepSeekAnalyzer:
             if row['wdl'] in by_dir:
                 by_dir[row['wdl']].append(row)
         lines = [head]
-        lines.extend(DeepSeekAnalyzer._team_pair_lines(kwargs.get('home'), kwargs.get('away')))
+        lines.extend(DeepSeekAnalyzer._team_pair_lines(
+            kwargs.get('home'), kwargs.get('away'), kwargs.get('match_id')))
         lines.append(' 计数：' + ' '.join(f'{d}{len(by_dir[d])}' for d in ('胜', '平', '负')))
         grid_rows: list[list[str]] = []
         for d in ('胜', '平', '负'):
@@ -4636,7 +4705,8 @@ class DeepSeekAnalyzer:
             return _cell_fit(label, head_width, 'center')
 
         lines = [head]
-        lines.extend(DeepSeekAnalyzer._team_pair_lines(kwargs.get('home'), kwargs.get('away')))
+        lines.extend(DeepSeekAnalyzer._team_pair_lines(
+            kwargs.get('home'), kwargs.get('away'), kwargs.get('match_id')))
         for page in built['pages']:
             columns = page['columns']
             span = f"{columns[0].rstrip('球')}-{columns[-1]}"
@@ -4945,6 +5015,8 @@ class DeepSeekAnalyzer:
         # `build_jc_cross_only_payload` 也只给 `match`，于是前两级全空，
         # 每场矩阵抬头都写「队名未形成」——而队名就在 `match` 里。
         # 绝不回落赛事号（数字赛事号不能替代比赛）。
+        #   4. 记录的 `cn_name`（调用方或 payload 给的）——`match` 被写成数字
+        #      Match ID 时，真实对阵只剩这一处。
         _pair_home = str(kwargs.get('home') or '').strip()
         _pair_away = str(kwargs.get('away') or '').strip()
         if not (_pair_home and _pair_away):
@@ -4952,6 +5024,8 @@ class DeepSeekAnalyzer:
                 (payload.get('home'), payload.get('away')),
                 DeepSeekAnalyzer._team_pair_from_match_text(payload.get('match')),
                 DeepSeekAnalyzer._team_pair_from_match_text(kwargs.get('title_line')),
+                DeepSeekAnalyzer._team_pair_from_match_text(kwargs.get('cn_name')),
+                DeepSeekAnalyzer._team_pair_from_match_text(payload.get('cn_name')),
             ):
                 if not (_src_home and _src_away):
                     continue
@@ -4961,6 +5035,12 @@ class DeepSeekAnalyzer:
                     break
         kwargs['home'] = _pair_home
         kwargs['away'] = _pair_away
+        # 「只有 Match ID」只在**没有任何对阵文本**时成立；有文本只是切不出两半时，
+        # 仍是笼统的缺件告警，不能冤枉成「只有 ID」。
+        _pair_texts = (payload.get('match'), payload.get('cn_name'), kwargs.get('cn_name'))
+        kwargs['match_id'] = '' if DeepSeekAnalyzer.match_text_or_empty(*_pair_texts) else (
+            DeepSeekAnalyzer.bare_match_id(kwargs.get('match_id'), payload.get('match_id'), *_pair_texts)
+        )
         # 模型正文是唯一会「带进英文小标题/英文句子」的输入。这里做一次可核验
         # 的就地转换：整行英文 → 中文标注（`【模型原文英文】`），英文小标题 →
         # 中文标题。**不删任何内容**，比分/赔率/百分比原样保留。
