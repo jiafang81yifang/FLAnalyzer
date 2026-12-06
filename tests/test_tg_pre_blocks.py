@@ -108,6 +108,13 @@ def _pack() -> dict:
 
 #: 每一个**区块**：名字 → 渲染它那一段的纯文本行。比分矩阵 / 市均前16 /
 #: 视角7 由各自的模块渲染（它们也是报告里真实出现的段）。
+#:
+#: `市热矩阵` 例外：用户 2026-12-06 已要求把它整段关闭，装配点删除，报告里
+#: **不再出现**这一节。这里仍逐条渲染它，是因为渲染器本体保留（引擎侧与
+#: 口径测试直调），而 `<pre>` 归属/等宽这两条判据必须继续覆盖它的输出——
+#: 一旦哪天它被加回装配点，版式不能是坏的。它进不进报告由
+#: `tests/test_score_book_terminology.py::test_closed_market_hot_matrix_section_renderers_are_unassembled`
+#: 单独钉住。
 def _sections() -> dict[str, list[str]]:
     pack = _pack()
     rec = {

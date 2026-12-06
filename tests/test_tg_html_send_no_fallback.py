@@ -48,7 +48,7 @@ SAMPLE = {
 
 
 def _pack() -> dict:
-    """最小可渲染的 31 全表：够让市短比分矩阵与市热矩阵出真网格。"""
+    """最小可渲染的 31 全表：够让市短比分矩阵出真网格。"""
     return {'rows': [
         {'score': '1-0', 'market_odds_raw': 6.0, 'jc_odds_raw': 8.0},
         {'score': '2-0', 'market_odds_raw': 5.0, 'jc_odds_raw': 7.0},

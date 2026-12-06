@@ -103,6 +103,11 @@ def _pack() -> dict:
 
 
 #: 每一张矩阵段 → 渲染器。键是段标题，值是零参可调用。
+#:
+#: `市热矩阵` 自 2026-12-06 起不进 TG 报告（用户要求整段关闭，装配点已删），
+#: 但渲染器本体保留，这里继续直调它做版式/口径校验；「报告里不得出现」
+#: 由 `tests/test_score_book_terminology.py::test_closed_market_hot_matrix_section_renderers_are_unassembled`
+#: 单独钉住。
 MATRIX_SECTIONS: dict[str, object] = {
     '市均***竞彩对比表': lambda p: DSA.format_market_vs_jingcai_odds_tg_lines(
         p, home='曼城', away='阿森纳'),
@@ -168,6 +173,9 @@ def test_short_and_hot_matrices_are_real_grids_not_space_padded() -> None:
 
     判据是「数据行以 `|` 开头、且同一列宽」——空格对齐也能做到「行宽相等」，
     但列边界会随每个字的宽度漂，读者看到的仍然是歪表。
+
+    市热矩阵自 2026-12-06 起不进 TG 报告，但渲染器保留给引擎侧与口径测试直调，
+    所以它的版式仍是契约；这里继续验它，不改断言。
     """
     pack = _pack()
     for name, render in (('市短比分矩阵', MATRIX_SECTIONS['市短比分矩阵']),

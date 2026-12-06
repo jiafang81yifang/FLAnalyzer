@@ -2663,6 +2663,13 @@ class DeepSeekAnalyzer:
 
         口径声明：与 build_theo_mkt_31_pack.pos_rows 相同（market > theory），
         不是「市均 vs 竞彩」——后者是市短比分矩阵。
+
+        **当前不进 TG 报告，仅供引擎侧与测试直调。** 用户 2026-12-06 要求关闭
+        报告里 `🔥【市热矩阵｜Δ=市均%−理论%>0】` 这一整块，装配点已删除
+        （`build_deepseek_only_tg_sections` 与 `app_v84_hermes.py` 各一处）。
+        本函数保留是因为引擎侧的市短/市热比对与多条测试要直调它核对 Δ 口径，
+        删掉它等于把「Δ=市均%−理论%」这把尺子一起删了。要恢复渲染，
+        必须在装配点显式加回调用，而不是在这里加开关。
         """
         p = payload if isinstance(payload, dict) else {}
         head = '🔥【市热矩阵｜Δ=市均%−理论%>0】'
@@ -5552,7 +5559,9 @@ class DeepSeekAnalyzer:
     def build_deepseek_only_tg_sections(*args: Any, **kwargs: Any) -> list[str]:
         """按读取顺序组装 DeepSeek-only TG 报告。
 
-        顺序：31对比表 → 市短 → 市热 → 市热超理论 → 0球~7+ 表 → heat → desc。
+        顺序：31对比表 → 市短 → 市热超理论 → 0球~7+ 表 → heat → desc。
+        （`市热矩阵｜Δ=市均%−理论%>0` 已按用户 2026-12-06 的要求整段关闭，
+        见第 3) 处注释——它不再是本装配顺序里的一节。）
 
         pack 的来源有三层，生产调用点只给 ds_payload（pack 藏在里面）：
           1. 显式 theo_mkt_31_pack / pack kwarg
@@ -5717,10 +5726,12 @@ class DeepSeekAnalyzer:
             away=str(kwargs.get('away') or ''),
         ))
 
-        # 3) 市热矩阵：市均 vs 理论（pos_rows 就是这份口径）
-        _append_matrix(DeepSeekAnalyzer.format_mkt_hot_wdl_matrix_tg_lines(
-            pack, home=kwargs.get('home'), away=kwargs.get('away'),
-        ))
+        # 3) 市热矩阵已按用户要求整段关闭（不是隐藏开关）：装配点删除，
+        #    `app_v84_hermes.py` 里那次直接调用一并删除，报告里不再出现
+        #    `🔥【市热矩阵｜Δ=市均%−理论%>0】` 这一节。
+        #    Δ=市均%−理论% 的口径仍在引擎内部用于市短/市热比对（`pack['pos_rows']`），
+        #    只是不再渲染进 TG 报告。渲染器 `format_mkt_hot_wdl_matrix_tg_lines`
+        #    本体保留：引擎侧与多个测试仍直调它做口径校验。
 
         # 3b) 市热·胜平负比分矩阵：市热项（原始赔率差 > 0），比分列按市均升序。
         _hot_wdl = _as_lines(kwargs.get('jingcai_hot_wdl_tg_lines'))
@@ -5899,17 +5910,23 @@ class DeepSeekAnalyzer:
     # 报告外壳：没有这一段就不是「DeepSeek 标准研判报告」。
     JUDGMENT_SHELL_MARKER: ClassVar[str] = 'DeepSeek 数据分析研判报告'
 
-    # 「缺了就是缺陷」的段：发报体检按这三段 + 外壳判定报告是否完整。
+    # 「缺了就是缺陷」的段：发报体检按这两段 + 外壳判定报告是否完整。
     # 新增的四段**刻意不进来**：它们描述的是「市均−竞彩」这一种关系，
     # 一场比赛可以合法地既无市短也无市热，把它列为必备会让正常报告被判残缺。
+    # `市热矩阵` 已按用户 2026-12-06 的要求整段关闭（不是隐藏开关），
+    # 报告里不再渲染这一节，因此它也从必备段清单里移除——留着会让每一份
+    # 正常报告都被体检判成「缺段」。
     REQUIRED_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
-        '31项市均×竞彩对比表', '市短比分矩阵', '市热矩阵', 'DeepSeek 数据分析研判报告',
+        '31项市均×竞彩对比表', '市短比分矩阵', 'DeepSeek 数据分析研判报告',
     )
 
     # 所有**已登记**的段名（必备 + 可选）。两件事都读它：
     #   1. `_section_is_empty` 的段边界判定——一个段到哪里结束；
     #   2. 测试与审计脚本点名段时的白名单。
     # 新段必须登记在这里，否则它会被当成上一段正文的一部分，边界永远算错。
+    #
+    # `市热矩阵` 不在其中：用户 2026-12-06 要求整段关闭后它不再渲染，
+    # 登记一个不会出现的段名只会让边界扫描为一个不存在的段切一刀。
     OPTIONAL_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
         '市均***竞彩对比表',
         '市热·胜平负比分矩阵',
@@ -6389,7 +6406,7 @@ class DeepSeekAnalyzer:
 
         返回 `{'available', 'rows', 'scores', 'source', 'reason'}`。
         `available=False` 时 `reason` 说明是「没有这个键」还是「有键但没有
-        可解析的行」——调用方据此区分「无矩阵不计入」与「该去修抓取」。
+        可解析的行」——调用方据此区分「无榜不计入」与「该去修抓取」。
         """
         holder = info if isinstance(info, dict) else {}
         raw: Any = None
@@ -7269,12 +7286,17 @@ class DeepSeekAnalyzer:
         **分母只算有矩阵的场次**：没有市热榜单的场次不进分母（这是口径，
         不是容错）——把它们算进去等于把「没数据」当成「没命中」。
 
+        数据来自 `hot_top8_scores`（市均赔率最低前 8 的市热榜，读记录上的
+        `score_market_heat.ranking` / `heat_top8` / `heat_ranking`），**与已关闭的
+        「市热矩阵｜Δ=市均%−理论%>0」渲染段不是同一份东西**。用户 2026-12-06
+        只关掉了那一段的渲染，这条统计照旧成立。
+
         键名同时给两套，因为三个调用点历史上一半读这一套、一半读那一套：
           hit / eligible / hit_rate_pct   ← 三个调用点实际读的（`_hot8_sum.get('hit')`）
           hits / total / hit_rate         ← 旧键，保留给既有调用点不炸
         `hit_rate_pct` 是**百分数**（0~100），`hit_rate` 是**小数**（0~1）。
         曾经这里只给旧键，于是三个调用点全部 `get('hit')` 到 None、
-        `eligible` 为 0，报告永远打「无可用市热矩阵，不计入」——又一条静默失败。
+        `eligible` 为 0，报告永远打「无可用市热榜，不计入」——又一条静默失败。
         """
         rows = list(items or []) if not isinstance(items, dict) else list(items.values())
         annotated = [
