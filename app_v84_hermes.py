@@ -7630,11 +7630,21 @@ def coerce_float(value, default=0.0):
 
 
 def save_features_to_db(match_record, feature_vector=None):
-    """将单场比赛特征向量与赛果写入SQLite特征库。"""
+    """将单场比赛特征向量与赛果写入SQLite特征库。
+
+    主键只认 `fixture_id`/`id`。两者都缺时**不静默返回**：历史记录里没有这两个键
+    等于本场特征一条也进不了特征库，而调用方（分析阶段）看到 False 也不报错，
+    于是训练侧永远是「没有可用的特征向量」。这条路径必须自己喊出来。
+    """
     if not isinstance(match_record, dict):
         return False
     fixture_id = str(match_record.get('fixture_id') or match_record.get('id') or '').strip()
     if not fixture_id:
+        print(
+            "   ⚠️ [FeatureStore] 本场没有 fixture_id/id，特征未落盘"
+            f"（match={match_record.get('match') or match_record.get('match_name') or '?'}，"
+            f"特征{_persisted_feature_count(feature_vector or match_record.get('feature_vector'))}项被跳过）"
+        )
         return False
     feature_vector = feature_vector or match_record.get('feature_vector') or {}
     now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -41289,6 +41299,11 @@ Top5比分及概率：
             "auto_reviewed": False,  # 【】自动复盘标记
             "funnel_log": game_theory_log,  # 【新增】15进2矩阵博弈论日志
             "fixture_id_500": fixture_id_500,  # 【新增】500彩票网fixture_id
+            # 特征库主键：`save_features_to_db` 只认 `fixture_id`/`id`，两者都缺时
+            # 它静默返回 False，本场特征一条也进不了 match_features。history 的键
+            # 就是 fid，落这一份让分析阶段写库与完场取分（update_match_result 读同
+            # 一个键）指向同一行。
+            "fixture_id": str(fid),
             "okooo_match_id": m_obj.get('okooo_match_id', '') or _doko.get('okooo_match_id', ''),
             "pipeline_scrape_done": True,
             "pipeline_phase": "scrape",
@@ -44632,6 +44647,15 @@ Top5比分及概率：
             save_json(HISTORY_FILE, history)
             # 【特征库】分析完成后自动写入 SQLite
             save_features_to_db(history[str(fid)], feature_vector)
+            # 写库后校验：特征向量里有东西就必须在库里查得到同样多。不足即写库
+            # 缺陷，不是「本场没有特征」。只报不抛，不阻断报告推送。
+            _fv_persist_n = _persisted_feature_count(feature_vector)
+            _fv_stored_n = _stored_feature_count(str(fid))
+            assert _fv_persist_n == 0 or (_fv_stored_n is not None and _fv_stored_n >= _fv_persist_n), (
+                f'特征未完整落盘 fixture_id={fid}: 内存 {_fv_persist_n} 项 / 特征库 {_fv_stored_n} 项'
+            )
+        except AssertionError as _fv_assert_err:
+            print(f"   ⚠️ [FeatureStore] {_fv_assert_err}")
         except Exception as save_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             print(f"   ⚠️ [数据保存异常] {save_err}（TG报告已发送，不影响推送）")
 
@@ -46641,6 +46665,61 @@ def _persist_match_score_for_learning(fid, info):
         return False
 
 
+#: 本场学习日志里的「特征」指**已落盘**的特征项数，不是训练器实际吃进去的列数。
+#: `blade_ml_engine` 的单场入口只回一个恒 0 的 feature_count，而它的训练契约是
+#: 四列 λ 回归，`fund_*`/`zs_*` 本来就不在这个契约里。把两者混成一个数，日志就
+#: 会在特征明明已落盘时印「特征0」，读起来像特征丢了。
+_ML_TRAINING_CONTRACT = 'lam_h/lam_a/ou_line/ah_line'
+
+
+def _persisted_feature_count(feature_vector):
+    """特征向量里真正能落库的项数：跳过私有键与空值。"""
+    if not isinstance(feature_vector, dict):
+        return 0
+    count = 0
+    for key, value in feature_vector.items():
+        if str(key).startswith('_') or value is None:
+            continue
+        if isinstance(value, bool):
+            count += 1
+        elif isinstance(value, (int, float)):
+            count += 1 if math.isfinite(float(value)) else 0
+        elif isinstance(value, (str, list, tuple, dict)):
+            count += 1 if value else 0
+    return count
+
+
+def _stored_feature_count(fixture_id):
+    """特征库里该场 `feature_json` 的项数。
+
+    返回 int（0 = 没有这一行或没有特征）；读不到库时返回 None —— 「读不到」和
+    「库里确实没有」不是一件事，不能都写成 0 再拿去下结论。
+    """
+    fixture_id = str(fixture_id or '').strip()
+    if not fixture_id:
+        return 0
+    try:
+        if not os.path.exists(resolve_feature_db_path()):
+            # 库文件还没建：库里确实没有这一行，不是「读不到」。
+            return 0
+        conn = get_feature_db_conn()
+        try:
+            row = conn.execute(
+                'SELECT feature_json FROM match_features WHERE fixture_id=?', (fixture_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - 读不到就是读不到，交由调用方判「未知」
+        return None
+    if not row or not row[0]:
+        return 0
+    try:
+        payload = json.loads(row[0])
+    except (TypeError, ValueError):
+        return 0
+    return len(payload) if isinstance(payload, dict) else 0
+
+
 def learn_completed_match(fid, info, notify=False):
     """自动比分写入后立刻训练。不改首选、次选、预测和方向锁。"""
     if not isinstance(info, dict):
@@ -46689,12 +46768,36 @@ def learn_completed_match(fid, info, notify=False):
     _sample_n = int(pack.get('sample_count') or 0)
     _feature_n = int(pack.get('feature_count') or 0)
     score = pack.get('actual_score') or info.get('actual_score') or ''
-    # 「训练已完成」只在真的训练出模型时才可以说。
-    # 实机日志：`[本场机器学习] 周五001 完场1-0 训练已完成 样本1 特征0` —— 特征 0
-    # 意味着喂进去的是空特征向量（`blade_ml_engine.learn_match_after_result` 是个
-    # 恒返回 `feature_count: 0` 的桩），报「已完成」等于对空模型宣称训练成功。
+    # 两个数必须分开印，不能再混成一个「特征0」：
+    #   * `_feature_n` 是训练器吃进去的列数。`blade_ml_engine` 的单场入口恒回 0，
+    #     它的训练契约是四列 λ 回归，`fund_*`/`zs_*` 本就不在这个契约里。
+    #   * `_stored_n` 是本场特征**已落盘**到 `match_features` 的项数。
+    # 实机日志里 `训练未训练（特征0：本场没有可用的特征向量）` 把「训练契约不收」
+    # 说成了「没有特征」——而同一场分析阶段明明写了 7 个 `fund_` + 14 个 `zs_`。
+    _fv = info.get('feature_vector') if isinstance(info.get('feature_vector'), dict) else {}
+    _written_n = _persisted_feature_count(_fv)
+    _stored_raw = _stored_feature_count(info.get('fixture_id') or info.get('id') or fid)
+    _db_unreadable = _stored_raw is None
+    _stored_n = 0 if _db_unreadable else int(_stored_raw)
+    pack['persisted_feature_count'] = _stored_n
+    pack['feature_store_unreadable'] = _db_unreadable
+    pack['training_contract_columns'] = _ML_TRAINING_CONTRACT
     _featureless = _feature_n <= 0
-    if pack.get('ok') and _featureless:
+    if _written_n > 0 and _stored_n <= 0:
+        # 特征向量非空却查不到落盘行：这是写库缺陷，不是「没有特征」，必须点名。
+        if _db_unreadable:
+            state = f'特征落盘未核实（特征库读不到；本场 {_written_n} 项特征无从核对）'
+        else:
+            state = f'特征落盘失败（本场 {_written_n} 项特征未进特征库）'
+        print(
+            f"   ⚠️ [本场机器学习] 特征落盘校验失败 {label}：本场特征向量 {_written_n} 项，"
+            f"特征库{('读不到' if _db_unreadable else '读到 0 项')}"
+            f"（检查 fixture_id 是否落到历史记录、写库是否有异常）"
+        )
+    elif _featureless and _stored_n > 0:
+        # 特征确实落盘了，只是四列 λ 契约不收。如实说清楚，不假装训练了。
+        state = f'未入训练集（特征已落盘{_stored_n}项：训练契约只收 {_ML_TRAINING_CONTRACT} 四列 λ）'
+    elif pack.get('ok') and _featureless:
         state = '未训练（特征0：本场没有可用的特征向量）'
     else:
         state = '已完成' if pack.get('ok') else '未完成'
@@ -46712,10 +46815,20 @@ def learn_completed_match(fid, info, notify=False):
         learning_lines = ['📌【学习改进意见】', '  学习材料未形成。不改首选，不改次选，不改方向锁。']
     print(
         f"   [本场机器学习] {label} 完场{score} 训练{state} "
-        f"样本{_sample_n} 特征{_feature_n}"
+        f"样本{_sample_n} 特征{_feature_n} 落盘{_stored_n}"
     )
     if notify and re.match(r'^\d+-\d+$', str(score).replace(' ', '')):
-        if _featureless:
+        if _written_n > 0 and _stored_n <= 0:
+            done = (
+                f'本次未训练（特征库读不到，{_written_n} 项无从核对）' if _db_unreadable
+                else f'本次未训练（特征 {_written_n} 项未落盘）'
+            )
+        elif _featureless and _stored_n > 0:
+            done = (
+                f'本次未入训练集（特征已落盘 {_stored_n} 项；'
+                f'训练契约只收 {_ML_TRAINING_CONTRACT} 四列 λ）'
+            )
+        elif _featureless:
             done = '本次未训练（特征 0）' if pack.get('ok') else '训练未完成'
         else:
             done = '训练已完成' if pack.get('ok') else '训练未完成'
@@ -46737,7 +46850,7 @@ def learn_completed_match(fid, info, notify=False):
                 f"完场比分：{score}",
                 done,
                 f"样本：{pack.get('sample_count') or 0}",
-                f"特征：{pack.get('feature_count') or 0}",
+                f"特征：落盘{_stored_n}项 / 入训练集{_feature_n}列",
                 "只学习完场样本，不改方向，不改已有预测。",
             ] + body_lines)
         )
