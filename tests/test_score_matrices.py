@@ -1267,14 +1267,34 @@ def test_goal_matrix_pages_split_into_three_messages_with_header_first() -> None
 # 报告接线：矩阵段与进球赔率段真的进了 TG 报告，且互相隔离
 # --------------------------------------------------------------------------- #
 def test_app_source_wires_both_matrix_sections_into_the_tg_report() -> None:
-    """app 的组装处必须真的调用这两个小节，否则模块再好也不会出现在报告里。"""
+    """app 的组装处必须真的调用这两个小节，否则模块再好也不会出现在报告里。
+
+    `format_goal_odds_matrix_messages`（`市均前16·进球赔率矩阵`）已按用户
+    2026-12-06 的要求整段关闭，装配点删除；渲染器本体保留（上面各条直调断言
+    即证）。这里核的是「删干净了」：正文里不再追加它。
+    """
     app_source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
     assert 'format_matrices_tg_messages' in app_source
-    assert 'format_goal_odds_matrix_messages' in app_source
     # 两段各自包在 try 里，且矩阵段有前置分页符（第一页也从新消息开始）
     # 用原始字符串比对源码里的转义写法（普通字符串里 \x0c 会变成真实的换页符）
     assert r"_final_sections.append('\x0c' + '\x0c'.join(_matrix_pages))" in app_source
-    assert r"_final_sections.append('\x0c' + _goal_msg)" in app_source
+
+    # `市均前16` 的挂载必须**不在**了：把生成物内嵌块切掉之后，源码里不许有
+    # 活的调用点或活的追加点（注释里的迁移说明不算）。
+    _embed_start = app_source.find('# >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>')
+    _embed_end = app_source.find('# <<< FLANALYZER_EMBEDDED_RUNTIME_MODULES <<<')
+    assert _embed_start >= 0 and _embed_end > _embed_start, '内嵌块的哨兵不见了'
+    app_shell = app_source[:_embed_start] + app_source[_embed_end:]
+    for needle, label in (
+        ('format_goal_odds_matrix_messages', '渲染器调用'),
+        ('_goal_mx_msgs', '局部名'),
+        (r"_final_sections.append('\x0c' + _goal_msg)", '追加点'),
+    ):
+        live = [
+            ln for ln in app_shell.splitlines()
+            if needle in ln and not ln.lstrip().startswith('#')
+        ]
+        assert not live, f'{label} 仍有活的调用点: {live}'
 
 
 def test_report_sections_are_isolated_when_one_layer_fails() -> None:

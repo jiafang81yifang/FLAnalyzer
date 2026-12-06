@@ -286,6 +286,13 @@ def test_user_named_number_anchors_are_all_present() -> None:
         assert token in body, token
     for gone in ('对次位', '得分胜', '对抗', '形态', '落点'):
         assert gone not in body, f'{gone} 应随 decide_market_shape/score_market_pairwise 删除'
-    # 少球/多球均值与占比、15 项入选
+    # 少球/多球均值与占比、15 项入选、均赔 —— 这些数字锚原本只由
+    # `市均前15·进球赔率矩阵` 那一段提供。该段已按用户 2026-12-06 的要求整段
+    # 关闭（4b2 装配点已删），所以它们**不该**再出现在装配后的正文里；
+    # 但渲染器本体保留（口径定义），锚点改由它的直调输出守住——数字没被删，
+    # 只是不再进报告。
+    assert '少球' not in body and '入选' not in body, '这一段应已整段关闭'
+    goal_top = '\n'.join(DSA.format_market_goal_top_matrix_tg_lines(
+        pack, home='曼城', away='阿森纳'))
     for token in ('少球', '多球', '均赔', '入选'):
-        assert token in body, token
+        assert token in goal_top, f'渲染器本体丢了用户点名的数字锚: {token}'

@@ -126,15 +126,26 @@ def test_new_section_names_are_literal_and_registered() -> None:
     `市均***竞彩对比表` 的**渲染器**仍在（直调校验口径），但那段本身已按用户
     要求从 TG 报告整段删除。名字**仍留在注册表**里：另一个还没删的段
     （`📊【市均***竞彩对比表】` 市热×竞彩合并表）用的是同一个字面量，
-    摘掉登记会把 `市均前15` / `【最终判定】` 的边界算到那张合并表里去
+    摘掉登记会把相邻段的边界算到那张合并表里去
     （见 `test_registry_name_kept_only_for_the_live_merged_table`）。
+
+    `市均前15·进球赔率矩阵` 则**已从注册表移除**（用户 2026-12-06 要求整段
+    关闭）：它不再出现在正文里，留一个永不出现的段名只会让边界扫描为不存在
+    的段切一刀。它原来占的那个边界位置改由 `市热超理论专表` 承担——那才是
+    真正切住 `【最终判定】` 的那一刀（实测见 `OPTIONAL_TG_SECTIONS` 注释）。
     """
     assert _lines(_sample_pack(), 'format_market_vs_jingcai_odds_tg_lines')[0] == '📈【市均***竞彩对比表】'
     assert _lines(_sample_pack(), 'format_jingcai_hot_wdl_matrix_tg_lines')[0] == '市热·胜平负比分矩阵'
+    # 渲染器本体仍在，段名没变（只是不再挂载）。
     assert _lines(_sample_pack(), 'format_market_goal_top_matrix_tg_lines')[0] == '市均前15·进球赔率矩阵'
-    for name in ('市热·胜平负比分矩阵', '市均前15·进球赔率矩阵'):
-        assert name in DSA.REGISTERED_TG_SECTIONS, name
-        assert name not in DSA.REQUIRED_TG_SECTIONS, f'{name} 不可能是必备段'
+    assert '市热·胜平负比分矩阵' in DSA.REGISTERED_TG_SECTIONS
+    assert '市热·胜平负比分矩阵' not in DSA.REQUIRED_TG_SECTIONS
+    assert '市均前15·进球赔率矩阵' not in DSA.REGISTERED_TG_SECTIONS, (
+        '整段关闭后不再登记：它永远不会出现在正文里'
+    )
+    assert '市热超理论专表' in DSA.REGISTERED_TG_SECTIONS, (
+        '它接管了 市均前15 原来的边界位置，摘掉会让【最终判定】的判空算错'
+    )
     assert '市均***竞彩对比表' not in DSA.REQUIRED_TG_SECTIONS
 
 
@@ -142,8 +153,8 @@ def test_registry_name_kept_only_for_the_live_merged_table() -> None:
     """登记仍在，是为了**边界**，不是为了那一段：段本身已不输出。
 
     同名第二段（`📊【市均***竞彩对比表】`，市热×竞彩合并表）仍挂在装配末尾。
-    摘掉登记，它就会并进上一段：`市均前15` 明明写「未形成」，却被合并表里的
-    数字救成「非空」，缺数据从此不再被认出来。这条反证把那个坏边界钉住。
+    摘掉登记，它就会并进上一段：`市热超理论专表` 明明写「未形成」，却被合并表
+    里的数字救成「非空」，缺数据从此不再被认出来。这条反证把那个坏边界钉住。
     """
     assert '市均***竞彩对比表' in DSA.REGISTERED_TG_SECTIONS
 
@@ -153,12 +164,16 @@ def test_registry_name_kept_only_for_the_live_merged_table() -> None:
         '  1-1    0.126957   5.29',
     ]
     text = '\n'.join([
-        '市均前15·进球赔率矩阵', '  未形成（缺市均赔率）', *merged,
+        '📉【市热超理论专表】', '  未形成（缺市热超理论行）', *merged,
         '🧠【DeepSeek 数据分析研判报告】', '  正文',
     ])
-    assert DSA._section_is_empty(text, '市均前15·进球赔率矩阵'), (
-        '同名合并表没有被当成段边界：摘掉登记就会这样，市均前15 的「未形成」被吞'
+    assert DSA._section_is_empty(text, '📉【市热超理论专表】'), (
+        '同名合并表没有被当成段边界：摘掉登记就会这样，上一段的「未形成」被吞'
     )
+
+    # 同一个字面量还在别处被按名字定位（不是只有边界判定）：这一段标题本身
+    # 就是那段合并表，任何按字面量找段的地方都必须继续找得到它。
+    assert '📊【市均***竞彩对比表】' in text
 
 
 def test_existing_sections_are_untouched() -> None:
@@ -408,13 +423,16 @@ def test_every_section_reaches_the_assembled_report() -> None:
     order = [text.find(n) for n in (
         '31项市均×竞彩对比表', '市短比分矩阵',
         '市热·胜平负比分矩阵',
-        '【市热·市短分布｜冷门窗口】', '市均前15·进球赔率矩阵', 'HEATM',
+        '【市热·市短分布｜冷门窗口】', 'HEATM',
     )]
     assert all(i >= 0 for i in order), order
     assert order == sorted(order), order
     # 市热矩阵（Δ=市均%−理论%>0）已整段关闭（用户 2026-12-06）：它不在上面这条
     # 顺序里，也不在报告里。上面保留的两段是**另外两段**，不受这次改动影响。
     assert '市热矩阵' not in text
+    # 市均前15·进球赔率矩阵同日整段关闭（4b2 装配点已删）：不在序里，也不在报告里。
+    # 渲染器本体仍在（下面的直调断言即证），只是不再挂载。
+    assert '市均前15·进球赔率矩阵' not in text
 
 
 def test_removed_section_never_reaches_the_assembled_report() -> None:
@@ -473,9 +491,13 @@ def test_each_new_section_is_its_own_section_boundary() -> None:
     body = '\n'.join(DSA.build_deepseek_only_tg_sections(
         ds_payload={'theo_mkt_31_pack': pack}, home=HOME, away=AWAY,
     ))
-    for name in ('市热·胜平负比分矩阵', '市均前15·进球赔率矩阵',
+    for name in ('市热·胜平负比分矩阵',
                  '【市热·市短分布｜冷门窗口】',
                  '31项市均×竞彩对比表', '市短比分矩阵'):
         assert not DSA._section_is_empty(body, name), name
     # 被删的那一段在正文里不存在，判空必然为真——它不再是「空段」，是「无此段」。
     assert DSA._section_is_empty(body, '市均***竞彩对比表')
+    # 市均前15 同样整段关闭：正文里没有它，判空为真；登记项也已换成紧跟在
+    # 那个位置上的 `市热超理论专表`（见 OPTIONAL_TG_SECTIONS 的注释）。
+    assert DSA._section_is_empty(body, '市均前15·进球赔率矩阵')
+    assert '市均前15·进球赔率矩阵' not in DSA.REGISTERED_TG_SECTIONS

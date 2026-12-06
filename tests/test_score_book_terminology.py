@@ -283,3 +283,86 @@ def test_closed_market_hot_matrix_section_renderers_are_unassembled() -> None:
     # 为一个不存在的段落切一刀。
     assert '市热矩阵' not in bd.DeepSeekAnalyzer.REQUIRED_TG_SECTIONS
     assert '市热矩阵' not in bd.DeepSeekAnalyzer.REGISTERED_TG_SECTIONS
+
+
+# --------------------------------------------------------------------------- #
+# 进球赔率矩阵：市均前15 / 市均前16 同一天整段关闭（删装配，不是隐藏开关）
+# --------------------------------------------------------------------------- #
+#: 用户 2026-12-06 原话：「关闭 TG 报告里的【市均前16·进球赔率矩阵】输出。」
+#:
+#: 仓库里这张表有**两份实现**，两份都曾挂在报告上，所以两个挂载点一起摘：
+#:   * `市均前15·进球赔率矩阵`（`blade_deepseek_pipeline.format_market_goal_
+#:     top_matrix_tg_lines`，装配点 4b2)）；
+#:   * `市均前16·进球赔率矩阵`（`score_matrices.format_goal_odds_matrix_
+#:     messages`，装配点 `app_v84_hermes.emit_pipeline_deepseek_tg_report`）。
+#: 15/16 是历史命名漂移，版式与内容都是「市均最低前 N 项铺进 0..7+ 八列、
+#: 三向分行」，报告里并排出现就是把同一件事印两遍。
+#:
+#: 两份**渲染器本体都保留**：`市均前16` 是「市均前 N 铺 0..7+ 列 + 球均赔分母」
+#: 这套口径的唯一实现，四个测试文件二十多处直调在守它；`市均前15` 是同一件事的
+#: 另一份口径出口。删本体等于把口径守卫一起删掉，而用户这次只要求关报告输出。
+CLOSED_GOAL_MATRIX_HEADS = ('市均前15·进球赔率矩阵', '【市均前16·进球赔率矩阵】')
+
+
+def test_closed_goal_odds_matrix_sections_are_unassembled() -> None:
+    """报告里两张进球赔率矩阵都不许出现；两份渲染器本体必须仍在。
+
+    判据与上面那条市热矩阵同构：
+      1. 装配结果里没有这两个段标题；
+      2. 两个装配点都不再有活代码（`blade_deepseek_pipeline` 的 4b2、
+         `app_v84_hermes.emit_pipeline_deepseek_tg_report` 的追加块）；
+      3. 两份渲染器本身还能正常出网格——删了它们，口径校验就一起没了。
+      4. `市均前15` 也不许留在段边界登记表里（它不会再出现），但它原来占的
+         边界位置必须有人接（`市热超理论专表`），否则 `【最终判定】` 的判空算错。
+    """
+    pack = _short_pack()
+    report = '\n'.join(bd.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
+        title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
+        theo_mkt_31_tg_lines=bd.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(
+            pack, home='海登海姆', away='纽伦堡'),
+        ds_payload={'theo_mkt_31_pack': pack},
+        goal_table_tg_lines=['⚽【0球~7+ 均赔/比分表】（1/3）'],
+        heat_tg_lines=['HEATMARK'],
+        home='海登海姆', away='纽伦堡',
+    ))
+    for head in CLOSED_GOAL_MATRIX_HEADS:
+        assert head not in report, head
+    # 这一段**不是**这次要关的东西：0球~7+ 均赔/比分表仍在报告里。
+    assert '0球~7+ 均赔/比分表' in report
+
+    pipe_source = (ROOT / 'blade_deepseek_pipeline.py').read_text(encoding='utf-8')
+    app_source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
+    _embed_start = app_source.find('# >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>')
+    _embed_end = app_source.find('# <<< FLANALYZER_EMBEDDED_RUNTIME_MODULES <<<')
+    assert _embed_start >= 0 and _embed_end > _embed_start, '内嵌块的哨兵不见了'
+    app_shell = app_source[:_embed_start] + app_source[_embed_end:]
+    for source, label, needles in (
+        (pipe_source, 'blade_deepseek_pipeline',
+         ('format_market_goal_top_matrix_tg_lines', 'market_goal_top_tg_lines')),
+        (app_shell, 'app_v84_hermes',
+         ('format_goal_odds_matrix_messages', '_goal_mx_msgs')),
+    ):
+        for needle in needles:
+            live = [
+                ln for ln in source.splitlines()
+                if needle in ln and not ln.lstrip().startswith(('#', 'def '))
+            ]
+            assert not live, f'{label} 里仍有活的调用点（{needle}）: {live}'
+
+    # 渲染器本体保留：两份都还能出真网格。
+    top15 = bd.DeepSeekAnalyzer.format_market_goal_top_matrix_tg_lines(
+        pack, home='海登海姆', away='纽伦堡')
+    assert top15[0] == '市均前15·进球赔率矩阵'
+    assert any(ln.startswith('|') for ln in top15), top15
+
+    # 登记表：不再登记 `市均前15`，但边界位置由 `市热超理论专表` 接住。
+    assert '市均前15·进球赔率矩阵' not in bd.DeepSeekAnalyzer.REGISTERED_TG_SECTIONS
+    assert '市均前15·进球赔率矩阵' not in bd.DeepSeekAnalyzer.REQUIRED_TG_SECTIONS
+    assert '市热超理论专表' in bd.DeepSeekAnalyzer.REGISTERED_TG_SECTIONS
+    # 反证：那条边界真的在起作用——`【最终判定】` 写「未形成」后直接接超理论
+    # 专表时，判空必须是 True（专表那两行不能被当成判定块的正文）。
+    boundary = (
+        '【最终判定】\n  未形成（缺判定块）\n'
+        '📉【市热超理论专表】\n  条数: 22'
+    )
+    assert bd.DeepSeekAnalyzer._section_is_empty(boundary, '【最终判定】')

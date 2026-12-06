@@ -429,7 +429,6 @@ def test_section_reaches_the_report_after_the_fourth_section() -> None:
             '31项市均×竞彩对比表',
             '市短比分矩阵', '市热·胜平负比分矩阵',
             '【市热·市短分布｜冷门窗口】', '市热超理论专表',
-            '市均前15·进球赔率矩阵',
         )
     ]
     assert all(i >= 0 for i in order), order
@@ -439,6 +438,8 @@ def test_section_reaches_the_report_after_the_fourth_section() -> None:
     # 读取序里，也不许出现在报告里；另外两段（市热·胜平负比分矩阵、
     # 市热·市短分布｜冷门窗口）**不是**这次要关的东西，它们仍在序里。
     assert '市热矩阵' not in text
+    # `市均前15·进球赔率矩阵` 同日整段关闭（4b2 装配点已删），也不在序里。
+    assert '市均前15·进球赔率矩阵' not in text
 
 
 # --------------------------------------------------------------------------- #
