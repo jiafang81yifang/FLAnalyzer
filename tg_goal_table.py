@@ -3,20 +3,24 @@
 版式与 `市均前15·进球赔率矩阵` **完全同构**（用户 2026-11-28 要求：
 「必须按照市均前15·进球赔率矩阵进行排版，删除旧有的格式及代码」）：
 
-    第1页 0-3球
-    |  进球   |    0球     |    1球     |    2球     |    3球     |
-    |   均    |   18.05    |   13.70    |   13.66    |   13.42    |
-    | 【胜】  |     —      |    1-0     |    2-0     |    2-1     |
-    |         |            |   14.55    |   18.30    |   10.11    |
+    第1页 0-2球
+    |  进球   |    0球     |    1球     |    2球     |
+    |   均    |   18.05    |   13.70    |   13.66    |
+    | 【胜】  |     —      |    1-0     |    2-0     |
+    |         |            |   14.55    |   18.30    |
     ...
+    | 球均赔  |    2.91    |    9.83    |   10.24    |
 
   * 行结构 = `进球` 行头 + `均` 行 + `【胜】/【平】/【负】` 各占**两行**
-    （上一行比分、下一行赔率）。旧的「胜 / 胜赔 / 平 / 平赔 / 负 / 负赔」
-    六行独立标签已删——同一个方向在同一张表里印两遍标签是把列当行用。
-  * 列结构 = 每页 4 列，表头行是列名（`build_grid_lines(None, grid, ...)`
+    （上一行比分、下一行赔率）+ 表尾一行 `球均赔`。旧的「胜 / 胜赔 / 平 /
+    平赔 / 负 / 负赔」六行独立标签已删——同一个方向在同一张表里印两遍标签
+    是把列当行用。`球均赔` 必须压在整张表**最底部**，它是逐列汇总行，夹在
+    比分中间会被当成又一个方向。
+  * 列结构 = 每页 3/3/2 列（第1页 0/1/2球，第2页 3/4/5球，第3页 6球/7+），
+    表头行是列名（`build_grid_lines(None, grid, ...)`
     与市均前15 同一用法：列名由 grid 首行自己带）。
   * 空格标记 = `—`（U+2014），**上半行写、下半行留空**，与市均前15 一致。
-  * 列宽 = 两页**共用一套**（按两页全部格子里最长者算），翻页时 `|` 不跳。
+  * 列宽 = 三页**共用一套**（按三页全部格子里最长者算），翻页时 `|` 不跳。
   * 对齐 = 一律走 ``build_grid_lines(..., aligns=..., min_widths=...)``，
     本模块不自己补空格。
 
@@ -34,8 +38,9 @@
        行变 "-"。单个单元格是 "-"/""/None 仍渲染 "-"，那是「无该比分」。
     D4 Telegram 单条 4096 字符上限：``build_telegram_goal_table`` 保持单条字符串，
        超限抛 ``GoalTableTooLongError``。对外发送改用
-       ``build_telegram_goal_table_messages``：**固定两页**（0~3 球 / 4~7+），
-       一页一条、每页各自重挂页标题与表头，页内仍超长才按行再拆，单行永不劈开。
+       ``build_telegram_goal_table_messages``：**固定三页**（0/1/2 球、3/4/5 球、
+       6球/7+），一页一条、每页各自重挂页标题与表头，页内仍超长才按行再拆，
+       单行永不劈开。
     D5 本模块不发送任何东西：没有 token 参数、没有 HTTP 客户端导入、没有
        ``send_telegram_html``。发送由调用方现有通道（``_tg_post``/``send_tg``）负责。
     D6 单元格里的 ``|``（半角）与 ``｜``（全角）渲染前换成 ``/``，换行/制表符换成
@@ -70,12 +75,14 @@ from blade_deepseek_pipeline import (
 
 COLS = ["0球", "1球", "2球", "3球", "4球", "5球", "6球", "7+"]
 
-# 固定两页，切分点与 score_matrices.GOAL_MATRIX_PAGE_SPECS 一致：
-# 第 1 页 0~3 球，第 2 页 4/5/6/7+。**不按长度自动决定**——列多时 8 列一条
-# 在手机上必然横向溢出，永远两页是版式契约，不是长度启发式。
+# 固定三页，切分点与 score_matrices.GOAL_MATRIX_PAGE_SPECS 一致：
+# 第 1 页 0/1/2 球，第 2 页 3/4/5 球，第 3 页 6 球/7+。8 列拆成 3/3/2。
+# **不按长度自动决定**——列多到一页放不下时在手机上必然横向溢出，三页是版式
+# 契约，不是长度启发式。顺序必须严格 0球→7+ 升序，不许跳列或重排。
 PAGE_SPECS: tuple[tuple[int, tuple[str, ...]], ...] = (
-    (1, ("0球", "1球", "2球", "3球")),
-    (2, ("4球", "5球", "6球", "7+")),
+    (1, ("0球", "1球", "2球")),
+    (2, ("3球", "4球", "5球")),
+    (3, ("6球", "7+")),
 )
 PAGE_TOTAL = len(PAGE_SPECS)
 
@@ -237,6 +244,114 @@ def _looks_numeric(token: str) -> bool:
     return True
 
 
+# --------------------------------------------------------------- 球均赔 (D7)
+#: 「其它」三项没有主客进球数，按本项目既有口径（`score_matrices.OTHER_SCORES`
+#: 的注释）**一律按 7 球计**。7+ 列里每出现一个「其它」，分母就 +7。
+OTHER_GOALS = 7
+
+#: 认得的「其它」写法（「其它」「其他」两种都要认，数据源两种都给过）。
+_OTHER_SCORE_TOKENS = frozenset({
+    "胜其它", "胜其他", "平其它", "平其他", "负其它", "负其他",
+})
+
+#: 0 球列的除数：用户 2026-12-06 明确「0球列按该列比分总赔率 ÷3」。
+ZERO_BALL_DIVISOR = 3
+
+#: 球均赔的公式解释。只挂在第 1 页的 notes 上，第 2/3 页不重复。
+BALL_MEAN_LABEL = "球均赔"
+BALL_MEAN_NOTE = "球均赔＝该列比分总赔率÷该列总进球数（0球列÷3）"
+
+
+def _tokens(raw: Any) -> list[str]:
+    """一格里按空白与 `/` 切出有效 token；`-` / `—` / 空串都当「这一格没有」。
+
+    分隔符要认两种：渲染后的多值格是 `9.12/22.02`（斜杠，无空格）或
+    `2-1 / 3-0`（空格分隔），而未渲染的数据可能是 `2-1|3-0`（已被
+    `clean_cell_text` 换成斜杠）。只按空白切会把 `2-1/3-0` 当成一个整体，
+    于是两个比分只算一个、球均赔的分母少一半。
+    """
+    text = clean_cell_text(_fmt_num(raw))
+    if not text or text in _MISSING_TOKENS or text == "-":
+        return []
+    return [
+        tok for tok in re.split(r"[\s/]+", text)
+        if tok and tok not in _MISSING_TOKENS and tok != "-"
+    ]
+
+
+def _score_goals(token: Any) -> int | None:
+    """一个比分 token 的主客进球之和；「其它」按 7 球计，认不出返回 None。"""
+    text = clean_cell_text(token)
+    if not text:
+        return None
+    if text in _OTHER_SCORE_TOKENS:
+        return OTHER_GOALS
+    match = re.fullmatch(r"(\d+)\s*-\s*(\d+)", text)
+    if not match:
+        return None
+    return int(match.group(1)) + int(match.group(2))
+
+
+def _odds_token(token: Any) -> float | None:
+    """一个赔率 token 的浮点值；非有限、≤0 一律 None（缺就是缺，不当 0 累加）。"""
+    try:
+        number = float(str(token).strip())
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and number > 0 else None
+
+
+def column_ball_mean_parts(
+    valid: Mapping[str, Mapping[Any, Any]], column: str
+) -> tuple[float, int]:
+    """一列的 `(该列比分总赔率, 该列总进球数)`，球均赔 = 前者 ÷ 后者。
+
+    口径（用户 2026-12-06 原话，逐条）：
+      * 分子 = 该列里**所有有赔率的比分**的赔率之和；
+      * 分母 = 这些比分各自的主客进球之和的**总和**；
+      * 缺失 / `—` 的格子既不进分子也不进分母——没有赔率就等于这一格不存在，
+        拿它去摊分母会把「没抓到」算成「进球少」；
+      * 「其它」三项按 7 球计（见 ``OTHER_GOALS``）；
+      * ``0球`` 列除数固定为 ``ZERO_BALL_DIVISOR``（用户指定）。
+
+    比分与赔率按**位置**配对（``win_score`` 的 `2-1 3-0` 对 ``win_odds`` 的
+    `9.12 22.02`）。多出来的赔率没有比分可配，无从知道它几个球，**不计入**——
+    宁可少算一项，也不猜一个进球数进分母。
+    """
+    numerator = 0.0
+    goals = 0
+    for _direction, score_key, odds_key in DIRECTIONS:
+        scores = _tokens(valid[score_key].get(column))
+        odds = _tokens(valid[odds_key].get(column))
+        for score_token, odds_token in zip(scores, odds):
+            score_goals = _score_goals(score_token)
+            value = _odds_token(odds_token)
+            if score_goals is None or value is None:
+                continue
+            numerator += value
+            goals += score_goals
+    if column == "0球":
+        goals = ZERO_BALL_DIVISOR
+    return numerator, goals
+
+
+def column_ball_mean(
+    valid: Mapping[str, Mapping[Any, Any]], column: str
+) -> float | None:
+    """一列的球均赔；该列没有任何有效赔率、或除数为 0 时返回 None（显示 `—`）。"""
+    numerator, goals = column_ball_mean_parts(valid, column)
+    if numerator <= 0 or goals <= 0:
+        return None
+    return numerator / goals
+
+
+def _ball_mean_text(raw: Any, compact: bool = False) -> str:
+    """球均赔一格：缺值写 `—`，绝**不**写 0.00（0 会被读成「算出个 0」）。"""
+    if raw is None:
+        return GRID_EMPTY
+    return _fmt_num(raw, compact=compact)
+
+
 # --------------------------------------------------------------------- 渲染
 #: 行标签列的最小宽度。`进球`/`均`/`【胜】` 里最宽的是 `【胜】`（显示宽 6），
 #: 但这一列与市均前15 保持同一口径（9），所以两段并排看时列边界是同一组。
@@ -247,11 +362,14 @@ CELL_MIN_WIDTH = 9
 
 def _grid_rows(valid: Mapping[str, Mapping[Any, Any]], columns: Iterable[str],
                compact: bool) -> list[list[str]]:
-    """一页的网格（未补空格）：`进球` 行头 + `均` + 三向各两行。
+    """一页的网格（未补空格）：`进球` 行头 + `均` + 三向各两行 + 表尾 `球均赔`。
 
     上半行（`【胜】` 那一行）放比分，下半行（行标签为空）放与比分**按位置
     一一对应**的赔率。某一格没有数据就在上半行写 `—`、下半行留空——这与
     `市均前15·进球赔率矩阵` 是同一套写法，读者不必在两段里学两种空值语义。
+
+    `球均赔` 行压在**整张表最底部**（7 行之后），它是逐列汇总而不是又一个
+    方向；夹在比分中间会被读成「第 4 个方向」。
     """
     cols = list(columns)
     rows: list[list[str]] = [
@@ -267,14 +385,19 @@ def _grid_rows(valid: Mapping[str, Mapping[Any, Any]], columns: Iterable[str],
                         if _cell_text(valid[odds_key].get(col), compact) != GRID_EMPTY
                         else "")
         rows.extend([scores, odds])
+    rows.append(
+        [BALL_MEAN_LABEL, *[
+            _ball_mean_text(column_ball_mean(valid, col), compact=compact) for col in cols
+        ]]
+    )
     return rows
 
 
 def _render_grids(grids: list[list[list[str]]]) -> list[list[str]]:
     """把它们渲染成等宽网格，**共用一套列宽**。
 
-    列宽按传入的**全部** grid 里最长的格子算（不是每页各算一份）：这样第 1 页
-    与第 2 页的 `|` 落在同一组显示列上，翻页/滚动时列不会跳。这也是
+    列宽按传入的**全部** grid 里最长的格子算（不是每页各算一份）：这样三页的
+    `|` 落在同一组显示列上，翻页/滚动时列不会跳。这也是
     `市均前15·进球赔率矩阵` 的做法，两段并排看时列边界仍是同一组。
     """
     if not grids:
@@ -298,17 +421,21 @@ def _render_grids(grids: list[list[list[str]]]) -> list[list[str]]:
 
 
 def build_goal_table_lines(data: Any, compact: bool = False) -> list[str]:
-    """渲染为**完整 8 列**一张网格（表头 + `均` + 三向各两行）。
+    """渲染为**完整 8 列**一张网格（表头 + `均` + 三向各两行 + `球均赔`）。
 
     这是 `build_telegram_goal_table` 的单条消息形态（8 列一条，超 4096 抛
-    ``GoalTableTooLongError``）。版式与两页那两张**同构**，只是列不切。
+    ``GoalTableTooLongError``）。版式与三页那几张**同构**，只是列不切。
     """
     valid = validate_goal_table_data(data)
     return _render_grids([_grid_rows(valid, COLS, compact)])[0]
 
 
 def build_goal_table_pages_lines(data: Any, compact: bool = False) -> list[list[str]]:
-    """两页的行列表，一页一项；顺序固定 0~3 球 → 4/5/6/7+，**两页共用一套列宽**。"""
+    """三页的行列表，一页一项；顺序固定 0/1/2 球 → 3/4/5 球 → 6球/7+。
+
+    三页**共用一套列宽**（`_render_grids` 按传入全部 grid 的最长格算一次），
+    所以翻页时每个 `|` 都落在同一组显示列上。
+    """
     valid = validate_goal_table_data(data)
     return _render_grids(
         [_grid_rows(valid, cols, compact) for _no, cols in PAGE_SPECS]
@@ -318,9 +445,9 @@ def build_goal_table_pages_lines(data: Any, compact: bool = False) -> list[list[
 def build_goal_table_page_lines(
     data: Any, page_no: int, compact: bool = False
 ) -> list[str]:
-    """渲染**某一页**（4 列）。列宽与另一页共用，所以翻页时列不跳。
+    """渲染**某一页**（3/3/2 列）。列宽与另两页共用，所以翻页时列不跳。
 
-    `page_no` 取 1 或 2。
+    `page_no` 取 1、2 或 3。
     """
     spec = {no: cols for no, cols in PAGE_SPECS}.get(int(page_no))
     if spec is None:
@@ -353,7 +480,7 @@ def build_telegram_goal_table(
 
     返回值永远是单条字符串。渲染后的最终文本超过 Telegram 4096 上限时抛
     ``GoalTableTooLongError``——本函数不会静默截断，也不返回半张表。要发
-    固定两页请改用 ``build_telegram_goal_table_messages``（一页一条）。
+    固定三页请改用 ``build_telegram_goal_table_messages``（一页一条）。
     """
     message = _wrap_table_text(build_goal_table_text(data, compact=compact), use_html_pre)
     if len(message) > TELEGRAM_TEXT_LIMIT:
@@ -461,10 +588,11 @@ def _all_page_messages(
     notes: Iterable[str],
     use_html_pre: bool,
 ) -> list[str]:
-    """两页 -> 消息列表的**唯一**装配路径（Telegram 与纯文本共用）。
+    """三页 -> 消息列表的**唯一**装配路径（Telegram 与纯文本共用）。
 
-    每页先出自己的页码标题；``notes`` 只随第 1 页走，所以「出处行/缺项说明
-    全仓只出现一次」由这一处保证，两条出口不可能各写一份而漂移。
+    每页先出自己的页码标题（`1/3`、`2/3`、`3/3`）；``notes`` 只随第 1 页走，
+    所以「出处行/缺项说明/球均赔公式」全仓只出现一次，由这一处保证，两条出口
+    不可能各写一份而漂移。
     """
     limit = int(max_len or TELEGRAM_TEXT_LIMIT)
     pages = build_goal_table_pages_lines(data, compact=compact)
@@ -491,13 +619,13 @@ def build_telegram_goal_table_messages(
     title: str = DEFAULT_TITLE,
     notes: Iterable[str] = (),
 ) -> list[str]:
-    """渲染成**固定两页**的 Telegram 消息，一页一条。
+    """渲染成**固定三页**的 Telegram 消息，一页一条。
 
-    第 1 页 0球~3球、第 2 页 4球~7+（切分点与 ``score_matrices`` 一致），
-    每页各自重挂表头与 7 个行标签、按本页 4 列独立算列宽。``notes``
-    （出处行 / 缺项说明）只挂在第 1 页，第 2 页不重复。
+    第 1 页 0/1/2 球、第 2 页 3/4/5 球、第 3 页 6球/7+（切分点与
+    ``score_matrices`` 一致）；每页各自重挂表头与 7 个行标签、共用一套列宽。
+    ``notes``（出处行 / 缺项说明）只挂在第 1 页，第 2/3 页不重复。
 
-    正常情况下返回长度恰为 2 的列表；某页仍超过 ``max_len`` 时该页按行再拆，
+    正常情况下返回长度恰为 3 的列表；某页仍超过 ``max_len`` 时该页按行再拆，
     单行本身装不下时抛 ``GoalTableTooLongError``——宁可报错，也不把一行劈成
     两半破坏对齐。
     """
@@ -511,7 +639,7 @@ def build_goal_table_messages_text(
     title: str = DEFAULT_TITLE,
     notes: Iterable[str] = (),
 ) -> list[str]:
-    """纯文本（无围栏）的**固定两页**结果，供 Streamlit/日志按页展示。"""
+    """纯文本（无围栏）的**固定三页**结果，供 Streamlit/日志按页展示。"""
     return _all_page_messages(data, compact, max_len, title, notes, False)
 
 
@@ -703,17 +831,21 @@ def build_goal_table_section(
     source_note: str = "",
     max_len: int = TELEGRAM_TEXT_LIMIT,
 ) -> list[str]:
-    """组装成可直接发给 Telegram 的**固定两页**段落（一页一条）。
+    """组装成可直接发给 Telegram 的**固定三页**段落（一页一条）。
 
-    标题、压缩说明、出处行与缺口说明全部只挂在第 1 页；第 2 页只有自己的
-    页码标题和表体，所以「同一信息全仓只出现一次」。缺口说明永远在，缺数据
-    不可能被当成「整表正常」。
+    标题、压缩说明、出处行、球均赔公式与缺口说明全部只挂在第 1 页；第 2/3 页
+    只有自己的页码标题和表体，所以「同一信息全仓只出现一次」。缺口说明永远在，
+    缺数据不可能被当成「整表正常」。
+
+    球均赔公式（``BALL_MEAN_NOTE``）放在这里而不是每页表尾：它是**一次**口径
+    说明，三页各印一遍就是同一句话出现三次。
     """
     notes: list[str] = []
     if compact:
         notes.append("窄屏压缩：赔率保留≤2位小数（22.02/22.39/21.85 仍可区分）")
     if source_note:
         notes.append(source_note)
+    notes.append(BALL_MEAN_NOTE)
     notes.append(format_goal_table_coverage_note(data))
     return build_telegram_goal_table_messages(
         data,

@@ -65,6 +65,12 @@ FULL_EXPECTED_LINES = [
     '|         |    8.74    |            |    5.75    |            |   11.60    |            |            |            |',
     '| 【负】  |     —      |    0-1     |    0-2     | 1-2 / 0-3  |    1-3     |    2-3     |     —      |     —      |',
     '|         |            |    7.80    |   12.30    | 9.23/22.39 |   17.39    |   21.33    |            |            |',
+    # 球均赔（用户 2026-12-06 要求）：该列比分总赔率 ÷ 该列总进球数，0球列 ÷3。
+    #   0球 8.74÷3=2.9133→2.91；1球 (7.65+7.80)÷2=7.725→7.72（四舍六入五成双）
+    #   2球 (11.79+5.75+12.30)÷6=4.9733→4.97；3球 (9.12+22.02+9.23+22.39)÷12=5.23
+    #   4球 (16.82+11.60+17.39)÷12=3.8175→3.82；5球 (21.85+21.33)÷10=4.318→4.32
+    #   6球/7+ 该列无任何有价比分 → 分母 0 → `—`
+    '| 球均赔  |    2.91    |    7.72    |    4.97    |    5.23    |    3.82    |    4.32    |     —      |     —      |',
 ]
 FULL_LINE_WIDTH = 115
 
@@ -96,7 +102,9 @@ def test_d1_all_ascii_table_lines_have_identical_display_width() -> None:
     )
     assert lines[1].split("|")[1].strip() == "均"
     assert lines[1].split("|")[2].strip() == "9.99"
-    assert len(lines) == 8
+    # 7 行旧结构 + 表尾 `球均赔` 一行 = 9 行。
+    assert len(lines) == 9
+    assert lines[-1].split("|")[1].strip() == tgt.BALL_MEAN_LABEL
     assert _line_widths(lines) == {tgt.display_width(lines[0])}
     # 原生 len() 并不相等 —— 这正是 D1 的缺陷本身（'项' 1 字符占 2 列）。
     assert len({len(line) for line in lines}) > 1
@@ -274,48 +282,53 @@ def test_d4_overlong_raises_clear_exception_instead_of_400() -> None:
 
 
 def test_d4_overlong_splits_into_messages_under_limit() -> None:
-    """每页各 4 列仍超长时，页内按行兜底——每条都 <= 4096 且表头随块重挂。"""
+    """每页仍超长时，页内按行兜底——每条都 <= 4096 且表头随块重挂。"""
     messages = tgt.build_telegram_goal_table_messages(_overlong_data(30))
-    assert len(messages) > 2, [len(m) for m in messages]
+    assert len(messages) > 3, [len(m) for m in messages]
     assert all(len(message) <= tgt.TELEGRAM_TEXT_LIMIT for message in messages)
-    page1_chunks = 0
-    page2_seen = 0
+    per_page: dict[str, int] = {}
     for message in messages:
         # 每块 = 页标题 + 自己的 <pre> 包装，单独发出去就是合法表格。
         head, _, wrapped = message.partition("\n")
         assert head.startswith("⚽【0球~7+ 均赔/比分表】")
-        assert ("（1/2）" in head) != ("（2/2）" in head)
-        page1_chunks += "（1/2）" in head
-        page2_seen += "（2/2）" in head
+        marks = [f"（{no}/3）" in head for no in (1, 2, 3)]
+        assert sum(marks) == 1, head
+        page = next(f"（{no}/3）" for no, hit in zip((1, 2, 3), marks) if hit)
+        per_page[page] = per_page.get(page, 0) + 1
         assert wrapped.startswith("<pre>") and wrapped.endswith("</pre>")
         rows = html.unescape(wrapped[len("<pre>"):-len("</pre>")]).split("\n")
         assert rows[0].startswith("|") and "进球" in rows[0]
         assert len(rows) >= 2       # 表头 + 至少一行
         assert len(_line_widths(rows)) == 1
-    assert page1_chunks >= 2 and page2_seen >= 2
+    # 三页都在，且每页都被拆成了多块（表体极端长）。
+    assert set(per_page) == {"（1/3）", "（2/3）", "（3/3）"}, per_page
+    assert all(count >= 2 for count in per_page.values()), per_page
 
 
-def test_d4_split_messages_rejoin_to_two_complete_pages() -> None:
-    """按页拼回来：页标题 + 本页 8 行表体，不加任何围栏/语言标识。"""
+def test_d4_split_messages_rejoin_to_three_complete_pages() -> None:
+    """按页拼回来：页标题 + 本页 9 行表体，不加任何围栏/语言标识。"""
     data = _sample_copy()
     pages = tgt.build_goal_table_messages_text(data)
-    assert len(pages) == 2
-    for index, (page, cols) in enumerate(zip(pages, (PAGE1_COLS, PAGE2_COLS)), 1):
+    assert len(pages) == 3
+    for index, (page, cols) in enumerate(
+        zip(pages, (PAGE1_COLS, PAGE2_COLS, PAGE3_COLS)), 1
+    ):
         lines = page.splitlines()
         assert lines[0] == tgt.page_title(TITLE, cols, index)
-        # 纯文本只锁表体：第 1 行起就是本页 8 行，不许夹围栏或语言标识。
+        # 纯文本只锁表体：第 1 行起就是本页 9 行，不许夹围栏或语言标识。
         assert lines[1:] == tgt.build_goal_table_page_lines(data, index)
         assert len(lines) == len(ROW_LABELS) + 1
         assert not any(line.strip() in ("```", "```text") for line in lines)
-        assert all(line.count("|") == 6 for line in lines[1:])
+        assert all(line.count("|") == len(cols) + 2 for line in lines[1:])
 
 
-def test_d4_short_table_still_returns_two_page_messages() -> None:
-    """短表也不许合成一条：固定两页是版式契约，与长度无关。"""
+def test_d4_short_table_still_returns_three_page_messages() -> None:
+    """短表也不许合成一条：固定三页是版式契约，与长度无关。"""
     messages = tgt.build_telegram_goal_table_messages(SAMPLE)
-    assert len(messages) == 2
-    assert messages[0].startswith("⚽【0球~7+ 均赔/比分表】0球~3球（1/2）")
-    assert messages[1].startswith("⚽【0球~7+ 均赔/比分表】4球~7+（2/2）")
+    assert len(messages) == 3
+    assert messages[0].startswith("⚽【0球~7+ 均赔/比分表】0球~2球（1/3）")
+    assert messages[1].startswith("⚽【0球~7+ 均赔/比分表】3球~5球（2/3）")
+    assert messages[2].startswith("⚽【0球~7+ 均赔/比分表】6球~7+（3/3）")
 
 
 def test_d4_unsplittable_row_raises_rather_than_being_cut() -> None:
@@ -340,6 +353,162 @@ def test_d4_docstring_documents_the_single_message_contract() -> None:
     doc = tgt.build_telegram_goal_table.__doc__ or ""
     assert "单条" in doc
     assert "build_telegram_goal_table_messages" in doc
+
+
+# ==================================================== D8 每一页恰好出现一次
+def _delivered_messages(
+    monkeypatch: pytest.MonkeyPatch, *, via_section: bool = False
+) -> list[str]:
+    """走真实 `send_tg` -> stub 的 `_tg_post`，返回**实际投递**的每条正文。
+
+    刻意不 stub 掉 `send_tg` / `split_tg_html_preserving_pre` / 渲染器：
+    「同一页被推两遍」正是发生在这一段链上（分页符 → HTML 渲染 → 切块 → 逐条发送），
+    把中间任一环换掉，这条守卫就测不到它要守的东西。
+
+    ``via_section=True`` 走生产入口 `build_goal_table_section`（带出处行、球均赔
+    公式与缺口说明）；默认只给三页表体。
+    """
+    import app_v84_hermes as app
+    import blade_deepseek_pipeline as pipe
+
+    pages = (
+        tgt.build_goal_table_section(SAMPLE, compact=True, use_html_pre=False)
+        if via_section
+        else tgt.build_goal_table_messages_text(SAMPLE)
+    )
+    sections = pipe.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
+        title_line="[周六001] 甲队 vs 乙队 2026-11-28 03:30",
+        goal_table_tg_lines=pages,
+        mkt_over_theo_tg_lines=["📉【市热超理论专表】", "  条数: 22"],
+        heat_tg_lines=["🔥【市热对照】", "  市热 6 项｜市短 19 项"],
+        desc_lines=["DeepSeek 数据分析研判报告", "  正文一段。"],
+    )
+    html = pipe.DeepSeekAnalyzer.format_matrix_dual_prejudge_html("\n\n".join(sections))
+
+    posted: list[str] = []
+
+    def _fake_post(url, payload):
+        posted.append(str(payload.get("text") or ""))
+        return True
+
+    monkeypatch.setattr(app, "_tg_post", _fake_post)
+    monkeypatch.setattr(app, "SNIPER_BOT_TOKEN", "123456789:" + "A" * 30)
+    monkeypatch.setattr(app, "current_tg_chat_id", lambda: "1")
+    monkeypatch.setattr(app.time, "sleep", lambda *_a: None)
+    app.reset_tg_delivery_state()
+    try:
+        assert app.send_tg(html, parse_mode="HTML") is True
+    finally:
+        app.reset_tg_delivery_state()
+    return posted
+
+
+def test_d8_every_page_is_delivered_exactly_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """三页各出现**恰好一次**——这是「同一页重复推送」的回归钉子。
+
+    反向：让 `_send_chunk` 在传输失败时把同一块换纯文本再投一遍（旧行为），
+    或让 `_tg_post` 在响应超时时重投同一 payload，本断言立刻红。
+    """
+    posted = _delivered_messages(monkeypatch)
+    joined = "\n".join(posted)
+    for title in (PAGE1_TITLE, PAGE2_TITLE, PAGE3_TITLE):
+        assert joined.count(title) == 1, (title, joined.count(title), posted)
+    # 每页的**整页表体**也各只出现一次（标题相同但表体不同的重复同样会红）。
+    for page_no in (1, 2, 3):
+        body = "\n".join(tgt.build_goal_table_page_lines(SAMPLE, page_no)[1:])
+        holders = [text for text in posted if body in text]
+        assert len(holders) == 1, f"第 {page_no} 页表体出现在 {len(holders)} 条消息里"
+
+
+def test_d8_ball_mean_note_is_delivered_exactly_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """球均赔公式同样只出现一次（挂在第 1 页），不会随三页各印一遍。"""
+    posted = _delivered_messages(monkeypatch, via_section=True)
+    joined = "\n".join(posted)
+    assert joined.count(tgt.BALL_MEAN_NOTE) == 1, joined.count(tgt.BALL_MEAN_NOTE)
+
+
+def test_d8_transport_failure_never_resends_the_same_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """发送层对**投递状态未知**的失败绝不重投同一块内容。
+
+    缺陷现场（用户实机日志）：`4球~7+（2/2）` 连续出现两次完整重复。根因不在装配
+    与切分（三页各只出现一次，`test_d8_every_page_is_delivered_exactly_once`
+    已钉住），而在发送层——它把「没拿到成功响应」一律当成「没发出去」，于是：
+
+      1. `_tg_post` 对读阶段 `Timeout` 重试同一 payload（请求已落库，响应丢了）；
+      2. `_send_chunk` 在传输失败时把同一块**换成纯文本**再投一遍。
+
+    两种都会让同一页在聊天里出现两遍。修法是把这两种失败与「Telegram 明确拒绝
+    （400 can't parse entities）」区分开：只有后者证明这一条**确定没送达**，
+    也只有它允许重发。
+    """
+    import app_v84_hermes as app
+
+    posted: list[dict] = []
+    attempts = {"n": 0}
+
+    def _fail_once(url, payload):
+        posted.append(dict(payload))
+        attempts["n"] += 1
+        # 第一次：传输层失败（False），第二次之后成功。旧实现在这里会把同一块
+        # 换纯文本再投一遍，于是 posted 里出现同一个页标题两次。
+        return attempts["n"] != 1
+
+    page = (
+        '<b>[周六001] 甲队 vs 乙队</b>\n'
+        '⚽【0球~7+ 均赔/比分表】0球~2球（1/3）\n'
+        '<pre>|  进球   |  0球  |\n| 球均赔  | 2.91  |</pre>'
+    )
+    monkeypatch.setattr(app, "_tg_post", _fail_once)
+    monkeypatch.setattr(app, "SNIPER_BOT_TOKEN", "123456789:" + "A" * 30)
+    monkeypatch.setattr(app, "current_tg_chat_id", lambda: "1")
+    monkeypatch.setattr(app.time, "sleep", lambda *_a: None)
+    app.reset_tg_delivery_state()
+    try:
+        ok = app.send_tg(page, parse_mode="HTML")
+    finally:
+        app.reset_tg_delivery_state()
+
+    # 没送达就如实报 False——这一次调用不产生「重复的那一条」。
+    assert ok is False
+    assert len(posted) == 1, [p.get("parse_mode") for p in posted]
+    assert "0球~2球（1/3）" in posted[0]["text"]
+    # 纯文本重投（旧行为）会多出第二条，这里一个都不能有。
+    assert not any(p.get("parse_mode") is None for p in posted), posted
+
+
+def test_d8_response_timeout_is_not_retried_as_a_resend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`_tg_post` 对响应超时返回 `'UNKNOWN'`，一次都不重投同一 payload。"""
+    import requests
+
+    import app_v84_hermes as app
+
+    payloads: list[dict] = []
+
+    class _TimeoutSession:
+        """请求已送达，但读响应超时（Telegram 侧可能已经落库）。"""
+
+        def post(self, url, *args, **kwargs):
+            payloads.append(dict(kwargs.get("json") or {}))
+            raise requests.exceptions.Timeout("read timeout after delivery")
+
+    monkeypatch.setattr(app, "TG_PROXIES", None)
+    monkeypatch.setattr(app, "_TG_SESSION_DIRECT", _TimeoutSession())
+    monkeypatch.setattr(app.time, "sleep", lambda *_a: None)
+    app.reset_tg_delivery_state()
+    try:
+        result = app._tg_post(
+            "https://api.telegram.org/bottest/sendMessage",
+            {"chat_id": "1", "text": "PAGE-2", "parse_mode": "HTML"},
+        )
+    finally:
+        app.reset_tg_delivery_state()
+
+    assert result == "UNKNOWN", result
+    assert len(payloads) == 1, f"同一 payload 被投了 {len(payloads)} 次"
 
 
 # ================================================================== D5 复用发送通道
@@ -389,6 +558,165 @@ def test_d5_no_hardcoded_telegram_token() -> None:
     assert re.search(r"\b\d{8,10}:[A-Za-z0-9_-]{33,}\b", source) is None
     assert "TELEGRAM_BOT_TOKEN" not in source
 
+
+# ============================================================ D7 球均赔
+# 用户 2026-12-06 原话：
+#   「每张表的最下面必须显示球均赔率，即球均赔=该列总比分总赔率除以该列总进球数，
+#     0球球均赔固定该列比分除以3」
+#   「0球列按该列比分总赔率 ÷3」
+def _ball_row(lines: list[str]) -> list[str]:
+    """取表尾 `球均赔` 那一行的各列文本。"""
+    row = lines[-1]
+    assert row.split("|")[1].strip() == tgt.BALL_MEAN_LABEL, row
+    return [cell.strip() for cell in row.split("|")[2:-1]]
+
+
+def test_d7_ball_mean_is_last_row_of_the_whole_table() -> None:
+    """`球均赔` 是整张表的**最后一行**（7 行比分结构之后），不是某个方向的行。"""
+    lines = tgt.build_goal_table_lines(SAMPLE)
+    assert lines[-1].split("|")[1].strip() == "球均赔"
+    # 它前面一行是【负】方向的赔率行。
+    assert lines[-2].startswith("|         |")
+    assert lines[-3].split("|")[1].strip() == "【负】"
+
+
+def test_d7_column_formula_matches_hand_computation() -> None:
+    """逐列算例：分子=该列所有有价赔率之和，分母=该列总进球数（0球列固定 3）。
+
+    手算（SAMPLE）：
+      0球 8.74 ÷ 3            = 2.9133… → 2.91   （用户指定 ÷3，不是 ÷0）
+      1球 (7.65+7.80) ÷ (1+1)= 7.725    → 7.72
+      2球 (11.79+5.75+12.30) ÷ (2+2+2) = 29.84/6 = 4.9733… → 4.97
+      3球 (9.12+22.02+9.23+22.39) ÷ 12 = 62.76/12 = 5.23
+      4球 (16.82+11.60+17.39) ÷ 12     = 45.81/12 = 3.8175 → 3.82
+      5球 (21.85+21.33) ÷ (5+5)        = 43.18/10 = 4.318   → 4.32
+      6球 / 7+ 无任何有价比分 → `—`
+    """
+    parts = {col: tgt.column_ball_mean_parts(SAMPLE, col) for col in tgt.COLS}
+    assert parts["0球"] == (8.74, 3)
+    assert parts["1球"] == (pytest.approx(15.45), 2)
+    assert parts["2球"] == (pytest.approx(29.84), 6)
+    assert parts["3球"] == (pytest.approx(62.76), 12)
+    assert parts["4球"] == (pytest.approx(45.81), 12)
+    assert parts["5球"] == (pytest.approx(43.18), 10)
+    assert parts["6球"] == (0.0, 0)
+    assert parts["7+"] == (0.0, 0)
+
+    assert tgt.column_ball_mean(SAMPLE, "0球") == pytest.approx(8.74 / 3)
+    assert tgt.column_ball_mean(SAMPLE, "1球") == pytest.approx(15.45 / 2)
+    assert tgt.column_ball_mean(SAMPLE, "2球") == pytest.approx(29.84 / 6)
+    assert tgt.column_ball_mean(SAMPLE, "3球") == pytest.approx(62.76 / 12)
+    assert tgt.column_ball_mean(SAMPLE, "4球") == pytest.approx(45.81 / 12)
+    assert tgt.column_ball_mean(SAMPLE, "5球") == pytest.approx(43.18 / 10)
+    assert tgt.column_ball_mean(SAMPLE, "6球") is None
+    assert tgt.column_ball_mean(SAMPLE, "7+") is None
+
+    # 渲染出来的那一行（compact 下 ≤2 位小数）与上面的浮点值一致。
+    assert _ball_row(tgt.build_goal_table_lines(SAMPLE)) == [
+        "2.91", "7.72", "4.97", "5.23", "3.82", "4.32", "—", "—",
+    ]
+
+
+def test_d7_zero_ball_column_divides_by_three_not_by_goals() -> None:
+    """0球列的除数**固定 3**：即使用户给的赔率变了，除数仍是 3。"""
+    data = {key: {col: "-" for col in tgt.COLS} for key in tgt.DATA_KEYS}
+    data["draw_score"]["0球"] = "0-0"
+    data["draw_odds"]["0球"] = "9.00"
+    numerator, denominator = tgt.column_ball_mean_parts(data, "0球")
+    assert numerator == 9.00
+    assert denominator == tgt.ZERO_BALL_DIVISOR == 3
+    assert tgt.column_ball_mean(data, "0球") == pytest.approx(3.0)
+    # 反向：按「该列总进球数」算会除以 0（0-0 是 0 球）→ 整列变 `—`，
+    # 渲染出的就不是 3.00 了。这条断言把「÷3」钉成不是巧合。
+    assert _ball_row(tgt.build_goal_table_lines(data))[0] == "3.00"
+
+
+def test_d7_other_scores_count_as_seven_goals_in_the_seventh_column() -> None:
+    """7+ 列里每个「其它」给分母 +7（`score_matrices.OTHER_SCORES` 的既有口径）。"""
+    data = {key: {col: "-" for col in tgt.COLS} for key in tgt.DATA_KEYS}
+    data["win_score"]["7+"] = "5-2 胜其它"
+    data["win_odds"]["7+"] = "16.00 47.10"
+    numerator, denominator = tgt.column_ball_mean_parts(data, "7+")
+    # 5-2 是 7 球、胜其它按 7 球 → 分母 14；分子 16.00+47.10。
+    assert numerator == pytest.approx(63.10)
+    assert denominator == 14
+    assert tgt.column_ball_mean(data, "7+") == pytest.approx(63.10 / 14)
+    # 「其它」的三种写法（其它/其他）都按 7 球计。
+    for token in ("胜其它", "胜其他", "平其它", "平其他", "负其它", "负其他"):
+        row = {key: {col: "-" for col in tgt.COLS} for key in tgt.DATA_KEYS}
+        row["win_score"]["7+"] = token
+        row["win_odds"]["7+"] = "20.00"
+        _num, den = tgt.column_ball_mean_parts(row, "7+")
+        assert den == 7, (token, den)
+        assert _num == pytest.approx(20.0)
+
+
+def test_d7_missing_odds_are_excluded_from_both_numerator_and_denominator() -> None:
+    """缺赔率的格子既不进分子也不进分母——「没抓到」不许摊薄进球数。"""
+    data = {key: {col: "-" for col in tgt.COLS} for key in tgt.DATA_KEYS}
+    data["win_score"]["2球"] = "2-0"
+    data["win_odds"]["2球"] = "11.00"
+    data["draw_score"]["2球"] = "1-1"      # 有比分但没赔率
+    data["draw_odds"]["2球"] = "-"
+    data["lose_score"]["2球"] = "0-2"
+    data["lose_odds"]["2球"] = "12.00"
+    numerator, denominator = tgt.column_ball_mean_parts(data, "2球")
+    assert numerator == pytest.approx(23.00)   # 11.00 + 12.00，不含 1-1
+    assert denominator == 4                    # 2+2，1-1 那两球不算进来
+    assert tgt.column_ball_mean(data, "2球") == pytest.approx(5.75)
+
+
+def test_d7_column_without_any_odds_renders_dash_not_zero() -> None:
+    """该列无任何有效赔率 → 除数为 0 → `—`，绝不写 0.00。"""
+    data = {key: {col: "-" for col in tgt.COLS} for key in tgt.DATA_KEYS}
+    data["win_score"]["4球"] = "3-1"
+    data["win_odds"]["4球"] = "-"
+    assert tgt.column_ball_mean(data, "4球") is None
+    row = _ball_row(tgt.build_goal_table_lines(data))
+    assert row[tgt.COLS.index("4球")] == "—"
+    assert "0.00" not in "\n".join(tgt.build_goal_table_lines(data))
+
+
+def test_d7_division_by_zero_never_crashes() -> None:
+    """除数为 0 的三种来源（无比分/无比分有赔率/0球空列）一律返回 None，不抛异常。"""
+    empty = {key: {col: "-" for col in tgt.COLS} for key in tgt.DATA_KEYS}
+    for col in tgt.COLS:
+        assert tgt.column_ball_mean(empty, col) is None
+    # 有赔率但没有对应比分（赔率比比分多）→ 那个赔率没有进球数，不计入，
+    # 于是整列没有有效项 → None。绝不猜一个进球数。
+    orphan = {key: {col: "-" for col in tgt.COLS} for key in tgt.DATA_KEYS}
+    orphan["win_odds"]["5球"] = "30.00"
+    assert tgt.column_ball_mean(orphan, "5球") is None
+    # 整表渲染不抛，且该列是 `—`。
+    lines = tgt.build_goal_table_lines(empty)
+    assert len(lines) == len(ROW_LABELS)
+
+
+def test_d7_ball_mean_uses_raw_floats_and_formats_via_fmt_num() -> None:
+    """计算用原始浮点值，显示走 `_fmt_num`（compact 下 ≤2 位小数）。"""
+    data = {key: {col: "-" for col in tgt.COLS} for key in tgt.DATA_KEYS}
+    data["win_score"]["1球"] = "1-0"
+    data["win_odds"]["1球"] = "7.654321"
+    value = tgt.column_ball_mean(data, "1球")
+    assert value == pytest.approx(7.654321)
+    # 非 compact：定点 2 位。
+    assert _ball_row(tgt.build_goal_table_lines(data))[1] == "7.65"
+    # compact：2 位小数去尾随 0，仍是同一个量级（不会压成 1 位）。
+    compact_row = _ball_row(tgt.build_goal_table_lines(data, compact=True))
+    assert compact_row[1] == "7.65"
+
+
+def test_d7_cell_text_cannot_break_the_ball_mean_row() -> None:
+    """球均赔行和别行一样走网格：格子里的 `|`/换行不会把它劈出额外列。"""
+    data = _sample_copy()
+    data["win_score"]["3球"] = "2-1|3-0"
+    data["win_odds"]["3球"] = "9.12|22.02"
+    lines = tgt.build_goal_table_lines(data)
+    for line in lines:
+        assert line.count("|") == 10
+    # `2-1|3-0` 被换成 `2-1/3-0` 仍是两个比分：3球 列 (9.12+22.02+9.23+22.39)
+    # ÷ (3+3+3+3) = 62.76/12 = 5.23，与没有竖线时一致。
+    assert _ball_row(lines)[3] == "5.23"
 
 # ================================================================== D6 竖线防护
 def test_d6_pipe_in_cell_cannot_break_table() -> None:
@@ -484,13 +812,28 @@ def test_build_data_buckets_total_goals_by_colour() -> None:    # 6-1 是 7 球 
 # =========================================================== Telegram 段落
 def test_section_keeps_gap_note_visible() -> None:
     messages = tgt.build_goal_table_section(SAMPLE, compact=True, use_html_pre=False)
-    assert len(messages) == 2
+    assert len(messages) == 3
     text = messages[0]
     assert text.startswith("⚽【0球~7+ 均赔/比分表】")
     assert "窄屏压缩：赔率保留≤2位小数" in text
     assert "数据缺口（表内显示为 —）" in text
     assert "均 6球、7+" in text
     assert "|  进球   |" in text
+
+
+def test_ball_mean_formula_note_appears_exactly_once_on_page_one() -> None:
+    """球均赔的公式解释只在第 1 页出现一次，第 2/3 页不重复。"""
+    messages = tgt.build_goal_table_section(SAMPLE, compact=True, use_html_pre=False)
+    assert len(messages) == 3
+    joined = "\n".join(messages)
+    assert joined.count(tgt.BALL_MEAN_NOTE) == 1, joined
+    assert tgt.BALL_MEAN_NOTE in messages[0]
+    assert tgt.BALL_MEAN_NOTE not in messages[1]
+    assert tgt.BALL_MEAN_NOTE not in messages[2]
+    # 这句话必须自证公式：分子是比分总赔率、分母是总进球数、0球列除 3。
+    assert "比分总赔率" in tgt.BALL_MEAN_NOTE
+    assert "总进球数" in tgt.BALL_MEAN_NOTE
+    assert "0球列÷3" in tgt.BALL_MEAN_NOTE
 
 
 def test_section_is_html_safe() -> None:
@@ -503,129 +846,196 @@ def test_section_is_html_safe() -> None:
     assert "&amp;" in joined
 
 
-# ================================================================== 固定两页
-# 硬性要求：0球~7+ 表从 8 列单条改成**固定两页**。
-#   第 1 页 0球 1球 2球 3球（1/2）；第 2 页 4球 5球 6球 7+（2/2）。
+# ================================================================== 固定三页
+# 硬性要求（用户 2026-12-06）：0球~7+ 表从**固定两页**改成**固定三页**，
+# 严格按 0球→7+ 升序，8 列拆 3/3/2：
+#   第 1 页 0球 1球 2球（1/3）；第 2 页 3球 4球 5球（2/3）；第 3 页 6球 7+（3/3）。
 # 切分点沿用 score_matrices.GOAL_MATRIX_PAGE_SPECS，不按长度自动决定。
-PAGE1_COLS = ("0球", "1球", "2球", "3球")
-PAGE2_COLS = ("4球", "5球", "6球", "7+")
+PAGE1_COLS = ("0球", "1球", "2球")
+PAGE2_COLS = ("3球", "4球", "5球")
+PAGE3_COLS = ("6球", "7+")
 TITLE = "⚽【0球~7+ 均赔/比分表】"
-PAGE1_TITLE = f"{TITLE}0球~3球（1/2）"
-PAGE2_TITLE = f"{TITLE}4球~7+（2/2）"
+PAGE1_TITLE = f"{TITLE}0球~2球（1/3）"
+PAGE2_TITLE = f"{TITLE}3球~5球（2/3）"
+PAGE3_TITLE = f"{TITLE}6球~7+（3/3）"
 
 # 每页完整渲染：与 `市均前15·进球赔率矩阵` **同构**，行 = 进球行头 + 均 +
-# 三向各两行（上半行比分、下半行赔率）。**两页共用一套列宽**（按两页全部
-# 格子里最长者算），所以两页的 `|` 落在同一组显示列上、行宽都是 63。
+# 三向各两行（上半行比分、下半行赔率）+ 表尾 `球均赔`。**三页共用一套列宽**
+# （按三页全部格子里最长者算），所以三页的 `|` 落在同一组显示列上；
+# 3 列的两页行宽都是 50，2 列的页是 37（列数不同，列宽相同）。
 PAGE1_EXPECTED_LINES = [
-    '|  进球   |    0球     |    1球     |    2球     |    3球     |',
-    '|   均    |    2.91    |    7.72    |    4.97    |    5.23    |',
-    '| 【胜】  |     —      |    1-0     |    2-0     | 2-1 / 3-0  |',
-    '|         |            |    7.65    |   11.79    | 9.12/22.02 |',
-    '| 【平】  |    0-0     |     —      |    1-1     |     —      |',
-    '|         |    8.74    |            |    5.75    |            |',
-    '| 【负】  |     —      |    0-1     |    0-2     | 1-2 / 0-3  |',
-    '|         |            |    7.80    |   12.30    | 9.23/22.39 |',
+    '|  进球   |    0球     |    1球     |    2球     |',
+    '|   均    |    2.91    |    7.72    |    4.97    |',
+    '| 【胜】  |     —      |    1-0     |    2-0     |',
+    '|         |            |    7.65    |   11.79    |',
+    '| 【平】  |    0-0     |     —      |    1-1     |',
+    '|         |    8.74    |            |    5.75    |',
+    '| 【负】  |     —      |    0-1     |    0-2     |',
+    '|         |            |    7.80    |   12.30    |',
+    '| 球均赔  |    2.91    |    7.72    |    4.97    |',
 ]
-PAGE_WIDTH = 63
+PAGE_WIDTH = 50
 
 PAGE2_EXPECTED_LINES = [
-    '|  进球   |    4球     |    5球     |    6球     |     7+     |',
-    '|   均    |    3.82    |    4.32    |     —      |     —      |',
-    '| 【胜】  |    3-1     |    3-2     |     —      |     —      |',
-    '|         |   16.82    |   21.85    |            |            |',
-    '| 【平】  |    2-2     |     —      |     —      |     —      |',
-    '|         |   11.60    |            |            |            |',
-    '| 【负】  |    1-3     |    2-3     |     —      |     —      |',
-    '|         |   17.39    |   21.33    |            |            |',
+    '|  进球   |    3球     |    4球     |    5球     |',
+    '|   均    |    5.23    |    3.82    |    4.32    |',
+    '| 【胜】  | 2-1 / 3-0  |    3-1     |    3-2     |',
+    '|         | 9.12/22.02 |   16.82    |   21.85    |',
+    '| 【平】  |     —      |    2-2     |     —      |',
+    '|         |            |   11.60    |            |',
+    '| 【负】  | 1-2 / 0-3  |    1-3     |    2-3     |',
+    '|         | 9.23/22.39 |   17.39    |   21.33    |',
+    '| 球均赔  |    5.23    |    3.82    |    4.32    |',
 ]
 
-#: 行标签列：`进球` 行头 + `均` + 三向各一行（下半行标签留空）。
-ROW_LABELS = ["进球", "均", "【胜】", "", "【平】", "", "【负】", ""]
+PAGE3_EXPECTED_LINES = [
+    '|  进球   |    6球     |     7+     |',
+    '|   均    |     —      |     —      |',
+    '| 【胜】  |     —      |     —      |',
+    '|         |            |            |',
+    '| 【平】  |     —      |     —      |',
+    '|         |            |            |',
+    '| 【负】  |     —      |     —      |',
+    '|         |            |            |',
+    '| 球均赔  |     —      |     —      |',
+]
+PAGE3_WIDTH = 37
+
+#: 行标签列：`进球` 行头 + `均` + 三向各一行（下半行标签留空）+ 表尾 `球均赔`。
+ROW_LABELS = ["进球", "均", "【胜】", "", "【平】", "", "【负】", "", "球均赔"]
 
 
 def test_page_specs_match_the_score_matrices_split() -> None:
     """切分点必须与 score_matrices.GOAL_MATRIX_PAGE_SPECS 完全一致（不另行发明）。"""
     import score_matrices as sm
 
-    assert [no for no, _cols in tgt.PAGE_SPECS] == [1, 2]
+    assert [no for no, _cols in tgt.PAGE_SPECS] == [1, 2, 3]
     assert tuple(cols for _no, cols in tgt.PAGE_SPECS) == tuple(
         cols for _no, cols in sm.GOAL_MATRIX_PAGE_SPECS
     )
-    assert tgt.PAGE_TOTAL == 2
+    assert tgt.PAGE_TOTAL == 3
 
 
-def test_page1_renders_exactly_the_hand_computed_four_columns() -> None:
-    """第 1 页指定列 = 0球/1球/2球/3球，逐行整行比对（含列宽）。"""
+def test_page_specs_are_strictly_ascending_0_to_7plus() -> None:
+    """三页顺序必须严格 0球→7+，8 列一个不少、一个不重、一个不跳。"""
+    flat = [col for _no, cols in tgt.PAGE_SPECS for col in cols]
+    assert flat == tgt.COLS, flat
+    assert [len(cols) for _no, cols in tgt.PAGE_SPECS] == [3, 3, 2]
+    assert [no for no, _cols in tgt.PAGE_SPECS] == [1, 2, 3]
+
+
+def test_page1_renders_exactly_the_hand_computed_three_columns() -> None:
+    """第 1 页指定列 = 0球/1球/2球，逐行整行比对（含列宽与球均赔行）。"""
     lines = tgt.build_goal_table_page_lines(SAMPLE, 1)
     assert lines == PAGE1_EXPECTED_LINES
     assert _line_widths(lines) == {PAGE_WIDTH}
 
 
-def test_page2_renders_exactly_the_hand_computed_four_columns() -> None:
-    """第 2 页指定列 = 4球/5球/6球/7+，逐行整行比对（含列宽）。"""
+def test_page2_renders_exactly_the_hand_computed_three_columns() -> None:
+    """第 2 页指定列 = 3球/4球/5球，逐行整行比对（含列宽与球均赔行）。"""
     lines = tgt.build_goal_table_page_lines(SAMPLE, 2)
     assert lines == PAGE2_EXPECTED_LINES
     assert _line_widths(lines) == {PAGE_WIDTH}
 
 
+def test_page3_renders_exactly_the_hand_computed_two_columns() -> None:
+    """第 3 页指定列 = 6球/7+（本 fixture 两列全空，球均赔必须是 `—`）。"""
+    lines = tgt.build_goal_table_page_lines(SAMPLE, 3)
+    assert lines == PAGE3_EXPECTED_LINES
+    assert _line_widths(lines) == {PAGE3_WIDTH}
+
+
 def test_each_page_carries_the_group_header_and_two_rows_per_direction() -> None:
-    """行结构：`进球` 行头 + `均` + 三向各两行；**旧的六行独立标签已不存在**。
+    """行结构：`进球` 行头 + `均` + 三向各两行 + 表尾 `球均赔`；**旧的六行独立标签已不存在**。
 
     反向：把 `胜赔` 那种独立标签加回来 → 行标签序列不等 → 红。
     """
-    for page_no, cols in ((1, PAGE1_COLS), (2, PAGE2_COLS)):
+    for page_no, cols in ((1, PAGE1_COLS), (2, PAGE2_COLS), (3, PAGE3_COLS)):
         lines = tgt.build_goal_table_page_lines(SAMPLE, page_no)
         assert len(lines) == len(ROW_LABELS)
         assert lines[0].split("|")[1].strip() == "进球"
         assert [cell.strip() for cell in lines[0].split("|")[2:-1]] == list(cols)
         assert [line.split("|")[1].strip() for line in lines] == ROW_LABELS
-        # 每行分隔符个数固定：首尾各 1 个 + 4 个列间 = 6 个。
+        # 每行分隔符个数固定：首尾各 1 个 + 列间（列数 - 1）个。
         for line in lines:
-            assert line.count("|") == 6
+            assert line.count("|") == len(cols) + 2
 
 
-def test_both_pages_share_one_set_of_column_widths() -> None:
-    """两页共用一套列宽：`|` 落在同一组显示列上，行宽只有一个值。
+def test_ball_mean_row_is_the_last_row_of_every_page() -> None:
+    """`球均赔` 必须压在整张表最底部——它是逐列汇总，不是第 4 个方向。"""
+    for page_no in (1, 2, 3):
+        lines = tgt.build_goal_table_page_lines(SAMPLE, page_no)
+        assert lines[-1].split("|")[1].strip() == tgt.BALL_MEAN_LABEL, lines[-1]
+        # 它上面一行是【负】方向的赔率行，再上面才是【负】标签行。
+        assert lines[-3].split("|")[1].strip() == "【负】"
+
+
+def test_all_pages_share_one_set_of_column_widths() -> None:
+    """三页共用一套列宽：同一列数的页行宽相同，`|` 落在同一组显示列上。
 
     反向：改成每页各算一份列宽（`_render_grids` 里按单页取最长）→
-    第 2 页会比第 1 页窄，本断言与「`|` 位置相同」一起红。
+    列数相同的那两页行宽会不同，本断言与「`|` 位置相同」一起红。
+
+    第 3 页只有 2 列，行宽必然与 3 列的两页不同——这不是「列宽不一致」，
+    是列数不同。判据因此按**列数分组**：同一列数的页必须逐列同宽。
     """
     pages = tgt.build_goal_table_pages_lines(SAMPLE)
-    widths = {tgt.display_width(line) for page in pages for line in page}
-    assert widths == {PAGE_WIDTH}, widths
-    # `|` 的**显示列**位置在两页完全相同。不能比字符索引：一行里全角字符
-    # 数量不同，同样的显示列会落在不同字符下标上。
-    display_bounds = {
-        tuple(
-            tgt.display_width(line[:idx]) for idx, ch in enumerate(line) if ch == "|"
+    assert len(pages) == 3
+    by_ncols: dict[int, set[int]] = {}
+    bounds_by_ncols: dict[int, set[tuple[int, ...]]] = {}
+    for page in pages:
+        # 表头行 `| 进球 | a | b | c |`：pipes = 标签格 + 列数 + 1，
+        # 所以**球数列数** = pipes - 2。
+        ncols = page[0].count("|") - 2
+        by_ncols.setdefault(ncols, set()).update(tgt.display_width(line) for line in page)
+        bounds_by_ncols.setdefault(ncols, set()).update(
+            tuple(
+                tgt.display_width(line[:idx]) for idx, ch in enumerate(line) if ch == "|"
+            )
+            for line in page
         )
-        for page in pages
-        for line in page
-    }
-    assert len(display_bounds) == 1, [sorted(b) for b in list(display_bounds)[:3]]
+    # 3 列的两页：行宽与 `|` 边界完全一致。
+    assert by_ncols[3] == {PAGE_WIDTH}, by_ncols[3]
+    assert len(bounds_by_ncols[3]) == 1, sorted(bounds_by_ncols[3])[:3]
+    # 2 列的第 3 页：自己内部一致，且**每一列的列宽**与前两页相同。
+    assert by_ncols[2] == {PAGE3_WIDTH}, by_ncols[2]
+    assert len(bounds_by_ncols[2]) == 1, sorted(bounds_by_ncols[2])[:3]
+    three_col = next(iter(bounds_by_ncols[3]))
+    two_col = next(iter(bounds_by_ncols[2]))
+    # 每格宽度 = 相邻边界之差：标签列 10，其余 13。2 列页少一个 13。
+    assert [three_col[i + 1] - three_col[i] for i in range(len(three_col) - 1)] == [
+        10, 13, 13, 13,
+    ], three_col
+    assert [two_col[i + 1] - two_col[i] for i in range(len(two_col) - 1)] == [
+        10, 13, 13,
+    ], two_col
+    # 「同一套列宽」的实质判据：两页里每个球数列的宽度必须相等。
+    assert three_col[2] - three_col[1] == two_col[2] - two_col[1]
 
 
 def test_eight_column_line_and_pages_share_one_renderer() -> None:
-    """8 列整表与两页只按列切，不许有第二份渲染实现。"""
+    """8 列整表与三页只按列切，不许有第二份渲染实现。"""
     full = tgt.build_goal_table_lines(SAMPLE)
     pages = tgt.build_goal_table_pages_lines(SAMPLE)
-    # 两页的行标签序列与 8 列版逐行相同：同一套行构造，只是列切片。
-    for rows, cols in zip(pages, (PAGE1_COLS, PAGE2_COLS)):
+    # 三页的行标签序列与 8 列版逐行相同：同一套行构造，只是列切片。
+    for rows, cols in zip(pages, (PAGE1_COLS, PAGE2_COLS, PAGE3_COLS)):
         assert [line.split("|")[1] for line in rows] == [
             line.split("|")[1] for line in full
         ]
         for line in rows:
             assert len(line.split("|")[1:]) == len(cols) + 2
-    # 8 列版本仍是 8 列，单元格文本就是两页对应列的拼接。
+    # 8 列版本仍是 8 列，单元格文本就是三页对应列的拼接。
     assert len(full) == len(ROW_LABELS)
     assert all(line.count("|") == 10 for line in full)
     for index in range(len(full)):
         joined = [
-            rows[index].split("|")[2 + offset].strip()
+            cell
             for rows in pages
-            for offset in range(4)
+            for cell in rows[index].split("|")[2:-1]
         ]
-        assert [cell.strip() for cell in full[index].split("|")[2:-1]] == joined
+        assert [cell.strip() for cell in full[index].split("|")[2:-1]] == [
+            cell.strip() for cell in joined
+        ]
 
 
 def test_single_message_renderer_still_emits_full_eight_columns() -> None:
@@ -640,34 +1050,39 @@ def test_single_message_renderer_still_emits_full_eight_columns() -> None:
         tgt.build_telegram_goal_table(_overlong_data())
 
 
-def test_messages_are_two_with_page_titles_and_notes_only_on_page_one() -> None:
-    """两条消息，一页一条；出处行与缺项说明只在第 1 页出现一次。"""
+def test_messages_are_three_with_page_titles_and_notes_only_on_page_one() -> None:
+    """三条消息，一页一条；出处行与缺项说明只在第 1 页出现一次。"""
     note = "0球~7+ 表出处: 均赔源=6/8档 | 比分赔率=12项"
     gap_note = tgt.format_goal_table_coverage_note(SAMPLE)
     messages = tgt.build_goal_table_messages_text(SAMPLE, notes=[note, gap_note])
-    assert len(messages) == 2
-    first_lines, second_lines = [m.split("\n") for m in messages]
+    assert len(messages) == 3
+    first_lines, second_lines, third_lines = [m.split("\n") for m in messages]
     assert first_lines[0] == PAGE1_TITLE
     assert second_lines[0] == PAGE2_TITLE
+    assert third_lines[0] == PAGE3_TITLE
     assert first_lines[1:3] == [note, gap_note]
     assert note not in messages[1]
+    assert note not in messages[2]
     assert messages[0].count(gap_note) == 1
     assert gap_note not in messages[1]
+    assert gap_note not in messages[2]
 
 
 def test_page_title_keeps_the_original_table_name() -> None:
     """标题只加页码与列范围，表名本身一字不改。"""
     first = tgt.page_title(TITLE, PAGE1_COLS, 1)
     second = tgt.page_title(TITLE, PAGE2_COLS, 2)
-    assert first.startswith(TITLE) and second.startswith(TITLE)
+    third = tgt.page_title(TITLE, PAGE3_COLS, 3)
+    assert all(title.startswith(TITLE) for title in (first, second, third))
     assert first == PAGE1_TITLE
     assert second == PAGE2_TITLE
-    assert "1/2" in first and "2/2" in second
-    assert "0球~3球" in first and "4球~7+" in second
+    assert third == PAGE3_TITLE
+    assert "1/3" in first and "2/3" in second and "3/3" in third
+    assert "0球~2球" in first and "3球~5球" in second and "6球~7+" in third
 
 
 def test_page2_renders_every_row_even_when_every_cell_is_empty() -> None:
-    """只在第 1 页有数据、第 2 页全空时，第 2 页仍必须是完整的 8 行网格。"""
+    """只在第 1 页有数据、其余页全空时，那些页仍必须是完整的 9 行网格。"""
     data = {key: {col: "-" for col in tgt.COLS} for key in tgt.DATA_KEYS}
     data["avg"]["0球"] = "2.91"
     data["win_score"]["1球"] = "1-0"
@@ -679,19 +1094,23 @@ def test_page2_renders_every_row_even_when_every_cell_is_empty() -> None:
     # 上半行写 `—`、下半行留空——与市均前15 同一套空值写法。
     assert page2[1].split("|")[2].strip() == "—"
     assert page2[3].split("|")[2].strip() == ""
+    # 全空页的球均赔也必须是 `—`，绝不许写 0.00。
+    assert page2[-1].split("|")[1].strip() == tgt.BALL_MEAN_LABEL
+    assert page2[-1].split("|")[2].strip() == "—"
+    assert "0.00" not in "\n".join(page2)
     messages = tgt.build_goal_table_messages_text(data)
-    assert len(messages) == 2
+    assert len(messages) == 3
     page2_lines = messages[1].split("\n")
     assert page2_lines[0] == PAGE2_TITLE
-    # 标题 + 本页 8 行表体；纯文本不加围栏，第 2 行起就是表体。
+    # 标题 + 本页 9 行表体；纯文本不加围栏，第 2 行起就是表体。
     body = page2_lines[1:]
     assert len(body) == len(ROW_LABELS)
     assert body == tgt.build_goal_table_page_lines(data, 2)
     assert [line.split("|")[1].strip() for line in body] == ROW_LABELS
 
 
-def test_streamlit_two_pages_are_separated_without_formfeed() -> None:
-    """Streamlit 没有 \\x0c 分页通道：两页用空行 + 各自标题分开。"""
+def test_streamlit_three_pages_are_separated_without_formfeed() -> None:
+    """Streamlit 没有 \\x0c 分页通道：三页用空行 + 各自标题分开。"""
     import app_v84_hermes as app
 
     text = app.build_goal_table_streamlit_text(
@@ -704,31 +1123,35 @@ def test_streamlit_two_pages_are_separated_without_formfeed() -> None:
     )
     assert isinstance(text, str)
     assert "\x0c" not in text
-    assert PAGE1_TITLE in text and PAGE2_TITLE in text
-    assert text.index(PAGE1_TITLE) < text.index(PAGE2_TITLE)
+    for title in (PAGE1_TITLE, PAGE2_TITLE, PAGE3_TITLE):
+        assert title in text, title
+    assert text.index(PAGE1_TITLE) < text.index(PAGE2_TITLE) < text.index(PAGE3_TITLE)
     assert "\n\n" + PAGE2_TITLE in text
+    assert "\n\n" + PAGE3_TITLE in text
 
 
-def test_app_messages_helper_returns_two_pages_not_one() -> None:
+def test_app_messages_helper_returns_three_pages_not_one() -> None:
     import app_v84_hermes as app
 
     messages = app.build_goal_table_tg_messages(
         {"available": True, "data": _sample_copy(), "avg_columns": 6, "score_options": 12}
     )
-    assert len(messages) == 2
+    assert len(messages) == 3
     assert messages[0].startswith(PAGE1_TITLE)
     assert messages[1].startswith(PAGE2_TITLE)
+    assert messages[2].startswith(PAGE3_TITLE)
     # 出处行只在第 1 页
     assert messages[0].count("0球~7+ 表出处:") == 1
     assert "0球~7+ 表出处:" not in messages[1]
+    assert "0球~7+ 表出处:" not in messages[2]
 
 
-def test_pipeline_puts_the_two_pages_in_two_messages() -> None:
-    """报告层：两页必须用 \\x0c 隔开，send_tg 才会各发一条、各自带页标题。"""
+def test_pipeline_puts_the_three_pages_in_three_messages() -> None:
+    """报告层：三页必须用 \\x0c 隔开，send_tg 才会各发一条、各自带页标题。"""
     import blade_deepseek_pipeline as pipe
 
     pages = tgt.build_goal_table_messages_text(SAMPLE)
-    assert len(pages) == 2
+    assert len(pages) == 3
     sections = pipe.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
         title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
         goal_table_tg_lines=pages,
@@ -738,18 +1161,20 @@ def test_pipeline_puts_the_two_pages_in_two_messages() -> None:
     body = goal_section[0]
     assert '\x0c' in body
     chunks = pipe.split_tg_html_preserving_pre(body, 4000)
-    assert len(chunks) == 2
+    assert len(chunks) == 3
     assert chunks[0].startswith(PAGE1_TITLE)
     assert chunks[1].startswith(PAGE2_TITLE)
-    # 出处/缺项说明只在第 1 条里出现，第 2 条不重复
+    assert chunks[2].startswith(PAGE3_TITLE)
+    # 出处/缺项说明只在第 1 条里出现，其余条不重复
     assert PAGE2_TITLE not in chunks[0]
+    assert PAGE3_TITLE not in chunks[0]
 
 
-def test_two_pages_stay_separate_messages_among_the_other_sections() -> None:
-    """#38 加入五段新段后，两页仍各自独立成条，不和别的段挤进同一条。
+def test_three_pages_stay_separate_messages_among_the_other_sections() -> None:
+    """#38 加入五段新段后，三页仍各自独立成条，不和别的段挤进同一条。
 
     这条盯的是**分段结果**，不是页面文本：`\x0c` 只在段内有意义，
-    段尾符必须交给下一段开头，否则第 2 页会和它后面的进球矩阵 /
+    段尾符必须交给下一段开头，否则第 3 页会和它后面的进球矩阵 /
     六盘口事实板 / heat / 研判正文拼成同一条消息。
     """
     import blade_deepseek_pipeline as pipe
@@ -771,21 +1196,27 @@ def test_two_pages_stay_separate_messages_among_the_other_sections() -> None:
 
     page1 = [c for c in chunks if PAGE1_TITLE in c]
     page2 = [c for c in chunks if PAGE2_TITLE in c]
-    assert len(page1) == 1 and len(page2) == 1
-    # 第 2 页那条里不许混进 #38 的段，也不许混进第 1 页。
+    page3 = [c for c in chunks if PAGE3_TITLE in c]
+    assert len(page1) == 1 and len(page2) == 1 and len(page3) == 1
+    # 第 2 页那条里不许混进别的段，也不许混进第 1/3 页。
     for marker in ('市均前15·进球赔率矩阵', '六盘口事实板', 'HEATMARK',
-                   'DeepSeek 数据分析研判报告', PAGE1_TITLE):
+                   'DeepSeek 数据分析研判报告', PAGE1_TITLE, PAGE3_TITLE):
         assert marker not in page2[0], f'第 2 页与 {marker} 挤在同一条'
-    # 第 1 页那条同样不许吞掉第 2 页或别的段。
-    for marker in (PAGE2_TITLE, '六盘口事实板', 'HEATMARK'):
+    # 第 3 页那条同样不许吞掉别的段或前两页。
+    for marker in ('市均前15·进球赔率矩阵', '六盘口事实板', 'HEATMARK',
+                   'DeepSeek 数据分析研判报告', PAGE1_TITLE, PAGE2_TITLE):
+        assert marker not in page3[0], f'第 3 页与 {marker} 挤在同一条'
+    # 第 1 页那条不许吞掉后两页或别的段。
+    for marker in (PAGE2_TITLE, PAGE3_TITLE, '六盘口事实板', 'HEATMARK'):
         assert marker not in page1[0], f'第 1 页与 {marker} 挤在同一条'
-    # 两页各自的第一行就是自己的页标题。
+    # 三页各自的第一行就是自己的页标题。
     assert page1[0].splitlines()[0] == PAGE1_TITLE
     assert page2[0].splitlines()[0] == PAGE2_TITLE
+    assert page3[0].splitlines()[0] == PAGE3_TITLE
 
 
-def test_tables_last_section_still_splits_two_pages() -> None:
-    """表是报告最后一段时，两页仍然各自成条（段尾分页符收尾）。"""
+def test_tables_last_section_still_splits_three_pages() -> None:
+    """表是报告最后一段时，三页仍然各自成条（段尾分页符收尾）。"""
     import blade_deepseek_pipeline as pipe
 
     pages = tgt.build_goal_table_messages_text(SAMPLE)
@@ -796,7 +1227,9 @@ def test_tables_last_section_still_splits_two_pages() -> None:
     heads = [c.splitlines()[0] for c in chunks if c.strip()]
     assert heads.count(PAGE1_TITLE) == 1
     assert heads.count(PAGE2_TITLE) == 1
+    assert heads.count(PAGE3_TITLE) == 1
     assert not any(PAGE2_TITLE in c and PAGE1_TITLE in c for c in chunks)
+    assert not any(PAGE3_TITLE in c and PAGE1_TITLE in c for c in chunks)
 
 
 # ================================================== 与市均前15 同构（2026-11-28 改版）
@@ -842,15 +1275,15 @@ def test_placeholder_is_the_em_dash_and_only_on_the_upper_row() -> None:
 
 
 def test_page_grids_are_structurally_identical_to_the_top15_matrix() -> None:
-    """行标签序列与市均前15 的网格逐行同形：进球 / 均 / 三向各两行。
+    """行标签序列与市均前15 的网格逐行同形：进球 / 均 / 三向各两行 / 球均赔。
 
     反向：把某一向并成一行（方向与赔率同行）→ 行数或行标签序列不等 → 红。
     """
     lines = tgt.build_goal_table_page_lines(SAMPLE, 1)
     labels = [line.split("|")[1].strip() for line in lines]
-    assert labels == ["进球", "均", "【胜】", "", "【平】", "", "【负】", ""]
-    # 行数 = 2 + 3*2，与市均前15 的 8 行一致。
-    assert len(lines) == 8
+    assert labels == ["进球", "均", "【胜】", "", "【平】", "", "【负】", "", "球均赔"]
+    # 行数 = 2 + 3*2 + 表尾球均赔一行。
+    assert len(lines) == 9
 
 
 def _all_bucketed_scores(data: dict) -> set[str]:

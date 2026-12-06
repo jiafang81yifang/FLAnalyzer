@@ -198,11 +198,28 @@ def _allowed_repeat_reason(line: str, page_lines: list[str], at: int = 0) -> str
     if _PAGE_TAG_RE.match(text):
         # `[2/6]` / `第1页 0-3球`：每页在自己的消息里要能看出是第几页。
         return '页码/分页标记：每条 Telegram 消息独立可见，位置标签必须本页内自洽'
+    if _is_blank_grid_row(text):
+        # `| | |`：表格里某格没有读数时留的空占位行（例如某方向在该球数档
+        # 无报价）。它是**表格结构**的一部分，不是「又说了一遍同一件事」——
+        # 删掉它会让上面那一行的比分与下面那一行的赔率错位成一行。
+        return '空占位表行：表格结构（该格无读数时的占位），删掉会让相邻两行错位'
     if _is_bare_header(text):
         return '列头行：分页后每页重挂表头，读者才知道这一页是哪张表的哪几列'
     if _is_page_first_anchor(text, page_lines, at):
         return '小节身份行（段名/队名抬头）：分页后它所在页的第一条内容，读者靠它认出这是哪一场哪张表'
     return ''
+
+
+def _is_blank_grid_row(text: str) -> bool:
+    """整行是表格骨架但每一格都空：`| | |` / `|  |  |  |`。
+
+    这种行只出现在表体里给没有读数的格子占位，任何一格有内容就不再是它。
+    """
+    if '|' not in text and '｜' not in text:
+        return False
+    body = text.strip().strip('|｜')
+    cells = body.split('|' if '|' in text else '｜')
+    return bool(cells) and all(not c.strip() for c in cells)
 
 
 def _is_page_first_anchor(text: str, page_lines: list[str], at: int) -> bool:

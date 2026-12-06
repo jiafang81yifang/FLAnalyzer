@@ -65,17 +65,20 @@ def main() -> None:
     target: dict[str, Any] = {}
     require_dict(attach_engine_clearing(target), 'available')
 
-    # score_matrices：31 项 / Top-8 两套矩阵自检（15 战术池已按用户要求删除）。
+    # score_matrices：31 项矩阵 + 三向 |Δ| 摘要自检。
+    # 「15 战术池」（2026-11-29）与「最低前 8 均差」（2026-12-06）两张表都已按
+    # 用户要求整段删除，数据层同批下线，所以这里不再断言任何 top_8 字段。
     market = {score: 10.0 for score in sm.THIRTY_ONE_SCORES}
     jc_scores = {score: {'odds': 9.0, 'heat_seats': 1} for score in sm.THIRTY_ONE_SCORES}
-    matrices = sm.build_score_matrices('SELFCHECK_31_15_8', market, jc_scores)
+    matrices = sm.build_score_matrices('SELFCHECK_31', market, jc_scores)
     require(len(matrices.matrix_31) == 31, 'score matrix must carry all 31 scores')
-    require(len(matrices.top_8_min_abs_delta) == 8, 'top-8 delta matrix must carry 8 rows')
     require(
         (matrices.channel_summary.win_count, matrices.channel_summary.draw_count,
          matrices.channel_summary.loss_count) == (13, 5, 13),
         'direction tree must be 13/5/13',
     )
+    # 摘要段的「第 1/第 2 名比值」现在直接来自有价行排序，不是 Top-8 表。
+    require(matrices.rank1_rank2_ratio == 1.0, 'rank1/rank2 ratio must survive the top-8 removal')
     require(bool(sm.format_matrices_markdown(matrices)), 'markdown rendering failed')
     require(bool(sm.format_matrices_telegram(matrices)), 'telegram rendering failed')
     print(json.dumps({'ok': True, 'checked': 10}, ensure_ascii=False))

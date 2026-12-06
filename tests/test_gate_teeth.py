@@ -47,12 +47,7 @@ GOOD_REPORT = """[周六001] 主队A vs 客队B 2026-11-28 20:00
 
 市短比分矩阵
   1-0 差-1.63
-  胜平负: 胜=1(100.0%) 平=0(0.0%) 负=0(0.0%)
-
-🔥【市热矩阵｜Δ=市均%−理论%>0】
-  输入=31全表 项数=2
-  1-0   市均6.83% 理论5.90% Δ+0.93pp
-  胜平负: 胜=1(100.0%) 平=0(0.0%) 负=0(0.0%)
+    胜平负: 胜=1(100.0%) 平=0(0.0%) 负=0(0.0%)
 
 📉【市热超理论专表】
   条数: 2
@@ -311,6 +306,9 @@ def test_gate_passes_a_complete_report() -> None:
     assert verdict['text'] == GOOD_REPORT
     assert verdict['missing_boards'] == []
     assert verdict['missing_sections'] == []
+    # 市热矩阵已整段关闭（用户 2026-12-06）：它不再是必备段，体检也不该再为它
+    # 报一个 `section_status` 键——留着那个键等于体检还在等一个永远不来的段落。
+    assert '市热矩阵' not in verdict['section_status'], verdict['section_status']
 
 
 def test_gate_is_callable_with_the_production_keyword_arguments() -> None:

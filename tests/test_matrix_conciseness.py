@@ -32,8 +32,30 @@ if str(ROOT) not in sys.path:
 _boot = io.StringIO()
 with contextlib.redirect_stdout(_boot), contextlib.redirect_stderr(_boot):
     pipe = importlib.import_module('blade_deepseek_pipeline')
+    tgt = importlib.import_module('tg_goal_table')
 
 DSA = pipe.DeepSeekAnalyzer
+
+
+def _goal_table_sample() -> dict:
+    """一份能出全三页的最小 0球~7+ 表数据（`tg_goal_table` 的真实入参形状）。
+
+    七个键都必须是 `{球数列: 值}` 的 dict（`validate_goal_table_data` 的契约），
+    「这一档没有数据」用 `'—'` 而不是空串。
+    """
+
+    def col(values: tuple[str, ...]) -> dict[str, str]:
+        return dict(zip(tgt.COLS, values))
+
+    return {
+        'avg': col(('18.05', '13.70', '13.66', '13.42', '8.10', '9.90', '12.30', '9.12')),
+        'win_score': col(('—', '1-0', '2-0', '2-1', '3-1', '3-2', '—', '—')),
+        'win_odds': col(('—', '15.07', '25.35', '18.92', '16.23', '99.44', '—', '—')),
+        'draw_score': col(('0-0', '—', '1-1', '—', '2-2', '—', '3-3', '—')),
+        'draw_odds': col(('17.13', '—', '7.81', '—', '16.49', '—', '51.53', '—')),
+        'lose_score': col(('—', '0-1', '0-2', '1-2', '1-3', '2-3', '0-4', '2-5')),
+        'lose_odds': col(('—', '9.69', '9.41', '12.12', '33.88', '50.31', '54.92', '171.77')),
+    }
 
 MARKET = {
     '1-0': 14.55, '2-0': 18.30, '2-1': 10.11, '3-0': 27.18, '3-1': 16.45,
@@ -245,20 +267,42 @@ def test_31_table_units_live_in_the_header_only() -> None:
 # --------------------------------------------------------------------------- #
 def test_user_named_number_anchors_are_all_present() -> None:
     pack = _pack()
+    # 0球~7+ 表按调用方传入的形状参与装配（真实链路里由
+    # `build_goal_table_messages_text` 产出）。显式传一份，让这条用例证明的是
+    # **真实出报的那张表**，而不是靠别的段名里的子串凑出 `均赔`。
+    goal_table_lines = tgt.build_goal_table_messages_text(_goal_table_sample())
     body = '\n'.join(DSA.build_deepseek_only_tg_sections(
         title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
         theo_mkt_31_tg_lines=DSA.format_theo_mkt_31_tg_lines(pack),
         ds_payload={'theo_mkt_31_pack': pack},
+        goal_table_tg_lines=goal_table_lines,
         heat_tg_lines=['HEATM'],
         home='曼城', away='阿森纳',
     ))
     # 31 项全表：31 个比分都要在。
     for score in MARKET:
         assert score in body, f'缺比分 {score}'
-    # 市短 N 项且列全：清单行的项数等于它的长度。
-    short_line = next(ln for ln in body.splitlines() if '市短共' in ln)
-    claimed = int(re.search(r'市短共(\d+)项', short_line).group(1))
-    assert claimed == len([s for s in short_line.split('：', 1)[1].split('/') if s.strip()])
+    # 市短项数与列全：原先这条钉的是 `市均***竞彩对比表` 段尾那句
+    # `市短共N项：…`。那一段已按用户要求整段删除（2026-12-06），所以改钉
+    # `市短比分矩阵` 的三行网格——它是报告里剩下的市短唯一出处：
+    # 每行 `【方向】| n/总数 | 均市-竞 | 比分清单`，项数必须等于清单长度。
+    # 边界取**下一段**（`市热·胜平负比分矩阵`），不能再取 `🔥【市热矩阵`——
+    # 那一段已按用户要求关闭（2026-12-06），拿它当哨兵会让本块一直吃到报告末尾，
+    # 把市热·胜平负那三行也数进来（6 行而不是 3 行）。
+    short_block = body.split('市短比分矩阵', 1)[1].split('市热·胜平负比分矩阵', 1)[0]
+    short_rows = [
+        ln for ln in short_block.splitlines()
+        if re.match(r'^\|【(胜|平|负)】', ln)
+    ]
+    assert len(short_rows) == 3, short_rows
+    counted = 0
+    for ln in short_rows:
+        cells = [c.strip() for c in ln.strip('|').split('|')]
+        listed = [s for s in cells[3].split('/') if s.strip() and s.strip() != '（无）']
+        n = int(cells[1].split('/')[0])
+        assert n == len(listed), (cells, listed)
+        counted += n
+    assert counted > 0, '市短比分矩阵一行都没数出比分'
     # 三向计数、均市-竞（**只有这两项测量值**）。
     #
     # 原先这里还钉着 `对次位` / `得分胜` / `对抗`——那是 `decide_market_shape` 与
@@ -272,10 +316,15 @@ def test_user_named_number_anchors_are_all_present() -> None:
     # 少球/多球均值与占比、15 项入选
     #
     # 2026-12-06：`市均前15·进球赔率矩阵` 已整段下线（它与 0球~7+ 表、市均前16
-    # 是同一批数字的三种排法，违反「同一信息全仓只出现一次」）。这里的锚点改为
-    # **仍在出报**的那张表：0球~7+ 表的均赔行，以及市热矩阵表尾的 `胜平负: ` 汇总行
-    # （带冒号的那一行是唯一的，段名 `市热·胜平负比分矩阵` 不含这个形态）。
-    for token in ('均赔', '  胜平负: '):
-        assert token in body, token
+    # 是同一批数字的三种排法，违反「同一信息全仓只出现一次」）。而当时改成的
+    # 两个代替锚点也随之消失了：`均赔` 当时靠 `市均赔率` 这个表头子串凑出来
+    # （那张表已在同一天被删），`胜平负: ` 靠市热矩阵表尾（那一段也已关闭）。
+    # 两个锚点都不该靠子串凑，也不该钉在已下线的段上。改钉**仍在出报**的
+    # 两条真实读数：0球~7+ 表由调用方传入（见上），它的 `均` 行是本用例要证明的
+    # 那批汇总；市热·胜平负比分矩阵的 `计数：` 行是它自己的汇总。
+    goal_body = '\n'.join(goal_table_lines)
+    for token in ('均', '进球'):
+        assert token in goal_body, (token, goal_body[:200])
+    assert '计数：' in body, body[:400]
     # 前15 下线后，它的汇总行不该再出现在报告里。
     assert '市均前15·进球赔率矩阵' not in body

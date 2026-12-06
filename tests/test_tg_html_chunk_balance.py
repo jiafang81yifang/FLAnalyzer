@@ -100,20 +100,24 @@ def test_real_report_splits_into_balanced_html_chunks() -> None:
         assert chunk.strip(), f'第 {index + 1} 块是空白消息'
 
 
-def test_two_goal_table_pages_stay_in_separate_balanced_chunks() -> None:
-    """0球~7+ 表的两页必须各自成条，且各自是完整 HTML。"""
+def test_three_goal_table_pages_stay_in_separate_balanced_chunks() -> None:
+    """0球~7+ 表的三页必须各自成条，且各自是完整 HTML。"""
     html = _real_report_html()
     chunks = pipe.split_tg_html_preserving_pre(html, MAX_TG)
-    page1 = [c for c in chunks if '0球~3球（1/2）' in c]
-    page2 = [c for c in chunks if '4球~7+（2/2）' in c]
-    assert len(page1) == 1 and len(page2) == 1
-    for chunk in (page1[0], page2[0]):
+    page1 = [c for c in chunks if '0球~2球（1/3）' in c]
+    page2 = [c for c in chunks if '3球~5球（2/3）' in c]
+    page3 = [c for c in chunks if '6球~7+（3/3）' in c]
+    assert len(page1) == 1 and len(page2) == 1 and len(page3) == 1
+    for chunk in (page1[0], page2[0], page3[0]):
         ok, why = _label_stack_ok(chunk)
         assert ok, why
         # 每页的表体都必须在自己的 <pre> 里（否则表格对齐会散）。
         assert '<pre>' in chunk and '</pre>' in chunk
-    assert '0球~3球（1/2）' not in page2[0]
-    assert '4球~7+（2/2）' not in page1[0]
+    assert '0球~2球（1/3）' not in page2[0]
+    assert '3球~5球（2/3）' not in page1[0]
+    assert '6球~7+（3/3）' not in page1[0]
+    assert '0球~2球（1/3）' not in page3[0]
+    assert '3球~5球（2/3）' not in page3[0]
 
 
 def test_balancer_repairs_a_chunk_that_starts_inside_a_tag() -> None:
