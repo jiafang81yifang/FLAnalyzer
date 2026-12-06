@@ -4752,61 +4752,6 @@ class DeepSeekAnalyzer:
         return lines
 
     @staticmethod
-    def format_fund_hot_short_tg_lines(fund: Any = None, *args: Any, **kwargs: Any) -> list[str]:
-        """`💰【市热·市短｜资金口径】`：成交量 + 庄家盈亏口径的四个集合。
-
-        与 `市短比分矩阵`（赔率差口径）**各自成段、各自带来源行，永不混排**。
-        两段同时出现在一份报告里是允许的：一段回答「市均赔率比竞彩低在哪」，
-        另一段回答「钱压在哪个方向、庄家在哪儿亏钱」。混成一段就没法回答任何一个。
-
-        资金口径取不到时返回一行「未形成（原因）」——**不回落赔率差口径冒充资金
-        口径**（那是两个量纲，静默替换就是造数）。
-        """
-        head = '💰【市热·市短｜资金口径】'
-        f = fund if isinstance(fund, dict) else {}
-        lines = [head]
-        lines.extend(DeepSeekAnalyzer._team_pair_lines(
-            kwargs.get('home'), kwargs.get('away'), kwargs.get('match_id')))
-        if not f.get('available'):
-            reason = str(f.get('reason') or 'no_fund_data')
-            detail = str(f.get('detail') or '')
-            lines.append(
-                ' 未形成（成交量/盈亏取不到：' + reason + (f'；{detail}' if detail else '') + '）'
-            )
-            missing_markets = f.get('missing_markets') or []
-            if missing_markets:
-                lines.append(' 缺 ' + '、'.join(str(m) for m in missing_markets) + ' 的成交量与盈亏')
-            lines.append(' 资金来源=无（本段不回落赔率差口径）')
-            return lines
-
-        lines.append(' 资金来源=成交量盈亏｜口径=成交占比 vs 隐含概率 + 庄家盈亏')
-        if f.get('volume_source'):
-            lines.append(
-                f" 取数段={f.get('volume_source')}"
-                f"｜volume_share 分母={f.get('volume_denominator') or '本场三向成交量之和'}"
-            )
-        heat_dirs = [str(x) for x in (f.get('market_heat_dirs') or [])]
-        short_dirs = [str(x) for x in (f.get('market_short_dirs') or [])]
-        heat_scores = [str(x) for x in (f.get('market_heat_scores') or [])]
-        short_scores = [str(x) for x in (f.get('market_short_scores') or [])]
-        lines.append(' 市热方向：' + ('/'.join(heat_dirs) if heat_dirs else '无'))
-        lines.append(' 市热比分：' + ('/'.join(heat_scores) if heat_scores else '无'))
-        lines.append(' 市短方向：' + ('/'.join(short_dirs) if short_dirs else '无'))
-        lines.append(' 市短比分：' + ('/'.join(short_scores) if short_scores else '无'))
-        ratio = f.get('heat_concentration_ratio')
-        if ratio is None:
-            lines.append(' 市热集中度：无数据（资金口径未给出）')
-        else:
-            lines.append(f' 市热集中度：{float(ratio):.3f}（≥0.60 触发极度过热熔断）')
-        # 缺哪些市场的资金数据**必须**写在有数据的段里：胜平负三向拿到、大小球与
-        # 逐项波胆没有，是这一场的真实处境。只写「市热比分：无」会让读者以为
-        # 「庄家在这些比分上不赚钱」，而不是「这些比分根本没有交易数据」。
-        missing_markets = [str(m) for m in (f.get('missing_markets') or [])]
-        if missing_markets:
-            lines.append(' 缺 ' + '、'.join(missing_markets) + ' 的成交量与盈亏（这两个市场的逐项资金数据全仓无来源）')
-        return lines
-
-    @staticmethod
     def leading_direction(items: list[dict[str, Any]]) -> dict[str, Any]:
         """集合里项数最多的方向：`头向`。
 
@@ -5789,20 +5734,14 @@ class DeepSeekAnalyzer:
         )
         sections.append('\n'.join(_research))
 
-        # 3e2) 市热·市短 资金口径（成交量 + 庄家盈亏）：与上面几段的赔率差口径
-        #     各自成段、各自带来源行，永不混排。取不到时这一段自己写「未形成」。
-        _fund_block = kwargs.get('fund_hot_short')
-        if not isinstance(_fund_block, dict) and isinstance(payload, dict):
-            _fund_block = payload.get('fund_hot_short')
-        _fund_lines = _as_lines(kwargs.get('fund_hot_short_tg_lines'))
-        if not _fund_lines and isinstance(payload, dict):
-            _fund_lines = _as_lines(payload.get('fund_hot_short_tg_lines'))
-        if _fund_lines:
-            sections.append('\n'.join(_fund_lines))
-        elif isinstance(_fund_block, dict) and _fund_block:
-            sections.append('\n'.join(DeepSeekAnalyzer.format_fund_hot_short_tg_lines(
-                _fund_block, home=kwargs.get('home'), away=kwargs.get('away'),
-            )))
+        # 3e2) `💰【市热·市短｜资金口径】` 已按用户 2026-12-06 的要求整段关闭
+        #     （不是隐藏开关）：装配点删除，`kwargs` / `payload` 两处入口
+        #     `fund_hot_short` / `fund_hot_short_tg_lines` 一并摘掉，渲染器
+        #     `format_fund_hot_short_tg_lines` 本体也整个删除。
+        #
+        #     资金口径的**计算层**（`market_heat_shortfall` 与
+        #     `build_fund_snapshots_from_exchange`）保留：引擎第二刀的
+        #     `market_heat_dirs` / `market_heat_scores` 仍由它产出。
 
         # 3f) 五阶绞杀研判：主推赛果 / 首选波胆 / 次选波胆 / 五阶绞杀推演日志。
         #     这是全仓唯一给这三个结论的地方。
