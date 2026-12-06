@@ -4013,6 +4013,11 @@ class DeepSeekAnalyzer:
     #: 方向口径：引擎说 'home'/'away'/'draw'/'over'/'under'，报告与记录说 胜/平/负。
     #: 映射只在这里写一份，别处各自写一份迟早会出现「home ≠ 胜」。
     _DIR_TO_WDL: ClassVar[dict[str, str]] = {'home': '胜', 'draw': '平', 'away': '负'}
+    #: `_DIR_TO_WDL` 的反向（胜→home / 平→draw / 负→away），**从它反推**而不是另抄
+    #: 一份字面量表：两处各写一份，迟早在某一处漏改，于是「胜」被喂进引擎、
+    #: `res in market_heat_dirs` 恒假——2026-12-06 前引擎第五步那三条方向分支
+    #: 从未生效，正是这个原因。
+    _WDL_TO_DIR: ClassVar[dict[str, str]] = {wdl: direction for direction, wdl in _DIR_TO_WDL.items()}
 
     #: 首选概率合理性闸门的界：首选的理论概率必须达到**池内最高理论概率的这一
     #: 比例**，否则不算「最可能的结果」，改由池内下一个合格者担任首选。
@@ -4084,6 +4089,30 @@ class DeepSeekAnalyzer:
             'pool_top_prob': top,
             'floor_ratio': DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO,
         }
+
+    @staticmethod
+    def engine_direction_set(values: Any) -> list[str]:
+        """把一组方向字面量统一到**引擎口径**（胜/平/负 → home/draw/away）。
+
+        引擎 `_parse_score` 只产出 `'home'/'draw'/'away'`，而赔率差口径那边
+        `_score_wdl` 产出 胜/平/负。两者直接比，`res in market_heat_dirs` 恒假，
+        于是引擎里三处方向分支（第二刀极热方向封杀、第五步「契合市短利润区」
+        +40、第五步「市热残余降权」−25）永远走不到。
+
+        反向映射取自 `_WDL_TO_DIR`（由 `_DIR_TO_WDL` 反推），不另写字面量表。
+        已经是引擎字面量的原样保留，`over`/`under`/`neutral` 也原样透传，
+        所以本函数**幂等**：同一组值跑两遍结果相同。按首次出现顺序去重——
+        方向是集合语义，重复项对引擎没有任何意义。
+        """
+        out: list[str] = []
+        for value in (values if isinstance(values, (list, tuple)) else []):
+            text = str(value or '').strip()
+            if not text:
+                continue
+            text = DeepSeekAnalyzer._WDL_TO_DIR.get(text, text)
+            if text not in out:
+                out.append(text)
+        return out
 
     @staticmethod
     def engine_ctx_from_pack(pack: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -4256,6 +4285,13 @@ class DeepSeekAnalyzer:
                 str(v).strip() for v in (value if isinstance(value, (list, tuple)) else [])
                 if str(v or '').strip()
             ]
+            if name.endswith('_dirs'):
+                # 只有方向集合要换字面量；比分集合是 `1-0` 这类比分串，碰不得。
+                # 资金口径（`extract_market_heat_and_shortfall`）的 `item.key` 本来
+                # 就是 home/draw/away，`engine_direction_set` 幂等，转两遍也一样。
+                # 报告面仍用 胜/平/负：这里只改喂给引擎的这一份副本，`ctx` 之外
+                # 的四个集合（`format_fund_hot_short_tg_lines` 等）一个字不动。
+                cleaned = DeepSeekAnalyzer.engine_direction_set(cleaned)
             if cleaned:
                 ctx[name] = cleaned
             else:
@@ -7765,33 +7801,69 @@ class DeepSeekAnalyzer:
             bits2.append(second_odds_text)
         if first_att.get('diff') is not None and diff is not None:
             f_diff = float(first_att.get('diff'))
+            actual_side = DeepSeekAnalyzer._attribution_side_label(att)
+            # 这一句比的是「**首选**差 vs **实际比分**差」（两个不同比分），不是
+            # 「首选 vs 次选」。所以文案必须点名这两个对象：2026-12-06 现场 005
+            # 首选 0-0 差 −1.19、次选 0-1 差 −3.38，两者同为负，旧文案写「两者
+            # 差值符号相反」，读者会理解成首选与次选，与事实相反。归属侧也一并
+            # 写出来：005 那一场首选在**市短**，写死「市热侧的首选」同样是错的。
             if f_diff * float(diff) < 0:
-                bits2.append('两者差值符号相反，把市热侧的首选当成了主证据')
+                bits2.append(
+                    f'首选 {first}（{first_side}）的差 {f_diff:+.2f} 与实际比分 {actual}'
+                    f'（{actual_side}）的差 {float(diff):+.2f} 符号相反，'
+                    f'把{first_side}侧的首选当成了主证据'
+                )
             elif abs(f_diff) > abs(float(diff)):
                 bits2.append(
-                    f'首选差值的绝对值 {abs(f_diff):.2f} 大于实际的 {abs(float(diff)):.2f}，'
-                    f'分歧更大的那一项被优先采信'
+                    f'首选差值的绝对值 {abs(f_diff):.2f} 大于实际 {actual} 的 '
+                    f'{abs(float(diff)):.2f}，分歧更大的那一项被优先采信'
                 )
             else:
                 bits2.append(
-                    f'首选差值绝对值 {abs(f_diff):.2f} 不大于实际的 {abs(float(diff)):.2f}，'
-                    f'这一项不是靠差值大小选错的'
+                    f'首选差值绝对值 {abs(f_diff):.2f} 不大于实际 {actual} 的 '
+                    f'{abs(float(diff)):.2f}，这一项不是靠差值大小选错的'
+                )
+        # 「首选 vs 次选」是另一个比较，单独算 second_att 的差值，不复用上面
+        # 那个「首选 vs 实际」的条件。两者同为市热或同为市短时，这一句只会说
+        # 「同号」，不会把首选与次选说成符号相反。
+        if first_att.get('diff') is not None and second_att.get('diff') is not None and second_score:
+            f_first_diff = float(first_att.get('diff'))
+            f_second_diff = float(second_att.get('diff'))
+            pair_diffs = f'{f_first_diff:+.2f} / {f_second_diff:+.2f}'
+            if f_first_diff * f_second_diff > 0:
+                bits2.append(
+                    f'首选与次选的差同号（{pair_diffs}），两者归属同一侧，'
+                    f'首选被选错不是两侧符号打架'
+                )
+            else:
+                bits2.append(
+                    f'首选与次选的差符号相反（{pair_diffs}），两者分属市热与市短两侧'
                 )
         line2 = '2) 被误当成证据的信号：' + '；'.join(bits2) + '。'
 
         locked_dir = str(lock.get('direction') or '') if isinstance(lock, dict) else ''
         arb_scores = []
+        arb_wrote_first = False
         if isinstance(arbitration, dict):
             arb_scores = [str(s) for s in (arbitration.get('scores') or []) if str(s or '').strip()]
+            # 「仲裁覆写了首选」只有一个可验证的判据：仲裁自己声明它写了首选。
+            # `build_final_judgement` 的取值优先级是 `critical_matrix['首选波胆']`
+            # 在前、`arbitration['final_first_score']` 只做回落（`source` 会明写
+            # `critical_matrix`），所以「仲裁 scores[0] 与首选不同」**不等于**
+            # 「首选被覆写」——那两格本来就可以不同，首选来自矩阵。
+            # `app_v84_hermes` 的两处 `_arbitration_result['scores'] = ...` 都紧跟
+            # `writes_first_score = False`，正是为了让这条判定不误报。
+            arb_wrote_first = arbitration.get('writes_first_score') is True
         if locked_dir and actual_wdl and locked_dir != actual_wdl:
             step = (
                 f'错在方向锁这一步：锁定{locked_dir}，实际比分 {actual} 属{actual_wdl}，'
                 f'范围在第一步就划反了，后面的市短/市热再准也进不来。'
             )
-        elif arb_scores and first_score and arb_scores[0] != first_score:
+        elif arb_scores and first_score and arb_scores[0] != first_score and arb_wrote_first:
             step = (
                 f'错在仲裁覆写这一步：unified_arbitration.scores={"/".join(arb_scores[:2])} '
-                f'与落盘首选 {first} 不同，矩阵给出的比分被后续覆写掉了。'
+                f'与落盘首选 {first} 不同，且 unified_arbitration.writes_first_score=True'
+                f'（仲裁确实写了首选），矩阵给出的比分被后续覆写掉了。'
             )
         elif actual and first_score and actual == first_score:
             step = (
