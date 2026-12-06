@@ -103,6 +103,11 @@ def _pack() -> dict:
 
 
 #: 每一张矩阵段 → 渲染器。键是段标题，值是零参可调用。
+#:
+#: `市热矩阵` 自 2026-12-06 起不进 TG 报告（用户要求整段关闭，装配点已删），
+#: 但渲染器本体保留，这里继续直调它做版式/口径校验；「报告里不得出现」
+#: 由 `tests/test_score_book_terminology.py::test_closed_market_hot_matrix_section_renderers_are_unassembled`
+#: 单独钉住。
 MATRIX_SECTIONS: dict[str, object] = {
     '市均***竞彩对比表': lambda p: DSA.format_market_vs_jingcai_odds_tg_lines(
         p, home='曼城', away='阿森纳'),
@@ -168,6 +173,9 @@ def test_short_and_hot_matrices_are_real_grids_not_space_padded() -> None:
 
     判据是「数据行以 `|` 开头、且同一列宽」——空格对齐也能做到「行宽相等」，
     但列边界会随每个字的宽度漂，读者看到的仍然是歪表。
+
+    市热矩阵自 2026-12-06 起不进 TG 报告，但渲染器保留给引擎侧与口径测试直调，
+    所以它的版式仍是契约；这里继续验它，不改断言。
     """
     pack = _pack()
     for name, render in (('市短比分矩阵', MATRIX_SECTIONS['市短比分矩阵']),
@@ -332,16 +340,22 @@ SAMPLE_GOAL = {
 }
 
 
-def test_goal_table_is_still_exactly_two_pages() -> None:
-    """0球~7+ 表仍是恰好 2 页，页码仍是 `1/2`、`2/2`。"""
+def test_goal_table_is_still_exactly_three_pages() -> None:
+    """0球~7+ 表仍是恰好 3 页，页码是 `1/3`、`2/3`、`3/3`（用户 2026-12-06 要求）。"""
     messages = tgt.build_goal_table_messages_text(SAMPLE_GOAL)
-    assert len(messages) == 2, [m.splitlines()[0] for m in messages]
-    assert '0球~3球（1/2）' in messages[0].splitlines()[0]
-    assert '4球~7+（2/2）' in messages[1].splitlines()[0]
+    assert len(messages) == 3, [m.splitlines()[0] for m in messages]
+    assert '0球~2球（1/3）' in messages[0].splitlines()[0]
+    assert '3球~5球（2/3）' in messages[1].splitlines()[0]
+    assert '6球~7+（3/3）' in messages[2].splitlines()[0]
 
 
 def test_market_goal_top_matrix_is_still_two_fixed_pages() -> None:
-    """市均前15·进球赔率矩阵仍是「第1页 / 第2页」两页版式契约。"""
+    """市均前15·进球赔率矩阵仍是「第1页 / 第2页」两页版式契约。
+
+    它和 0球~7+ 均赔/比分表是**两张表**：本轮的 3 页要求只针对 0球表
+    （用户原话「均赔/比分表矩阵2页显示不完」）。市均前15 有自己的一份
+    `MARKET_GOAL_PAGE_SPECS`，本轮**未改**，仍是 0-3 / 4-7+ 两页。
+    """
     text = '\n'.join(DSA.format_market_goal_top_matrix_tg_lines(
         _pack(), home='曼城', away='阿森纳'))
     assert '第1页 0-3球' in text and '第2页 4-7+' in text
@@ -622,7 +636,7 @@ def test_width_judgement_is_display_width_not_len() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 7. 另外两张「矩阵」也要等宽：三套比分矩阵 与 两源合并矩阵
+# 7. 另外两张「矩阵」也要等宽：比分矩阵 与 两源合并矩阵
 # --------------------------------------------------------------------------- #
 def _score_matrix_bundle():
     import score_matrices as sm
@@ -636,11 +650,11 @@ def _score_matrix_bundle():
 
 
 def test_score_matrices_telegram_tables_are_equal_width() -> None:
-    """【三套比分矩阵】现在只剩两张表（31 项 / 最低前 8），各自等宽。
+    """【比分矩阵】只剩一张表（31 项），仍然逐表验等宽。
 
-    15 战术池那张已按用户要求删除，原断言 `checked >= 3` 随之改 2——
-    这不是放宽：仍然逐表验「同一张表只有一个行宽」。
-    
+    15 战术池那张已按用户要求删除（2026-11-29），最低前 8 均差那张也已按
+    用户要求整段删除（2026-12-06），原断言 `checked >= 3` 随之改 1——
+    这不是放宽：仍然验「同一张表只有一个行宽」，判据一字未改。
 
     改前 `f"{score:<5s} … {odds:>7.2f}"` 逐行补空格：`胜其它`（宽 6）与
     `1-0`（3）、`Δ +36.0000` 与 `Δ +0.5000` 把同一张表切成 46/49/52/56
@@ -668,7 +682,7 @@ def test_score_matrices_telegram_tables_are_equal_width() -> None:
     if current:
         assert len({_w(r) for r in current}) == 1
         checked += 1
-    assert checked >= 2, f'只验到 {checked} 张表'
+    assert checked == 1, f'应当只有 31 项这一张网格，实际验到 {checked} 张'
 
 
 def test_score_matrices_grid_has_no_pipe_inside_a_header() -> None:

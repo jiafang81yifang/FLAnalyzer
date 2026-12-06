@@ -1675,8 +1675,13 @@ def test_pool31_market_never_rounds_a_longshot_to_zero() -> None:
     assert row['market'] is not None and row['market'] > 0
 
 
-def test_tg_payload_contains_all_31_options_and_three_matrices() -> None:
-    """D4: the TG payload must carry the 31-row table plus 市短 and 市热 matrices."""
+def test_tg_payload_contains_all_31_options_and_two_matrices() -> None:
+    """D4: the TG payload must carry the 31-row table plus the 市短 matrix.
+
+    市热矩阵（Δ=市均%−理论%>0）已按用户 2026-12-06 的要求整段关闭，所以这里
+    断言的是**它不再出现**（`assert '市热矩阵' not in text`），而不是原来的
+    「必须在场」。31 项逐项在场与市短在场两条未动。
+    """
     jc = _jczq20()['odds']
     pack = pipe_mod.DeepSeekAnalyzer.build_theo_mkt_31_pack(
         [], lam_home=1.45, lam_away=1.10, jc_score_odds=jc,
@@ -1696,7 +1701,8 @@ def test_tg_payload_contains_all_31_options_and_three_matrices() -> None:
     assert missing == [], f'missing from TG payload: {missing}'
     assert '31项市均×竞彩对比表' in text
     assert '市短比分矩阵' in text
-    assert '市热矩阵' in text
+    assert '市热矩阵' not in text
+    assert 'Δ=市均%−理论%>0' not in text
 
 
 def test_tg_chunks_never_cut_a_table_row() -> None:
@@ -1952,7 +1958,10 @@ def test_tg_sections_find_the_pack_inside_ds_payload() -> None:
     """D11: production passes ds_payload, not a pack kwarg.
 
     Revert tested: removing the `payload.get('theo_mkt_31_pack')` fallback ->
-    all three sections print 未形成 despite a complete pack in ds_payload.
+    the sections print 未形成 despite a complete pack in ds_payload.
+
+    市热矩阵已整段关闭（用户 2026-12-06），所以这里只核 31 表与市短两段；
+    同时断言市热矩阵**不在**报告里，防止装配点被悄悄加回去。
     """
     pack = _pack_with_market()
     t31 = pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack)
@@ -1961,12 +1970,12 @@ def test_tg_sections_find_the_pack_inside_ds_payload() -> None:
         theo_mkt_31_tg_lines=t31,
         ds_payload={'theo_mkt_31_pack': pack},
     ))
-    # 判据改成「三段都不是空的」，而不是「全文没有『未形成』」：31 表在没给队名时
+    # 判据改成「两段都不是空的」，而不是「全文没有『未形成』」：31 表在没给队名时
     # 会合法地写「队名未形成（缺主队与客队名）」——那是抬头缺件，不是段落降级。
-    for name in ('31项市均×竞彩对比表', '市短比分矩阵', '市热矩阵'):
+    for name in ('31项市均×竞彩对比表', '市短比分矩阵'):
         assert name in text, name
         assert not pipe_mod.DeepSeekAnalyzer._section_is_empty(text, name), name
-    assert '市短比分矩阵' in text and '市热矩阵' in text
+    assert '市热矩阵' not in text
 
 
 def test_tg_sections_emit_pos_over_heat_in_reading_order() -> None:
@@ -1975,6 +1984,9 @@ def test_tg_sections_emit_pos_over_heat_in_reading_order() -> None:
     Revert tested: restoring the short extra_key tuple
     ('deepseek_section_lines','jc_vs_hot_tg_lines','wdl_matrix_tg_lines') ->
     neither sentinel appears.
+
+    市热矩阵已整段关闭（用户 2026-12-06），它不再是这条读取序里的一节；
+    序里保留的是 31表 → 市短 → 市热超理论 → heat 的相对位置。
     """
     pack = _pack_with_market()
     text = '\n'.join(pipe_mod.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
@@ -1988,9 +2000,10 @@ def test_tg_sections_emit_pos_over_heat_in_reading_order() -> None:
     assert '📉【市热超理论专表】' in text
     assert 'HEATMARK' in text
     assert 'DESCMARK' in text
-    # reading order: 31表 → 市短 → 市热 → 市热超理论 → heat
+    assert '市热矩阵' not in text
+    # reading order: 31表 → 市短 → 市热超理论 → heat
     order = [text.find(m) for m in (
-        '31项市均×竞彩对比表', '市短比分矩阵', '市热矩阵', '市热超理论专表', 'HEATMARK',
+        '31项市均×竞彩对比表', '市短比分矩阵', '市热超理论专表', 'HEATMARK',
     )]
     assert order == sorted(order), order
 
@@ -2007,8 +2020,10 @@ def test_production_shaped_tg_has_every_option_exactly_once() -> None:
             mkt_over_theo_tg_lines=['📉【市热超理论专表】', '  条数: n'],
             heat_tg_lines=['HEATMARK'],
         ))
-        for header in ('31项市均×竞彩对比表', '市短比分矩阵', '市热矩阵', '市热超理论专表'):
+        for header in ('31项市均×竞彩对比表', '市短比分矩阵', '市热超理论专表'):
             assert header in text, (mid, header)
+        # 市热矩阵已整段关闭（用户 2026-12-06）：报告里不得出现这一段。
+        assert '市热矩阵' not in text, mid
         # isolate the 31-row table (everything before 汇总) for the uniqueness check
         cut = t31.index('  汇总') if '  汇总' in t31 else len(t31)
         table = '\n'.join(t31[:cut])

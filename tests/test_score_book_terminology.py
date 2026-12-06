@@ -36,7 +36,7 @@ def test_pinned_report_headers_are_not_renamed() -> None:
     """既有报告段标题是既有守卫的契约，术语改动不得顺手改它。
 
     反证：把「31项市均×竞彩对比表」改成「31项市场×竞彩对比表」→
-    tests/test_runtime.py::test_tg_payload_contains_all_31_options_and_three_matrices
+    tests/test_runtime.py::test_tg_payload_contains_all_31_options_and_two_matrices
     与 tests/test_always_send_policy.py 的同名守卫一起变红（已实测）。
     """
     source = (ROOT / 'blade_deepseek_pipeline.py').read_text(encoding='utf-8')
@@ -179,7 +179,13 @@ def test_short_score_matrix_counts_match_split_hot_short() -> None:
 
 @pytest.mark.parametrize('needle', ['市短矩阵｜市均隐含', '同口径桶比较', '市均高于竞彩'])
 def test_removed_short_sections_never_render(needle: str) -> None:
-    """渲染级：整份报告里旧口径的字样一个都不许出现。"""
+    """渲染级：整份报告里旧口径的字样一个都不许出现。
+
+    `format_mkt_hot_wdl_matrix_tg_lines` 仍在这张直调清单里：它渲染的是
+    Δ=市均%−理论% 的口径（自 2026-12-06 起不进 TG 报告，渲染器本体保留给
+    引擎侧与口径测试），这一条核的是**旧口径字样**不许借它复活，与它进不进
+    报告是两件事。
+    """
     pack = _short_pack()
     for extra in (
         'blade_deepseek_pipeline.format_short_score_matrix_tg_lines',
@@ -199,3 +205,81 @@ def test_removed_short_sections_never_render(needle: str) -> None:
         home='海登海姆', away='纽伦堡',
     ))
     assert needle not in report
+
+
+# --------------------------------------------------------------------------- #
+# 市热矩阵｜Δ=市均%−理论%>0：已按用户要求整段关闭（删装配，不是隐藏开关）
+# --------------------------------------------------------------------------- #
+#: 用户 2026-12-06 原话：「关闭市热矩阵｜Δ=市均%−理论%>0TG报告输出。」
+#:
+#: 删掉的是**装配点**（`build_deepseek_only_tg_sections` 的 3) 处与
+#: `app_v84_hermes.rebuild_pipeline_bundle_from_history` 里那次直接调用）；
+#: 渲染器 `format_mkt_hot_wdl_matrix_tg_lines` 本体**保留**——引擎侧与多条
+#: 测试直调它核对 Δ 口径。这一段与 `市热·胜平负比分矩阵`、
+#: `市热·市短分布｜冷门窗口` 是**三段不同的东西**，只关这一块。
+CLOSED_MARKET_HOT_HEAD = '🔥【市热矩阵｜Δ=市均%−理论%>0】'
+
+
+def test_closed_market_hot_matrix_section_renderers_are_unassembled() -> None:
+    """报告里不得出现这一段；渲染器本体必须仍在（引擎侧与口径测试直调它）。
+
+    三条判据，各自反向都有人管：
+      1. 装配结果里没有这个段标题，也没有它的 `Δ=市均%−理论%>0` 字样；
+      2. 装配源码里没有对它的调用（`build_deepseek_only_tg_sections` 与
+         `app_v84_hermes` 两处都不许有）；
+      3. 渲染器本身还能正常出网格——删了它，Δ 口径的校验就一起没了。
+    """
+    pack = _short_pack()
+    report = '\n'.join(bd.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
+        title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
+        theo_mkt_31_tg_lines=bd.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(
+            pack, home='海登海姆', away='纽伦堡'),
+        ds_payload={'theo_mkt_31_pack': pack},
+        heat_tg_lines=['HEATMARK'],
+        home='海登海姆', away='纽伦堡',
+    ))
+    assert CLOSED_MARKET_HOT_HEAD not in report
+    assert '市热矩阵' not in report
+    assert 'Δ=市均%−理论%>0' not in report
+    # 另外两段**不是**这次要关的东西：它们仍在报告里。
+    assert '市热·胜平负比分矩阵' in report
+    assert '【市热·市短分布｜冷门窗口】' in report
+
+    # 装配源码：两处调用都必须是历史注释，而不是活代码。
+    pipe_source = (ROOT / 'blade_deepseek_pipeline.py').read_text(encoding='utf-8')
+    app_source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
+    # app 的源码里有一整块「内嵌运行时模块」的 JSON 载荷（由
+    # `scripts/build_single_file.py` 从兄弟模块整份生成）。它按字面包含
+    # `blade_deepseek_pipeline.py` 的全部文本——包括这个函数的定义，所以
+    # 判「有没有活的调用点」必须把它切掉，否则那条守卫永远红。
+    _embed_start = app_source.find('# >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>')
+    _embed_end = app_source.find('# <<< FLANALYZER_EMBEDDED_RUNTIME_MODULES <<<')
+    assert _embed_start >= 0 and _embed_end > _embed_start, '内嵌块的哨兵不见了'
+    app_shell = app_source[:_embed_start] + app_source[_embed_end:]
+    for source, label in (
+        (pipe_source, 'blade_deepseek_pipeline'), (app_shell, 'app_v84_hermes'),
+    ):
+        live = [
+            ln for ln in source.splitlines()
+            if 'format_mkt_hot_wdl_matrix_tg_lines' in ln
+            and not ln.lstrip().startswith(('#', 'def '))
+        ]
+        assert not live, f'{label} 里仍有活的调用点: {live}'
+    # app 侧那个字段也不许有人再写或再读（注释里的迁移说明不算）。
+    _field_live = [
+        ln for ln in app_shell.splitlines()
+        if 'hot_matrix_tg_lines' in ln and not ln.lstrip().startswith('#')
+    ]
+    assert not _field_live, _field_live
+
+    # 渲染器本体保留：它仍能按 pos_rows 出一张真网格。
+    lines = bd.DeepSeekAnalyzer.format_mkt_hot_wdl_matrix_tg_lines(
+        {'pos_rows': [{'score': '1-0', 'market': 60.0, 'theory': 55.0}]},
+        home='海登海姆', away='纽伦堡',
+    )
+    assert lines[0] == CLOSED_MARKET_HOT_HEAD
+    assert any(ln.startswith('|') for ln in lines), lines
+    # 段名也不许留在注册表/必备段里：登记一个不再渲染的段只会让边界扫描
+    # 为一个不存在的段落切一刀。
+    assert '市热矩阵' not in bd.DeepSeekAnalyzer.REQUIRED_TG_SECTIONS
+    assert '市热矩阵' not in bd.DeepSeekAnalyzer.REGISTERED_TG_SECTIONS

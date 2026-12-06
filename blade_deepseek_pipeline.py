@@ -325,12 +325,27 @@ TABLE_MIN_ROWS = 2
 
 
 def _table_cells(line: Any) -> tuple[str, ...]:
-    """把一行按**单元格**切开：网格行按 `|`，空格对齐行按 ≥2 个空格。"""
-    text = str(line or '').strip()
+    """把一行按**单元格**切开：网格行按 `|`，空格对齐行按 ≥2 个空格。
+
+    **行标签列也是表格列**，哪怕是空白的。`市均前16` 的行标签是「右补空格到
+    6 宽再跟 `|`」，数据行（`      |  21.00  |  19.00  |`）前面没有 `|`，
+    第一个 `|` 之前那一格就是**空白行标签**。按 `strip('|')` 切会把这一格吃掉，
+    于是只有 2 个数据列的页（三页版式的最后一页就是 6球/7+ 两列）每行只数出
+    2 格，掉到 `GRID_MIN_COLUMNS` 以下被判成「不是表格」，整页裸奔在 `<pre>`
+    之外——列宽当场散掉。这里按「首尾分隔符各去掉一个，中间的空白标签留下」
+    切，行标签因此始终算一格。
+    """
+    raw = str(line if line is not None else '')
+    text = raw.strip()
     if not text:
         return ()
     if GRID_SEP in text:
-        return tuple(part.strip() for part in text.strip(GRID_SEP).split(GRID_SEP))
+        parts = raw.rstrip().split(GRID_SEP)
+        if raw.startswith(GRID_SEP):
+            parts = parts[1:]           # 行首那一个 `|` 只是分隔符，不是空标签
+        if parts and parts[-1] == '':
+            parts = parts[:-1]
+        return tuple(part.strip() for part in parts)
     return tuple(part.strip() for part in _TABLE_GAP_RE.split(text))
 
 
@@ -361,12 +376,14 @@ def table_row_columns(line: Any) -> tuple[str, ...]:
     于是所有空格对齐表（31 项对比表就是这种）都被漏在 `<pre>` 外面：
     报告在 Telegram 的比例字体里逐列错开，用户看到的是一堆歪掉的数字。
     """
-    text = str(line or '').strip()
-    if not text:
+    text = str(line if line is not None else '')
+    stripped = text.strip()
+    if not stripped:
         return ()
-    if GRID_SEP in text:
-        if not _is_grid_line(text):
+    if GRID_SEP in stripped:
+        if not _is_grid_line(stripped):
             return ()
+        # 传**原始行**：行首的空白决定第一格是不是一个（空白的）行标签列。
         cells = _table_cells(text)
         if len(cells) < GRID_MIN_COLUMNS:
             return ()
@@ -2925,6 +2942,13 @@ class DeepSeekAnalyzer:
 
         口径声明：与 build_theo_mkt_31_pack.pos_rows 相同（market > theory），
         不是「市均 vs 竞彩」——后者是市短比分矩阵。
+
+        **当前不进 TG 报告，仅供引擎侧与测试直调。** 用户 2026-12-06 要求关闭
+        报告里 `🔥【市热矩阵｜Δ=市均%−理论%>0】` 这一整块，装配点已删除
+        （`build_deepseek_only_tg_sections` 与 `app_v84_hermes.py` 各一处）。
+        本函数保留是因为引擎侧的市短/市热比对与多条测试要直调它核对 Δ 口径，
+        删掉它等于把「Δ=市均%−理论%」这把尺子一起删了。要恢复渲染，
+        必须在装配点显式加回调用，而不是在这里加开关。
         """
         p = payload if isinstance(payload, dict) else {}
         head = '🔥【市热矩阵｜Δ=市均%−理论%>0】'
@@ -3706,9 +3730,10 @@ class DeepSeekAnalyzer:
                 return 'jc_official'
             return token
 
-        # 两列赔率走**同一份取数**：`_raw_odds_rows(pack)` 是
-        # `📈【市均***竞彩对比表】` 的唯一取数入口。31 表与那张表看的是同一份
-        # 31 全表，同一信息全仓只能有一个权威取值路径——这里再自己从
+        # 两列赔率走**同一份取数**：31 表与 `📈【市均***竞彩对比表】`（渲染器
+        # 仍在，段已按用户要求从 TG 报告整段删除）看的是同一份 31 全表。
+        # `_raw_odds_rows(pack)` 是那份原始赔率差的唯一取数入口。同一信息全仓
+        # 只能有一个权威取值路径——这里再自己从
         # `row['market_odds_raw']` / `row['jc_odds']` 取一遍就会两边分叉：
         # `_raw_odds_rows` 的竞彩赔率取 `jc_odds_raw`，而
         # `jc_odds_raw = _f(row.get('jc_odds')) or _raw_jc.get(option)` 有回退，
@@ -4142,6 +4167,13 @@ class DeepSeekAnalyzer:
         与既有 `📈【31项市均×竞彩对比表】` 并存，两段看的是同一份 31 全表，
         但列不同：那段给概率与来源，这段给**原始赔率**与它们的差。
         `市-竞` 为负即「市短」，段尾必须把全部负数项逐个列全，并写明项数。
+
+        **本段已按用户要求整段删除（2026-12-06），这里只保留渲染器本体。**
+        TG 装配里不再有它的调用点，报告也不再出现这一节；留着它是因为八份
+        测试直接调它校口径（31 行顺序、原始赔率差不是隐含概率差、市短清单
+        不截断且项数三方一致、缺赔写「不适用」、跨表同值……），删掉函数等于
+        把「31 项原始赔率差」这条口径的守卫一起废掉。谁要恢复这一段，只需
+        在装配里重新挂载，不要另写一份渲染。
         """
         p = pack if isinstance(pack, dict) else {}
         rows = DeepSeekAnalyzer._raw_odds_rows(p)
@@ -5513,7 +5545,7 @@ class DeepSeekAnalyzer:
                 continue
             grid_rows.append([
                 f'【{d}】', str(len(items)),
-                # 只列比分：赔率已在 `市均***竞彩对比表` 与 `市均前15` 网格里。
+                # 只列比分：赔率已在 `市均前15` 网格里。
                 ' / '.join(str(r['score']) for r in items),
             ])
         # 与市短比分矩阵一样走同一个网格出口（列不同：这里是逐比分一行）。
@@ -5917,7 +5949,9 @@ class DeepSeekAnalyzer:
     def build_deepseek_only_tg_sections(*args: Any, **kwargs: Any) -> list[str]:
         """按读取顺序组装 DeepSeek-only TG 报告。
 
-        顺序：31对比表 → 市短 → 市热 → 市热超理论 → 0球~7+ 表 → heat → desc。
+        顺序：31对比表 → 市短 → 市热超理论 → 0球~7+ 表 → heat → desc。
+        （`市热矩阵｜Δ=市均%−理论%>0` 已按用户 2026-12-06 的要求整段关闭，
+        见第 3) 处注释——它不再是本装配顺序里的一节。）
 
         pack 的来源有三层，生产调用点只给 ds_payload（pack 藏在里面）：
           1. 显式 theo_mkt_31_pack / pack kwarg
@@ -6063,16 +6097,19 @@ class DeepSeekAnalyzer:
             space_table=True,
         )
 
-        # 1b) 市均***竞彩对比表：31 项**原始赔率**逐项对照（与上面那张表并存，
-        #     但列不同 —— 那段给概率与来源，这段给市均/竞彩/市-竞）。取数同为 31 全表。
-        _raw_diff = _as_lines(kwargs.get('market_vs_jingcai_tg_lines'))
-        if not _raw_diff and isinstance(payload, dict):
-            _raw_diff = _as_lines(payload.get('market_vs_jingcai_tg_lines'))
-        if not _raw_diff:
-            _raw_diff = DeepSeekAnalyzer.format_market_vs_jingcai_odds_tg_lines(
-                pack, home=kwargs.get('home'), away=kwargs.get('away'),
-            )
-        _append_matrix(_raw_diff)
+        # 1b) 市均***竞彩对比表已按用户要求整段删除（不是隐藏开关）：报告里
+        #     不再出现这一段，装配侧也不再读 `market_vs_jingcai_tg_lines`——
+        #     kwargs 与 payload 两处入口一并摘掉（全仓原本没有任何产出点，
+        #     这两个键从来只有这里读，摘掉后不会留下「写进 payload 没人读」的
+        #     半截渲染）。
+        #     渲染器 `format_market_vs_jingcai_odds_tg_lines` **保留**：它仍是
+        #     31 项原始赔率差的唯一口径出口，八份测试直接调它验对齐网格、
+        #     市短清单项数、原始赔率差与跨表同值（见 tests/test_market_vs_
+        #     jingcai_table.py 等），连函数一起删会把那些守卫一并废掉。它只
+        #     渲染、不再挂载：本装配里没有任何调用点。
+        #
+        # 注意：`📈【31项市均×竞彩对比表】`（上面 1 那段）是**另一张表**，
+        # 给的是概率与来源，与本段无关，必须保留。
 
         # 2) 市短比分矩阵：市短 = 市均赔率 − 竞彩赔率为负的比分，按胜平负分三行。
         #    判据只有 `split_hot_short` 一份；取数就是 31 全表本身，不另算隐含概率。
@@ -6082,10 +6119,12 @@ class DeepSeekAnalyzer:
             away=str(kwargs.get('away') or ''),
         ))
 
-        # 3) 市热矩阵：市均 vs 理论（pos_rows 就是这份口径）
-        _append_matrix(DeepSeekAnalyzer.format_mkt_hot_wdl_matrix_tg_lines(
-            pack, home=kwargs.get('home'), away=kwargs.get('away'),
-        ))
+        # 3) 市热矩阵已按用户要求整段关闭（不是隐藏开关）：装配点删除，
+        #    `app_v84_hermes.py` 里那次直接调用一并删除，报告里不再出现
+        #    `🔥【市热矩阵｜Δ=市均%−理论%>0】` 这一节。
+        #    Δ=市均%−理论% 的口径仍在引擎内部用于市短/市热比对（`pack['pos_rows']`），
+        #    只是不再渲染进 TG 报告。渲染器 `format_mkt_hot_wdl_matrix_tg_lines`
+        #    本体保留：引擎侧与多个测试仍直调它做口径校验。
 
         # 3b) 市热·胜平负比分矩阵：市热项（原始赔率差 > 0），比分列按市均升序。
         _hot_wdl = _as_lines(kwargs.get('jingcai_hot_wdl_tg_lines'))
@@ -6196,18 +6235,20 @@ class DeepSeekAnalyzer:
 
         # 4b) 0球~7+ 均赔/比分表：必须排在 31 项表与市短/市热之后、研判正文之前。
         #     缺数据时调用方传的是「未形成（原因）」那一行，不会静默消失。
-        #     表固定两页（0~3 球 / 4~7+），用 `\x0c` 强制分页让两页各自成条。
-        #     分页符挂在**本段开头**（把本段与上一节切开）和两页之间；段尾不带
-        #     分页符——调用方用 `\n\n` 拼段，尾部 `\x0c` 只会让下一段以空行起头，
-        #     真正把第 2 页和后面的 4b2 / 六盘口 / 研判正文切开的是**下一段**
-        #     自己的前置分页符（`_carry_page_breaks` 会把段尾符交给下一段开头）。
+        #     表固定三页（0/1/2 球 / 3/4/5 球 / 6球+7+），用 `\x0c` 强制分页让
+        #     每页各自成条。分页符挂在**本段开头**（把本段与上一节切开）和页之间；
+        #     段尾不带分页符——调用方用 `\n\n` 拼段，尾部 `\x0c` 只会让下一段以
+        #     空行起头，真正把最后一页和后面的 4b2 / 六盘口 / 研判正文切开的是
+        #     **下一段**自己的前置分页符（`_carry_page_breaks` 会把段尾符交给
+        #     下一段开头）。
         _goal_lines = _as_lines(kwargs.get('goal_table_tg_lines'))
         if not _goal_lines and isinstance(payload, dict):
             _goal_lines = _as_lines(payload.get('goal_table_tg_lines'))
         if _goal_lines:
-            # 每页自带 `\x0c` 前缀；段尾也留一个，交给 `_carry_page_breaks`
+            # 每页自带 `\x0c` 前缀（页数由 `tg_goal_table.PAGE_SPECS` 决定，
+            # 这里不写死 2 或 3）；段尾也留一个，交给 `_carry_page_breaks`
             # 挪到下一段开头——调用方 `'\n\n'.join` 会让段尾符落在两段之间，
-            # 只留前缀时「第 2 页」会和六盘口/heat/正文挤进同一条消息（实测过）。
+            # 只留前缀时最后一页会和六盘口/heat/正文挤进同一条消息（实测过）。
             sections.append('\x0c' + '\x0c'.join(_goal_lines) + '\x0c')
 
         # 4b2) 市均前15·进球赔率矩阵：两页网格，等宽对齐。
@@ -6264,18 +6305,34 @@ class DeepSeekAnalyzer:
     # 报告外壳：没有这一段就不是「DeepSeek 标准研判报告」。
     JUDGMENT_SHELL_MARKER: ClassVar[str] = 'DeepSeek 数据分析研判报告'
 
-    # 「缺了就是缺陷」的段：发报体检按这三段 + 外壳判定报告是否完整。
+    # 「缺了就是缺陷」的段：发报体检按这两段 + 外壳判定报告是否完整。
     # 新增的四段**刻意不进来**：它们描述的是「市均−竞彩」这一种关系，
     # 一场比赛可以合法地既无市短也无市热，把它列为必备会让正常报告被判残缺。
+    # `市热矩阵` 已按用户 2026-12-06 的要求整段关闭（不是隐藏开关），
+    # 报告里不再渲染这一节，因此它也从必备段清单里移除——留着会让每一份
+    # 正常报告都被体检判成「缺段」。
     REQUIRED_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
-        '31项市均×竞彩对比表', '市短比分矩阵', '市热矩阵', 'DeepSeek 数据分析研判报告',
+        '31项市均×竞彩对比表', '市短比分矩阵', 'DeepSeek 数据分析研判报告',
     )
 
     # 所有**已登记**的段名（必备 + 可选）。两件事都读它：
     #   1. `_section_is_empty` 的段边界判定——一个段到哪里结束；
     #   2. 测试与审计脚本点名段时的白名单。
     # 新段必须登记在这里，否则它会被当成上一段正文的一部分，边界永远算错。
+    #
+    # `市热矩阵` 不在其中：用户 2026-12-06 要求整段关闭后它不再渲染，
+    # 登记一个不会出现的段名只会让边界扫描为一个不存在的段切一刀。
     OPTIONAL_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
+        # `市均***竞彩对比表` 这一**段**已按用户要求整段删除（2026-12-06），
+        # 但这个名字**仍然保留登记**——它不是为了那段，而是因为另一个还没删的
+        # 段用的是同一个字面量：`📊【市均***竞彩对比表】`（市热×竞彩合并表，
+        # `sporttery_jc.format_merged_heat_jc_tg_lines`，经 `jc_vs_hot_tg_lines`
+        # 挂在装配末尾）。两段同名，`_section_is_empty` 只按字面量找边界，所以
+        # 摘掉登记会让 `市均前15·进球赔率矩阵` 与 `【最终判定】` 的边界一直吃到
+        # 这张合并表里去——实测：
+        #   `市均前15` 尾部接 `📊…` 合并表时，未登记 → 判空从 True 变 False
+        #   （「未形成」的段被合并表里的数字救了回来，缺数据不再被认出来）。
+        # 结论：登记留给边界判定，段本身（`📈【市均***竞彩对比表】`）已不再输出。
         '市均***竞彩对比表',
         '市热·胜平负比分矩阵',
         '市均前15·进球赔率矩阵',
@@ -6754,7 +6811,7 @@ class DeepSeekAnalyzer:
 
         返回 `{'available', 'rows', 'scores', 'source', 'reason'}`。
         `available=False` 时 `reason` 说明是「没有这个键」还是「有键但没有
-        可解析的行」——调用方据此区分「无矩阵不计入」与「该去修抓取」。
+        可解析的行」——调用方据此区分「无榜不计入」与「该去修抓取」。
         """
         holder = info if isinstance(info, dict) else {}
         raw: Any = None
@@ -6997,6 +7054,30 @@ class DeepSeekAnalyzer:
             facts.get('theo_mkt_31_pack') if isinstance(facts.get('theo_mkt_31_pack'), dict)
             else {'rows': key_facts.get('theo_mkt_31_pack') or []}
         )
+        # 市热比分 ↔ 市短比分对照：**数据段**，不只出现在指令文字里。
+        # 用户 2026-12-06 的要求是「对照必须进入 prompt 的数据段」，所以它作为
+        # `key_facts` 里的一个键随事实数据一起送（不是拼在 task 指令串里）。
+        # 取数只走既有口径（`split_hot_short`），本函数不判、不排、不加权。
+        _contrast = build_hot_short_contrast(
+            facts.get('theo_mkt_31_pack')
+            if isinstance(facts.get('theo_mkt_31_pack'), dict)
+            else {'rows': key_facts.get('theo_mkt_31_pack') or []},
+            judgement=facts.get('final_judgement'),
+            critical_matrix=facts.get('critical_matrix'),
+        )
+        key_facts[HOT_SHORT_CONTRAST_HEADING] = format_hot_short_contrast_lines(_contrast)
+        # 三步推理需要的其余事实：防守重点在引擎结果的 `ctx` 里，首选/次选的
+        # 博弈定性也在引擎结果里。两者都只**转发**，不在这里重算。
+        key_facts['五阶绞杀研判'] = {
+            '主推赛果': str((facts.get('critical_matrix') or {}).get('主推赛果') or ''),
+            '首选波胆': str((facts.get('critical_matrix') or {}).get('首选波胆') or ''),
+            '次选波胆': str((facts.get('critical_matrix') or {}).get('次选波胆') or ''),
+            '首选博弈定性': str((facts.get('critical_matrix') or {}).get('首选博弈定性') or ''),
+            '次选博弈定性': str((facts.get('critical_matrix') or {}).get('次选博弈定性') or ''),
+            '防守重点': str(
+                ((facts.get('critical_matrix') or {}).get('ctx') or {}).get('defense_focus') or ''
+            ),
+        }
         task = (
             '本场研判只围绕「市短比分」与「市热比分」展开，其余分析一律省略。'
             '术语固定：市短=市均赔率减竞彩赔率为负（外围市场更认可），'
@@ -7015,6 +7096,10 @@ class DeepSeekAnalyzer:
         )
         # 口径说明随提示词走，但**只描述分档规则，不列举具体比分**。
         task += '\n\n' + SCORE_BOOK_TERMINOLOGY_NOTE
+        # 研判方法论：三步批判性推理骨架 + 概率单一标准禁令。
+        # 位置刻意放在口径说明**之后**：口径说明是「数据长什么样」，
+        # 这一段是「结论怎么写」，读者（模型）先认口径再认推理链。
+        task += '\n\n' + JUDGEMENT_REASONING_PROMPT
         # 六个 5 球独立格的逐格清单必须声明（否则模型会把两边「其他」当同义），
         # 但它落在事实数据**之后**、且明写「不是候选」，避免它成为提示词里
         # 唯一被列举的比分档位（历史实机日志里正文反复写 5-0/5-1 的结构原因）。
@@ -7082,13 +7167,58 @@ class DeepSeekAnalyzer:
                 'provider': 'deepseek' if deepseek_config()['api_key'] else 'local',
             }
         body = str(text or '').strip()
+        missing = DeepSeekAnalyzer.missing_judgement_reasoning_steps(body, contrast=_contrast)
         return {
             'available': bool(body),
             'content': body,
             'error': '' if body else 'empty_completion',
             'model': model or deepseek_config()['chat_model'],
             'provider': 'deepseek' if deepseek_config()['api_key'] else 'local',
+            # 退化检测：模型回了一段**没按三步写**的正文时，这里如实点名缺了
+            # 哪几步/哪段对照。调用点据此走既有的降级横幅机制，不静默放行。
+            'reasoning_missing': missing,
+            'reasoning_ok': not missing,
         }
+
+    @staticmethod
+    def missing_judgement_reasoning_steps(text: Any, contrast: Any = None) -> list[str]:
+        """正文里缺了哪几步/哪段对照——退化检测的**唯一**判据。
+
+        用户 2026-12-06 的要求：研判正文必须按三步写出结论链，并且先写
+        「市热比分 ↔ 市短比分」对照。模型漏写任一部分就是退化，必须能被发现，
+        不能靠放宽断言让报告「看起来合格」。
+
+        判定只认**逐字小标题**（`JUDGEMENT_STEP_HEADINGS` 与
+        `HOT_SHORT_CONTRAST_HEADING`），不做模糊匹配：模糊匹配会让
+        「顺带提了一句市热」混过去，那正是这段守卫要挡的形状。
+
+        `contrast` 只用于判断「本场到底有没有对照数据可写」：
+          * 没有对照数据（两侧都空）→ 不要求模型写对照（无数据不是退化）；
+          * 有对照数据而正文没写 → 算缺「市热比分与市短比分对照」。
+
+        返回缺项中文名列表；空列表 = 正文合格。
+        """
+        body = str(text or '')
+        missing: list[str] = []
+        if body.strip():
+            has_data = False
+            if isinstance(contrast, dict):
+                has_data = bool(contrast.get('hot_scores') or contrast.get('short_scores'))
+            elif isinstance(contrast, (list, tuple)):
+                # 允许直接传 `format_hot_short_contrast_lines` 的行：那不是数据，
+                # 逐行里「无数据（原因：…）」的行不算有对照数据。
+                has_data = any(
+                    str(ln or '').strip()
+                    and '无数据（原因：' not in str(ln)
+                    and any(k in str(ln) for k in ('市热比分', '市短比分'))
+                    for ln in contrast
+                )
+            if has_data and HOT_SHORT_CONTRAST_HEADING not in body:
+                missing.append(HOT_SHORT_CONTRAST_HEADING)
+            for heading in JUDGEMENT_STEP_HEADINGS:
+                if heading not in body:
+                    missing.append(heading)
+        return missing
 
     @staticmethod
     def format_operator_direction_recalc_line(recalc: Any, drawn_first: Any = '',
@@ -7634,12 +7764,17 @@ class DeepSeekAnalyzer:
         **分母只算有矩阵的场次**：没有市热榜单的场次不进分母（这是口径，
         不是容错）——把它们算进去等于把「没数据」当成「没命中」。
 
+        数据来自 `hot_top8_scores`（市均赔率最低前 8 的市热榜，读记录上的
+        `score_market_heat.ranking` / `heat_top8` / `heat_ranking`），**与已关闭的
+        「市热矩阵｜Δ=市均%−理论%>0」渲染段不是同一份东西**。用户 2026-12-06
+        只关掉了那一段的渲染，这条统计照旧成立。
+
         键名同时给两套，因为三个调用点历史上一半读这一套、一半读那一套：
           hit / eligible / hit_rate_pct   ← 三个调用点实际读的（`_hot8_sum.get('hit')`）
           hits / total / hit_rate         ← 旧键，保留给既有调用点不炸
         `hit_rate_pct` 是**百分数**（0~100），`hit_rate` 是**小数**（0~1）。
         曾经这里只给旧键，于是三个调用点全部 `get('hit')` 到 None、
-        `eligible` 为 0，报告永远打「无可用市热矩阵，不计入」——又一条静默失败。
+        `eligible` 为 0，报告永远打「无可用市热榜，不计入」——又一条静默失败。
         """
         rows = list(items or []) if not isinstance(items, dict) else list(items.values())
         annotated = [
@@ -8348,6 +8483,380 @@ SCORE_BOOK_BOUNDARY_CELLS_NOTE = (
     '候选只有事实数据里的 15 池与竞彩 31 项全表，按各自概率排序，'
     '与本节列举了哪个档位无关。'
 )
+
+#: 研判方法论：**三步批判性推理骨架**（用户 2026-12-06 逐字给定）。
+#:
+#: 为什么单独一个常量：这是研判正文的组织规则，不是口径说明。用户的原话
+#: 是「不以概率高低作为唯一研判比分标准」，所以这份骨架里**每一步都带判据**，
+#: 而不是一句「请用批判性思维」。三个小标题逐字固定（用户点名的形状），
+#: 报告正文与提示词共用同一批字符串——两处各写一份，改一处就会漂移。
+#:
+#: 边界：这段只约束**模型怎么写推理**，不选比分、不改引擎的候选排序。
+#: 结论必须落在引擎已经给出的候选范围内（首选/次选波胆由引擎产出）。
+JUDGEMENT_REASONING_STEPS: tuple[tuple[str, str], ...] = (
+    (
+        '第一步 证伪与剥离',
+        (
+            '批判性思维的第一法则：一个结果如果大众（散户资金）极度渴望且容易'
+            '得出，它大概率是错的。判据：必须先给出「大众一致性 vs 被压制端」的'
+            '对照——市热比分（市均赔率减竞彩赔率为正、被资金堆热的那一侧）与'
+            '市短比分（市均赔率减竞彩赔率为负、被压短的那一侧）各是哪几项、'
+            '两者差值指向哪一边、头向落在胜平负哪一侧；再判断这是「顺水推舟」'
+            '式诱盘（庄家不设阻力，顺着大众方向放行）还是真阻力。'
+            '凡是被市热堆高、又看不到阻力的比分，第一步就要剥离掉，不得留在候选里。'
+        ),
+    ),
+    (
+        '第二步 矛盾对立与风控防守校验',
+        (
+            '批判性思维的第二法则：若庄家的核心防御策略是 A，那么产生非 A 赛果'
+            '的路径必须被截断。判据：把引擎给出的防守重点（庄家防守方向）翻译成'
+            '「必须被截断的路径」，逐条写出哪些赛果方向因此被排除、为什么。'
+            '这一步只做排除，不选比分；被截断的方向上即便概率最高也不得进入第三步。'
+        ),
+    ),
+    (
+        '第三步 博弈论寻优',
+        (
+            '判据：只能从**满足第二步风控结论的冷门比分**里选，并且必须结合'
+            '大小球协同（比分总进球与真实盘口线的关系）与剧本成本排序——'
+            '庄家控场成本低的剧本优先，需要极端走势的剧本按次一级防守处理。'
+            '严禁把「隐含概率最高者」当作首选比分：概率只作为最后一步的'
+            '排序参考之一，不得作为研判的唯一标准。'
+        ),
+    ),
+)
+
+#: 三步骨架的**禁令行**：单独一条常量，因为它要被测试逐字断言。
+JUDGEMENT_PROBABILITY_BAN = (
+    '研判禁令（硬性）：隐含概率最高者**不得**作为首选比分的唯一依据，'
+    '也不得把「概率最高」写成研判理由。首选比分必须由下面三步推理得出：'
+    '先证伪剥离市热与无阻力诱盘，再按庄家防守重点截断路径，'
+    '最后只在剩下的冷门比分里按大小球协同与剧本成本寻优。'
+    '三步中任何一步的结论都不许省略，正文必须逐步写出。'
+)
+
+#: 「市热比分 ↔ 市短比分」对照数据段的标题（提示词与正文共用）。
+HOT_SHORT_CONTRAST_HEADING = '市热比分与市短比分对照'
+
+#: 三步骨架的三个小标题（逐字固定，提示词、正文校验、报告渲染共用这一份）。
+JUDGEMENT_STEP_HEADINGS: tuple[str, ...] = tuple(h for h, _p in JUDGEMENT_REASONING_STEPS)
+
+#: 研判正文里必须出现的**结论链**标题行。模型正文没有它就算「没写对照」。
+JUDGEMENT_CHAIN_HEADING = '三步批判性推理'
+
+#: 研判提示词里关于「怎么写推理」的那一段。三件事缺一不可：
+#:   1. 三个固定小标题，逐步写结论；
+#:   2. 「市热比分与市短比分对照」这一段先于三步出现，引用数据段里的比分；
+#:   3. 明文禁止「隐含概率最高者即首选比分」的单一口径。
+#:
+#: 这一段只约束**模型的推理组织**：它不选比分、不改候选排序。结论必须落在
+#: 事实数据里五阶绞杀引擎已经给出的首选/次选波胆上（引擎是唯一权威）。
+JUDGEMENT_REASONING_PROMPT = (
+    '研判方法论（硬性，逐步写，不许跳步）：本场研判不得以概率高低作为唯一标准。'
+    '正文必须先写一段「' + HOT_SHORT_CONTRAST_HEADING + '」——'
+    '把事实数据里被市场资金堆热的比分（市热比分）与被压短的比分（市短比分）'
+    '逐项对照，写出两个差集与差值指向，不得只泛泛提「市热市短」。'
+    '然后按下面三步逐步给出结论，每一步一句到两句，标题逐字照写：\n'
+    + '\n'.join(
+        f'{heading}：{point}' for heading, point in JUDGEMENT_REASONING_STEPS
+    )
+    + '\n' + JUDGEMENT_PROBABILITY_BAN
+    + '最后一行固定写成「研判首选比分 X / 研判次选比分 Y」，'
+    'X 与 Y 必须与事实数据里五阶绞杀引擎给的首选波胆、次选波胆逐字一致——'
+    '引擎是唯一权威，你只负责按三步把「为什么是这两个」讲清楚，'
+    '不得另选比分，也不得改写引擎的结果。'
+)
+
+#: 防守重点 → 「必须被截断的路径」里那个方向（引擎口径的四个合法值）。
+#: `home_win` 的语义来自引擎第五步：`res in ('home','draw')` 加分，即庄家在
+#: 主胜与平局上做防守，**被截断的是客胜**。`away_win` 同理反向。
+JUDGEMENT_DEFENSE_CUT: dict[str, str] = {
+    'home_win': '负',
+    'away_win': '胜',
+    'draw': '胜负',
+    'neutral': '',
+}
+
+
+def build_hot_short_contrast(pack: Any = None, judgement: Any = None,
+                             critical_matrix: Any = None) -> dict[str, Any]:
+    """把「被堆热的比分 / 被压短的比分 / 差值指向」整理成研判用的**数据段**。
+
+    **只消费既有口径，不产生第二份判据**：市热/市短两组直接取
+    `DeepSeekAnalyzer.split_hot_short(_raw_odds_rows(pack))`（全仓唯一判定），
+    方向头向取 `leading_direction`，防守重点取引擎结果的 `ctx.defense_focus`
+    或判定块的方向。本函数不重排、不加权、不改任何比分。
+
+    返回的每个键都可能在缺数据时为空——调用方（提示词装配 / 正文校验）必须
+    把「空」当成「这一项没取到」如实披露，绝不补造。
+
+    返回:
+        {'available', 'hot_scores', 'short_scores', 'only_hot', 'only_short',
+         'hot_lead', 'short_lead', 'hot_median', 'short_median',
+         'spread', 'points_to', 'defense_focus', 'defense_label',
+         'primary_score', 'secondary_score', 'lines', 'missing'}
+    """
+    p = pack if isinstance(pack, dict) else {}
+    cm = critical_matrix if isinstance(critical_matrix, dict) else {}
+    j = judgement if isinstance(judgement, dict) else {}
+    rows = DeepSeekAnalyzer._raw_odds_rows(p) if p else []
+    parts = DeepSeekAnalyzer.split_hot_short(rows) if rows else {
+        'hot': [], 'short': [], 'edge': [], 'missing': [],
+    }
+    hot_rows = list(parts.get('hot') or [])
+    short_rows = list(parts.get('short') or [])
+    hot_scores = [str(r.get('score') or '') for r in hot_rows if str(r.get('score') or '')]
+    short_scores = [str(r.get('score') or '') for r in short_rows if str(r.get('score') or '')]
+    hot_set, short_set = set(hot_scores), set(short_scores)
+
+    hot_lead = DeepSeekAnalyzer.leading_direction(hot_rows) if hot_rows else {}
+    short_lead = DeepSeekAnalyzer.leading_direction(short_rows) if short_rows else {}
+
+    def _median(values: list[float]) -> float | None:
+        nums = [float(v) for v in values if isinstance(v, (int, float))]
+        return round(statistics.median(nums), 4) if nums else None
+
+    hot_diffs = [r.get('diff') for r in hot_rows]
+    short_diffs = [r.get('diff') for r in short_rows]
+    hot_median = _median([v for v in hot_diffs if isinstance(v, (int, float))])
+    short_median = _median([v for v in short_diffs if isinstance(v, (int, float))])
+
+    # 差值指向：两市的中位数差谁更极端，指向哪一侧。两条都没有时留空。
+    points_to = ''
+    if hot_median is not None and short_median is not None:
+        if abs(short_median) > abs(hot_median):
+            points_to = '压短一侧更极端（市短比分被压得更狠，资金与阻力同向指向市短）'
+        elif abs(hot_median) > abs(short_median):
+            points_to = '堆热一侧更极端（市热比分被堆得更高，属于顺水推舟式拥挤）'
+        else:
+            points_to = '两侧幅度相当（堆热与压短对称，不构成单向指向）'
+
+    ctx = cm.get('ctx') if isinstance(cm.get('ctx'), dict) else {}
+    defense_focus = str(ctx.get('defense_focus') or '')
+    if defense_focus not in ('home_win', 'away_win', 'draw', 'neutral'):
+        defense_focus = ''
+
+    missing: list[str] = []
+    if not hot_scores:
+        missing.append('市热比分')
+    if not short_scores:
+        missing.append('市短比分')
+    if not defense_focus:
+        missing.append('防守重点')
+
+    contrast = {
+        'available': bool(hot_scores or short_scores),
+        'hot_scores': hot_scores,
+        'short_scores': short_scores,
+        'only_hot': [s for s in hot_scores if s not in short_set],
+        'only_short': [s for s in short_scores if s not in hot_set],
+        'hot_lead': hot_lead,
+        'short_lead': short_lead,
+        'hot_median': hot_median,
+        'short_median': short_median,
+        'spread': (
+            round(abs(short_median) - abs(hot_median), 4)
+            if hot_median is not None and short_median is not None else None
+        ),
+        'points_to': points_to,
+        'defense_focus': defense_focus,
+        'defense_label': JUDGEMENT_DEFENSE_LABELS.get(defense_focus, ''),
+        'primary_score': str(j.get('primary_score') or cm.get('首选波胆') or ''),
+        'secondary_score': str(j.get('secondary_score') or cm.get('次选波胆') or ''),
+        'ou_line': j.get('ou_line'),
+        'ou': str(j.get('ou') or ''),
+        'missing': missing,
+        'lines': [],
+    }
+    contrast['lines'] = format_hot_short_contrast_lines(contrast)
+    return contrast
+
+
+#: 引擎的防守重点 → 中文口径（`critical_matrix_engine` 的四个合法值）。
+JUDGEMENT_DEFENSE_LABELS: dict[str, str] = {
+    'home_win': '主胜/平局（防冷，即压住客胜资金）',
+    'away_win': '客胜/平局（防冷，即压住主胜资金）',
+    'draw': '平局',
+    'neutral': '无明确防守重心',
+}
+
+
+def format_hot_short_contrast_lines(contrast: Any) -> list[str]:
+    """把对照数据渲染成研判提示词/正文可用的中文行（每行一个事实，不写结论）。
+
+    行文口径固定为「A 与 B 各是什么 → 差值指向哪里」，缺哪一项就点名，
+    绝不拿空列表冒充「这一侧没有比分」。
+    """
+    c = contrast if isinstance(contrast, dict) else {}
+
+    def _join(values: Any) -> str:
+        items = [str(v) for v in (values or []) if str(v or '').strip()]
+        return '/'.join(items) if items else ''
+
+    lines: list[str] = []
+    hot = _join(c.get('hot_scores'))
+    short = _join(c.get('short_scores'))
+    lines.append(
+        ' 市热比分（被市场资金堆热）：' + (hot or '无数据（原因：31 全表没有正差项）')
+    )
+    lines.append(
+        ' 市短比分（被压短）：' + (short or '无数据（原因：31 全表没有负差项）')
+    )
+    only_hot = _join(c.get('only_hot'))
+    only_short = _join(c.get('only_short'))
+    if hot or short:
+        lines.append(
+            ' 两者差值：热而非短 ' + (only_hot or '无')
+            + '；短而非热 ' + (only_short or '无')
+        )
+
+    def _lead_text(lead: Any, name: str) -> str:
+        lead = lead if isinstance(lead, dict) else {}
+        direction = str(lead.get('direction') or '')
+        if not direction:
+            return f'{name}头向 无数据'
+        tie = f"，并列{'/'.join(lead.get('leaders') or [])}" if lead.get('tied') else ''
+        return (
+            f'{name}头向 {direction}（{lead.get("count", 0)}/{lead.get("total", 0)}{tie}）'
+        )
+
+    if hot or short:
+        lines.append(
+            ' ' + _lead_text(c.get('hot_lead'), '市热') + '；'
+            + _lead_text(c.get('short_lead'), '市短')
+        )
+
+    def _med(value: Any) -> str:
+        return f'{value:+.2f}' if isinstance(value, (int, float)) else '缺'
+
+    if c.get('hot_median') is not None or c.get('short_median') is not None:
+        lines.append(
+            f' 差值中位数：堆热 {_med(c.get("hot_median"))}'
+            f' / 压短 {_med(c.get("short_median"))}'
+        )
+    if c.get('points_to'):
+        lines.append(' 差值指向：' + str(c.get('points_to')))
+    if c.get('defense_label'):
+        lines.append(' 庄家防守重点：' + str(c.get('defense_label')))
+    else:
+        lines.append(' 庄家防守重点：无数据（原因：引擎未给出防守方向）')
+    return lines
+
+
+def format_judgement_reasoning_lines(contrast: Any, judgement: Any = None,
+                                     critical_matrix: Any = None) -> list[str]:
+    """把三步推理链渲染成报告正文的**确定性**版本（模型不可用时也照发）。
+
+    为什么要有确定性版本：用户要求正文必须写出三步结论链。模型调用失败时
+    （超时 / 无 key / 正文不合格）如果这一段跟着消失，报告就退回到「只有比分
+    没有理由」的旧形状——那正是本次要修的东西。所以三步链有一份由**引擎结果
+    直接生成**的版本：它只说已经算出来的事实（市热/市短两组、防守重点、
+    引擎的首选与次选及其博弈定性），不新增任何判据、不编造任何比分。
+
+    行文规范：
+      * 三个小标题逐字取 `JUDGEMENT_STEP_HEADINGS`，全中文，不夹英文；
+      * 首选/次选一律写成「首选比分 / 次选比分」（合规检查 E6 只放行这两个短语）；
+      * 缺数据时每一步都写「无数据（原因：…）」，不写「无法判断」这种含糊话。
+    """
+    c = contrast if isinstance(contrast, dict) else {}
+    j = judgement if isinstance(judgement, dict) else {}
+    cm = critical_matrix if isinstance(critical_matrix, dict) else {}
+    ctx = cm.get('ctx') if isinstance(cm.get('ctx'), dict) else {}
+
+    primary = str(j.get('primary_score') or cm.get('首选波胆') or '')
+    secondary = str(j.get('secondary_score') or cm.get('次选波胆') or '')
+    primary_tag = str(cm.get('首选博弈定性') or '')
+    secondary_tag = str(cm.get('次选博弈定性') or '')
+    direction = str(j.get('direction') or cm.get('主推赛果') or '')
+    ou = str(j.get('ou') or '')
+    ou_line = j.get('ou_line')
+
+    hot_scores = [str(s) for s in (c.get('hot_scores') or []) if str(s or '')]
+    short_scores = [str(s) for s in (c.get('short_scores') or []) if str(s or '')]
+    hot_lead = c.get('hot_lead') if isinstance(c.get('hot_lead'), dict) else {}
+    short_lead = c.get('short_lead') if isinstance(c.get('short_lead'), dict) else {}
+    defense_focus = str(c.get('defense_focus') or ctx.get('defense_focus') or '')
+    cut = JUDGEMENT_DEFENSE_CUT.get(defense_focus, '')
+
+    lines: list[str] = [' 🔎 ' + JUDGEMENT_CHAIN_HEADING + '（市热市短对照 → 证伪剥离 → 风控截断 → 博弈寻优）']
+
+    # ---- 数据段：市热 ↔ 市短对照（第一步的输入） --------------------
+    lines.append(
+        ' ' + HOT_SHORT_CONTRAST_HEADING + '：市热 '
+        + ('/'.join(hot_scores) or '无数据（原因：31 全表没有正差项）')
+        + '；市短 '
+        + ('/'.join(short_scores) or '无数据（原因：31 全表没有负差项）')
+    )
+    if hot_scores or short_scores:
+        lines.append(
+            ' 差值指向：' + (str(c.get('points_to') or '') or '两侧幅度未形成可比读数')
+        )
+
+    # ---- 第一步：证伪与剥离 ------------------------------------------
+    if hot_scores or short_scores:
+        hot_head = str(hot_lead.get('direction') or '无')
+        short_head = str(short_lead.get('direction') or '无')
+        crowd = (
+            f'大众一致性集中在市热 {hot_head}（{hot_lead.get("count", 0)}/'
+            f'{hot_lead.get("total", 0)}），被压制端是市短 {short_head}'
+            f'（{short_lead.get("count", 0)}/{short_lead.get("total", 0)}）'
+        )
+        # 「无阻力」的判据只认已算出来的事实：市热项多于市短项、且市热头向
+        # 不比市短头向弱 —— 这种形状下庄家没有在市热方向上设阻力。
+        no_resistance = (
+            len(hot_scores) > len(short_scores)
+            and int(hot_lead.get('count') or 0) >= int(short_lead.get('count') or 0)
+        )
+        judge = (
+            '属顺水推舟式诱盘：市热方向项数占优且没有反向阻力，'
+            '该方向的高概率比分按第一法则剥离，不进入第三步的候选'
+            if no_resistance else
+            '市热方向未取得项数与头向的双重优势，不存在无阻力放行，'
+            '按市短一侧的压制读数保留冷门候选'
+        )
+        lines.append(f' {JUDGEMENT_STEP_HEADINGS[0]}：{crowd}；{judge}')
+    else:
+        lines.append(
+            f' {JUDGEMENT_STEP_HEADINGS[0]}：无数据（原因：31 全表市热市短两组均未形成，'
+            '无法做大众一致性对照）'
+        )
+
+    # ---- 第二步：矛盾对立与风控防守校验 ------------------------------
+    if cut:
+        lines.append(
+            f' {JUDGEMENT_STEP_HEADINGS[1]}：庄家防守重点是'
+            f'{c.get("defense_label") or JUDGEMENT_DEFENSE_LABELS.get(defense_focus, defense_focus)}，'
+            f'因此{cut}方向是必须被截断的路径，该方向上的比分全部排除，'
+            '不论其概率高低'
+        )
+    else:
+        lines.append(
+            f' {JUDGEMENT_STEP_HEADINGS[1]}：无数据（原因：引擎未给出防守重点，'
+            '无法确定必须被截断的路径，本步不做方向排除）'
+        )
+
+    # ---- 第三步：博弈论寻优 ------------------------------------------
+    if primary:
+        ou_text = (
+            f'大小球结论 {ou}（盘口线 {float(ou_line):.2f}）'
+            if ou and isinstance(ou_line, (int, float)) else
+            (f'大小球结论 {ou}' if ou else '大小球盘口线未取到，不做大小球协同判断')
+        )
+        lines.append(
+            f' {JUDGEMENT_STEP_HEADINGS[2]}：在满足第二步截断条件的冷门比分里，'
+            f'按大小球协同与剧本成本排序，首选比分 {primary}'
+            + (f'（{primary_tag}）' if primary_tag else '')
+            + f'，次选比分 {secondary or "未形成"}'
+            + (f'（{secondary_tag}）' if secondary_tag else '')
+            + f'；{ou_text}。主推方向 {direction or "未形成"}。'
+        )
+    else:
+        lines.append(
+            f' {JUDGEMENT_STEP_HEADINGS[2]}：无数据（原因：五阶绞杀引擎未产出首选比分，'
+            '本步不在引擎候选之外另选比分）'
+        )
+    return lines
 
 
 def assemble_prompt(system: Any = None, user: Any = None, facts: Any = None, task: str = '') -> list[dict[str, str]]:
