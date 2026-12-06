@@ -1381,7 +1381,11 @@ def _goal_column_width(matrix: GoalOddsMatrix) -> int:
             for value in extra:
                 if value is None:
                     continue
-                longest = max(longest, _display_width(f'{value:.2f}'), _display_width(f'均{value:.2f}'))
+                longest = max(
+                    longest,
+                    _display_width(f'{value:.2f}'),
+                    _display_width(f'均{value:.2f}'),
+                )
     return max(_GOAL_COL_MIN_WIDTH, longest + 2)
 
 
