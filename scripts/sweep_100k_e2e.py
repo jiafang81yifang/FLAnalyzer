@@ -73,12 +73,12 @@ JCZQ_FIXTURE = Path(os.environ.get('SWEEP_JCZQ_FIXTURE') or STORE_FIXTURE)
 LOCAL_JCZQ_FIXTURE = ROOT / 'tests' / 'fixtures' / 'okooo_jczq_oddsdata_20slots.html'
 DESKTOP_CS_FIXTURE = ROOT / 'tests' / 'fixtures' / 'okooo_desktop_cs_1347776.html'
 
-# Six standard sections of the TG report, in reading order.  Names come from
+# Standard sections of the TG report, in reading order.  Names come from
 # `DeepSeekAnalyzer.build_deepseek_only_tg_sections`, not from this docstring.
-# 后四段是「市均−竞彩」原始赔率差的四种视图（与前面那几段并存，不替换）。
+# `📈【市均***竞彩对比表】` 已按用户要求整段删除（2026-12-06），不再列在这里：
+# 它还留在列表里的话，E3 会把每一场正常报告都判成「缺段」。
 TG_SECTIONS = (
     '31项市均×竞彩对比表',
-    '市均***竞彩对比表',
     '市短比分矩阵',
     '市热·胜平负比分矩阵',
     '【市热·市短分布｜冷门窗口】',

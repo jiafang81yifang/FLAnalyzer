@@ -3451,9 +3451,10 @@ class DeepSeekAnalyzer:
                 return 'jc_official'
             return token
 
-        # 两列赔率走**同一份取数**：`_raw_odds_rows(pack)` 是
-        # `📈【市均***竞彩对比表】` 的唯一取数入口。31 表与那张表看的是同一份
-        # 31 全表，同一信息全仓只能有一个权威取值路径——这里再自己从
+        # 两列赔率走**同一份取数**：31 表与 `📈【市均***竞彩对比表】`（渲染器
+        # 仍在，段已按用户要求从 TG 报告整段删除）看的是同一份 31 全表。
+        # `_raw_odds_rows(pack)` 是那份原始赔率差的唯一取数入口。同一信息全仓
+        # 只能有一个权威取值路径——这里再自己从
         # `row['market_odds_raw']` / `row['jc_odds']` 取一遍就会两边分叉：
         # `_raw_odds_rows` 的竞彩赔率取 `jc_odds_raw`，而
         # `jc_odds_raw = _f(row.get('jc_odds')) or _raw_jc.get(option)` 有回退，
@@ -3887,6 +3888,13 @@ class DeepSeekAnalyzer:
         与既有 `📈【31项市均×竞彩对比表】` 并存，两段看的是同一份 31 全表，
         但列不同：那段给概率与来源，这段给**原始赔率**与它们的差。
         `市-竞` 为负即「市短」，段尾必须把全部负数项逐个列全，并写明项数。
+
+        **本段已按用户要求整段删除（2026-12-06），这里只保留渲染器本体。**
+        TG 装配里不再有它的调用点，报告也不再出现这一节；留着它是因为八份
+        测试直接调它校口径（31 行顺序、原始赔率差不是隐含概率差、市短清单
+        不截断且项数三方一致、缺赔写「不适用」、跨表同值……），删掉函数等于
+        把「31 项原始赔率差」这条口径的守卫一起废掉。谁要恢复这一段，只需
+        在装配里重新挂载，不要另写一份渲染。
         """
         p = pack if isinstance(pack, dict) else {}
         rows = DeepSeekAnalyzer._raw_odds_rows(p)
@@ -5155,7 +5163,7 @@ class DeepSeekAnalyzer:
                 continue
             grid_rows.append([
                 f'【{d}】', str(len(items)),
-                # 只列比分：赔率已在 `市均***竞彩对比表` 与 `市均前15` 网格里。
+                # 只列比分：赔率已在 `市均前15` 网格里。
                 ' / '.join(str(r['score']) for r in items),
             ])
         # 与市短比分矩阵一样走同一个网格出口（列不同：这里是逐比分一行）。
@@ -5707,16 +5715,19 @@ class DeepSeekAnalyzer:
             space_table=True,
         )
 
-        # 1b) 市均***竞彩对比表：31 项**原始赔率**逐项对照（与上面那张表并存，
-        #     但列不同 —— 那段给概率与来源，这段给市均/竞彩/市-竞）。取数同为 31 全表。
-        _raw_diff = _as_lines(kwargs.get('market_vs_jingcai_tg_lines'))
-        if not _raw_diff and isinstance(payload, dict):
-            _raw_diff = _as_lines(payload.get('market_vs_jingcai_tg_lines'))
-        if not _raw_diff:
-            _raw_diff = DeepSeekAnalyzer.format_market_vs_jingcai_odds_tg_lines(
-                pack, home=kwargs.get('home'), away=kwargs.get('away'),
-            )
-        _append_matrix(_raw_diff)
+        # 1b) 市均***竞彩对比表已按用户要求整段删除（不是隐藏开关）：报告里
+        #     不再出现这一段，装配侧也不再读 `market_vs_jingcai_tg_lines`——
+        #     kwargs 与 payload 两处入口一并摘掉（全仓原本没有任何产出点，
+        #     这两个键从来只有这里读，摘掉后不会留下「写进 payload 没人读」的
+        #     半截渲染）。
+        #     渲染器 `format_market_vs_jingcai_odds_tg_lines` **保留**：它仍是
+        #     31 项原始赔率差的唯一口径出口，八份测试直接调它验对齐网格、
+        #     市短清单项数、原始赔率差与跨表同值（见 tests/test_market_vs_
+        #     jingcai_table.py 等），连函数一起删会把那些守卫一并废掉。它只
+        #     渲染、不再挂载：本装配里没有任何调用点。
+        #
+        # 注意：`📈【31项市均×竞彩对比表】`（上面 1 那段）是**另一张表**，
+        # 给的是概率与来源，与本段无关，必须保留。
 
         # 2) 市短比分矩阵：市短 = 市均赔率 − 竞彩赔率为负的比分，按胜平负分三行。
         #    判据只有 `split_hot_short` 一份；取数就是 31 全表本身，不另算隐含概率。
@@ -5928,6 +5939,16 @@ class DeepSeekAnalyzer:
     # `市热矩阵` 不在其中：用户 2026-12-06 要求整段关闭后它不再渲染，
     # 登记一个不会出现的段名只会让边界扫描为一个不存在的段切一刀。
     OPTIONAL_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
+        # `市均***竞彩对比表` 这一**段**已按用户要求整段删除（2026-12-06），
+        # 但这个名字**仍然保留登记**——它不是为了那段，而是因为另一个还没删的
+        # 段用的是同一个字面量：`📊【市均***竞彩对比表】`（市热×竞彩合并表，
+        # `sporttery_jc.format_merged_heat_jc_tg_lines`，经 `jc_vs_hot_tg_lines`
+        # 挂在装配末尾）。两段同名，`_section_is_empty` 只按字面量找边界，所以
+        # 摘掉登记会让 `市均前15·进球赔率矩阵` 与 `【最终判定】` 的边界一直吃到
+        # 这张合并表里去——实测：
+        #   `市均前15` 尾部接 `📊…` 合并表时，未登记 → 判空从 True 变 False
+        #   （「未形成」的段被合并表里的数字救了回来，缺数据不再被认出来）。
+        # 结论：登记留给边界判定，段本身（`📈【市均***竞彩对比表】`）已不再输出。
         '市均***竞彩对比表',
         '市热·胜平负比分矩阵',
         '市均前15·进球赔率矩阵',
