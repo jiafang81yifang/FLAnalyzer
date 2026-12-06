@@ -630,7 +630,7 @@ def test_width_judgement_is_display_width_not_len() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 7. 另外两张「矩阵」也要等宽：三套比分矩阵 与 两源合并矩阵
+# 7. 另外两张「矩阵」也要等宽：比分矩阵 与 两源合并矩阵
 # --------------------------------------------------------------------------- #
 def _score_matrix_bundle():
     import score_matrices as sm
@@ -644,11 +644,11 @@ def _score_matrix_bundle():
 
 
 def test_score_matrices_telegram_tables_are_equal_width() -> None:
-    """【三套比分矩阵】现在只剩两张表（31 项 / 最低前 8），各自等宽。
+    """【比分矩阵】只剩一张表（31 项），仍然逐表验等宽。
 
-    15 战术池那张已按用户要求删除，原断言 `checked >= 3` 随之改 2——
-    这不是放宽：仍然逐表验「同一张表只有一个行宽」。
-    
+    15 战术池那张已按用户要求删除（2026-11-29），最低前 8 均差那张也已按
+    用户要求整段删除（2026-12-06），原断言 `checked >= 3` 随之改 1——
+    这不是放宽：仍然验「同一张表只有一个行宽」，判据一字未改。
 
     改前 `f"{score:<5s} … {odds:>7.2f}"` 逐行补空格：`胜其它`（宽 6）与
     `1-0`（3）、`Δ +36.0000` 与 `Δ +0.5000` 把同一张表切成 46/49/52/56
@@ -676,7 +676,7 @@ def test_score_matrices_telegram_tables_are_equal_width() -> None:
     if current:
         assert len({_w(r) for r in current}) == 1
         checked += 1
-    assert checked >= 2, f'只验到 {checked} 张表'
+    assert checked == 1, f'应当只有 31 项这一张网格，实际验到 {checked} 张'
 
 
 def test_score_matrices_grid_has_no_pipe_inside_a_header() -> None:

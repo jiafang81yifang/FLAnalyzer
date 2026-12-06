@@ -3989,6 +3989,77 @@ class DeepSeekAnalyzer:
     #: 映射只在这里写一份，别处各自写一份迟早会出现「home ≠ 胜」。
     _DIR_TO_WDL: ClassVar[dict[str, str]] = {'home': '胜', 'draw': '平', 'away': '负'}
 
+    #: 首选概率合理性闸门的界：首选的理论概率必须达到**池内最高理论概率的这一
+    #: 比例**，否则不算「最可能的结果」，改由池内下一个合格者担任首选。
+    #:
+    #: 0.65 这个数的依据（r14 七场实测，见 2026-12-06 报告）：退化场里 0-0 的
+    #: 池内概率只有最高项的 27%–42%；而它该被保留的那些场次（0-0 本身就在池内
+    #: 前列）都在 65% 以上。放宽到 0.45 时 7 场里 5 场仍是 0-0（等于没修），
+    #: 收紧到 0.75 会把合理首选 1-1 / 1-0 也挡掉。取 0.65 时：用例 A 得 1-1、
+    #: 用例 B 得 1-0（主胜方向）、用例 C（低盘口，0-0 是池内第一）仍是 0-0。
+    PRIMARY_FLOOR_RATIO: ClassVar[float] = 0.65
+
+    @staticmethod
+    def _pool_probability_floor(pool: list[str] | None,
+                                probs: dict[str, float] | None,
+                                floor_ratio: float) -> tuple[set[str], float]:
+        """池内「理论概率不低于最高值 `floor_ratio` 倍」的比分集合。
+
+        池为空或概率全 0 时返回空集合——调用方据此**不加界**（没有概率就没有
+        依据，不能凭空造一条界）。
+        """
+        scores = [str(s) for s in (pool or []) if str(s or '').strip()]
+        p = probs if isinstance(probs, dict) else {}
+        if not scores:
+            return set(), 0.0
+        top = max(float(p.get(s, 0.0) or 0.0) for s in scores)
+        if top <= 0:
+            return set(), 0.0
+        return {s for s in scores if float(p.get(s, 0.0) or 0.0) >= floor_ratio * top}, top
+
+    @staticmethod
+    def _plausibility_gate(ranked: list[tuple[str, float, str]],
+                           pool: list[str] | None,
+                           probs: dict[str, float] | None) -> dict[str, Any]:
+        """首选的理论概率必须达到池内最高值的 `PRIMARY_FLOOR_RATIO` 倍。
+
+        引擎第五步只把 30% 权重给了泊松概率，其余 70% 是博弈加成。这在本意上是
+        用户的设计，但当「0 球格独占的 +60 与 +35」合计 95 分、比任何非零球格的
+        理论概率上限（≈11 分）高一个数量级时，排序已经不再表达「最可能的结果」：
+        r14 实机里 7 场有 6 场的首选是 0-0，其中前进之鹰那场 0-0 的泊松概率只有
+        2.54%（池内第一名的 27%）。本条闸门因此只做一件事：首位不达标时，**换成
+        引擎排序里第一个达标的比分**。
+
+        不删比分、不改分数、不硬挑：不合格项仍然留在 `完整推演排序` 里，报告里
+        也能看到引擎原本怎么排的（`完整推演排序_raw` 保留原样，`plausibility_gate`
+        记下被换下的那个）。整个排序里一个都不达标时**原样返回**。
+        """
+        rows = list(ranked or [])
+        allowed, top = DeepSeekAnalyzer._pool_probability_floor(
+            pool, probs, DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO,
+        )
+        if not rows or not allowed:
+            return {'ranked': rows, 'demoted': None, 'bound_applied': False}
+        if rows[0][0] in allowed:
+            return {'ranked': rows, 'demoted': None, 'bound_applied': True,
+                    'pool_top_prob': top}
+        pick = next((r for r in rows if r[0] in allowed), None)
+        if pick is None:
+            # 一个都不合格：闸门无话可说，原样放行（不删、不改、不硬挑）。
+            return {'ranked': rows, 'demoted': None, 'bound_applied': True,
+                    'pool_top_prob': top, 'no_eligible': True}
+        rest = [r for r in rows if r[0] != pick[0]]
+        return {
+            'ranked': [pick] + rest,
+            'demoted': rows[0][0],
+            'demoted_prob': float((probs or {}).get(rows[0][0], 0.0) or 0.0),
+            'promoted': pick[0],
+            'promoted_prob': float((probs or {}).get(pick[0], 0.0) or 0.0),
+            'bound_applied': True,
+            'pool_top_prob': top,
+            'floor_ratio': DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO,
+        }
+
     @staticmethod
     def engine_ctx_from_pack(pack: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
         """把一场比赛的可得数据组装成引擎的 `MatchContextV2` 入参。
@@ -4505,6 +4576,39 @@ class DeepSeekAnalyzer:
                     logs[index] = text
                     break
 
+        # ---- 首选概率合理性闸门 ------------------------------------------
+        # 引擎第五步把 30% 权重给了泊松概率、其余给了博弈加成。0 球格独占的
+        # +60 与 +35 合计 95 分，比任何非零球格的理论概率上限高一个数量级，
+        # 于是某个比分靠固定加成恒定夺魁、而它的概率只有池内第一名的 27%。
+        # 这条闸门只换首位，**不删比分、不改分数**（`完整推演排序_raw` 保留
+        # 引擎原样那一份）。
+        gate = DeepSeekAnalyzer._plausibility_gate(
+            list(result.get('完整推演排序') or []),
+            run_ctx.get('candidates_15'), run_ctx.get('poisson_probs'),
+        )
+        gated_ranked = list(gate['ranked'])
+        gated = dict(result)
+        if gated_ranked:
+            gated['完整推演排序'] = gated_ranked
+            gated['首选波胆'] = str(gated_ranked[0][0])
+            gated['首选博弈定性'] = str(gated_ranked[0][2])
+            if len(gated_ranked) >= 2:
+                gated['次选波胆'] = str(gated_ranked[1][0])
+                gated['次选博弈定性'] = str(gated_ranked[1][2])
+            # 主推赛果必须由**换过之后的**首选反推，否则报告会写「首选 2-0 / 主推 平」。
+            # `_score_wdl` 直接返回 胜/平/负，与 `主推赛果` 同一套字面，不需要再映射。
+            gated['主推赛果'] = _score_wdl(gated['首选波胆']) or gated.get('主推赛果') or ''
+        if gate.get('demoted'):
+            # 措辞守则：报告面上不许出现裸的「首选 / 次选」（只许 `首选波胆` 这类
+            # 确切短语）。这一行说的是引擎首位被谁替下，所以写「首位」而不是「首选」。
+            logs.append(
+                f'[合理性闸门] 引擎首位 {gate["demoted"]} 池内理论概率'
+                f'{gate.get("demoted_prob", 0.0) * 100:.2f}% 低于池内最高值的'
+                f'{DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO:.0%}，改由 '
+                f'{gate.get("promoted")}（{gate.get("promoted_prob", 0.0) * 100:.2f}%）'
+                '担任首位；其余比分与分数原样保留'
+            )
+
         return {
             'available': True,
             'reason': '',
@@ -4514,8 +4618,10 @@ class DeepSeekAnalyzer:
             'funding_source': funding,
             'score_funding': dict(built.get('score_funding') or {}),
             'direction_lock_applied': _lock_applied,
+            'plausibility_gate': gate,
             'ctx': run_ctx,
-            **result,
+            '完整推演排序_raw': list(result.get('完整推演排序') or []),
+            **gated,
             '五阶绞杀日志': logs,
         }
 
