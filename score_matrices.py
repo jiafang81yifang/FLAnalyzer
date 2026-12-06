@@ -1005,7 +1005,12 @@ TOP_HEAT_SEATS = 8
 """
 
 GOAL_MATRIX_TOP_N = 16
-"""市均前 16：按真实市均赔率升序（赔率最低 = 最被看好）取前 16 项。"""
+"""市均前 16：**展示用**——按真实市均赔率升序（赔率最低 = 报价最便宜）挑 16 行铺格。
+
+它**不是**市热/命中判据（用户 2026-12-06 硬约束）：赔率低只说明庄家定价便宜，
+不等于钱压在那个比分上。市热/市短只由 `DeepSeekAnalyzer.split_hot_short`
+（`市均 − 竞彩` 的符号）判定；本常量产出的矩阵只用来排版。
+"""
 
 GOAL_MATRIX_PAGE_SPECS: tuple[tuple[int, tuple[str, ...]], ...] = (
     (1, ('0球', '1球', '2球')),
@@ -1187,6 +1192,11 @@ def build_goal_odds_matrix(
     denominator_note: str = '',
 ) -> GoalOddsMatrix:
     """按真实市均赔率取前 N 项，装进两页四列的目标版式。
+
+    **纯展示**：这张矩阵的目的是把「最便宜的一批报价」铺成格子给读者看，
+    它不产出任何判断结论（用户 2026-12-06 已确认这是展示不是判断）。市热/
+    市短、是否命中、谁是候选，一律问 `DeepSeekAnalyzer.split_hot_short`，
+    不许从 `selected` / `excluded` 里读。
 
     ``market_odds`` 必须是**只有真实市均报价**的那些项（竞彩填充项已在调用方
     按 :func:`_market_evidenced_scores` 剔除）；本函数再兜一层：值必须能解析成

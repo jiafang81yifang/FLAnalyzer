@@ -81,6 +81,8 @@ class SniffedMarketContext:
     captured_paths: tuple[str, ...] = ()
     skipped_oversize: tuple[str, ...] = ()
     record_stats: dict[str, Any] = field(default_factory=dict)
+    #: 欧赔最低赔率的方向（只表示热门，**不是**敞口）。展示用。
+    favourite_dir_derived: str = ''
 
     @property
     def is_synthetic(self) -> bool:
@@ -90,6 +92,15 @@ class SniffedMarketContext:
     def decision_allowed(self) -> bool:
         """有任何一个合成/缺失值参与决策输入就不许出结论。"""
         return not self.synthetic_fields and not self.block_reasons
+
+    @property
+    def favourite_dir(self) -> str:
+        """欧赔最低赔率的方向——**只是热门**，不是敞口。
+
+        用户 2026-12-06：赔率低只说明庄家定价便宜，不说明钱压在那。所以这个
+        值只供展示/排障，绝不写进 `max_exposure_dir`（引擎第一刀的斩杀方向）。
+        """
+        return self.favourite_dir_derived
 
     def report_lines(self) -> list[str]:
         """给 `--parse-okooo-json` 打印的核对行（只陈述事实，不给结论）。"""
@@ -151,6 +162,9 @@ class OkoooSniffedParser:
         self.betfair_scores: list[OutcomeMarketData] = []
         self.betfair_score_prov = MISSING
         self.poisson_probs: dict[str, float] = {}
+        #: 没有必发盈亏时，从欧赔得出的「赔率最低的方向」。它只表示热门，
+        #: **不是**敞口，绝不写进 `max_exposure_dir`（用户 2026-12-06）。
+        self.favourite_dir_derived: str = ''
 
     # ------------------------------------------------------------------ #
     # 各市场解析（只写"抓到了什么"，不补数）
@@ -387,9 +401,13 @@ class OkoooSniffedParser:
     def _infer_exposure_and_defense(self) -> tuple[str, str, str, str]:
         """返回 `(max_exposure_dir, hot_score, defense_focus, provenance)`。
 
-        优先用必发盈亏（抓到的）；没有必发就退回欧赔最低赔率，且把来源标成
-        `derived` —— 它是从赔率推出来的敞口，不是成交量证据。两样都没有就是
-        `missing`：`neutral` 是"没证据"，不是"算出来中性"。
+        **敞口只能来自成交量/盈亏证据**（用户 2026-12-06 硬约束）：赔率低只说明
+        庄家定价便宜，不等于钱压在那个方向上。所以没有必发盈亏时敞口一律
+        `neutral`，欧赔最低赔率只作为**派生展示**（`favourite_dir_derived`）
+        带出去，绝不写成 `max_exposure_dir`——那是引擎第一刀的斩杀方向。
+
+        `hot_score` 同理：只认必发盈亏最大的那个比分（成交量证据）。
+        两样都没有就是 `missing`：`neutral` 是"没证据"，不是"算出来中性"。
         """
         max_exp_dir, hot_score = 'neutral', ''
         provenance = MISSING
@@ -399,9 +417,10 @@ class OkoooSniffedParser:
                 max_exp_dir = worst.key
             provenance = CAPTURED
         elif self.euro_odds:
+            # 只记「欧赔上赔率最低的方向」，名字与语义都只到「热门」这一层；
+            # 它**不是**敞口，因此不回写 max_exp_dir。
             lowest = min(self.euro_odds.items(), key=lambda item: item[1])
-            if lowest[1] <= 2.15:
-                max_exp_dir = lowest[0]
+            self.favourite_dir_derived = lowest[0] if lowest[1] <= 2.15 else ''
             provenance = DERIVED
         if self.betfair_scores:
             worst_score = min(self.betfair_scores, key=lambda item: item.bookmaker_pnl)
@@ -510,8 +529,19 @@ class OkoooSniffedParser:
             reasons.append('必发比分资金未抓到')
 
         if self.betfair_scores:
-            candidates_15 = [item.key for item in
-                             sorted(self.betfair_scores, key=lambda i: i.implied_prob, reverse=True)][:15]
+            # 候选池是**判断**（决定引擎第一刀从哪些比分里挑），所以不许按
+            # 「赔率最低」取前 15（用户 2026-12-06 硬约束：赔率低只说明定价
+            # 便宜，不等于钱压在那）。排序键只用成交量证据：
+            #   1. 成交占比降序（钱最多的在前）
+            #   2. 庄家亏损降序（亏得最多的在前，同一占比时）
+            #   3. 比分键升序（确定性，不受上游顺序影响）
+            # 赔率与隐含概率**一个都不参与排序**，只作为 `poisson_probs` 的
+            # 概率输入随行带走。
+            ranked = sorted(
+                self.betfair_scores,
+                key=lambda item: (-item.volume_share, item.bookmaker_pnl, str(item.key)),
+            )
+            candidates_15 = [item.key for item in ranked][:15]
             candidates_prov = self.betfair_score_prov
         elif allow_synthetic:
             candidates_15 = list(DEFAULT_15)
@@ -568,6 +598,13 @@ class OkoooSniffedParser:
             'defense_focus': exposure_prov,
             'heat_concentration_ratio': self.betfair_dir_prov,
         }
+        # 派生展示：欧赔最低赔率的方向。只表示「热门」，不是敞口，引擎不读
+        # （`max_exposure_dir` 才是引擎第一刀的斩杀方向）。有值才记来源。
+        # 派生展示：欧赔最低赔率的方向。只表示「热门」，不是敞口，引擎不读
+        # （`max_exposure_dir` 才是引擎第一刀的斩杀方向）。来源恒为 derived：
+        # 它是由赔率**推出来**的，不是成交量证据（即便欧赔本身是抓到的）。
+        if self.favourite_dir_derived:
+            provenance['favourite_dir_derived'] = DERIVED
         for name in ('candidates_15', 'poisson_probs'):
             if provenance[name] == SYNTHETIC and name not in synthetic_fields:
                 synthetic_fields.append(name)
@@ -589,6 +626,7 @@ class OkoooSniffedParser:
             captured_paths=tuple(unique_paths),
             skipped_oversize=skipped,
             record_stats=dict(stats),
+            favourite_dir_derived=self.favourite_dir_derived,
         )
 
     def decide(self, is_knockout_second_leg: bool = False,

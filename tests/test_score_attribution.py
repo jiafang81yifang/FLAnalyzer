@@ -502,17 +502,34 @@ def test_attribution_never_uses_implied_probability_difference() -> None:
     assert round(out['market_odds'] - out['jc_odds'], 2) == out['diff']
 
 
-def test_hot_top8_result_semantics_are_unchanged() -> None:
-    """`hot_top8_result` 仍是「市均最低前 8 是否含赛果」，不由归因改写。"""
-    board = {'score_market_heat': {'ranking': [
-        {'score': '1-0', 'odds': 6.5}, {'score': '1-1', 'odds': 6.8},
-        {'score': '0-0', 'odds': 9.6},
-    ]}}
-    info = {'match': 'A vs B', **board}
-    out = DSA.evaluate_result_in_hot_top8(info, '0-0')
-    assert out['available'] is True and out['in_hot8'] is True and out['rank'] == 3
-    outside = DSA.evaluate_result_in_hot_top8(info, '3-3')
-    assert outside['available'] is True and outside['in_hot8'] is False
+def test_hot_top8_result_semantics_are_the_hot_group_not_the_cheapest() -> None:
+    """`hot_top8_result` 判的是市热组（`split_hot_short`），不是「市均最便宜」。
+
+    用户 2026-12-06 禁令：市均赔率低只说明定价便宜，不等于钱压在它身上。
+    这条用一张「最便宜那批与市热组不一致」的小表把两种口径钉开：0-0 的市均
+    赔率最高（26.81，绝不在最便宜的前几名），但它的市均是 **低于** 竞彩的，
+    所以它是市短；2-1 的市均 16.47 反而在市热组里。
+    """
+    market = {'1-0': 11.69, '2-0': 12.12, '2-1': 16.47, '0-0': 26.81,
+              '1-1': 9.22, '2-2': 11.56, '3-1': 16.91, '3-2': 12.35}
+    jc = {'1-0': 12.00, '2-0': 10.00, '2-1': 6.75, '0-0': 28.00,
+          '1-1': 9.75, '2-2': 10.50, '3-1': 9.00, '3-2': 12.00}
+    pack = DSA.build_theo_mkt_31_pack(
+        [], jc_score_odds=jc, extra_market_odds=market,
+        lam_home=1.45, lam_away=1.10,
+        market_provenance={k: 'desktop_cs' for k in market},
+    )
+    info = {'match': 'A vs B', 'theo_mkt_31_pack': pack}
+
+    hot = DSA.evaluate_result_in_hot_top8(info, '2-1')
+    assert hot['available'] is True
+    assert hot['in_hot8'] is True
+    assert hot['basis'] == 'split_hot_short'
+
+    short = DSA.evaluate_result_in_hot_top8(info, '0-0')
+    assert short['available'] is True
+    assert short['in_hot8'] is False
+    assert short['diff'] < 0, short
 
 
 def test_build_matrix_learning_report_adds_score_attribution_without_touching_keys() -> None:
