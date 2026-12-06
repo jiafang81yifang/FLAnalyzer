@@ -287,29 +287,35 @@ def test_equal_width_shifted_boundary_is_caught_independently() -> None:
 # 防过度删减：删掉一个用户点名的数字锚
 # --------------------------------------------------------------------------- #
 def test_dropping_a_named_anchor_turns_the_anchor_guard_red() -> None:
-    """删掉一段里用户点名的整组数字 → 锚点守卫红。
+    """删掉渲染器里用户点名的整组数字 → 锚点守卫红。
 
-    做法：把市热·胜平负比分矩阵的汇总行（` 计数：胜N 平N 负N`）整行删掉，
-    装配后的正文就缺 `计数：`，锚点守卫必须报红。
+    做法：把 `format_market_goal_top_matrix_tg_lines` 的汇总行整行删掉——它对
+    这一段是用户点名的计数/占比/少球多球均值/最低市均。
 
-    2026-12-06 起两处锚点换过：`市均前15` 与 `市热矩阵` 都已下线，锚点守卫
-    现在钉的是 0球~7+ 表（由调用方传入）与这一段自己的 `计数：` 行。变异点
-    必须跟着换到**现在真正被钉的那一行**，否则这条反证就变成了「变异了一个
-    没人看的字符串」，永远红不了。
+    2026-12-06 起这一段不再进装配，锚点守卫因此改为**直调渲染器**去钉那四个
+    token（`少球` / `多球` / `均赔` / `入选`）。所以变异点也必须落在渲染器
+    自身的那一行上——落在装配后的正文里，守卫根本不会去看，反证永远红不了。
 
     （只删单个比分不够：`build_theo_mkt_31_pack` 的 `setdefault` 会把它补回来，
     这一点本身已在报告里记录。）
     """
     src = MODULE.read_text(encoding='utf-8')
-    marker = "        lines.append(' 计数：' + ' '.join(f'{d}{len(by_dir[d])}' for d in ('胜', '平', '负')))"
-    if marker not in src:
-        # 渲染器换过写法也别静默放过：反证锚点必须真实存在。
-        pytest.fail(f'反证锚点不存在（测试已过期）：{marker!r}')
-    # 整行替换成一句不含 `计数：` 的散文：锚点守卫必须因此报红。
-    src = src.replace(
-        marker,
-        "        lines.append('  （汇总行已删除）')\n"
-        "        _unused = (' '.join(f'{d}{len(by_dir[d])}' for d in ('胜', '平', '负')))",
+    # 把整条汇总行替换成一句不含那四个 token 的散文：锚点守卫必须因此报红。
+    # 只替换 `少球{low_n}` 一处不够——`lead = '少球' if ...` 也会让它出现在
+    # 输出里，那样变异后守卫仍然绿，反证就失效了。所以整块 `lines.append(...)`
+    #（从 `            lines.append(\n                f' 计数 胜` 到配对的 `            )`）一起换掉。
+    marker_start = "            lines.append(\n                f' 计数 胜{counts[\"胜\"]}/平"
+    marker_end = "                + trend\n            )\n"
+    if marker_start not in src:
+        pytest.fail(f'反证锚点不存在（测试已过期）：{marker_start!r}')
+    if marker_end not in src:
+        pytest.fail(f'反证锚点尾部不存在（测试已过期）：{marker_end!r}')
+    start = src.index(marker_start)
+    tail = src.index(marker_end, start)
+    src = (
+        src[:start]
+        + "            lines.append('  （汇总行已删除）')\n"
+        + src[tail + len(marker_end):]
     )
     spec = _ilu.spec_from_loader('mut_drop_anchor2', loader=None)
     m2 = _ilu.module_from_spec(spec)
