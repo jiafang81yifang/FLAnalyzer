@@ -79,7 +79,11 @@ try {
 #           + 零和比分信号接入 ML（zero_sum_score，第 25 个内嵌模块）
 #           + 五阶绞杀补市均输入（首选不再 43 场恒 0-0）+ 市均前16 分母只认市场出处
 #           + 日志如实化十条 + 联赛名从澳客 title 回填 + 平局链按竞彩31项过滤
-$PinCommit = 'b58abe350fe3beeb04374aefd1deb41d4c557747'
+# 7a64f98 = r14：五阶绞杀出报断链修好（31表/敞口/大球赔率三处读错落盘形状）
+#           + 缺口块读真实抓取结果（13格/10格两项假披露，新增 source_not_collected）
+#           + 特征落盘补主键（analyze_match 缺 fixture_id，特征此前从未写入）
+#           + 判定块三处统一（对照行/TG判定/落盘复用同一份引擎结果，不再恒 0-0）
+$PinCommit = '7a64f98ed4e82e1f1260daca47195346f5f47154'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
