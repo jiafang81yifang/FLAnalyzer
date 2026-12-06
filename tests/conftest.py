@@ -74,7 +74,7 @@ os.environ.setdefault('BLADE_PREFER_SIBLING_MODULES', '1')
 _STRAY_THREAD_TIMEOUT_S = 10.0
 
 #: Files/dirs a test may legitimately create in the repo root. Kept explicit and
-#: **empty on purpose**: everything a test writes belongs under `tmp_path`.
+#: narrow: everything a test writes of its own belongs under `tmp_path`.
 #:
 #: The temptation is to add `reports/` here — production code creates it
 #: (`okooo_mobile_cs._cache_dir()` does `mkdir(parents=True)`) and it is a legal
@@ -82,7 +82,28 @@ _STRAY_THREAD_TIMEOUT_S = 10.0
 #: symptom while letting whatever gets written *inside* `reports/` go unexamined.
 #: Instead `_redirect_runtime_output` below points those paths at a tmp dir, so
 #: the directory never appears in the repo root at all.
-_ALLOWED_ROOT_WRITES: frozenset[str] = frozenset()
+#:
+#: `.pytest_cache/` is the one entry that belongs here rather than in a redirect:
+#:
+#:   * **no test creates it.** pytest itself does (`Cache` calls
+#:     `self.cachedir.mkdir()` lazily, the first time something touches the cache),
+#:     so there is nothing for a test to route through `tmp_path`, and no env
+#:     variable or ini switch that a checkout-local redirect can use portably.
+#:   * **it is not debris of this suite.** It is pytest's own bookkeeping dir,
+#:     named identically by every pytest run on every machine, and it never holds
+#:     anything a "the working directory was left untouched" assertion guards
+#:     against — those look at real program outputs (`match_history.json`,
+#:     `brain_rules.txt`, …), see `tests/test_side_effect_hygiene.py`.
+#:   * **on a pristine checkout it appears mid-run**, during some arbitrary test's
+#:     teardown window. Before this line, a fresh clone failed exactly one run with
+#:     `ERROR at teardown of ... 在仓库根目录留下了文件：['.pytest_cache']` —
+#:     attributed to whichever test happened to be running, which is precisely the
+#:     mis-attribution this fixture exists to prevent.
+#:
+#: `tests/test_thread_isolation.py` had already carved the same name out of its
+#: own snapshot for the same reason; this is that judgement applied once, in the
+#: shared place, instead of once per guard.
+_ALLOWED_ROOT_WRITES: frozenset[str] = frozenset({'.pytest_cache'})
 
 #: Runtime output that production code writes relative to the cwd, redirected
 #: here so it never lands in the checkout.
