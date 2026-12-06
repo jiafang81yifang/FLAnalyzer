@@ -29883,6 +29883,24 @@ def _log_water_gaps_once(rec, mid, gaps, prefix='   '):
         f"{prefix}[水位] mid={mid} 仍缺{'、'.join(gaps)}，不写待定"
         f"；原因: {_water_gap_reason(rec, gaps)}"
     )
+
+
+def _water_ready_line(rec, mid):
+    """三根标量水位线齐了那一行：只说清「齐的是哪一层」。
+
+    `[水位]` 的判据是记录上的 `asian_handicap` / `ou_line` / `odds_1x2` 三根
+    **标量线**（可来自竞彩 oddsData / 桌面页 / 手机公司盘众数），与手机六盘口
+    **公司行包**是三件事。所以公司行包不可用时，这一行不能只说「六盘口水位已齐」
+    —— 紧邻的 `[澳客手机·六盘口矛盾]` 行会说公司行包不可用，两句并列就被读成
+    互相打脸。齐了就仍然照实说齐，同时点名这一层是哪一层。
+    """
+    try:
+        blocked = bool(six_market_fetch_blocked(rec))
+    except Exception:  # noqa: BLE001 - 判据出错按不可用处理，只影响这一句措辞
+        blocked = True
+    if blocked:
+        return f"      [水位] mid={mid} 三根标量水位线已齐（公司行包未取到，见上一行）"
+    return f"      [水位] mid={mid} 六盘口水位已齐"
 _OKOOO_DETAIL_KEYS = (
     'correct_score_okooo', 'correct_score_page_avg', 'correct_score_books_avg',
     'correct_score_books_n', 'correct_score_site_avg', 'correct_score_jc_official',
@@ -30362,7 +30380,7 @@ def enrich_history_okooo_cs_facts(rec, cn_name='', force_rescrape=False):
             _ensure_mobile_six(rec, mid)
         except Exception as _jc_pre_err:  # noqa: BLE001 - 预取失败仍按原逻辑走兜底
             print(f"   ℹ️ [兜底] jc31 预取跳过: {type(_jc_pre_err).__name__}")
-    _jc31_n = len(rec.get('jc_score_odds') or {}) if isinstance(rec.get('jc_score_odds'), dict) else 0
+    _jc31_n = _jc31_count(rec)
     if _jc31_n >= 31:
         print(
             f"   ℹ️ [兜底] 竞彩31比分赔率已齐（{_jc31_n}项），31池市场概率有合法来源，"
@@ -30490,12 +30508,16 @@ def _six_market_contradiction_status(record, contradictions=None):
 
     `detected=False` 时，`count` 必须被忽略：那是「没检测」，不是「没矛盾」。
 
-    **与 `[水位] 六盘口水位已齐` 的关系（实机日志里这两行看起来互相打脸）**：
+    **与 `[水位]` 那一行的关系（实机日志里这两行看起来互相打脸）**：
     `[水位]` 看的是记录上 `asian_handicap` / `ou_line` / `odds_1x2` 三根标量线
     有没有值，它们可以由竞彩 oddsData 或桌面页补齐；而矛盾检测需要的是**手机
     六盘口包**（三页公司行）。两者判据不同，所以 `waters_present=True` 且
     `blocked=True` 是**合法组合**，不是矛盾。这种组合必须写明，否则读者只会
-    看到「水位已齐」旁边写着「未抓到六盘口」。
+    看到「水位已齐」旁边写着「公司行包不可用」而又以为自相矛盾。
+
+    所以这一行只说**公司行包**这一层的事实（不可用 / 不完整 / 只有标量），
+    不再说「未抓到六盘口」——那句话把「三块盘口页的公司行」与「三根标量水位线」
+    混成同一个东西，而同一场的 `[水位]` 行恰恰在说标量线是齐的。
     """
     rec = record if isinstance(record, dict) else {}
     block_reason = ''
@@ -30529,27 +30551,31 @@ def _six_market_contradiction_line(status):
     """控制台那一行的唯一渲染点。不可用时绝不说「0 条」。
 
     三种形态：
-      * 未抓取 → 明说「未抓到，未做矛盾检测」并带 reason；
+      * 公司行包不可用 → 明说「公司行包不可用，未做矛盾检测」并带 reason；
       * 已检测、无矛盾 → 「0 条（含缺项 N）」，N 来自真实缺口；
       * 已检测、有矛盾 → 「N 条（含缺项 M）」。
 
-    当三根标量水位线在场、而手机六盘口包不可用时，额外写一句口径差：
-    `[水位]` 看的是三根标量线（可来自竞彩 oddsData / 桌面页），矛盾检测要的是
-    手机六盘口公司行包。两行都对，判据不同。
+    不可用那一行只说**公司行包**这一层，并区分两种处境：
+      * 三根标量水位线在场 → 「公司行包不可用，仅有标量水位（不做矛盾检测）」。
+        这正是 r14 实机上 `[水位]` 与这一行被读成互相打脸的那种组合；
+      * 三根线也缺 → 「公司行包不可用，标量水位同样不足，未做矛盾检测」。
+
+    不再写「未抓到六盘口」——那一句把公司行与三根标量线混成同一个东西，
+    而同一场的 `[水位]` 行恰恰在说标量线是齐的，两句并列就被读成自相否定。
     """
     st = status if isinstance(status, dict) else {}
     gaps = st.get('gaps') or []
     gap_text = f"（含缺项 {len(gaps)}）" if gaps else '（含缺项 0）'
     if not st.get('detected'):
         reason = str(st.get('block_reason') or '').strip() or '未给出原因'
-        note = (
-            '｜三根标量水位线在场（来自竞彩/桌面页），手机六盘口公司行包不可用，'
-            '两者判据不同'
-            if st.get('waters_present') else ''
-        )
+        if st.get('waters_present'):
+            return (
+                f"      📱 [澳客手机·六盘口矛盾] 公司行包不可用，仅有标量水位"
+                f"（竞彩/桌面页三根线），不做矛盾检测（原因 {reason}）"
+            )
         return (
-            f"      📱 [澳客手机·六盘口矛盾] 未抓到六盘口，未做矛盾检测"
-            f"（原因 {reason}）{note}"
+            f"      📱 [澳客手机·六盘口矛盾] 公司行包不可用，标量水位同样不足，"
+            f"未做矛盾检测（原因 {reason}）"
         )
     return f"      📱 [澳客手机·六盘口矛盾] {int(st.get('count') or 0)}条{gap_text}"
 
@@ -30667,7 +30693,7 @@ def scrape_okooo_detail(match_id, proxies=None, jc_handicap=None, _water_attempt
             print(
                 f"      ✅ [澳客比分] 市均可用 channel={result.get('correct_score_channel') or '-'} "
                 f"books={len(result.get('correct_score_books_avg') or {})} "
-                f"jc={len(result.get('correct_score_jc_official') or {})} "
+                f"jc={_jc31_count(result)} "
                 f"route={result.get('cs_route_used')}"
             )
         else:
@@ -30693,7 +30719,7 @@ def scrape_okooo_detail(match_id, proxies=None, jc_handicap=None, _water_attempt
             print(
                 f"      ⚠️ [澳客手机CS] 不可用 reason={_cs_reason}"
                 + (f" | {_cs_detail}" if _cs_detail else '')
-                + f"｜竞彩31比分={len(result.get('jc_score_odds') or {})}项"
+                + f"｜竞彩31比分={_jc31_count(result)}项"
                 + f"｜route={result.get('cs_route_used')}"
             )
             if isinstance(_cs_pack, dict) and _cs_pack.get('jc_score_fetch_reason'):
@@ -30812,7 +30838,7 @@ def scrape_okooo_detail(match_id, proxies=None, jc_handicap=None, _water_attempt
     if _water_gaps:
         _log_water_gaps_once(result, match_id, _water_gaps, prefix='      ')
     else:
-        print(f"      [水位] mid={match_id} 六盘口水位已齐")
+        print(_water_ready_line(result, match_id))
     # 抓取结束即做双源整合骨架：手机市均必须进入 dual_source_facts（500 在 analyze 再并入）
     try:
         from odds_fallback import (
@@ -35742,6 +35768,170 @@ def _report_board_fingerprint(rec):
     return _fp_hashlib.sha256('|'.join(str(p) for p in parts).encode('utf-8')).hexdigest()[:16]
 
 
+def _cs31_source_counts(provenance):
+    """31 表逐项出处 → 三个来源各占多少项（`外比 / 澳比 / 竞比` 的唯一计数器）。
+
+    **只数真正进了 31 表的项**：`provenance` 的每个键都对应一个已在
+    `odds_correct_score` 里的比分；没有赔率的项不进这张表（`build_theo_mkt_31_pack`
+    的 `market is None` 分支不给 `market_source`，所以它们也不在这里）。
+    因此这里的和恒等于「市均列实际覆盖的项数」，不会比 `[澳客比分] books=N`
+    多也不会少。
+
+    标签必须是出处表里真实存在的三种：`api_football` / `desktop_cs` /
+    `jc_official`。旧实现按这三个字符串逐个 `sum(...)` 也是对的——它错的地方
+    不在数法，而在**数的对象**：那三个数在 API-Football 合并成功后确实算得出来，
+    可同一场还有一条路径按 `books=25 / jc=31` 报数，两条路径口径不同就互相打脸。
+    现在两条路径都走这一个函数（见 `_cs31_counts_from_record`），只有一个答案。
+
+    无法归类的标签照实单列在 `other`，绝不被静默算进「澳比」。
+    """
+    prov = provenance if isinstance(provenance, dict) else {}
+    counts = {'api_football': 0, 'desktop_cs': 0, 'jc_official': 0}
+    other = 0
+    for label in prov.values():
+        key = str(label or '').strip()
+        if key in counts:
+            counts[key] += 1
+        elif key:
+            other += 1
+    if other:
+        counts['other'] = other
+    return counts
+
+
+def _cs31_counts_from_record(rec):
+    """从记录取三个来源计数：显式 `cs31_counts` 优先，否则按出处表现算。
+
+    记录里没有计数时**按出处表现算**，而不是返回 0——「0 项」是最容易骗人的
+    读数：数据明明用上了，却读成一项没用。出处表也没有时返回空 dict
+    （调用方据此说「未记录」），绝不补三个 0。
+    """
+    record = rec if isinstance(rec, dict) else {}
+    raw = record.get('cs31_counts')
+    if isinstance(raw, dict) and raw:
+        counts = _cs31_source_counts({})
+        for key, value in raw.items():
+            try:
+                counts[str(key)] = int(value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+        return counts
+    prov = record.get('cs31_provenance')
+    if isinstance(prov, dict) and prov:
+        return _cs31_source_counts(prov)
+    return {}
+
+
+def _cs31_report_counts(rec):
+    """31 表**实际进表**的逐项来源计数（`外比 / 澳比 / 竞比`）。
+
+    与 `cs31_counts`（只描述市均合并向量）的区别：报告那张 31 表的每一行由
+    「市均向量 → 竞彩官方补缺」两级取数（与 `_collect_legal_cs_market_odds`
+    同序），所以来源计数也必须按同一顺序算，否则同一场会出现两个答案：
+
+        [澳客比分] books=25 jc=31        ← 澳客 25 项、竞彩 31 项都抓到了
+        [市场来源] 外比 28 / 澳比 0 / 竞比 0   ← 31 表里明明有 3 行竞彩
+
+    规则（与 31 表建表同序）：
+      * 项在**市均向量**里 → 出处沿用 `cs31_provenance`；没有登记时按
+        `desktop_cs`（市均合并的原始口径）；
+      * 市均向量没有、但**竞彩官方落点**有 → `jc_official`；
+      * 两边都没有 → 不进表，也不计数。
+
+    返回值与 `_cs31_source_counts` 同形，和恒等于表里真有市场值的那几行。
+    """
+    record = rec if isinstance(rec, dict) else {}
+
+    def _norm(score):
+        return str(score or '').replace('：', '-').replace(':', '-').replace(' ', '').strip()
+
+    # 与 `_collect_legal_cs_market_odds` 完全同序：市均先写入，同名键不覆盖。
+    market_keys: dict[str, float] = {}
+    for key in ('correct_score_page_avg', 'correct_score_books_avg',
+                'correct_score_site_avg', 'odds_correct_score'):
+        value = record.get(key)
+        if not isinstance(value, dict):
+            continue
+        for score, odd in value.items():
+            norm = _norm(score)
+            if not norm or norm in market_keys:
+                continue
+            raw = odd.get('odds') if isinstance(odd, dict) else odd
+            try:
+                number = float(raw)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(number) and number > 1:
+                market_keys[norm] = number
+
+    jc_keys: dict[str, bool] = {}
+    for landing in ('correct_score_jc_official', 'jc_score_odds'):
+        value = record.get(landing)
+        if isinstance(value, dict):
+            for score in value:
+                norm = _norm(score)
+                if norm:
+                    jc_keys[norm] = True
+
+    prov_raw = record.get('cs31_provenance')
+    prov = prov_raw if isinstance(prov_raw, dict) else {}
+    labels: dict[str, str] = {}
+    for option in JCZQ_ALL_OPTIONS:
+        if option in market_keys:
+            labels[option] = str(prov.get(option) or 'desktop_cs')
+        elif option in jc_keys:
+            labels[option] = 'jc_official'
+    return _cs31_source_counts(labels)
+
+
+def _market_source_line(rec):
+    """`🧾 [市场来源]` 那一行：三个来源各多少项，全部来自 31 表的逐项出处。
+
+    实机日志里这一行曾经同时出现「外比 28 / 澳比 0 / 竞比 0」，而上一行
+    `[澳客比分] books=25 jc=31` 明明抓到了澳客 25 项与竞彩 31 项。根因是这一行
+    读的记录键在**没有 API-Football 合并**时根本没被写过（只有合并成功那条
+    分支写 `cs31_counts`），于是 `.get(..., 0)` 把「没记录」印成「0 项」。
+    现在：显式计数 → 按出处表现算 → 只有两者都缺时才说「未记录」。
+
+    短名（外比/澳比/竞比）取自 `blade_deepseek_pipeline.SOURCE_SHORT_LABELS`，
+    与 31 表汇总行同源；这里不再自己写一份字面量。
+    """
+    from blade_deepseek_pipeline import source_short_label
+
+    counts = _cs31_report_counts(rec)
+    if not any(counts.get(key) for key in ('api_football', 'desktop_cs', 'jc_official')):
+        return '      🧾 [市场来源] 未记录（本场 31 表没有市场项）'
+    parts = [
+        f'{source_short_label("api_football")} {counts.get("api_football", 0)} 项',
+        f'{source_short_label("desktop_cs")} {counts.get("desktop_cs", 0)} 项',
+        f'{source_short_label("jc_official")} {counts.get("jc_official", 0)} 项',
+    ]
+    if counts.get('other'):
+        parts.append(f'未登记标签 {counts["other"]} 项')
+    return '      🧾 [市场来源] ' + ' / '.join(parts)
+
+
+def _jc31_count(rec):
+    """竞彩 31 项「抓到了几项」的唯一计数器。
+
+    两个落点 `correct_score_jc_official` 与 `jc_score_odds` 是**同一批赔率**，
+    但写入时机不同（成功路径写整份 31 项，闸门/500 补缺只写其中一部分）。
+    以前 `[澳客比分] jc=N` 只读前者、自愈条件只读后者，于是同一场日志里
+    `jc=31` 与 `jc=0` 交替出现——不是抓取时有时无，是两处读了不同字段。
+
+    这里取两者中**覆盖更多**的那一份：`jc_score_odds` 与
+    `correct_score_jc_official` 都是竞彩官方给的键，合并后的键数就是这一场
+    真正拿到的竞彩项数。两份都没有时返回 0。
+    """
+    record = rec if isinstance(rec, dict) else {}
+    sizes = []
+    for key in ('correct_score_jc_official', 'jc_score_odds'):
+        value = record.get(key)
+        if isinstance(value, dict):
+            sizes.append(len(value))
+    return max(sizes) if sizes else 0
+
+
 def _jc31_failure_evidence(rec):
     """竞彩31 不足 31 项时，把**为什么没抓到**拼成一段可判读的证据。
 
@@ -36166,7 +36356,10 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
         # 用户因此只能看到「竞彩31比分0项」，看不到失败 stage，判断不了是 WAF
         # 还是页面结构变了。
         _need_market = bool(_cs31_audit.get('missing_market'))
-        _jc_now = len(rec.get('jc_score_odds') or {}) if isinstance(rec.get('jc_score_odds'), dict) else 0
+        # 只读一个落点会与 `[澳客比分] jc=N` 读出两个数：成功路径写
+        # `correct_score_jc_official` 整份 31 项，闸门/500 只写 `jc_score_odds`
+        # 的一部分。统一走 `_jc31_count`（取覆盖更多的那份），两处才同源。
+        _jc_now = _jc31_count(rec)
         _jc31_missing = _jc_now < 31
         if _jc31_missing:
             _why_enter = (
@@ -37979,11 +38172,7 @@ def analyze_match(m_obj, i=0, total=0, first_leg_score=None, all_first_scores=No
                     odds_correct_score = _merged_market
                     # 出处必须跟着合并结果一起走：只写合并值会把主源项标成澳比。
                     rec['cs31_provenance'] = dict(_merged_prov)
-                    rec['cs31_counts'] = {
-                        'api_football': sum(1 for v in _merged_prov.values() if v == 'api_football'),
-                        'desktop_cs': sum(1 for v in _merged_prov.values() if v == 'desktop_cs'),
-                        'jc_official': sum(1 for v in _merged_prov.values() if v == 'jc_official'),
-                    }
+                    rec['cs31_counts'] = _cs31_source_counts(_merged_prov)
                     rec['market_primary_source'] = 'api_football'
                     rec['api_football_market'] = {
                         'available': True,
@@ -38003,11 +38192,7 @@ def analyze_match(m_obj, i=0, total=0, first_leg_score=None, all_first_scores=No
                         f"/ 大小 {_af_boards.get('ou_line') if _af_boards.get('ou_line') is not None else '无'} "
                         f"｜澳客补 {_af_okooo_backfill} 项"
                     )
-                    print(
-                        f"      🧾 [市场来源] 外比 {rec['cs31_counts'].get('api_football', 0)} 项 / "
-                        f"澳比 {rec['cs31_counts'].get('desktop_cs', 0)} 项 / "
-                        f"竞比 {rec['cs31_counts'].get('jc_official', 0)} 项"
-                    )
+                    print(_market_source_line(rec))
             except Exception as _af_merge_err:  # noqa: BLE001 - 合并失败保留澳客原值
                 print(f"      ⚠️ [市场主源] 合并失败（保留澳客原值）: {_af_merge_err}")
         # 四项市场全部落到**看得见的地方**。以前这里只写 `api_football_market.scores`
