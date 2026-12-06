@@ -3174,7 +3174,7 @@ class DeepSeekAnalyzer:
 
         `extra_market_odds` 是市均（page_avg/books_avg/site_avg）反推出的比分赔率，
         用来补 rows 里 market 为空或为 0 的项——这正是「31全表未齐」要折入的东西。
-        行的 market 缺失时先看 extra_market_odds，再看 system_prejudge 的市热。
+        行的 market 缺失时先看 extra_market_odds。
         理论概率缺失则留 None（不编造），行本身仍然进表。
         """
         clean = [dict(r) for r in (rows or []) if isinstance(r, dict)]
@@ -3463,7 +3463,6 @@ class DeepSeekAnalyzer:
             'cs31_provenance_source': _prov_kind if _prov_out else '',
             'cs31_extras': _extras,
             'cs31_complete': bool(full_rows) and all(r.get('formed') for r in full_rows),
-            'system_prejudge': {},
             # 这一表的 theory 到底来自哪。λ 缺失时调用点要能点名「冻结 λ 未形成」，
             # 而不是只打一张 31 项的裸缺表。
             'lambda_provenance': dict(_lambda_prov) if _lambda_prov else {},
