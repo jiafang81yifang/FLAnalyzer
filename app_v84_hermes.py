@@ -21785,6 +21785,19 @@ class ScoreClusterGrouping:
 # 全程由调用方 try/except 降级保护：任何异常不影响主流程。
 # ==========================================================================
 class BetfairSqueezeAnalyzer:
+    #: 标准化 β 的判定门槛（无量纲弹性 = 赔率相对变动 / 成交量相对变动）。
+    #: 标定依据 r14 实机日志那四场：Δodds 相对赔率仅 2%~5%，Δvol 相对上一档却是
+    #: +150%~+3000%，标准化后 |βstd| ≤ 0.0008（= 噪声带，比门槛低两个数量级）。
+    #: 真正的「放量同时大幅抬价/压价」（赔率动 5%~10%、量动 30%~50%）落在
+    #: |βstd| 0.11~0.33。0.05 取在两簇之间：高出噪声带约 50 倍，又低于强信号带。
+    VPD_BETA_STD_MIN = 0.05
+    #: 赔率本身的相对变动门槛。βstd 是比值，赔率只动一个最小跳动（0.01 ≈ 0.5%）
+    #: 时比值再大也只是一个 tick，不构成「逆势抬价 / 持续下压」。
+    VPD_ODDS_PCT_MIN = 0.02
+    #: 成交量相对上一档的增幅门槛。只有绝对增量达标而相对增幅极小时，
+    #: 分母被基数撑大，比值会把噪声放大成方向信号。
+    VPD_VOL_PCT_MIN = 0.10
+
     def __init__(self, min_volume=10.0):
         # 10万交易量为有效流动性基准线（低于10万=低流动性盲区资金池）（单位：万，与 betfair_data volume 一致）
         self.min_volume = min_volume
@@ -21844,11 +21857,18 @@ class BetfairSqueezeAnalyzer:
 
     # ======================================================================
     # 【模块三·量价背离分析 Volume-Price Divergence】
-    # 资金弹性系数 β = ΔOdds / ΔVolume：
-    #   - 主力吸筹(SMART_MONEY_ACCUMULATION)：量温和放大 + 赔率持续下压
-    #        → ΔOdds<0 & ΔVolume>0 → β<0（负弹性=真实方向，庄家悄悄进货）
-    #   - 诱多派发(PUBLIC_TRAP_DISTRIBUTION)：量指数级爆发 + 赔率僵尸化/逆势微升
-    #        → ΔOdds>=0 & ΔVolume>>0 → β≈0 或 β>0 → “大热必死”，触发反向避风港特赦
+    # 原始弹性 β = ΔOdds / ΔVolume **不是**尺度无关的量：ΔVolume 以「万」计
+    # （本文件 358.0 = 358万），ΔOdds 是赔率绝对差（0.01 量级），两者差 4~6 个
+    # 数量级，所以 β 恒在 1e-6 附近，符号完全由浮点舍入决定。它只留档，不判方向。
+    #
+    # 判定一律走标准化 β（无量纲弹性）= 赔率相对变动 / 成交量相对变动：
+    #   βstd = (ΔOdds / 上一档赔率) / (ΔVolume / 上一档成交量)
+    #   - 主力吸筹(SMART_MONEY_ACCUMULATION)：ΔOdds<0 & ΔVolume>0 且
+    #        βstd ≤ -VPD_BETA_STD_MIN（赔率跌幅显著超过成交量增幅能解释的噪声）
+    #   - 诱多派发(PUBLIC_TRAP_DISTRIBUTION)：ΔOdds>0 & ΔVolume>0 且
+    #        βstd ≥ +VPD_BETA_STD_MIN（放量却逆势抬价）——原先「β≈0 即派发」
+    #        的做法已删除：β≈0 正是噪声带本身，不能当方向信号。
+    #   两条判定另需赔率跳动、放量各自达到绝对/相对门槛，否则一律 NEUTRAL。
     # 输入：
     #   odds_timeline: [{'timestamp': str, 'volume': float, 'odds_1x2': {...},
     #                    'implied_prob': {home,draw,away}}, ...]（时间升序）
@@ -21925,7 +21945,8 @@ class BetfairSqueezeAnalyzer:
             result['delta_odds'] = _delta_odds
             result['delta_volume'] = _delta_vol
 
-            # β = ΔOdds / ΔVolume（ΔVolume≈0 时防除零）
+            # 原始 β = ΔOdds / ΔVolume（ΔVolume≈0 时防除零）。
+            # 量纲：赔率绝对差 / 万单位为底的成交量增量 → 恒在 1e-6，只留档不判向。
             if abs(_delta_vol) < 1e-6:
                 _beta = 0.0
             else:
@@ -21933,29 +21954,54 @@ class BetfairSqueezeAnalyzer:
             result['beta'] = _beta
             result['available'] = True
 
-            # 放量判定：交易量显著增长（相对基准>10% 或绝对增量>50万）
-            _vol_surge = (_v_prev > 0 and (_delta_vol / max(_v_prev, 1e-6)) > 0.10) or _delta_vol > 50.0
-            _vol_explosion = (_v_prev > 0 and (_delta_vol / max(_v_prev, 1e-6)) > 0.50) or _delta_vol > 200.0
+            # 标准化 β（尺度无关）：赔率相对变动 / 成交量相对变动。
+            _odds_pct = (_delta_odds / _p_prev) if _p_prev > 0 else None
+            _vol_pct = (_delta_vol / _v_prev) if _v_prev > 0 else None
+            _beta_std = None
+            if _odds_pct is not None and _vol_pct is not None and abs(_vol_pct) > 1e-9:
+                _beta_std = _odds_pct / _vol_pct
+            result['beta_std'] = None if _beta_std is None else round(_beta_std, 6)
+            result['odds_pct'] = None if _odds_pct is None else round(_odds_pct, 6)
+            result['volume_pct'] = None if _vol_pct is None else round(_vol_pct, 6)
 
-            if _delta_odds < -0.01 and _delta_vol > 0 and _beta < 0:
-                # 赔率下压 + 放量 → 负弹性 → 主力吸筹（真实方向）
+            # 放量幅度判定（仅用于把派发文案分成「指数级爆发 / 异常放大」）
+            _vol_explosion = (_v_prev > 0 and (_delta_vol / max(_v_prev, 1e-6)) > 0.50) or _delta_vol > 200.0
+            # 三条门槛共同构成显著性：弹性比值达标 + 赔率真的动了 + 真的放量了。
+            # 任何一条不过就是噪声带 —— 此时符号由浮点舍入决定，不能读成方向。
+            _odds_material = _odds_pct is not None and abs(_odds_pct) >= self.VPD_ODDS_PCT_MIN
+            _vol_material = _vol_pct is not None and _vol_pct >= self.VPD_VOL_PCT_MIN
+            _beta_std_sig = (_beta_std is not None
+                             and abs(_beta_std) >= self.VPD_BETA_STD_MIN
+                             and _odds_material
+                             and _vol_material
+                             and _delta_vol > 0)
+            _beta_std_text = 'n/a' if _beta_std is None else f'{_beta_std:+.4f}'
+            _pct_text = ('n/a' if _odds_pct is None or _vol_pct is None
+                         else f'赔率{_odds_pct:+.2%}/量{_vol_pct:+.1%}')
+            # 判定与显示用同一个数值：`_beta_std_sig` 已经把 None 挡在外面。
+            _beta_std_val = float(_beta_std) if _beta_std is not None else 0.0
+
+            if _beta_std_sig and _beta_std_val <= -self.VPD_BETA_STD_MIN and _delta_odds < 0:
+                # 放量而赔率显著下压，且跌幅超出成交量增幅能解释的噪声 → 负弹性 → 主力吸筹
                 result['verdict_tag'] = 'SMART_MONEY_ACCUMULATION'
                 result['verdict_text'] = (
-                    f"主力吸筹：赔率下压Δ={_delta_odds:+.3f} + 放量Δ={_delta_vol:+.2f}万，"
-                    f"β={_beta:.4f}<0（负弹性=真实方向，庄家悄悄进货）"
+                    f"主力吸筹：赔率下压Δ={_delta_odds:+.3f} + 放量Δ={_delta_vol:+.2f}万（{_pct_text}），"
+                    f"标准化β={_beta_std_text}≤-{self.VPD_BETA_STD_MIN}（负弹性=真实方向，庄家悄悄进货）"
                 )
-            elif _delta_odds >= -0.005 and _vol_surge and _beta >= 0:
-                # 赔率僵尸化/逆势微升 + 放量爆发 → β≈0或>0 → 诱多派发（大热必死）
+            elif _beta_std_sig and _beta_std_val >= self.VPD_BETA_STD_MIN and _delta_odds > 0:
+                # 放量而赔率逆势显著上抬，且涨幅超出成交量增幅能解释的噪声 → 诱多派发
                 result['verdict_tag'] = 'PUBLIC_TRAP_DISTRIBUTION'
                 _explo = '指数级爆发' if _vol_explosion else '异常放大'
                 result['verdict_text'] = (
-                    f"诱多派发：量{_explo}Δ={_delta_vol:+.2f}万 + 赔率僵尸化/逆势Δ={_delta_odds:+.3f}，"
-                    f"β={_beta:.4f}≈0/>0（大热必死，触发反向避风港特赦协议）"
+                    f"诱多派发：量{_explo}Δ={_delta_vol:+.2f}万 + 赔率逆势Δ={_delta_odds:+.3f}（{_pct_text}），"
+                    f"标准化β={_beta_std_text}≥+{self.VPD_BETA_STD_MIN}（大热必死；仅记录，主比分出口未消费）"
                 )
             else:
                 result['verdict_tag'] = 'NEUTRAL'
                 result['verdict_text'] = (
-                    f"量价关系中性：Δodds={_delta_odds:+.3f} / Δvol={_delta_vol:+.2f}万 / β={_beta:.4f}"
+                    f"量价关系中性：Δodds={_delta_odds:+.3f} / Δvol={_delta_vol:+.2f}万 / "
+                    f"标准化β={_beta_std_text}（|βstd|<{self.VPD_BETA_STD_MIN} 或量价变动未达门槛，噪声带内）/ "
+                    f"原始β={_beta:.3e}（量纲不同，仅留档）"
                 )
         except Exception as _vpd_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             try:
@@ -42139,16 +42185,23 @@ Top5比分及概率：
                         if isinstance(anomaly_payload_out, dict):
                             anomaly_payload_out['volume_price_divergence'] = {
                                 'beta': _vpd_result.get('beta'),
+                                'beta_std': _vpd_result.get('beta_std'),
                                 'delta_odds': _vpd_result.get('delta_odds'),
                                 'delta_volume': _vpd_result.get('delta_volume'),
                                 'verdict_tag': _vpd_result.get('verdict_tag'),
                                 'direction': _vpd_result.get('direction'),
                             }
                             anomaly_payload_out['vpd_tag'] = _vpd_result.get('verdict_tag')
-                            # 诱多派发 → 触发反向避风港特赦协议标记
-                            if _vpd_result.get('verdict_tag') == 'PUBLIC_TRAP_DISTRIBUTION':
-                                anomaly_payload_out['reverse_haven_amnesty'] = True
-                        print(f"   🔬 [量价背离β] β={_vpd_result.get('beta')} | {_vpd_result.get('verdict_tag')} | {_vpd_result.get('verdict_text')}")
+                            # 这里不再写任何「协议已触发」类的标志位：全仓没有对应读取点
+                            # （`git log -S` 追到引入它的那次提交起就没有消费者），
+                            # 写一个没人读的标志位等于宣称触发了一个不存在的协议。
+                            # 判定本身已进 `vpd_tag`/`volume_price_divergence`，由
+                            # 博弈动能雷达适配器按 `volume_price` 读取。
+                        print(
+                            f"   🔬 [量价背离β] 标准化β={_vpd_result.get('beta_std')}"
+                            f" | 原始β={_vpd_result.get('beta')}（量纲不同，仅留档）"
+                            f" | {_vpd_result.get('verdict_tag')} | {_vpd_result.get('verdict_text')}"
+                        )
                 except Exception as _vpd_wire_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
                     print(f"   ⚠️ [量价背离β] 接线异常(已降级): {_vpd_wire_err}")
                     _vpd_result = {'available': False}
