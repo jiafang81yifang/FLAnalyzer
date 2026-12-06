@@ -1350,7 +1350,6 @@ def _goal_column_width(matrix: GoalOddsMatrix) -> int:
                 longest = max(
                     longest,
                     _display_width(f'{value:.2f}'),
-                    _display_width(f'均{value:.2f}'),
                 )
     return max(_GOAL_COL_MIN_WIDTH, longest + 2)
 
@@ -1515,9 +1514,11 @@ def format_goal_odds_matrix_tg(matrix: GoalOddsMatrix, max_len: int = 4096) -> l
         head = _pad_right_display('  进球', 6) + '|' + '|'.join(_fit(col, width) for col in page.columns) + '|'
         lines.append(head)
         # 「均」行
+        # 单位在行标签（`均`）上，格子里只放数字——与 `市均前15·进球赔率矩阵`
+        # 同一口径（用户 2026-11-28：单位提到表头，不逐格重复）。
         mean_cells = []
         for mean in page.column_means:
-            text = GOAL_MATRIX_EMPTY if mean is None else f'均{mean:.2f}'
+            text = GOAL_MATRIX_EMPTY if mean is None else f'{mean:.2f}'
             mean_cells.append(_fit(text, width))
         lines.append(_pad_right_display('    均', 6) + '|' + '|'.join(mean_cells) + '|')
         # 「球均」行：紧贴「均」行下方，标签同样右对齐到 6，格子同样走 _fit，
