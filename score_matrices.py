@@ -1061,6 +1061,21 @@ OTHER_SCORES = ('胜其它', '平其它', '负其它')
 GOAL_BUCKET_7PLUS = '7+'
 GOAL_BUCKET_6 = '6球'
 
+GOAL_MATRIX_PER_GOAL_DENOM: dict[str, int] = {
+    '0球': 3, '1球': 1, '2球': 2, '3球': 3, '4球': 4, '5球': 5, '6球': 6,
+    GOAL_BUCKET_7PLUS: 7,
+}
+"""球均赔的分母（用户口径，勿改）：该列总进球数。
+
+两条都不是「按格子里比分自己算」：
+
+  * ``0球`` 固定按 **3** —— 该列只有 0-0，按实际进球数是 0，除零。
+    用户对上一张「0球~7+ 均赔/比分表」明确给过「0球球均赔固定该列比分除以 3」，
+    这里沿用同一套口径，两张表的 0 球列才可比。
+  * ``7+`` 按 **7** —— ``胜其它``/``平其它``/``负其它`` 三项各按 7 计，
+    **不是**按它们可能代表的任意高比分。它们没有进球数，硬算无处可算。
+"""
+
 
 def _numeric_goals(score: str) -> int | None:
     """数字比分的主客进球数之和；「其它」项返回 None。"""
@@ -1138,16 +1153,22 @@ class GoalMatrixRow:
 
 @dataclass(frozen=True)
 class GoalMatrixPage:
-    """一页：四列 + 三行 + 整列的「均」。
+    """一页：四列 + 三行 + 整列的「均」与「球均」。
 
-    ``column_means`` 是**整列**（跨三个方向）的均值，不是某一行的均值：
-    版式里每列只有一个「均」。
+    ``column_means`` 是**整列**（跨三个方向）的赔率算术均值，不是某一行的均值：
+    版式里每列只有一个「均」。它回答「这一列平均每个**投注选项**多少钱」。
+
+    ``column_per_goal_odds`` 是同一列的**球均赔** = 该列赔率合计 ÷ 该列总球数，
+    回答「这一列平均每**一个进球**多少钱」。两把尺子，互不替代：同一列里
+    进球多的比分更多（3球 有 4 项、0球 只有 1 项），分母不同，数值就不同。
+    分母口径见 :data:`GOAL_MATRIX_PER_GOAL_DENOM`。空列为 ``None``。
     """
 
     page_no: int
     columns: tuple[str, ...]
     rows: tuple[GoalMatrixRow, ...]
     column_means: tuple[float | None, ...] = ()
+    column_per_goal_odds: tuple[float | None, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1245,12 +1266,15 @@ def build_goal_odds_matrix(
     for page_no, columns in GOAL_MATRIX_PAGE_SPECS:
         # 列均 = 该列**所有**方向的格子里实际出现的比分赔率的均值
         # （不是某一行自己的均值——整列只有一个「均」）。
+        # 球均赔 = 同一个赔率合计 ÷ 该列总球数：同一批入围项，换一把尺子。
         column_means: list[float | None] = []
+        per_goal: list[float | None] = []
         for column in columns:
             entries = buckets.get(column, ())
-            column_means.append(
-                round(sum(o for _s, o in entries) / len(entries), 2) if entries else None
-            )
+            total_odds = sum(o for _s, o in entries)
+            column_means.append(round(total_odds / len(entries), 2) if entries else None)
+            divisor = GOAL_MATRIX_PER_GOAL_DENOM[column]
+            per_goal.append(round(total_odds / divisor, 2) if entries else None)
         rows: list[GoalMatrixRow] = []
         for direction in ('胜', '平', '负'):
             cells: list[GoalMatrixCell] = []
@@ -1274,6 +1298,7 @@ def build_goal_odds_matrix(
                 columns=tuple(columns),
                 rows=tuple(rows),
                 column_means=tuple(column_means),
+                column_per_goal_odds=tuple(per_goal),
             )
         )
 
@@ -1337,7 +1362,11 @@ def _pad_right_display(text: str, width: int) -> str:
 
 
 def _goal_column_width(matrix: GoalOddsMatrix) -> int:
-    """按全表最长单元格的**显示宽度**定列宽（至少 ``_GOAL_COL_MIN_WIDTH``）。"""
+    """按全表最长单元格的**显示宽度**定列宽（至少 ``_GOAL_COL_MIN_WIDTH``）。
+
+    「均」与「球均」两行的内容也参与取最长：它们是同一张表的行，宽了就该由
+    **这一个**函数把列撑开，而不是在渲染时另补空格——另补会让 ``|`` 错列。
+    """
     longest = 0
     for page in matrix.pages:
         for row in page.rows:
@@ -1348,14 +1377,41 @@ def _goal_column_width(matrix: GoalOddsMatrix) -> int:
                 longest = max(
                     longest, _display_width('/'.join(format(o, '.2f') for o in cell.odds))
                 )
+        for extra in (page.column_means, page.column_per_goal_odds):
+            for value in extra:
+                if value is None:
+                    continue
+                longest = max(longest, _display_width(f'{value:.2f}'), _display_width(f'均{value:.2f}'))
     return max(_GOAL_COL_MIN_WIDTH, longest + 2)
 
 
 GOAL_MATRIX_EMPTY_LEGEND = f'{GOAL_MATRIX_EMPTY} = 该格无入围项（不是未抓取）'
 """``—`` 的唯一解释，全表只写一次（不在格子里逐个重复）。"""
 
+GOAL_MATRIX_PER_GOAL_LEGEND = (
+    '球均赔=该列赔率合计÷该列总球数（0球按3计，7+与其它项按7计）'
+)
+"""「球均」行的唯一口径说明，全表只写一次（不在格子里逐个重复）。
+
+它解释的是**分母**，不是数值本身——每一格都印一遍「÷球数」只会把表撑满。
+"""
+
 _GOAL_NOTE_HEAD = '  注：'
 _GOAL_NOTE_INDENT = ' ' * _display_width(_GOAL_NOTE_HEAD)
+
+#: 球均赔口径句的两半：前半是公式，后半是分母特例。合成一行放不下就折行——
+#: 表宽由最长的比分格决定，最窄时 47 列（两格 ``2-1 / 3-0``），塞一行必然溢出。
+_GOAL_PER_GOAL_CLAUSE = '球均赔=该列赔率合计÷该列总球数'
+_GOAL_PER_GOAL_DENOM_CLAUSE = '（0球按3计，7+与其它项按7计）'
+
+
+def _per_goal_legend_lines(prefix: str, table_width: int) -> list[str]:
+    """球均赔口径：一行放得下就一行，放不下就在两个分句之间折行。"""
+    whole = prefix + _GOAL_PER_GOAL_CLAUSE + _GOAL_PER_GOAL_DENOM_CLAUSE
+    if _display_width(whole) <= table_width:
+        return [whole]
+    first = prefix + _GOAL_PER_GOAL_CLAUSE
+    return [first, _GOAL_NOTE_INDENT + _GOAL_PER_GOAL_DENOM_CLAUSE]
 
 
 def _jc_only_scores(
@@ -1445,6 +1501,9 @@ def _goal_matrix_tail_note(
         lines.append(
             (_GOAL_NOTE_INDENT if lines else _GOAL_NOTE_HEAD) + GOAL_MATRIX_EMPTY_LEGEND
         )
+    lines.extend(
+        _per_goal_legend_lines(_GOAL_NOTE_INDENT if lines else _GOAL_NOTE_HEAD, table_width)
+    )
     if matrix.denominator_note:
         lines.append(matrix.denominator_note)
     return lines
@@ -1481,6 +1540,13 @@ def format_goal_odds_matrix_tg(matrix: GoalOddsMatrix, max_len: int = 4096) -> l
             text = GOAL_MATRIX_EMPTY if mean is None else f'均{mean:.2f}'
             mean_cells.append(_fit(text, width))
         lines.append(_pad_right_display('    均', 6) + '|' + '|'.join(mean_cells) + '|')
+        # 「球均」行：紧贴「均」行下方，标签同样右对齐到 6，格子同样走 _fit，
+        # 所以竖线位置由 _goal_column_width 统一决定，不另定宽。
+        per_goal_cells = []
+        for per_goal in page.column_per_goal_odds:
+            text = GOAL_MATRIX_EMPTY if per_goal is None else f'{per_goal:.2f}'
+            per_goal_cells.append(_fit(text, width))
+        lines.append(_pad_right_display('  球均', 6) + '|' + '|'.join(per_goal_cells) + '|')
         # 三行 x 两行
         for row in page.rows:
             score_cells = []
