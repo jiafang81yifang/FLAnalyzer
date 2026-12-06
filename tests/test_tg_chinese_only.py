@@ -306,14 +306,22 @@ def test_chinese_model_body_is_not_touched(
 def test_numbers_scores_and_units_are_preserved(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    """数字/比分/百分比/Δ/pp 一律原样——它们不算「非中文」。"""
+    """数字/比分/百分比/Δ 一律原样——它们不算「非中文」。
+
+    `pp` 这一条**随市热矩阵整段关闭一起下线**（用户 2026-12-06）：全仓唯一
+    在正文里印 `pp` 的地方就是那一段的 `Δ(pp)` 列头，31 表的同类列头是
+    `Δ对理论`。报告里不再有 `pp` 是那一段不存在，不是单位被转换器删了；
+    因此这里改成断言它**不出现**，并把「单位仍在渲染器里」交给
+    `tests/test_identity_helpers.py::test_english_markers_survive_in_the_delivered_report`
+    直调渲染器去钉。数值/百分比/Δ 三条原样保留。
+    """
     body = _run_emit(monkeypatch, tmp_path, _record(), MODEL_BODY_CHINESE)
     # 31 全表的关键数字必须还在。占比与 Δ 现在是**定点 2 位**（全仓数值规范），
     # 所以是 `7.59%` / `7.24%` / `-3.73`，不是 `7.6%` / `-3.7`。
     for value in ('3.40', '7.59%', '7.24%', '-3.73'):
         assert value in body, f'数据被转换器改坏：{value} 不见了'
     assert 'Δ' in body, 'Δ 列被删了'
-    assert 'pp' in body, '百分点单位被删了'
+    assert 'pp' not in body, f'市热矩阵已整段关闭，正文不该还有 pp 单位：{body[:1500]}'
 
 
 # --------------------------------------------------------------------------- #

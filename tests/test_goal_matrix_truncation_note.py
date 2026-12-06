@@ -125,9 +125,11 @@ def test_market_15_keeps_the_short_note_and_writes_no_excluded_list() -> None:
     assert len(MARKET_15) == 15
     pages = _pages(MARKET_15)
     tail = _tail(pages[-1])
-    assert [ln.strip() for ln in tail] == [
+    assert [ln.strip() for ln in tail[:2]] == [
         '注：真实市均仅 15 项，前 16 不足（已按实际 15 项出表）', LEGEND,
     ], tail
+    # 表更窄时口径句折成两行，宽时一行——两种都合法，只要求口径说明完整
+    assert ''.join(ln.strip() for ln in tail[2:]) == sm.GOAL_MATRIX_PER_GOAL_LEGEND, tail
     assert '未入表' not in '\n'.join(pages)
 
 
@@ -136,7 +138,9 @@ def test_exactly_16_writes_neither_short_nor_excluded_note() -> None:
     pages = _pages(market)
     text = '\n'.join(pages)
     assert '未入表' not in text and '前 16 不足' not in text
-    assert [ln.strip() for ln in _tail(pages[-1])] == [f'注：{LEGEND}']
+    tail = [ln.strip() for ln in _tail(pages[-1])]
+    assert tail[0] == f'注：{LEGEND}', tail
+    assert ''.join(tail[1:]) == sm.GOAL_MATRIX_PER_GOAL_LEGEND, tail
 
 
 # --------------------------------------------------------------------------- #

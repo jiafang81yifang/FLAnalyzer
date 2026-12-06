@@ -1,4 +1,4 @@
-"""Exact-score matrices: 31 scores and the minimum-|delta| top 8.
+"""Exact-score matrix: the 31 scores, plus the three-channel |Δ| summary.
 
 用户 2026-11-29 要求关闭 TG 报告里的「15 战术池矩阵」段，并把数据层一并删除：
 「战术池」是 31 项全集的固定 15 桶聚合，它唯一的用途就是那一张表，报告下线后
@@ -6,7 +6,16 @@
 ``TacticalPoolRow`` / ``build_tactical_pools`` / ``TACTICAL_POOL_DEFINITIONS`` /
 ``matrix_tactical_pools`` 全部删除，不留「以后可能用」的死代码。
 
-剩下两套矩阵：31 项逐项矩阵、最低前 8 均差矩阵。
+用户 2026-12-06 要求关闭 TG 报告里的「最低前 8 均差矩阵」段，同样整段删除、
+不留开关：这张表只列出 |Δ| 最小的 8 个比分，而 31 项表已经把每个比分的有符号
+Δ 全部印出来了，它没有携带任何新信息。数据层按「战术池」那次的同一判据下线：
+``Top8DeltaRow`` / ``top_8_min_abs_delta`` / ``_top8_sort_key`` / 构建段一并删除。
+摘要段仍要的「第 1/第 2 名比值」改为直接对 ``priced_rows`` 排序后取前两名，
+不再经 Top-8 表：``rank1_rank2_ratio`` / ``is_even_match`` / ``channel_summary``
+全部保留在原处，摘要段一行不少。
+
+Markdown 侧同步下线这一节：它与 TG 是同一份「比分矩阵」报告的两种渲染，
+只删一边会让桌面看到一个 TG 已经不存在的小节（「15 战术池」那次也是两边一起下线）。
 
 ``THIRTY_ONE_SCORES`` / ``CANONICAL_PIPELINE_ORDER`` / ``PIPELINE_POSITION``
 三者关系见各自 docstring。
@@ -25,7 +34,7 @@ from blade_deepseek_pipeline import assert_grid_aligned, build_grid_lines
 
 
 class MatrixIntegrityError(ValueError):
-    """31 比分矩阵或最低前 8 均差矩阵构建时因缺失/非法数据抛出的熔断异常。"""
+    """31 比分矩阵与三向 |Δ| 摘要构建时因缺失/非法数据抛出的熔断异常。"""
 
 
 # 标准 31 个精确比分全集（顺序与竞彩/澳客 31 项保持一致，用户指定，勿改）。
@@ -92,9 +101,9 @@ class ScoreMatrixRow:
     ``market_avg_odds`` / ``delta`` / ``abs_delta`` 允许为 ``None``，含义是**市均
     对该比分没有报价**（不是「市均等于竞彩」）。生产记录里 merge_cs31 会用竞彩
     官方赔率填城市均覆盖不到的 9 项，值与竞彩完全相等；若照单全收，这 9 项的
-    Δ 恒为 0，那是恒等式而非盘口贴近，会把 31 项表与 Top-8 一起带偏。
+    Δ 恒为 0，那是恒等式而非盘口贴近，会把 31 项表与三向 |Δ| 均值一起带偏。
     此时 ``market_avg_odds=None``、``has_market_price=False``，该行照常列出，
-    但不参与 Δ 统计与 Top-8 排序。
+    但不参与 Δ 统计与三向 |Δ| 均值。
     """
 
     score: str
@@ -107,20 +116,6 @@ class ScoreMatrixRow:
     is_core_protected: bool
     is_overkill_tail: bool
     has_market_price: bool = True
-
-
-@dataclass(frozen=True)
-class Top8DeltaRow:
-    """最低前 8 均差矩阵单行条目（按 abs_delta 升序）。"""
-
-    rank: int
-    score: str
-    direction: str
-    delta: float
-    abs_delta: float
-    lottery_odds: float
-    heat_seats: int
-    ratio_to_rank1: float
 
 
 @dataclass(frozen=True)
@@ -149,11 +144,10 @@ class ChannelAbsSummary:
 
 @dataclass(frozen=True)
 class CompleteScoreMatrices:
-    """三套矩阵完整输出容器。"""
+    """31 项比分矩阵 + 三向 |Δ| 摘要的完整输出容器。"""
 
     match_id: str
     matrix_31: list[ScoreMatrixRow]
-    top_8_min_abs_delta: list[Top8DeltaRow]
     rank1_rank2_ratio: float | None
     is_even_match: bool | None
     channel_summary: ChannelAbsSummary
@@ -269,8 +263,13 @@ def _mean(values: Sequence[float], label: str) -> float:
     return statistics.mean(values)
 
 
-def _top8_sort_key(row: ScoreMatrixRow) -> tuple[float, int, int, int, float, int]:
-    """最低前 8 的确定性排序键（并列时逐级打破平手）。
+def _delta_rank_sort_key(row: ScoreMatrixRow) -> tuple[float, int, int, int, float, int]:
+    """按 |Δ| 升序的确定性排序键（并列时逐级打破平手）。
+
+    唯一用途是摘要段的「第 1/第 2 名比值」：最低前 8 均差矩阵按用户要求下线后，
+    摘要仍需要一对**确定**的前两名，否则并列时前两名会跟着字典插入顺序变。
+    原 `_top8_sort_key` 的六级键原样保留，所以同一份输入算出的比值与删表前逐位
+    一致（不是重新定义口径，只是不再有「表」这个消费者）。
 
     只对**有市均报价**的行调用（``build_score_matrices`` 已先筛掉无价行），
     所以 ``abs_delta`` 在这里必然非 None；为 None 直接熔断，而不是拿 0 排序。
@@ -284,7 +283,7 @@ def _top8_sort_key(row: ScoreMatrixRow) -> tuple[float, int, int, int, float, in
     """
     if row.abs_delta is None:
         raise MatrixIntegrityError(
-            f"[矩阵熔断] 无市均报价的比分 {row.score!r} 不得参与 Top-8 排序"
+            f"[矩阵熔断] 无市均报价的比分 {row.score!r} 不得参与 |Δ| 排名"
         )
     return (
         row.abs_delta,
@@ -305,7 +304,7 @@ def build_score_matrices(
 ) -> CompleteScoreMatrices:
     """基于完整 31 项比分数据构建：
     1) 31 个比分矩阵
-    2) 最低前 8 均差矩阵
+    2) 三向 |Δ| 摘要（含「第 1/第 2 名比值」与均势判定）
 
     严格要求 31 项比分全部齐备，缺失任何一项立即抛错，禁止默认值兜底。
 
@@ -314,7 +313,7 @@ def build_score_matrices(
     齐备是对「抓全」的校验），但：
       * ``market_avg_odds`` 记 ``None``，**不采用**传进来的那个等于竞彩的值；
       * ``delta`` / ``abs_delta`` 记 ``None``（不是 0.0：0 意为「贴着盘口」）；
-      * 不参与池均市均、池均差、Top-8 排序、三向 |Δ| 均值。
+      * 不参与三向 |Δ| 均值，也不参与「第 1/第 2 名」的 |Δ| 排名。
     这些比分在 ``market_avg_scores`` 里的值必须是能解析的赔率或 ``None``；
     传 ``None`` 也接受（表示「这个键在，但没有报价」）。
     """
@@ -391,48 +390,30 @@ def build_score_matrices(
     priced_rows = [r for r in matrix_31 if r.has_market_price]
     if not priced_rows:
         raise MatrixIntegrityError(
-            "[矩阵熔断] 31 项全部无市均报价，三套矩阵无可比价（拒绝全 None 出表）"
+            "[矩阵熔断] 31 项全部无市均报价，矩阵无可比价（拒绝全 None 出表）"
         )
 
-    # 2. 构建最低前 8 均差矩阵（按 abs_delta 升序取前 8，并列时逐级打破平手）。
-    #    只在有市均报价的行里选：竞彩填充项的 Δ 是恒等式，混进来会占满 Top-8。
-    sorted_by_abs = sorted(priced_rows, key=_top8_sort_key)
-    top8_raw = sorted_by_abs[:8]
-    rank1_abs = top8_raw[0].abs_delta
-    if rank1_abs is None:  # pragma: no cover - _top8_sort_key 已拒绝 None
-        raise MatrixIntegrityError("[矩阵熔断] Top-8 首行无市均报价，比值无定义")
+    # 2. 「第 1/第 2 名比值」：对有价行按 |Δ| 升序排名后取前两名。
+    #    只在有市均报价的行里选：竞彩填充项的 Δ 是恒等式，混进来会挤掉真名次。
+    #    这里原先是「先建最低前 8 均差矩阵、再取第 2 行的 ratio_to_rank1」——
+    #    那张表已下线，排序键与取数口径原样保留，所以比值与删表前逐位一致。
+    ranked_priced = sorted(priced_rows, key=_delta_rank_sort_key)
+    rank1_abs = ranked_priced[0].abs_delta
+    if rank1_abs is None:  # pragma: no cover - _delta_rank_sort_key 已拒绝 None
+        raise MatrixIntegrityError("[矩阵熔断] |Δ| 首名无市均报价，比值无定义")
     if rank1_abs == 0.0:
         # 有价行里 |Δ| 最小值为 0，除数为 0，比值无定义。
         raise MatrixIntegrityError(
-            f"[矩阵熔断] 有市均报价的项里 |Δ| 最小值为 0（{top8_raw[0].score}），"
-            "第 1 名倍数与第 1/第 2 名比值均无定义，拒绝 1e-9 兜底"
+            f"[矩阵熔断] 有市均报价的项里 |Δ| 最小值为 0（{ranked_priced[0].score}），"
+            "第 1/第 2 名比值无定义，拒绝 1e-9 兜底"
         )
 
-    top_8_min_abs_delta: list[Top8DeltaRow] = []
-    for idx, item in enumerate(top8_raw):
-        # 排序键已保证有价行的 delta / abs_delta 非 None
-        if item.delta is None or item.abs_delta is None:  # pragma: no cover - 同上
-            raise MatrixIntegrityError(
-                f"[矩阵熔断] Top-8 行 {item.score!r} 缺市均均差，无法出表"
-            )
-        top_8_min_abs_delta.append(
-            Top8DeltaRow(
-                rank=idx + 1,
-                score=item.score,
-                direction=item.direction,
-                delta=item.delta,
-                abs_delta=item.abs_delta,
-                lottery_odds=item.lottery_odds,
-                heat_seats=item.heat_seats,
-                ratio_to_rank1=round(item.abs_delta / rank1_abs, 4),
-            )
-        )
-
-    # rank1_rank2_ratio 直接取 TOP-8 第 2 行的 ratio_to_rank1：
-    # 与表格里印出来的数字完全一致，均势判定不可能与表打架。
     # 有价行不足 2 项时「第 1/第 2 名比值」无定义——不编一个 1.0 出来。
-    if len(top_8_min_abs_delta) >= 2:
-        rank1_rank2_ratio: float | None = top_8_min_abs_delta[1].ratio_to_rank1
+    if len(ranked_priced) >= 2:
+        rank2_abs = ranked_priced[1].abs_delta
+        if rank2_abs is None:  # pragma: no cover - 同上
+            raise MatrixIntegrityError("[矩阵熔断] |Δ| 次名无市均报价，比值无定义")
+        rank1_rank2_ratio: float | None = round(rank2_abs / rank1_abs, 4)
         is_even_match: bool | None = rank1_rank2_ratio <= EQUAL_MATCH_RATIO_THRESHOLD
     else:
         rank1_rank2_ratio = None
@@ -493,7 +474,6 @@ def build_score_matrices(
     return CompleteScoreMatrices(
         match_id=clean_match_id,
         matrix_31=matrix_31,
-        top_8_min_abs_delta=top_8_min_abs_delta,
         rank1_rank2_ratio=rank1_rank2_ratio,
         is_even_match=is_even_match,
         channel_summary=channel_summary,
@@ -560,12 +540,16 @@ def _direction_cn_label(direction: Any) -> str:
 
 
 def format_matrices_markdown(bundle: CompleteScoreMatrices) -> str:
-    """将三套矩阵格式化为清晰的 Markdown 表格输出。
+    """将比分矩阵与三向 |Δ| 摘要格式化为 Markdown 表格输出。
 
     市均无报价的行（竞彩填充项）在「市均赔率 / 均差 / 绝对均差」三列显示 ``—``，
     绝不显示 0.0000——那会被读成「完全贴合盘口」。
+
+    「最低前 8 均差矩阵」这一节已按用户要求（2026-12-06）与 TG 侧一并下线：
+    Markdown 是同一份「比分矩阵」报告的桌面渲染，只留一边会让桌面看到一个
+    TG 上已不存在的小节（「15 战术池」那次也是两边同批下线）。
     """
-    lines: list[str] = [f"# 赛事 {_cell(bundle.match_id)} 三套比分与均差矩阵\n"]
+    lines: list[str] = [f"# 赛事 {_cell(bundle.match_id)} 比分矩阵与三向均差\n"]
 
     lines.append("## 一、 31 个比分矩阵\n")
     lines.append("| 比分 | 方向 | 市均赔率 | 竞彩赔率 | 均差(Δ) | 绝对均差 | 热度席位 | 核心保护 | 尾部杀穿 |")
@@ -576,15 +560,6 @@ def format_matrices_markdown(bundle: CompleteScoreMatrices) -> str:
             f"{r.lottery_odds:.2f} | {_fmt_delta(r.delta)} | {_fmt_abs(r.abs_delta)} | "
             f"{r.heat_seats} | "
             f"{'是' if r.is_core_protected else '否'} | {'是' if r.is_overkill_tail else '否'} |"
-        )
-
-    lines.append("\n## 二、 最低前 8 均差矩阵（按 |Δ| 升序）\n")
-    lines.append("| 排名 | 比分 | 方向 | 均差(Δ) | 最小均差 | 竞彩赔率 | 热度席位 | 第1名倍数 |")
-    lines.append("| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
-    for t in bundle.top_8_min_abs_delta:
-        lines.append(
-            f"| #{t.rank} | {_cell(t.score)} | {_cell(t.direction)} | {t.delta:+.4f} | "
-            f"{t.abs_delta:.4f} | {t.lottery_odds:.2f} | {t.heat_seats} | {t.ratio_to_rank1:.2f}x |"
         )
 
     cs = bundle.channel_summary
@@ -669,13 +644,13 @@ def paginate_tg_sections(
 
 
 def format_matrices_telegram(bundle: CompleteScoreMatrices, max_len: int = 4096) -> list[str]:
-    """把三套矩阵排成可直接发给 Telegram 的消息列表（按行分页，永不截断）。
+    """把比分矩阵与三向 |Δ| 摘要排成可直接发给 Telegram 的消息列表（按行分页，永不截断）。
 
-    市均无报价的行显示 ``—``，不显示 0.00；池均差同理。
+    市均无报价的行显示 ``—``，不显示 0.00。
 
     正文只说中文：方向列、三向摘要标签全部走中文。
 
-    **三张表的表体一律走 `build_grid_lines`**（全仓唯一的网格出口）：
+    **表的表体一律走 `build_grid_lines`**（全仓唯一的网格出口）：
     用户 2026-11-29 要求「所有矩阵统一采用等宽对齐」。改前这里用
     `f"{score:<5s} … {odds:>7.2f}"` 逐行补空格——`胜其它`（显示宽 6）与
     `1-0`（3）、`Δ +36.0000` 与 `Δ +0.5000` 两两岔开，同一张表里三四种宽度。
@@ -699,18 +674,6 @@ def format_matrices_telegram(bundle: CompleteScoreMatrices, max_len: int = 4096)
             ) if tag) or NO_PRICE_MARK,
         ]
         for r in bundle.matrix_31
-    ]
-    top8_rows = [
-        [
-            f"#{t.rank}",
-            t.score,
-            _direction_cn_label(t.direction),
-            f'{t.abs_delta:.4f}',
-            f'{t.lottery_odds:.2f}',
-            str(t.heat_seats),
-            f'{t.ratio_to_rank1:.2f}倍',
-        ]
-        for t in bundle.top_8_min_abs_delta
     ]
     cs = bundle.channel_summary
 
@@ -743,17 +706,15 @@ def format_matrices_telegram(bundle: CompleteScoreMatrices, max_len: int = 4096)
     ]
     # 每段各自成一张网格；表头行 = 段的第二个元素（段名那一行）。
     # 摘要段是「标签：值」而非列表，保持原样（不是矩阵，见报告）。
-    # 15 战术池那一张已按用户要求删除，原【三】顺延为【二】、原【四】为【三】。
+    # 15 战术池那一张已按用户要求删除（2026-11-29）；最低前 8 均差那一张也已
+    # 按用户要求整段删除（2026-12-06），原【三、三向 |Δ| 摘要】顺延为【二】。
+    # 页标题因此不再带「三套」：只剩这一张比分矩阵表，写数字只会与内容不符。
     grids = [
-        (f"📊 赛事 {bundle.match_id} 三套比分矩阵",
+        (f"📊 赛事 {bundle.match_id} 比分矩阵",
          '【一、31 项比分矩阵】',
          ['比分', '向', '市均赔率', '竞彩赔率', 'Δ', '热', '标记'],
          m31_rows,
          ['left', 'center', 'right', 'right', 'right', 'right', 'left']),
-        (None, '【二、最低前 8 均差矩阵】',
-         ['名次', '比分', '向', '均差绝对值', '竞彩赔率', '热', '相对第1'],
-         top8_rows,
-         ['center', 'left', 'center', 'right', 'right', 'right', 'right']),
     ]
     out: list[str] = []
     for page_title, section_title, header, body, aligns in grids:
@@ -761,13 +722,12 @@ def format_matrices_telegram(bundle: CompleteScoreMatrices, max_len: int = 4096)
         assert_grid_aligned(section_title, rows)
         prefix = f"{page_title}\n{section_title}" if page_title else section_title
         out.append(f"{prefix}\n" + '\n'.join(rows))
-    out.append("【三、三向 |Δ| 摘要】\n" + '\n'.join(row[0] for row in summary_rows))
+    out.append("【二、三向 |Δ| 摘要】\n" + '\n'.join(row[0] for row in summary_rows))
     # 分页仍走既有的 `paginate_tg_sections`（按行切、每页重挂小节表头），
     # 与 0球表/市均前16 同一套：矩阵段的分页由页宽决定，不另写一份。
     sections = [
         ([out[0].splitlines()[0], out[0].splitlines()[1]], out[0].splitlines()[2:]),
         ([out[1].splitlines()[0]], out[1].splitlines()[1:]),
-        ([out[2].splitlines()[0]], out[2].splitlines()[1:]),
     ]
     return paginate_tg_sections(sections, max_len=max_len)
 
@@ -959,8 +919,8 @@ def market_odds_from_rec(rec: Mapping[str, Any] | None) -> dict[str, Any]:
 
     返回的是记录里那条**合并后**的 31 键向量（merge_cs31 的产物）。其中由竞彩
     填充的比分，值等于竞彩价——调用方必须同时取 :func:`_jc_filled_scores` 并
-    把它们从市均里剔出去，否则这 9 项的 Δ 会恒为 0，把 Top-8 占满（实测四份
-    真实抓包全部如此）。
+    把它们从市均里剔出去，否则这 9 项的 Δ 会恒为 0，把三向 |Δ| 均值往下拉、
+    也把「第 1/第 2 名」挤成恒等式（实测四份真实抓包全部如此）。
     """
     record = rec if isinstance(rec, Mapping) else {}
     for key in MATRIX_MARKET_KEYS:
@@ -997,13 +957,13 @@ def build_matrices_from_rec(
     rec: Mapping[str, Any] | None,
     match_id: str | None = None,
 ) -> CompleteScoreMatrices:
-    """用一条生产记录直接建三套矩阵。
+    """用一条生产记录直接建比分矩阵与三向 |Δ| 摘要。
 
     缺任何一项都由 build_score_matrices / _parse_odds 熔断，本函数不补齐、
     不给默认值、不吞异常。
 
     ``unpriced_scores`` 由 :func:`_jc_filled_scores` 单点给出：市均向量里没有
-    市场出处证据的比分（竞彩官方补位）不参与 Δ/Top-8/池均。判据的优先级见
+    市场出处证据的比分（竞彩官方补位）不参与 Δ 统计与三向均值。判据的优先级见
     :func:`_market_evidenced_scores`——``correct_score_books_avg`` 永远优先于
     ``cs31_provenance``，因为后者记的是市场主源合并后的另一个向量。
     两者都缺时无从判断，按「全部有市均」处理（老记录）。
@@ -1066,6 +1026,21 @@ OTHER_SCORES = ('胜其它', '平其它', '负其它')
 
 GOAL_BUCKET_7PLUS = '7+'
 GOAL_BUCKET_6 = '6球'
+
+GOAL_MATRIX_PER_GOAL_DENOM: dict[str, int] = {
+    '0球': 3, '1球': 1, '2球': 2, '3球': 3, '4球': 4, '5球': 5, '6球': 6,
+    GOAL_BUCKET_7PLUS: 7,
+}
+"""球均赔的分母（用户口径，勿改）：该列总进球数。
+
+两条都不是「按格子里比分自己算」：
+
+  * ``0球`` 固定按 **3** —— 该列只有 0-0，按实际进球数是 0，除零。
+    用户对上一张「0球~7+ 均赔/比分表」明确给过「0球球均赔固定该列比分除以 3」，
+    这里沿用同一套口径，两张表的 0 球列才可比。
+  * ``7+`` 按 **7** —— ``胜其它``/``平其它``/``负其它`` 三项各按 7 计，
+    **不是**按它们可能代表的任意高比分。它们没有进球数，硬算无处可算。
+"""
 
 
 def _numeric_goals(score: str) -> int | None:
@@ -1144,16 +1119,22 @@ class GoalMatrixRow:
 
 @dataclass(frozen=True)
 class GoalMatrixPage:
-    """一页：四列 + 三行 + 整列的「均」。
+    """一页：四列 + 三行 + 整列的「均」与「球均」。
 
-    ``column_means`` 是**整列**（跨三个方向）的均值，不是某一行的均值：
-    版式里每列只有一个「均」。
+    ``column_means`` 是**整列**（跨三个方向）的赔率算术均值，不是某一行的均值：
+    版式里每列只有一个「均」。它回答「这一列平均每个**投注选项**多少钱」。
+
+    ``column_per_goal_odds`` 是同一列的**球均赔** = 该列赔率合计 ÷ 该列总球数，
+    回答「这一列平均每**一个进球**多少钱」。两把尺子，互不替代：同一列里
+    进球多的比分更多（3球 有 4 项、0球 只有 1 项），分母不同，数值就不同。
+    分母口径见 :data:`GOAL_MATRIX_PER_GOAL_DENOM`。空列为 ``None``。
     """
 
     page_no: int
     columns: tuple[str, ...]
     rows: tuple[GoalMatrixRow, ...]
     column_means: tuple[float | None, ...] = ()
+    column_per_goal_odds: tuple[float | None, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1251,12 +1232,15 @@ def build_goal_odds_matrix(
     for page_no, columns in GOAL_MATRIX_PAGE_SPECS:
         # 列均 = 该列**所有**方向的格子里实际出现的比分赔率的均值
         # （不是某一行自己的均值——整列只有一个「均」）。
+        # 球均赔 = 同一个赔率合计 ÷ 该列总球数：同一批入围项，换一把尺子。
         column_means: list[float | None] = []
+        per_goal: list[float | None] = []
         for column in columns:
             entries = buckets.get(column, ())
-            column_means.append(
-                round(sum(o for _s, o in entries) / len(entries), 2) if entries else None
-            )
+            total_odds = sum(o for _s, o in entries)
+            column_means.append(round(total_odds / len(entries), 2) if entries else None)
+            divisor = GOAL_MATRIX_PER_GOAL_DENOM[column]
+            per_goal.append(round(total_odds / divisor, 2) if entries else None)
         rows: list[GoalMatrixRow] = []
         for direction in ('胜', '平', '负'):
             cells: list[GoalMatrixCell] = []
@@ -1280,6 +1264,7 @@ def build_goal_odds_matrix(
                 columns=tuple(columns),
                 rows=tuple(rows),
                 column_means=tuple(column_means),
+                column_per_goal_odds=tuple(per_goal),
             )
         )
 
@@ -1343,7 +1328,11 @@ def _pad_right_display(text: str, width: int) -> str:
 
 
 def _goal_column_width(matrix: GoalOddsMatrix) -> int:
-    """按全表最长单元格的**显示宽度**定列宽（至少 ``_GOAL_COL_MIN_WIDTH``）。"""
+    """按全表最长单元格的**显示宽度**定列宽（至少 ``_GOAL_COL_MIN_WIDTH``）。
+
+    「均」与「球均」两行的内容也参与取最长：它们是同一张表的行，宽了就该由
+    **这一个**函数把列撑开，而不是在渲染时另补空格——另补会让 ``|`` 错列。
+    """
     longest = 0
     for page in matrix.pages:
         for row in page.rows:
@@ -1354,14 +1343,55 @@ def _goal_column_width(matrix: GoalOddsMatrix) -> int:
                 longest = max(
                     longest, _display_width('/'.join(format(o, '.2f') for o in cell.odds))
                 )
+        for extra in (page.column_means, page.column_per_goal_odds):
+            for value in extra:
+                if value is None:
+                    continue
+                longest = max(
+                    longest,
+                    _display_width(f'{value:.2f}'),
+                    _display_width(f'均{value:.2f}'),
+                )
     return max(_GOAL_COL_MIN_WIDTH, longest + 2)
 
 
 GOAL_MATRIX_EMPTY_LEGEND = f'{GOAL_MATRIX_EMPTY} = 该格无入围项（不是未抓取）'
 """``—`` 的唯一解释，全表只写一次（不在格子里逐个重复）。"""
 
+GOAL_MATRIX_PER_GOAL_LEGEND = (
+    '球均赔=该列赔率合计÷总球数（0球按3计，7+与其它项按7计）'
+)
+"""「球均」行的唯一口径说明，全表只写一次（不在格子里逐个重复）。
+
+它解释的是**分母**，不是数值本身——每一格都印一遍「÷球数」只会把表撑满。
+"""
+
 _GOAL_NOTE_HEAD = '  注：'
 _GOAL_NOTE_INDENT = ' ' * _display_width(_GOAL_NOTE_HEAD)
+
+#: 球均赔口径句的两半：前半是公式，后半是分母特例。合成一行放不下就折行——
+#: 表宽由最长的比分格决定，最窄时 47 列（两格 ``2-1 / 3-0``），塞一行必然溢出。
+#: ``GOAL_MATRIX_PER_GOAL_LEGEND`` 就是这两半拼接，不另写一份全文。
+_GOAL_PER_GOAL_CLAUSE = '球均赔=该列赔率合计÷总球数'
+_GOAL_PER_GOAL_DENOM_CLAUSE = '（0球按3计，7+与其它项按7计）'
+assert GOAL_MATRIX_PER_GOAL_LEGEND == _GOAL_PER_GOAL_CLAUSE + _GOAL_PER_GOAL_DENOM_CLAUSE
+
+
+def _per_goal_legend_lines(prefix: str, table_width: int) -> list[str]:
+    """球均赔口径：一行放得下就一行，放不下就在两个分句之间折行。
+
+    三页版式下最窄的一页只有 2 列（6球/7+），表宽降到 35 列；所以公式句
+    写成「球均赔=该列赔率合计÷总球数」（26 列）而不是重复一遍「该列」——
+    加 6 列缩进后 32 列，与后半句（6+29=35）都刚好落在表宽内，两行都不越界。
+    写全「÷该列总球数」会让第一行变 36 列，比表格右边框还宽 1 列。
+    """
+    whole = prefix + _GOAL_PER_GOAL_CLAUSE + _GOAL_PER_GOAL_DENOM_CLAUSE
+    if _display_width(whole) <= table_width:
+        return [whole]
+    return [
+        prefix + _GOAL_PER_GOAL_CLAUSE,
+        _GOAL_NOTE_INDENT + _GOAL_PER_GOAL_DENOM_CLAUSE,
+    ]
 
 
 def _jc_only_scores(
@@ -1451,6 +1481,9 @@ def _goal_matrix_tail_note(
         lines.append(
             (_GOAL_NOTE_INDENT if lines else _GOAL_NOTE_HEAD) + GOAL_MATRIX_EMPTY_LEGEND
         )
+    lines.extend(
+        _per_goal_legend_lines(_GOAL_NOTE_INDENT if lines else _GOAL_NOTE_HEAD, table_width)
+    )
     if matrix.denominator_note:
         lines.append(matrix.denominator_note)
     return lines
@@ -1487,6 +1520,13 @@ def format_goal_odds_matrix_tg(matrix: GoalOddsMatrix, max_len: int = 4096) -> l
             text = GOAL_MATRIX_EMPTY if mean is None else f'均{mean:.2f}'
             mean_cells.append(_fit(text, width))
         lines.append(_pad_right_display('    均', 6) + '|' + '|'.join(mean_cells) + '|')
+        # 「球均」行：紧贴「均」行下方，标签同样右对齐到 6，格子同样走 _fit，
+        # 所以竖线位置由 _goal_column_width 统一决定，不另定宽。
+        per_goal_cells = []
+        for per_goal in page.column_per_goal_odds:
+            text = GOAL_MATRIX_EMPTY if per_goal is None else f'{per_goal:.2f}'
+            per_goal_cells.append(_fit(text, width))
+        lines.append(_pad_right_display('  球均', 6) + '|' + '|'.join(per_goal_cells) + '|')
         # 三行 x 两行
         for row in page.rows:
             score_cells = []
@@ -1585,7 +1625,7 @@ def format_matrices_tg_messages(
     try:
         bundle = build_matrices_from_rec(rec, match_id=match_id)
     except MatrixIntegrityError as exc:
-        return [f"🎯【三套比分矩阵】\n  未形成（{exc}）"]
+        return [f"🎯【比分矩阵】\n  未形成（{exc}）"]
     pages = format_matrices_telegram(bundle, max_len=max_len)
     return [f"{page}\n\n  · {HEAT_SEATS_DEFINITION_NOTE}" for page in pages]
 
@@ -1600,7 +1640,7 @@ if __name__ == "__main__":
         }
         for idx, sc in enumerate(THIRTY_ONE_SCORES)
     }
-    res = build_score_matrices("M20261126_31_15_8", sample_market_avg, sample_jc)
+    res = build_score_matrices("M20261126_31", sample_market_avg, sample_jc)
     print(format_matrices_markdown(res))
     print()
     print(f"Telegram 分页块数: {len(format_matrices_telegram(res))}")

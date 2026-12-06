@@ -255,10 +255,27 @@ def test_user_named_number_anchors_are_all_present() -> None:
     # 31 项全表：31 个比分都要在。
     for score in MARKET:
         assert score in body, f'缺比分 {score}'
-    # 市短 N 项且列全：清单行的项数等于它的长度。
-    short_line = next(ln for ln in body.splitlines() if '市短共' in ln)
-    claimed = int(re.search(r'市短共(\d+)项', short_line).group(1))
-    assert claimed == len([s for s in short_line.split('：', 1)[1].split('/') if s.strip()])
+    # 市短项数与列全：原先这条钉的是 `市均***竞彩对比表` 段尾那句
+    # `市短共N项：…`。那一段已按用户要求整段删除（2026-12-06），所以改钉
+    # `市短比分矩阵` 的三行网格——它是报告里剩下的市短唯一出处：
+    # 每行 `【方向】| n/总数 | 均市-竞 | 比分清单`，项数必须等于清单长度。
+    # 边界取**下一段**（`市热·胜平负比分矩阵`），不能再取 `🔥【市热矩阵`——
+    # 那一段已按用户要求关闭（2026-12-06），拿它当哨兵会让本块一直吃到报告末尾，
+    # 把市热·胜平负那三行也数进来（6 行而不是 3 行）。
+    short_block = body.split('市短比分矩阵', 1)[1].split('市热·胜平负比分矩阵', 1)[0]
+    short_rows = [
+        ln for ln in short_block.splitlines()
+        if re.match(r'^\|【(胜|平|负)】', ln)
+    ]
+    assert len(short_rows) == 3, short_rows
+    counted = 0
+    for ln in short_rows:
+        cells = [c.strip() for c in ln.strip('|').split('|')]
+        listed = [s for s in cells[3].split('/') if s.strip() and s.strip() != '（无）']
+        n = int(cells[1].split('/')[0])
+        assert n == len(listed), (cells, listed)
+        counted += n
+    assert counted > 0, '市短比分矩阵一行都没数出比分'
     # 三向计数、均市-竞（**只有这两项测量值**）。
     #
     # 原先这里还钉着 `对次位` / `得分胜` / `对抗`——那是 `decide_market_shape` 与

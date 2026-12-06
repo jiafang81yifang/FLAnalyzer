@@ -60,6 +60,7 @@ MARKET_25: dict[str, float] = {
 }
 
 #: 手写期望：修后表尾（逐字取自用户本机 31 键原样跑出来的对照）。
+#: 末两行是 2026-12-06 新增「球均」行时补的口径句（用户要求只写一次）。
 TAIL_AFTER_FIX = [
     '  注：市均 25 项，按赔率取前 16；未入表 9 项：',
     '      0-2 29.34 / 4-2 38.55 /',
@@ -68,6 +69,8 @@ TAIL_AFTER_FIX = [
     '      1-4 63.64 / 平其它 100.00 /',
     '      0-4 106.46',
     '      ' + LEGEND,
+    '      球均赔=该列赔率合计÷总球数',
+    '      （0球按3计，7+与其它项按7计）',
 ]
 """表尾手写期望（三页版式）。
 
@@ -189,7 +192,7 @@ def test_last_page_with_two_columns_still_wraps_every_row_in_pre() -> None:
     msg = sm.format_goal_odds_matrix_messages(rec, 'M25')[0]
     last_page = msg.split('\x0c')[-1]
     grid_rows = [ln for ln in last_page.split('\n') if '|' in ln]
-    assert len(grid_rows) == 8, grid_rows          # 表头 + 均 + 三向各两行
+    assert len(grid_rows) == 9, grid_rows          # 表头 + 均 + 球均 + 三向各两行
     # 两列页（6球/7+）的每一行都必须是表格行——**包括**行标签为空白的那几行。
     assert all(pipe.is_table_row(ln) for ln in grid_rows), [
         ln for ln in grid_rows if not pipe.is_table_row(ln)

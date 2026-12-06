@@ -62,12 +62,15 @@ def test_rank1_rank2_ratio_and_channel_summary_hand_computed() -> None:
     三向均值：WIN = (12*6.0 + 0.5)/13 = 72.5/13 = 5.5769
               DRAW = (4*6.0 + 1.0)/5 = 25.0/5 = 5.0000
               LOSS = 13*6.0/13 = 6.0000
+
+    最低前 8 均差矩阵已按用户要求删除（2026-12-06），所以这里不再读
+    ``top_8_min_abs_delta``；名次改为从 31 项表的行上直接读 ``abs_delta``。
     """
     bundle = canon_bundle()
 
-    assert [r.score for r in bundle.top_8_min_abs_delta[:2]] == ['2-1', '1-1']
-    assert bundle.top_8_min_abs_delta[0].abs_delta == 0.5
-    assert bundle.top_8_min_abs_delta[1].abs_delta == 1.0
+    rows = {r.score: r for r in bundle.matrix_31}
+    assert rows['2-1'].abs_delta == 0.5
+    assert rows['1-1'].abs_delta == 1.0
     assert bundle.rank1_rank2_ratio == 2.0
     assert bundle.is_even_match is False
 
@@ -97,7 +100,7 @@ def test_is_even_match_true_when_ratio_below_threshold() -> None:
     jc = {k: dict(v) for k, v in CANON_JC.items()}
     market['1-1'] = 4.6
     bundle = sm.build_score_matrices('M_EVEN', market, jc)
-    assert bundle.top_8_min_abs_delta[1].abs_delta == 0.6
+    assert {r.score: r for r in bundle.matrix_31}['1-1'].abs_delta == 0.6
     assert bundle.rank1_rank2_ratio == 1.2
     assert bundle.is_even_match is True
 
@@ -109,19 +112,19 @@ def test_is_even_match_boundary_is_inclusive_at_1_35() -> None:
     market['1-1'] = 5.0
     jc['1-1'] = {'odds': 4.325, 'heat_seats': 2}
     bundle = sm.build_score_matrices('M_BOUNDARY', market, jc)
-    assert bundle.top_8_min_abs_delta[1].abs_delta == 0.675
+    assert {r.score: r for r in bundle.matrix_31}['1-1'].abs_delta == 0.675
     assert bundle.rank1_rank2_ratio == 1.35
     assert bundle.is_even_match is True
 
 
 def test_is_even_match_just_above_threshold_is_false() -> None:
-    """rank2/rank1 = 0.7/0.5 = 1.3 → True；0.7 与阈值无关的那条另测 1.4。"""
+    """rank2/rank1 = 0.7/0.5 = 1.4 → 非均势。"""
     market = dict(CANON_MARKET)
     jc = {k: dict(v) for k, v in CANON_JC.items()}
     market['1-1'] = 5.0
     jc['1-1'] = {'odds': 4.3, 'heat_seats': 2}  # Δ = 0.7 → 0.7/0.5 = 1.4
     bundle = sm.build_score_matrices('M_ABOVE', market, jc)
-    assert bundle.top_8_min_abs_delta[1].abs_delta == 0.7
+    assert {r.score: r for r in bundle.matrix_31}['1-1'].abs_delta == 0.7
     assert bundle.rank1_rank2_ratio == 1.4
     assert bundle.is_even_match is False
 
@@ -185,9 +188,10 @@ def test_d2_every_table_row_has_same_column_count_as_header() -> None:
     bundle = canon_bundle()
     text = sm.format_matrices_markdown(bundle)
     blocks = _markdown_table_blocks(text)
-    # 15 战术池那张已按用户要求删除，Markdown 侧只剩两张表。
-    assert len(blocks) == 2, f'期望两张表，实际 {len(blocks)}'
-    expected_columns = [9, 8]
+    # 15 战术池（2026-11-29）与最低前 8 均差（2026-12-06）两张表都已按用户要求删除，
+    # Markdown 侧只剩 31 项那一张。
+    assert len(blocks) == 1, f'期望一张表，实际 {len(blocks)}'
+    expected_columns = [9]
     for block, expected in zip(blocks, expected_columns):
         header = block[0]
         assert _column_count(header) == expected
@@ -212,12 +216,14 @@ def test_d2_header_rows_contain_no_bare_pipe() -> None:
             assert '|' not in part.replace(r'\|', '')
 
 
-def test_d2_markdown_contains_all_31_rows_and_top8() -> None:
+def test_d2_markdown_contains_all_31_rows_and_no_top8_section() -> None:
+    """Markdown 只剩 31 项表；「最低前 8」那一节整段下线，不许以任何形式残留。"""
     bundle = canon_bundle()
     text = sm.format_matrices_markdown(bundle)
     blocks = _markdown_table_blocks(text)
     assert len(blocks[0]) == 2 + 31
-    assert len(blocks[1]) == 2 + 8
+    assert '最低前 8' not in text
+    assert '第1名倍数' not in text
 
 
 # --------------------------------------------------------------------------- #
@@ -378,15 +384,30 @@ def test_d5_match_id_is_escaped_in_markdown() -> None:
 
 # --------------------------------------------------------------------------- #
 # D6 并列排序：核心优先、尾部靠后、热度降序、竞彩升序、全集下标兜底
+#
+# 最低前 8 均差矩阵已按用户要求整段删除（2026-12-06），但它的排序键还在：
+# 摘要段的「第 1/第 2 名比值」就是这条键排出来的前两名。所以这里改成直接对
+# **有价行**排序后验顺序——断言口径一字未改，只是不再经那张表。
 # --------------------------------------------------------------------------- #
+def _ranked_priced(bundle: Any) -> list[str]:
+    return [
+        r.score for r in sorted(
+            (r for r in bundle.matrix_31 if r.has_market_price),
+            key=sm._delta_rank_sort_key,
+        )
+    ]
+
+
 def test_d6_tie_break_prefers_core_scores_then_pool_order() -> None:
     """全部 |Δ|=0.5 且热度/赔率全同 → 5 个核心先按全集下标，再按全集下标。"""
     market, jc = tie_fixture()
     bundle = sm.build_score_matrices('M_TIE', market, jc)
-    assert [r.abs_delta for r in bundle.top_8_min_abs_delta] == [0.5] * 8
-    assert [r.score for r in bundle.top_8_min_abs_delta] == [
-        '1-0', '2-0', '1-1', '0-1', '0-2', '2-1', '3-0', '3-1',
-    ]
+    order = _ranked_priced(bundle)
+    assert len(order) == 31
+    assert order[:8] == ['1-0', '2-0', '1-1', '0-1', '0-2', '2-1', '3-0', '3-1']
+    # 全并列 → 前两名同值，比值必须是 1.0，不是 0 也不是 None。
+    assert bundle.rank1_rank2_ratio == 1.0
+    assert bundle.is_even_match is True
 
 
 def test_d6_tie_break_heat_desc_then_lottery_asc() -> None:
@@ -400,19 +421,18 @@ def test_d6_tie_break_heat_desc_then_lottery_asc() -> None:
         jc_override={'2-1': 19.5},
     )
     bundle = sm.build_score_matrices('M_TIE2', market, jc)
-    assert [r.score for r in bundle.top_8_min_abs_delta] == [
+    assert _ranked_priced(bundle)[:8] == [
         '1-0', '2-0', '1-1', '0-1', '0-2', '5-2', '3-0', '3-1',
     ]
 
 
 def test_d6_overkill_tail_sinks_below_equal_non_core_scores() -> None:
-    """胜其它/负其它在并列时必须排在非核心普通比分之后。"""
+    """胜其它/负其它在并列时必须排在所有非核心普通比分之后（整榜最末两位）。"""
     market, jc = tie_fixture(heat_override={'胜其它': 9, '负其它': 9})
     bundle = sm.build_score_matrices('M_TIE3', market, jc)
-    order = [r.score for r in bundle.top_8_min_abs_delta]
-    assert '胜其它' not in order
-    assert '负其它' not in order
-    assert order == ['1-0', '2-0', '1-1', '0-1', '0-2', '2-1', '3-0', '3-1']
+    order = _ranked_priced(bundle)
+    assert order[-2:] == ['胜其它', '负其它'], order
+    assert order[:8] == ['1-0', '2-0', '1-1', '0-1', '0-2', '2-1', '3-0', '3-1']
 
 
 def test_d6_ordering_is_deterministic_across_insertion_orders() -> None:
@@ -421,7 +441,8 @@ def test_d6_ordering_is_deterministic_across_insertion_orders() -> None:
     reversed_jc = dict(reversed(list(jc.items())))
     a = sm.build_score_matrices('M_TIE', market, jc)
     b = sm.build_score_matrices('M_TIE', reversed_market, reversed_jc)
-    assert [r.score for r in a.top_8_min_abs_delta] == [r.score for r in b.top_8_min_abs_delta]
+    assert _ranked_priced(a) == _ranked_priced(b)
+    assert a.rank1_rank2_ratio == b.rank1_rank2_ratio
     assert [r.score for r in a.matrix_31] == [r.score for r in b.matrix_31]
 
 
@@ -616,6 +637,102 @@ def test_telegram_default_limit_is_4096() -> None:
 
 
 # --------------------------------------------------------------------------- #
+# 段集合：最低前 8 均差矩阵整段下线，编号必须连续
+#
+# 用户 2026-12-06 原话：「关闭TG报告中最低前 8 均差矩阵」。整段删除、不留开关。
+# 这组测试同时钉住三件事，防止「删错表」和「删完不重排编号」：
+#   1. 该表与其数据字面量彻底不出现；
+#   2. 31 项表与三向 |Δ| 摘要都还在（摘要是被连带删的重灾区）；
+#   3. 编号【一】【二】连续、没有【三】，页标题的「套数」与实际表数一致。
+# --------------------------------------------------------------------------- #
+TOP8_SECTION_TITLE = '【二、最低前 8 均差矩阵】'
+SUMMARY_SECTION_TITLE = '【二、三向 |Δ| 摘要】'
+
+
+def test_telegram_report_drops_the_top8_matrix_but_keeps_the_other_two() -> None:
+    """TG 渲染里没有「最低前 8」，有 31 项表和摘要——防删错表、防摘要被连带删。"""
+    text = '\n'.join(sm.format_matrices_telegram(canon_bundle(), max_len=100000))
+    assert '最低前 8' not in text, text[:300]
+    assert '最低前8' not in text, text[:300]
+    assert '相对第1' not in text, '第1名倍数列表头还在，说明表没删干净'
+    assert '【一、31 项比分矩阵】' in text
+    assert '三向 |Δ| 摘要' in text
+    # 摘要段的每一行都必须在：删表最容易连坐的就是这几行。
+    for label in ('主胜 ', '平局 ', '客胜 ', '最小通道 ', '第1/第2名比值 ', '有市均报价项数 '):
+        assert label in text, label
+
+
+def test_telegram_section_numbers_are_consecutive_with_no_gap() -> None:
+    """【一】【二】两张段，没有【三】——原先只删【二】不重排就会跳号成【一】【三】。"""
+    text = '\n'.join(sm.format_matrices_telegram(canon_bundle(), max_len=100000))
+    numbers = sorted({m for m in re.findall(r'【([一二三四五六])、', text)})
+    assert numbers == ['一', '二'], numbers
+    assert '【一、31 项比分矩阵】' in text
+    assert SUMMARY_SECTION_TITLE in text
+    assert '【二、最低前 8 均差矩阵】' not in text
+    assert '【三、' not in text
+    # 摘要必须紧跟在 31 项表之后：段顺序不能因为删表被打乱。
+    assert text.index('【一、31 项比分矩阵】') < text.index(SUMMARY_SECTION_TITLE)
+
+
+def test_telegram_page_title_matches_the_number_of_tables() -> None:
+    """页标题里的「套/张」必须与实际表数一致：现在只有 1 张表，不能再写「三套」。"""
+    pages = sm.format_matrices_telegram(canon_bundle(), max_len=100000)
+    text = '\n'.join(pages)
+    headings = [ln for ln in text.splitlines() if ln.startswith('📊 赛事 ')]
+    assert headings, text[:200]
+    for heading in headings:
+        assert '三套' not in heading, heading
+        assert '最低前 8' not in heading, heading
+    # 实际网格表数（表头行 = 段标题那行的下一行「|」开头行）只有一张。
+    grid_tables = [
+        ln for ln in text.splitlines()
+        if ln.startswith('|') and '比分' in ln and '市均赔率' in ln
+    ]
+    assert len(grid_tables) == 1, grid_tables
+    assert '比分矩阵' in headings[0]
+
+
+def test_top8_data_layer_is_gone_not_just_hidden() -> None:
+    """整段删除而不是藏开关：类型、字段、构建函数、排序键都不在模块里了。
+
+    用源码断言而非 `hasattr`：字段一旦被重新加回来（哪怕只是留个占位），
+    这条就会红，逼着后来的人先想清楚这张表是不是又要恢复。
+    """
+    source = MODULE_PATH.read_text(encoding='utf-8')
+    tree = ast.parse(source)
+    names = {node.name for node in ast.walk(tree)
+             if isinstance(node, (ast.ClassDef, ast.FunctionDef))}
+    assert 'Top8DeltaRow' not in names
+    assert '_top8_sort_key' not in names
+
+    bundle = canon_bundle()
+    assert not hasattr(bundle, 'top_8_min_abs_delta')
+    # 摘要要的两个字段仍在原处。
+    assert bundle.rank1_rank2_ratio is not None
+    assert isinstance(bundle.is_even_match, bool)
+
+
+def test_rank1_rank2_ratio_comes_from_priced_rows_not_the_deleted_table() -> None:
+    """比值取自 31 项表里有价行的前两名，删表后不许退化成 — 或 None。
+
+    夹具手算：2-1 的 |Δ|=0.5 最小、1-1 的 |Δ|=1.0 次之 → 1.0/0.5 = 2.0。
+    反向：若排名把无市均报价的填充项也算进来（它们 Δ 恒为 0），
+    前两名会变成两个 0，比值不是 1.0 就是除零熔断——两个都跑不出 2.0。
+    """
+    bundle = canon_bundle()
+    rows = {r.score: r for r in bundle.matrix_31}
+    assert rows['2-1'].abs_delta == 0.5
+    assert rows['1-1'].abs_delta == 1.0
+    assert bundle.rank1_rank2_ratio == pytest.approx(1.0 / 0.5, rel=0, abs=1e-9)
+    assert bundle.is_even_match is False
+
+    text = '\n'.join(sm.format_matrices_telegram(bundle, max_len=100000))
+    line = next(ln for ln in text.splitlines() if ln.startswith('第1/第2名比值 '))
+    assert line == '第1/第2名比值 2.0000，非均势（阈值 1.35）', line
+
+
+# --------------------------------------------------------------------------- #
 # 生产记录适配：真实抓包夹具（merge_cs31 的真实输出，不是手写 31 项）
 # --------------------------------------------------------------------------- #
 FIXTURES = ROOT / 'tests' / 'fixtures'
@@ -626,7 +743,7 @@ def _real_rec(match_id: str = '1347776') -> dict[str, Any]:
 
     与 tests/test_runtime.py::_record_shape 同一条取数路径（同一份
     okooo_desktop_cs_1347776.html + okooo_jczq_oddsdata_20slots.html），
-    这里额外挂上 score_market_heat，因为三套矩阵需要 heat_seats。
+    这里额外挂上 score_market_heat，因为比分矩阵需要 heat_seats。
     """
     import okooo_mobile_cs as okooo
 
@@ -878,15 +995,21 @@ def test_unpriced_rows_have_none_delta_not_zero() -> None:
         assert row.lottery_odds > 1.0
 
 
-def test_top8_contains_no_jc_filled_row() -> None:
-    """Top-8 里零个竞彩填充项——它们没有可比价，不该占「最小阻力」榜。"""
+def test_jc_filled_rows_never_reach_the_ratio_ranking() -> None:
+    """|Δ| 排名里零个竞彩填充项——它们没有可比价，不该占「最小 Δ」名次。
+
+    这张表下线后仍要守：摘要的「第 1/第 2 名比值」就取自这条排名，填充项
+    Δ 恒为 0，一旦混进来会把前两名锁死成恒等式、比值恒为 1.0。
+    """
     rec = _real_rec()
     bundle = sm.build_matrices_from_rec(rec)
     unpriced = {r.score for r in bundle.matrix_31 if not r.has_market_price}
-    top8 = {t.score for t in bundle.top_8_min_abs_delta}
-    assert len(bundle.top_8_min_abs_delta) == 8
-    assert top8 & unpriced == set()
-    assert all(t.abs_delta is not None for t in bundle.top_8_min_abs_delta)
+    ranked = _ranked_priced(bundle)
+    assert len(ranked) == bundle.market_priced_count == 22
+    assert set(ranked) & unpriced == set()
+    # 前两名必须都真实有价，比值才不是恒等式。
+    assert bundle.rank1_rank2_ratio is not None
+    assert bundle.rank1_rank2_ratio > 1.0
 
 
 def test_channel_summary_denominators_reflect_priced_rows() -> None:
@@ -1157,7 +1280,7 @@ def test_app_source_wires_both_matrix_sections_into_the_tg_report() -> None:
 def test_report_sections_are_isolated_when_one_layer_fails() -> None:
     """矩阵段熔断不影响进球赔率段，反之亦然——两个生产入口各自独立降级。"""
     rec = _real_rec()
-    # 1) 三套矩阵成功、进球段因无市均而熔断
+    # 1) 比分矩阵成功、进球段因无市均而熔断
     broken_goal = dict(rec)
     broken_goal['correct_score_page_avg'] = {}
     broken_goal.pop('correct_score_site_avg', None)
@@ -1166,7 +1289,7 @@ def test_report_sections_are_isolated_when_one_layer_fails() -> None:
     assert '未形成' not in ok_msgs[0]
     assert '未形成' in bad_goal[0]
 
-    # 2) 进球段成功、三套矩阵因缺热度而熔断
+    # 2) 进球段成功、比分矩阵因缺热度而熔断
     broken_matrix = dict(rec)
     broken_matrix.pop('score_market_heat')
     bad_matrix = sm.format_matrices_tg_messages(broken_matrix)
