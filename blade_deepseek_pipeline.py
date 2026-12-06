@@ -4704,7 +4704,7 @@ class DeepSeekAnalyzer:
         if _mixed:
             lines.append(
                 ' 比分层：' + '｜'.join(_mixed)
-                + '（逐项波胆的成交量全仓无来源；比分层用 31 表的市均去水概率−竞彩去水概率之差，与方向层口径不同）'
+                + '（逐项波胆的成交量全仓无来源；比分层用 31 表的市均−竞彩原始赔率差，与方向层口径不同）'
             )
         if r.get('direction_lock_applied'):
             lines.append(f' 方向锁={r.get("direction_lock_applied")}（已作为候选池入参收窄，不事后改写）')
