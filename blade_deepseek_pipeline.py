@@ -777,6 +777,7 @@ REASON_LABELS: dict[str, str] = {
     'not_started': '比赛未开赛，比分/半场/技术统计/首发按赛程尚未产生（非抓取缺失）',
     'no_such_match_in_source': '该来源里没有这场比赛',
     'no_match_id': '缺少该来源的场次号，无法定位页面',
+    'source_not_collected': '本轮抓取结果没有进入披露表（记录里没有该来源结构，缺的是采集/落盘，不是请求）',
     # ---- 解析阶段（`parse_stage`） ----
     'origin_blocked': '请求发出后被源站按出口 IP 拦截',
     'fetch_failed': '请求失败（超时/连接被拒）',
