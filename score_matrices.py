@@ -1401,8 +1401,10 @@ _GOAL_NOTE_INDENT = ' ' * _display_width(_GOAL_NOTE_HEAD)
 
 #: 球均赔口径句的两半：前半是公式，后半是分母特例。合成一行放不下就折行——
 #: 表宽由最长的比分格决定，最窄时 47 列（两格 ``2-1 / 3-0``），塞一行必然溢出。
+#: ``GOAL_MATRIX_PER_GOAL_LEGEND`` 就是这两半拼接，不另写一份全文。
 _GOAL_PER_GOAL_CLAUSE = '球均赔=该列赔率合计÷该列总球数'
 _GOAL_PER_GOAL_DENOM_CLAUSE = '（0球按3计，7+与其它项按7计）'
+assert GOAL_MATRIX_PER_GOAL_LEGEND == _GOAL_PER_GOAL_CLAUSE + _GOAL_PER_GOAL_DENOM_CLAUSE
 
 
 def _per_goal_legend_lines(prefix: str, table_width: int) -> list[str]:
