@@ -38,8 +38,6 @@ import re
 import sys
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -244,7 +242,6 @@ def test_removing_the_flag_requirement_turns_the_guard_red() -> None:
     `test_no_arbitration_override_wording_when_writes_first_score_is_false`。
     """
     import importlib.util as ilu
-    import types
 
     module_path = ROOT / 'blade_deepseek_pipeline.py'
     source = module_path.read_text(encoding='utf-8')
