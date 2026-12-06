@@ -39,6 +39,43 @@ JCZQ_ODDS_ORDER: list[str] = (
     + ['0-1', '0-2', '0-3', '0-4', '0-5', '1-2', '1-3', '1-4', '1-5', '2-3', '2-4', '2-5', '负其它']
 )
 
+# --------------------------------------------------------------------------- #
+# 31 项市均×竞彩对比表的识别层（用户 2026-12-06 逐字给定的算法）
+#
+# 两条识别互相独立，喂的是**同一张已解析的 31 表**（`build_theo_mkt_31_pack`
+# 的行，两列占比 `market` / `jc_odds_pct` 已各自去水归一）。它们只回答
+# 「哪几个比分该进市热、哪几个该进市短」，不产出任何主推/首选结论——
+# 那个仍由五阶绞杀引擎唯一给出。
+#
+# 命名陷阱（原文如此，务必按语义读）：
+#   * `cs31_heat_scores`  ← 市短压赔陷阱（竞彩占比高于市均 = 国内散户拥堵火坑）
+#   * `cs31_short_scores` ← 国际真筹正偏离（市均占比不低且显著高于理论 = 值得保护）
+# 名字与直觉相反：heat 是陷阱，short 是真筹。
+# --------------------------------------------------------------------------- #
+
+#: 陷阱侧：Δ占比（百分点）必须 `<=` 这个负数。
+CS31_TRAP_DELTA_SHARE_MAX = -0.45
+#: 陷阱侧：Δ对理论（百分点）必须 `< 0`。
+#: 真筹侧：Δ对理论必须 `>= 0.75`。
+CS31_TRUE_VALUE_MIN_DELTA_THEORY = 0.75
+#: 真筹侧：Δ占比（百分点）必须 `>= 0`。
+CS31_TRUE_VALUE_MIN_DELTA_SHARE = 0.0
+#: 真筹侧：市均占比（0–1 小数）必须 `>=` 这个值。
+#:
+#: 用户原文代码写的是 `0.03`，但同一份材料给出的演示输出
+#: （`['3-2','1-1','2-2']`）只有在 6% 门槛下才成立：0.03 会让市均占比 3.42%
+#: 的 2-3（strength 2.69）与 4-1（2.59）排进前三，2-2（2.11）落到第五。
+#: 用户 2026-12-06 复算后定案：0.03 是旧常数残留，真实门槛是 6%。
+#: 将来要回退到原文的 0.03，只改这一个数（阈值语义不动）。
+CS31_TRUE_VALUE_MIN_SHARE = 0.06
+#: 明细清单截断条数；比分名单截断条数是 3（`heat` / `short` 各自）。
+CS31_DETAIL_LIMIT = 5
+CS31_SCORE_LIST_LIMIT = 3
+#: 有效行下限：不足这么多行，整块识别作废（返回 `{}`，下游不受任何污染）。
+CS31_MIN_VALID_ROWS = 15
+#: 三个汇总格不参与两条识别，也不进 heat / short。
+CS31_OTHER_TOKENS: tuple[str, ...] = ('胜其它', '平其它', '负其它')
+
 
 def _display_width(text: Any) -> int:
     """终端显示宽度：CJK 全角占 2 列，其余占 1 列。
@@ -1979,6 +2016,231 @@ def _poisson_score_probs(lam_home: float, lam_away: float, max_goals: int = 10) 
     if total > 0:
         out = {k: v / total for k, v in out.items()}
     return out
+
+
+def _cs31_pct_scale(values: list[Any]) -> float:
+    """一列占比用的是哪种写法：百分点（`6.61`）还是小数（`0.0661`）。
+
+    **按列判、不按行判。** 用户原文的兼容规则是「大于 1 就除以 100」，但一行
+    `0.73`（百分点）会被它误读成 73%——样例表里 `0-4` 的市均占比正是 0.73%。
+    同一列的 31 个值只可能是一种写法，所以判据落在整列的和上：百分点的列求和
+    是 90 上下，小数的列求和是 0.9 上下，两档差两个数量级，不存在骑墙区。
+
+    返回 `100.0`（该列是百分点，要除以它）或 `1.0`（该列已是小数）。
+    """
+    total = 0.0
+    seen = 0
+    for value in values:
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(number):
+            total += abs(number)
+            seen += 1
+    return 100.0 if seen and total > 1.5 else 1.0
+
+
+def _cs31_share(value: Any, scale: float) -> float | None:
+    """按整列判出来的 `scale` 把一个占比读成 0–1 的小数。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number / scale
+
+
+def _cs31_row(row: Any, mkt_scale: float = 100.0, jc_scale: float = 100.0) -> dict[str, Any] | None:
+    """31 表的一行 → 识别层要的七个字段；读不出关键字段就返回 None。
+
+    输入是 `build_theo_mkt_31_pack` 的行（已解析的结构化 31 表），**不是**
+    HTML 或报告文本。字段映射：
+
+    * `market_odds` / `jc_odds` ← `market_odds_raw` / `jc_odds_raw`（原始赔率）；
+    * `mkt_share` / `jc_share` ← `market` / `jc_odds_pct`（各自去水归一到 100，
+      拿它们相减才是同一把尺子；百分点的列按 `mkt_scale` / `jc_scale` 折算，
+      兼容 6.61 与 0.0661 两种写法）；
+    * `delta_theory` ← `delta`（市均占比 − 理论占比，同一把尺子上的百分点）。
+
+    只有 `mkt_odds > 1.0 and jc_odds > 1.0` 的行才算有效行。
+    """
+    if not isinstance(row, dict):
+        return None
+    score = _norm_score(row.get('score'))
+    if not score:
+        return None
+
+    def _f(*keys: str) -> float | None:
+        for key in keys:
+            value = row.get(key)
+            if value is None or isinstance(value, bool):
+                continue
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(number):
+                return number
+        return None
+
+    mkt_odds = _f('market_odds', 'market_odds_raw', 'mkt_odds')
+    jc_odds = _f('jc_odds', 'jc_odds_raw')
+    if mkt_odds is None or jc_odds is None or mkt_odds <= 1.0 or jc_odds <= 1.0:
+        return None
+    mkt_share = _cs31_share(_f('mkt_share', 'market'), mkt_scale)
+    jc_share = _cs31_share(_f('jc_share', 'jc_odds_pct'), jc_scale)
+    if mkt_share is None or jc_share is None:
+        return None
+    delta_theory = _f('delta_theory', 'delta')
+    if delta_theory is None:
+        return None
+    return {
+        'score': score,
+        'mkt_odds': mkt_odds,
+        'mkt_share': mkt_share,
+        'jc_odds': jc_odds,
+        'jc_share': jc_share,
+        'delta_theory': delta_theory,
+        'source': str(row.get('market_source') or row.get('source') or ''),
+    }
+
+
+def recognize_cs31_hot_short(rows: Any) -> dict[str, Any]:
+    """31 项市均×竞彩对比表的识别层（纯函数，常数见模块顶部 `CS31_*`）。
+
+    输入是**已解析的结构化 31 表行**（`build_theo_mkt_31_pack` 的 `rows`），
+    不重抓 HTML、不再正则解析表格。产出四件事：
+
+    * `is_draw_inverted`：平局低赔倒挂（`1-1` 同时低于 `1-0` 与 `2-0`，缺项按 99.0）；
+    * `jingcai_short_traps` / `cs31_heat_scores`：市短压赔陷阱（竞彩占比高于市均，
+      国内散户拥堵火坑）——**heat 是陷阱**；
+    * `intl_true_value` / `cs31_short_scores`：国际真筹正偏离（市均占比不低且
+      显著高于理论，值得保护）——**short 是真筹**；
+    * `candidates_15`：按市均占比降序取前 15 个非「其它」比分。
+
+    有效行不足 `CS31_MIN_VALID_ROWS` 行时**整块作废**，返回 `{}`：宁可没有名单，
+    也不拿半张表去污染市热/市短。
+    """
+    valid: list[dict[str, Any]] = []
+    raw_rows = [row for row in (rows or []) if isinstance(row, dict)]
+    # 两列占比各自按整列判定写法（百分点 / 小数），判定只做一次。
+    mkt_scale = _cs31_pct_scale([
+        row.get('mkt_share') if row.get('mkt_share') is not None else row.get('market')
+        for row in raw_rows
+    ])
+    jc_scale = _cs31_pct_scale([
+        row.get('jc_share') if row.get('jc_share') is not None else row.get('jc_odds_pct')
+        for row in raw_rows
+    ])
+    for row in raw_rows:
+        parsed = _cs31_row(row, mkt_scale, jc_scale)
+        if parsed is not None:
+            valid.append(parsed)
+    if len(valid) < CS31_MIN_VALID_ROWS:
+        return {}
+
+    jingcai_short_traps: list[dict[str, Any]] = []
+    intl_true_value: list[dict[str, Any]] = []
+
+    odds_map = {r['score']: r['mkt_odds'] for r in valid}
+    is_draw_inverted = (
+        odds_map.get('1-1', 99.0) < odds_map.get('1-0', 99.0)
+        and odds_map.get('1-1', 99.0) < odds_map.get('2-0', 99.0)
+    )
+
+    for row in valid:
+        sc = row['score']
+        if '其它' in sc:
+            continue
+        # 市均与竞彩的占比差值（百分点）。
+        delta_share_pct = round((row['mkt_share'] - row['jc_share']) * 100, 2)
+        row['delta_share_pct'] = delta_share_pct
+        delta_th = row['delta_theory']
+
+        # 1. 市短压赔陷阱：Δ占比 <= -0.45% 且 Δ对理论 < 0
+        if delta_share_pct <= CS31_TRAP_DELTA_SHARE_MAX and delta_th < 0:
+            severity = round(abs(delta_share_pct) + abs(delta_th), 2)
+            jingcai_short_traps.append({
+                'score': sc,
+                'delta_share_pct': delta_share_pct,
+                'delta_theory': delta_th,
+                'severity': severity,
+            })
+
+        # 2. 国际真筹正偏离：Δ占比 >= 0 且 Δ对理论 >= +0.75 且 市均占比 >= 6%
+        if (
+            delta_share_pct >= CS31_TRUE_VALUE_MIN_DELTA_SHARE
+            and delta_th >= CS31_TRUE_VALUE_MIN_DELTA_THEORY
+            and row['mkt_share'] >= CS31_TRUE_VALUE_MIN_SHARE
+        ):
+            strength = round(delta_share_pct + delta_th * 1.5, 2)
+            intl_true_value.append({
+                'score': sc,
+                'delta_share_pct': delta_share_pct,
+                'delta_theory': delta_th,
+                'strength': strength,
+            })
+
+    jingcai_short_traps.sort(key=lambda x: x['severity'], reverse=True)
+    intl_true_value.sort(key=lambda x: x['strength'], reverse=True)
+
+    # 候选池：按市均占比降序取前 15 个非「其它」比分（并列时保持 31 表原序）。
+    non_other = [r for r in valid if '其它' not in r['score']]
+    non_other.sort(key=lambda x: x['mkt_share'], reverse=True)
+
+    return {
+        'is_draw_inverted': is_draw_inverted,
+        'jingcai_short_traps': jingcai_short_traps[:CS31_DETAIL_LIMIT],
+        'intl_true_value': intl_true_value[:CS31_DETAIL_LIMIT],
+        'cs31_heat_scores': [
+            x['score'] for x in jingcai_short_traps[:CS31_SCORE_LIST_LIMIT]
+        ],
+        'cs31_short_scores': [
+            x['score'] for x in intl_true_value[:CS31_SCORE_LIST_LIMIT]
+        ],
+        'candidates_15': [r['score'] for r in non_other[:15]],
+        'valid_rows': len(valid),
+    }
+
+
+def merge_cs31_hot_short(cs31_report: Any, heat_short_features: Any) -> dict[str, Any]:
+    """把 31 表识别结果并进 `split_hot_short` 的市热/市短（四条硬规则）。
+
+    1. 31 表识别结果**排在前面**，原有市热/市短在后，`dict.fromkeys` 去重保序；
+    2. **市热优先**：进了市热的比分必须从市短里剔除（单向清洗，不反向）；
+    3. 两个名单各自截断到 4 个；
+    4. 平局倒挂时把 `draw` 插到市短方向列表最前（已存在则不重复插）。
+
+    `heat_short_features` 原样返回一份新字典，不改传入的对象。
+    """
+    report = cs31_report if isinstance(cs31_report, dict) else {}
+    features = dict(heat_short_features) if isinstance(heat_short_features, dict) else {}
+
+    merged_heat_scores = list(dict.fromkeys(
+        list(report.get('cs31_heat_scores') or [])
+        + list(features.get('market_heat_scores') or [])
+    ))
+    merged_short_scores = list(dict.fromkeys(
+        list(report.get('cs31_short_scores') or [])
+        + list(features.get('market_short_scores') or [])
+    ))
+    # 严格互斥清洗：任何进入市热火坑的比分绝对不能出现在市短保护区。
+    merged_short_scores = [s for s in merged_short_scores if s not in merged_heat_scores]
+
+    features['market_heat_scores'] = merged_heat_scores[:4]
+    features['market_short_scores'] = merged_short_scores[:4]
+
+    short_dirs = list(features.get('market_short_dirs') or [])
+    if report.get('is_draw_inverted') and 'draw' not in short_dirs:
+        short_dirs.insert(0, 'draw')
+    features['market_short_dirs'] = short_dirs
+    return features
 
 
 # 每场报告抬头的未形成标记。抬头缺件时由 `format_tg_match_header` 打出，
@@ -4136,7 +4398,16 @@ class DeepSeekAnalyzer:
         # 绝不静默吞掉。
         _SCORE_TOKEN_RE = r'\d+-\d+'
         dropped: list[str] = []
+        # 31 表识别结果：市短压赔陷阱 / 国际真筹正偏离 / 平局低赔倒挂 / 候选池。
+        # 一次算好，下面的候选池、市热市短、敞口三件套、`is_trap` 全部读这一份，
+        # 不各算一遍（同一张表两处各算一次，迟早在某个阈值上分叉）。
+        cs31_report = recognize_cs31_hot_short(p.get('rows'))
         candidates = kwargs.get('candidates_15')
+        # 31 表给的候选池（按市均占比取前 15 个非「其它」）优先于调用方的 15 池：
+        # 用户 2026-12-06 的要求是「candidates_15 按市均占比取前 15 个非『其它』」。
+        # 31 表建不出来/有效行不足时识别作废，才回落到调用方那份 A1 池。
+        if cs31_report.get('candidates_15'):
+            candidates = cs31_report['candidates_15']
         if isinstance(candidates, (list, tuple)) and candidates:
             scores = []
             for s in candidates:
@@ -4175,12 +4446,24 @@ class DeepSeekAnalyzer:
             missing.append('max_exposure_dir')
 
         hot_score = str(kwargs.get('hot_score') or '').strip()
+        # 单一最高危比分：31 表识别的市短压赔陷阱第一名**优先于**必发最大亏损比分。
+        # `cs31_heat_scores` 是「竞彩占比高于市均」的散户拥堵项，它就是本场最该
+        # 第一个被斩的比分；必发那条是资金口径的证据，两者都有时以 31 表为准。
+        cs31_heat = [
+            str(s) for s in (cs31_report.get('cs31_heat_scores') or []) if str(s or '').strip()
+        ]
+        if cs31_heat:
+            hot_score = cs31_heat[0]
         if re.fullmatch(r'\d+-\d+', hot_score):
             ctx['hot_score'] = hot_score
         else:
             missing.append('hot_score')
 
         focus = str(kwargs.get('defense_focus') or '').strip()
+        # 平局低赔倒挂时，防守重点**强制**为平局，不再看方向敞口：
+        # `1-1` 比 `1-0` 与 `2-0` 都低，说明庄家真正在防的就是平局。
+        if cs31_report.get('is_draw_inverted'):
+            focus = 'draw'
         if focus in ('home_win', 'away_win', 'draw', 'neutral'):
             ctx['defense_focus'] = focus
         else:
@@ -4246,6 +4529,37 @@ class DeepSeekAnalyzer:
             # 是上游算好递进来的同一个数。
             concentration = kwargs.get('heat_concentration_ratio')
 
+        # ---- 3b. 并入 31 表识别结果（市热·市短）-------------------------
+        # 四条硬规则见 `merge_cs31_hot_short`：31 表在前、`dict.fromkeys` 去重保序、
+        # 市热优先单向清洗、各截 4、倒挂把 draw 插到市短方向最前。
+        # 只在识别真的产出名单时合并（有效行不足时识别作废，下游完全不受影响）。
+        if cs31_report:
+            merged = merge_cs31_hot_short(cs31_report, {
+                'market_heat_scores': heat_scores,
+                'market_short_scores': short_scores,
+                'market_short_dirs': short_dirs,
+            })
+            # `score_funding` 记的是**基础名单**的口径（资金 / 赔率差），31 表识别
+            # 是叠加在上面的一层，另记一个键。把基础口径改写成「31表识别」会让
+            # 「资金口径下比分层来自赔率差」这条披露失真——那两个问题不是一回事。
+            if cs31_report.get('cs31_heat_scores'):
+                heat_scores = merged['market_heat_scores']
+                score_funding['market_heat_scores_cs31'] = '31表识别'
+            if cs31_report.get('cs31_short_scores'):
+                short_scores = merged['market_short_scores']
+                score_funding['market_short_scores_cs31'] = '31表识别'
+            elif cs31_report.get('cs31_heat_scores'):
+                # 只有陷阱侧命中、真筹侧一个都没命中时也必须清一次：31 表的陷阱判据
+                # （竞彩占比高于市均）与 `split_hot_short` 的市短判据（市均赔率低于
+                # 竞彩）指向的就是同一批比分，两个名单各说各话会把同一个比分同时
+                # 送进第二刀斩杀和第五步 +60 加权。这里只做剔除，不重排也不截断——
+                # 真筹侧没产出，调用方那份市短名单的其余内容不该被动。
+                _heat_set = set(heat_scores or [])
+                if _heat_set:
+                    short_scores = [s for s in (short_scores or []) if s not in _heat_set]
+            if cs31_report.get('is_draw_inverted'):
+                short_dirs = merged['market_short_dirs']
+
         for name, value in (
             ('market_heat_dirs', heat_dirs),
             ('market_heat_scores', heat_scores),
@@ -4291,6 +4605,11 @@ class DeepSeekAnalyzer:
         for key in ('is_trap', 'is_knockout_second_leg'):
             if kwargs.get(key) is not None:
                 ctx[key] = bool(kwargs.get(key))
+        # `is_trap` 多一条：31 表识别出市短压赔陷阱（`cs31_heat_scores` 非空）
+        # 本身就是陷阱信号——竞彩占比高于市均 = 国内散户拥堵火坑。
+        # 这是**加**一条，不覆盖调用方给的 `is_trap`。
+        if cs31_report.get('cs31_heat_scores'):
+            ctx['is_trap'] = True
         famous = str(kwargs.get('famous_side_in_blind') or '').strip()
         if famous in ('home', 'away'):
             ctx['famous_side_in_blind'] = famous
@@ -4312,6 +4631,9 @@ class DeepSeekAnalyzer:
             'score_funding': dict(score_funding),
             'dir_seen': dir_seen,
             'score_seen': score_seen,
+            # 31 表识别结果（含两条明细与倒挂标志）。诊断行渲染与落盘都用这一份，
+            # 不另算一遍。识别作废（有效行不足）时这里是 `{}`。
+            'cs31_report': cs31_report,
         }
 
     @staticmethod
@@ -4642,6 +4964,7 @@ class DeepSeekAnalyzer:
             'dropped_buckets': list(built.get('dropped_buckets') or []),
             'funding_source': funding,
             'score_funding': dict(built.get('score_funding') or {}),
+            'cs31_report': dict(built.get('cs31_report') or {}),
             'direction_lock_applied': _lock_applied,
             'plausibility_gate': gate,
             'ctx': run_ctx,
@@ -4649,6 +4972,35 @@ class DeepSeekAnalyzer:
             **gated,
             '五阶绞杀日志': logs,
         }
+
+    @staticmethod
+    def format_cs31_recognition_tg_lines(report: Any = None, *args: Any, **kwargs: Any) -> list[str]:
+        """`🔍【31项波胆自动诊断报告】`：31 表识别层自己的诊断行。
+
+        这是**增量**：只报 31 表识别出的三件事（平局低赔倒挂 / 市短压赔陷阱 /
+        国际真筹正偏离），不碰市热矩阵段、`市均***竞彩对比表`、最低前8均差矩阵。
+        识别作废（有效行不足 15 行）时返回空列表——没有名单就没有诊断行，
+        不印一张「全部为空」的空壳让人以为是「确实没有陷阱」。
+
+        两个名单的名字按语义读：`市短压赔陷阱` 来自 `cs31_heat_scores`（竞彩占比
+        高于市均 = 国内散户拥堵火坑），`国际真筹正偏离` 来自 `cs31_short_scores`
+        （市均占比不低且显著高于理论 = 值得保护）。
+
+        **只印这四行。** 严重度 / 强度明细只留在 `cs31_report` 里给出报层与落盘，
+        不在正文再念一遍同一批比分：名单行已经点过名字，明细行再列一次就是
+        「同一事实两种说法」，也正是本仓「同一信息只出现一次」要清掉的东西。
+        """
+        r = report if isinstance(report, dict) else {}
+        if not r:
+            return []
+        heat = [str(s) for s in (r.get('cs31_heat_scores') or [])]
+        short = [str(s) for s in (r.get('cs31_short_scores') or [])]
+        return [
+            '🔍 【31项波胆自动诊断报告】',
+            f'  - 平局低赔倒挂预警: {bool(r.get("is_draw_inverted"))}',
+            f'  - 市短压赔陷阱(必杀): {heat if heat else "无"}',
+            f'  - 国际真筹正偏离(锁定): {short if short else "无"}',
+        ]
 
     @staticmethod
     def format_critical_matrix_tg_lines(result: Any, *args: Any, **kwargs: Any) -> list[str]:
@@ -4708,6 +5060,8 @@ class DeepSeekAnalyzer:
             lines.append(' 大小球盘口未取到，按「无盘口」处理，不代入任何默认值')
 
         funding = str(r.get('funding_source') or '赔率差')
+        # 31 表识别层自己的诊断行（增量，只加这一段自己的行）。
+        lines.extend(DeepSeekAnalyzer.format_cs31_recognition_tg_lines(r.get('cs31_report')))
         dropped = [str(x) for x in (r.get('dropped_buckets') or [])]
         if dropped:
             lines.append(
@@ -4716,8 +5070,7 @@ class DeepSeekAnalyzer:
             )
         lines.append(f' 🎯 终极主推赛果: {r.get("主推赛果") or "未形成"}')
         lines.append(
-            f' 🥇 首选波胆: {r.get("首选波胆") or "未形成"}'
-            f' -> [{r.get("首选博弈定性") or "常规博弈留存"}]'
+            f' 🥇 首选波胆: {r.get("首选波胆") or "未形成"}'            f' -> [{r.get("首选博弈定性") or "常规博弈留存"}]'
         )
         lines.append(
             f' 🥈 次选波胆: {r.get("次选波胆") or "未形成"}'
@@ -4731,12 +5084,25 @@ class DeepSeekAnalyzer:
         _mixed = [
             f'{"市热" if "heat" in key else "市短"}比分取{val}口径'
             for key, val in _score_funding.items()
-            if 'scores' in str(key) and val and val != funding
+            if 'scores' in str(key) and not str(key).endswith('_cs31')
+            and val and val != funding
         ]
         if _mixed:
             lines.append(
                 ' 比分层：' + '｜'.join(_mixed)
                 + '（逐项波胆的成交量全仓无来源；比分层用 31 表的市均−竞彩原始赔率差，与方向层口径不同）'
+            )
+        # 31 表识别叠加在基础名单之上，是一层**独立的**取数，单独一行说明：
+        # 它排在基础名单前面（`merge_cs31_hot_short`），所以两者都出现是对的。
+        _cs31_layer = [
+            f'{"市热" if "heat" in key else "市短"}比分叠加 31 表识别'
+            for key in _score_funding
+            if str(key).endswith('_cs31')
+        ]
+        if _cs31_layer:
+            lines.append(
+                ' 31表识别：' + '｜'.join(_cs31_layer)
+                + '（市短压赔陷阱进市热、国际真筹正偏离进市短，与基础名单去重后各截 4）'
             )
         if r.get('direction_lock_applied'):
             lines.append(f' 方向锁={r.get("direction_lock_applied")}（已作为候选池入参收窄，不事后改写）')
@@ -4923,11 +5289,17 @@ class DeepSeekAnalyzer:
             f" {short_lead.get('count', 0)}/{short_lead.get('total', 0)}"
         )
         if research['missing']:
-            lines.append(' 缺赔（不计入任何一侧）：' + ' / '.join(research['missing']))
-        if research['edge_rows']:
+            # 「缺赔」整张清单已经在 `市短比分矩阵` 的 `缺赔：` 行逐项点名过
+            # （同一份 `split_hot_short` 结果、同一串比分、同一份报告）。这里再
+            # 印一遍就是同一事实的第二种说法，所以只留**数量**：读者仍知道
+            # 「②③④⑤ 的分母不包含某些项」，逐项核对去市短矩阵那一行。
             lines.append(
-                ' 同价（差为0，不计入任何一侧）：'
-                + ' / '.join(str(r['score']) for r in research['edge_rows'])
+                f" 缺赔 {len(research['missing'])} 项（不计入任何一侧，逐项见市短比分矩阵）"
+            )
+        if research['edge_rows']:
+            # 同价同理：市短比分矩阵的 `同价（差为0…）` 行已经列全，这里不重复比分。
+            lines.append(
+                f" 同价 {len(research['edge_rows'])} 项（差为0，不计入任何一侧，逐项见市短比分矩阵）"
             )
 
         if research['verdict']:
@@ -5825,17 +6197,28 @@ class DeepSeekAnalyzer:
             # 只留前缀时最后一页会和六盘口/heat/正文挤进同一条消息（实测过）。
             sections.append('\x0c' + '\x0c'.join(_goal_lines) + '\x0c')
 
-        # 4b2) 市均前15·进球赔率矩阵：两页网格，等宽对齐。
-        #      与上面那张 0球~7+ 表不同：那张按总进球盘口给均赔，这张按
-        #      **市均最低前15** 的比分铺进 0..7+ 八列、三向分行的网格。
+        # 4b2) 旧 `市均前15·进球赔率矩阵`：**已按用户要求整段下线**。
+        #
+        # 它铺的和上面那张 0球~7+ 表、以及下面 4b3 的【市均前16·进球赔率矩阵】
+        # 是同一批数字的第三种排法：同一档均赔、同一批比分赔率、同一组「胜/平/负
+        # × 0..7+」的格子，只是列宽窄一点。用户 2026-11-28 的硬约束是「同一信息
+        # 全仓只出现一次」，三张同构表并存违反的就是这一条。
+        #
+        # 取舍：**留下信息量更大的那张**。
+        #   * 【市均前16·进球赔率矩阵】（`score_matrices`）多两样本段没有的东西：
+        #     表尾「未入表 N 项」逐项披露，以及「分母 M 项 = …」的口径行；
+        #   * 前15 的汇总行（计数/占比/少球多球/最低市均）与 0球~7+ 表、市热矩阵
+        #     的胜平负汇总重复，属于同一事实的第二种说法。
+        # 所以下线前15、保留前16。渲染器与它的守卫测试仍在（`format_market_goal_top_*`
+        # 被 `tests/test_matrix_conciseness.py` 等直接钉住），只是不再进装配。
+        #
+        # 调用方仍可以用 `market_goal_top_tg_lines` 显式传回这一段（内嵌单文件
+        # 的旧记录、或将来需要在别的报告里复用它），所以这里不删取数，只改默认。
         _goal_top = _as_lines(kwargs.get('market_goal_top_tg_lines'))
         if not _goal_top and isinstance(payload, dict):
             _goal_top = _as_lines(payload.get('market_goal_top_tg_lines'))
-        if not _goal_top:
-            _goal_top = DeepSeekAnalyzer.format_market_goal_top_matrix_tg_lines(
-                pack, home=kwargs.get('home'), away=kwargs.get('away'),
-            )
-        sections.append('\n'.join(_goal_top))
+        if _goal_top:
+            sections.append('\n'.join(_goal_top))
 
         # 4b3) 六盘口事实板已按用户要求整段删除（不是隐藏开关）：那一段的
         #      渲染器、API-Football 附注行与专属取数一并删除，报告里不再出现这个段落。
@@ -5860,7 +6243,63 @@ class DeepSeekAnalyzer:
             # 一份矩阵都没渲染出来（全缺数据）时，抬头仍必须出现：它是读者
             # 确认「这条消息是哪一场」的唯一依据。挂在最前面，与有矩阵时同位置。
             sections.insert(0, title_text)
-        return _carry_page_breaks(sections)
+        return _carry_page_breaks(
+            DeepSeekAnalyzer._drop_repeated_page_anchors(sections)
+        )
+
+    #: 「纯队名抬头」行的形态：整行只有 `主队 对 客队`，不含段名/表格符号。
+    _TEAM_PAIR_LINE_RE: ClassVar[re.Pattern[str]] = re.compile(
+        r'^[^【】|｜：\s][^【】|｜：]*\s对\s\S[^【】|｜：]*$'
+    )
+    #: 「口径」行的前缀。同一份口径在 31 表与市均***竞彩表各印一遍是历史遗留，
+    #: 两行逐字相同（同一份 31 全表、同一组来源与通道）。
+    _CALIBER_PREFIX: ClassVar[str] = '口径：'
+
+    @staticmethod
+    def _drop_repeated_page_anchors(sections: list[str]) -> list[str]:
+        """同一页内，队名抬头与口径行各只留第一次。
+
+        两类行的重复都不是「信息多一份」，而是**同一句话在同一页里印了多遍**：
+
+          * 队名抬头：每个矩阵渲染器开头都打印一次 `主队 对 客队`（用户要求
+            「每张矩阵上方都要有对战双方」）。分页之前，一份报告的第 1 页里
+            有 8 个矩阵段，于是这行出现 8 次（实机 9~10 次）。**每页一条就够**，
+            所以这里按页去重；跨页的那一次仍然保留——分页后每条 Telegram 消息
+            独立可见，每条消息都要能看出自己讲的是哪一场（与重挂表头同一条规则）。
+          * 口径行：`📈【31项市均×竞彩对比表】` 与 `📈【市均***竞彩对比表】`
+            读的是同一份 31 全表、同一组来源与通道，两行逐字相同。留 31 表那
+            一行（段序在前、读者先看到），后一行删掉。
+
+        只处理这两类**装配层自己产出的样板行**，不碰任何数据行：表格行一旦
+        按文本合并，两张表里同值的一行会被删掉，表就撕开一个洞。
+        """
+        out: list[str] = []
+        seen_pair = False
+        seen_caliber: set[str] = set()
+        for section in sections:
+            pages = str(section).split('\x0c')
+            kept_pages: list[str] = []
+            for page_index, page in enumerate(pages):
+                kept_lines: list[str] = []
+                for line in page.split('\n'):
+                    text = line.strip()
+                    if DeepSeekAnalyzer._TEAM_PAIR_LINE_RE.match(text):
+                        if seen_pair:
+                            continue
+                        seen_pair = True
+                    elif text.startswith(DeepSeekAnalyzer._CALIBER_PREFIX):
+                        key = DeepSeekAnalyzer.dedup_key(text)
+                        if key in seen_caliber:
+                            continue
+                        seen_caliber.add(key)
+                    kept_lines.append(line)
+                kept_pages.append('\n'.join(kept_lines))
+                # 分页符之后就是新的一页：两个锚点各自可以重新出现一次。
+                if page_index < len(pages) - 1:
+                    seen_pair = False
+                    seen_caliber = set()
+            out.append('\x0c'.join(kept_pages))
+        return out
 
     @staticmethod
     def compact_payload(payload: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -7140,6 +7579,16 @@ class DeepSeekAnalyzer:
                 seen.add(title)
             kept.extend(block)
         return '\n'.join(kept)
+
+    @staticmethod
+    def dedup_key(line: Any) -> str:
+        """整行比较用的判据：只折叠空白，**不改**任何字符。
+
+        报告去重的判据故意窄到「同一行文本」。把标点也归一化，就会把
+        「看起来一样、其实是两条不同读数」的行误判成重复。缩进变了（重挂表头
+        时常见的 1~2 个空格差）仍算同一行。
+        """
+        return re.sub(r'[\s\u3000]+', ' ', str(line or '')).strip()
 
     @staticmethod
     def snap_score_pair(first: Any, second: Any = None,

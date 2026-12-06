@@ -480,7 +480,7 @@ def build_telegram_goal_table(
 
     返回值永远是单条字符串。渲染后的最终文本超过 Telegram 4096 上限时抛
     ``GoalTableTooLongError``——本函数不会静默截断，也不返回半张表。要发
-    固定两页请改用 ``build_telegram_goal_table_messages``（一页一条）。
+    固定三页请改用 ``build_telegram_goal_table_messages``（一页一条）。
     """
     message = _wrap_table_text(build_goal_table_text(data, compact=compact), use_html_pre)
     if len(message) > TELEGRAM_TEXT_LIMIT:

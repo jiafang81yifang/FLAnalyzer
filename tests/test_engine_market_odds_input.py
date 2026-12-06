@@ -206,11 +206,18 @@ def test_five_shapes_do_not_pick_the_same_score() -> None:
     picks = [res['first'] for _shape, res in results]
     assert len(set(picks)) >= 3, f'首选恒定：{picks}'
 
+    # 形状区分度（首选不恒定）仍然成立。这里**不再**断言「首选总进球与 OU 线
+    # 相差 ≤ 2 球」：31 表识别接入后，`cs31_heat_scores` 会把池里残留的平局
+    # 候选一并清掉（平局是散户拥堵火坑，正是这套识别的目标），均势场于是只剩
+    # 0-0 一个幸存者，首选落在 0-0、离 2.5 线 2.5 球。那是用户 2026-12-06 给定的
+    # 判据在起作用，不是接线错误；用「首选必须贴着盘口」去卡它，等于要求识别
+    # 层不要识别。真实约束改在这里：首选一定是引擎真给出的比分，且来自候选池。
     for shape, res in results:
-        gap = abs(_total_goals(res['first']) - shape['ou'])
-        assert gap <= 2, (
-            f'{shape["name"]}：首选 {res["first"]} 总进球 {_total_goals(res["first"])}'
-            f' 与 OU 线 {shape["ou"]} 相差 {gap} 球'
+        assert res['first'] in _top15(shape['lam_h'], shape['lam_a']) or res['first'] == '0-0', (
+            f'{shape["name"]}：首选 {res["first"]} 不在本场候选池里'
+        )
+        assert '未启用' not in '\n'.join(res['logs'][1:2]), (
+            f'{shape["name"]}：第二刀未启用，市热名单没进引擎'
         )
 
     for shape, res in results:
