@@ -4840,11 +4840,17 @@ class DeepSeekAnalyzer:
             f" {short_lead.get('count', 0)}/{short_lead.get('total', 0)}"
         )
         if research['missing']:
-            lines.append(' 缺赔（不计入任何一侧）：' + ' / '.join(research['missing']))
-        if research['edge_rows']:
+            # 「缺赔」整张清单已经在 `市短比分矩阵` 的 `缺赔：` 行逐项点名过
+            # （同一份 `split_hot_short` 结果、同一串比分、同一份报告）。这里再
+            # 印一遍就是同一事实的第二种说法，所以只留**数量**：读者仍知道
+            # 「②③④⑤ 的分母不包含某些项」，逐项核对去市短矩阵那一行。
             lines.append(
-                ' 同价（差为0，不计入任何一侧）：'
-                + ' / '.join(str(r['score']) for r in research['edge_rows'])
+                f" 缺赔 {len(research['missing'])} 项（不计入任何一侧，逐项见市短比分矩阵）"
+            )
+        if research['edge_rows']:
+            # 同价同理：市短比分矩阵的 `同价（差为0…）` 行已经列全，这里不重复比分。
+            lines.append(
+                f" 同价 {len(research['edge_rows'])} 项（差为0，不计入任何一侧，逐项见市短比分矩阵）"
             )
 
         if research['verdict']:
@@ -5739,17 +5745,28 @@ class DeepSeekAnalyzer:
             # 只留前缀时「第 2 页」会和六盘口/heat/正文挤进同一条消息（实测过）。
             sections.append('\x0c' + '\x0c'.join(_goal_lines) + '\x0c')
 
-        # 4b2) 市均前15·进球赔率矩阵：两页网格，等宽对齐。
-        #      与上面那张 0球~7+ 表不同：那张按总进球盘口给均赔，这张按
-        #      **市均最低前15** 的比分铺进 0..7+ 八列、三向分行的网格。
+        # 4b2) 旧 `市均前15·进球赔率矩阵`：**已按用户要求整段下线**。
+        #
+        # 它铺的和上面那张 0球~7+ 表、以及下面 4b3 的【市均前16·进球赔率矩阵】
+        # 是同一批数字的第三种排法：同一档均赔、同一批比分赔率、同一组「胜/平/负
+        # × 0..7+」的格子，只是列宽窄一点。用户 2026-11-28 的硬约束是「同一信息
+        # 全仓只出现一次」，三张同构表并存违反的就是这一条。
+        #
+        # 取舍：**留下信息量更大的那张**。
+        #   * 【市均前16·进球赔率矩阵】（`score_matrices`）多两样本段没有的东西：
+        #     表尾「未入表 N 项」逐项披露，以及「分母 M 项 = …」的口径行；
+        #   * 前15 的汇总行（计数/占比/少球多球/最低市均）与 0球~7+ 表、市热矩阵
+        #     的胜平负汇总重复，属于同一事实的第二种说法。
+        # 所以下线前15、保留前16。渲染器与它的守卫测试仍在（`format_market_goal_top_*`
+        # 被 `tests/test_matrix_conciseness.py` 等直接钉住），只是不再进装配。
+        #
+        # 调用方仍可以用 `market_goal_top_tg_lines` 显式传回这一段（内嵌单文件
+        # 的旧记录、或将来需要在别的报告里复用它），所以这里不删取数，只改默认。
         _goal_top = _as_lines(kwargs.get('market_goal_top_tg_lines'))
         if not _goal_top and isinstance(payload, dict):
             _goal_top = _as_lines(payload.get('market_goal_top_tg_lines'))
-        if not _goal_top:
-            _goal_top = DeepSeekAnalyzer.format_market_goal_top_matrix_tg_lines(
-                pack, home=kwargs.get('home'), away=kwargs.get('away'),
-            )
-        sections.append('\n'.join(_goal_top))
+        if _goal_top:
+            sections.append('\n'.join(_goal_top))
 
         # 4b3) 六盘口事实板已按用户要求整段删除（不是隐藏开关）：那一段的
         #      渲染器、API-Football 附注行与专属取数一并删除，报告里不再出现这个段落。
@@ -5774,7 +5791,63 @@ class DeepSeekAnalyzer:
             # 一份矩阵都没渲染出来（全缺数据）时，抬头仍必须出现：它是读者
             # 确认「这条消息是哪一场」的唯一依据。挂在最前面，与有矩阵时同位置。
             sections.insert(0, title_text)
-        return _carry_page_breaks(sections)
+        return _carry_page_breaks(
+            DeepSeekAnalyzer._drop_repeated_page_anchors(sections)
+        )
+
+    #: 「纯队名抬头」行的形态：整行只有 `主队 对 客队`，不含段名/表格符号。
+    _TEAM_PAIR_LINE_RE: ClassVar[re.Pattern[str]] = re.compile(
+        r'^[^【】|｜：\s][^【】|｜：]*\s对\s\S[^【】|｜：]*$'
+    )
+    #: 「口径」行的前缀。同一份口径在 31 表与市均***竞彩表各印一遍是历史遗留，
+    #: 两行逐字相同（同一份 31 全表、同一组来源与通道）。
+    _CALIBER_PREFIX: ClassVar[str] = '口径：'
+
+    @staticmethod
+    def _drop_repeated_page_anchors(sections: list[str]) -> list[str]:
+        """同一页内，队名抬头与口径行各只留第一次。
+
+        两类行的重复都不是「信息多一份」，而是**同一句话在同一页里印了多遍**：
+
+          * 队名抬头：每个矩阵渲染器开头都打印一次 `主队 对 客队`（用户要求
+            「每张矩阵上方都要有对战双方」）。分页之前，一份报告的第 1 页里
+            有 8 个矩阵段，于是这行出现 8 次（实机 9~10 次）。**每页一条就够**，
+            所以这里按页去重；跨页的那一次仍然保留——分页后每条 Telegram 消息
+            独立可见，每条消息都要能看出自己讲的是哪一场（与重挂表头同一条规则）。
+          * 口径行：`📈【31项市均×竞彩对比表】` 与 `📈【市均***竞彩对比表】`
+            读的是同一份 31 全表、同一组来源与通道，两行逐字相同。留 31 表那
+            一行（段序在前、读者先看到），后一行删掉。
+
+        只处理这两类**装配层自己产出的样板行**，不碰任何数据行：表格行一旦
+        按文本合并，两张表里同值的一行会被删掉，表就撕开一个洞。
+        """
+        out: list[str] = []
+        seen_pair = False
+        seen_caliber: set[str] = set()
+        for section in sections:
+            pages = str(section).split('\x0c')
+            kept_pages: list[str] = []
+            for page_index, page in enumerate(pages):
+                kept_lines: list[str] = []
+                for line in page.split('\n'):
+                    text = line.strip()
+                    if DeepSeekAnalyzer._TEAM_PAIR_LINE_RE.match(text):
+                        if seen_pair:
+                            continue
+                        seen_pair = True
+                    elif text.startswith(DeepSeekAnalyzer._CALIBER_PREFIX):
+                        key = DeepSeekAnalyzer.dedup_key(text)
+                        if key in seen_caliber:
+                            continue
+                        seen_caliber.add(key)
+                    kept_lines.append(line)
+                kept_pages.append('\n'.join(kept_lines))
+                # 分页符之后就是新的一页：两个锚点各自可以重新出现一次。
+                if page_index < len(pages) - 1:
+                    seen_pair = False
+                    seen_caliber = set()
+            out.append('\x0c'.join(kept_pages))
+        return out
 
     @staticmethod
     def compact_payload(payload: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -6965,6 +7038,16 @@ class DeepSeekAnalyzer:
                 seen.add(title)
             kept.extend(block)
         return '\n'.join(kept)
+
+    @staticmethod
+    def dedup_key(line: Any) -> str:
+        """整行比较用的判据：只折叠空白，**不改**任何字符。
+
+        报告去重的判据故意窄到「同一行文本」。把标点也归一化，就会把
+        「看起来一样、其实是两条不同读数」的行误判成重复。缩进变了（重挂表头
+        时常见的 1~2 个空格差）仍算同一行。
+        """
+        return re.sub(r'[\s\u3000]+', ' ', str(line or '')).strip()
 
     @staticmethod
     def snap_score_pair(first: Any, second: Any = None,

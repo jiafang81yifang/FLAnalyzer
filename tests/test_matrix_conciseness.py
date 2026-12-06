@@ -270,5 +270,12 @@ def test_user_named_number_anchors_are_all_present() -> None:
     for gone in ('对次位', '得分胜', '对抗', '形态', '落点'):
         assert gone not in body, f'{gone} 应随 decide_market_shape/score_market_pairwise 删除'
     # 少球/多球均值与占比、15 项入选
-    for token in ('少球', '多球', '均赔', '入选'):
+    #
+    # 2026-12-06：`市均前15·进球赔率矩阵` 已整段下线（它与 0球~7+ 表、市均前16
+    # 是同一批数字的三种排法，违反「同一信息全仓只出现一次」）。这里的锚点改为
+    # **仍在出报**的那张表：0球~7+ 表的均赔行，以及市热矩阵表尾的 `胜平负: ` 汇总行
+    # （带冒号的那一行是唯一的，段名 `市热·胜平负比分矩阵` 不含这个形态）。
+    for token in ('均赔', '  胜平负: '):
         assert token in body, token
+    # 前15 下线后，它的汇总行不该再出现在报告里。
+    assert '市均前15·进球赔率矩阵' not in body

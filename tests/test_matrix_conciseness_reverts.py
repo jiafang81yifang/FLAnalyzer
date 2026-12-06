@@ -289,16 +289,23 @@ def test_equal_width_shifted_boundary_is_caught_independently() -> None:
 def test_dropping_a_named_anchor_turns_the_anchor_guard_red() -> None:
     """删掉一段里用户点名的整组数字 → 锚点守卫红。
 
-    做法：把市均前15 的汇总行整行删掉。那一行承载用户点名的
-    计数/占比/少球多球均值/最低市均，删掉后锚点守卫必须报红。
+    做法：把市均前15 的汇总行整行删掉——它对 `format_market_goal_top_matrix_tg_lines`
+    是用户点名的计数/占比/少球多球均值/最低市均。
+
+    2026-12-06 起这一段不再进装配，所以这里的裁判点也换了：直接用
+    `test_user_named_number_anchors_are_all_present` 现在钉的那两个 token
+    （`均赔` 来自 0球~7+ 表、`胜平负` 来自市热矩阵汇总）。做法是把市热矩阵的
+    胜平负汇总行整行删掉，装配后的正文就缺 `胜平负`，锚点守卫必须报红。
     （只删单个比分不够：`build_theo_mkt_31_pack` 的 `setdefault` 会把它补回来，
     这一点本身已在报告里记录。）
     """
-    # 直接清空汇总行：把整段 summary 的 append 变成提前返回。
     src = MODULE.read_text(encoding='utf-8')
-    marker = "            # 表格之外只留**一行**汇总（简洁要求第 7 条）：用户点名的每个数字"
-    assert marker in src
-    src = src.replace(marker, "            return lines\n" + marker)
+    marker = "        lines.append(\n            '  胜平负: ' + ' '.join("
+    if marker not in src:
+        # 渲染器换过写法也别静默放过：反证锚点必须真实存在。
+        pytest.fail(f'反证锚点不存在（测试已过期）：{marker!r}')
+    # 整行替换成一句不含 `胜平负` 的散文：锚点守卫必须因此报红。
+    src = src.replace(marker, "        lines.append('  （汇总行已删除）')\n        _unused = (' '.join(")
     spec = _ilu.spec_from_loader('mut_drop_anchor2', loader=None)
     m2 = _ilu.module_from_spec(spec)
     exec(compile(src, str(MODULE), 'exec'), m2.__dict__)

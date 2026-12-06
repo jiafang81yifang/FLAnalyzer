@@ -371,10 +371,13 @@ def test_every_section_reaches_the_assembled_report() -> None:
     order = [text.find(n) for n in (
         '31项市均×竞彩对比表', '市均***竞彩对比表', '市短比分矩阵',
         '市热矩阵', '市热·胜平负比分矩阵',
-        '【市热·市短分布｜冷门窗口】', '市均前15·进球赔率矩阵', 'HEATM',
+        '【市热·市短分布｜冷门窗口】', 'HEATM',
     )]
     assert all(i >= 0 for i in order), order
     assert order == sorted(order), order
+    # `市均前15·进球赔率矩阵` 2026-12-06 已下线：它与 0球~7+ 表、市均前16
+    # 是同一批数字的三种排法（用户硬约束「同一信息全仓只出现一次」）。
+    assert '市均前15·进球赔率矩阵' not in text
 
 
 def test_each_new_section_is_its_own_section_boundary() -> None:
@@ -383,6 +386,6 @@ def test_each_new_section_is_its_own_section_boundary() -> None:
         ds_payload={'theo_mkt_31_pack': pack}, home=HOME, away=AWAY,
     ))
     for name in ('市均***竞彩对比表',
-                 '市热·胜平负比分矩阵', '市均前15·进球赔率矩阵',
+                 '市热·胜平负比分矩阵',
                  '【市热·市短分布｜冷门窗口】'):
         assert not DSA._section_is_empty(body, name), name

@@ -426,12 +426,13 @@ def test_section_reaches_the_report_after_the_fourth_section() -> None:
             '31项市均×竞彩对比表', '市均***竞彩对比表',
             '市短比分矩阵', '市热矩阵', '市热·胜平负比分矩阵',
             '【市热·市短分布｜冷门窗口】', '市热超理论专表',
-            '市均前15·进球赔率矩阵',
         )
     ]
     assert all(i >= 0 for i in order), order
     assert order == sorted(order), order
     assert not DSA._section_is_empty(text, '【市热·市短分布｜冷门窗口】')
+    # `市均前15·进球赔率矩阵` 2026-12-06 已下线（同一批数字的第三种排法）。
+    assert '市均前15·进球赔率矩阵' not in text
 
 
 # --------------------------------------------------------------------------- #
