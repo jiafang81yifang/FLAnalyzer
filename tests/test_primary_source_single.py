@@ -184,25 +184,23 @@ POISONED_BODY = (
 
 
 def test_fake_scores_in_model_body_never_reach_the_record(monkeypatch, tmp_path) -> None:
-    """引擎给 0-0 / 0-1，正文写 `①1.18-4.50 ②2026-12-07` → 落盘仍是 0-0 / 0-1。"""
+    """引擎给 0-0 / 次选，正文写 `①1.18-4.50 ②2026-12-07` → 落盘仍是引擎那份。"""
     rec = _record()
-    # 引擎结果先落进 bundle（emit 只读 bundle 的 first_score/second_score）。
-    rec['critical_matrix'] = DSA.run_critical_matrix(
-        pack={},
-        candidates_15=['0-0', '0-1', '1-1', '1-0', '2-0', '2-1'],
-        poisson_probs={'0-0': 0.10, '0-1': 0.09},
-        max_exposure_dir='home', hot_score='2-0', defense_focus='draw',
-        market_heat_dirs=['home'], market_heat_scores=['2-0'],
-        market_short_dirs=['draw', 'under'], market_short_scores=['0-0', '0-1'],
-        heat_concentration_ratio=0.70, ou_line=2.5, over_odds=1.35,
-    )
+    # emit 会从 history 重建 bundle（重建路径自己跑引擎），所以「引擎结论」
+    # 以**落盘 bundle 里那一份**为准，不以这里手工跑的那份为准。
     saved, _lines, _sent = _run_emit(monkeypatch, tmp_path, rec, POISONED_BODY)
-    assert saved['predicted_score'] == '0-0', saved.get('predicted_score')
-    assert saved['second_score'] == '0-1', saved.get('second_score')
-    # 落盘的**决策字段**里不许出现那几个假比分（它们只允许出现在 extracted_* 留档里）。
-    assert saved['predicted_score'] == '0-0'
-    assert saved['first_score'] == '0-0'
-    assert saved['predicted_result'] == '平'
+    stored = (saved.get('pipeline_report_bundle') or {}).get('critical_matrix') or {}
+    assert stored.get('available') is True, stored.get('reason')
+    want_first = stored['首选波胆']
+    want_second = stored['次选波胆']
+    want_dir = stored['主推赛果']
+    # 这条钉的是「正文里的假比分不许改写引擎结论」，不是某个具体比分：
+    # 期望值取自引擎自己报的那两个，硬编码会在引擎输入变化时变成假红
+    # （第二刀真的开火后次选就从 0-1 变成了 1-1）。
+    assert saved['predicted_score'] == want_first, saved.get('predicted_score')
+    assert saved['second_score'] == want_second, saved.get('second_score')
+    assert saved['first_score'] == want_first
+    assert saved['predicted_result'] == want_dir
     assert '18-4' != saved['predicted_score']
     assert '2026-12' not in saved['predicted_score']
     # 留档字段：模型的原文比分若抽得出**合法比分**就记进 extracted_*，供复盘比对。
