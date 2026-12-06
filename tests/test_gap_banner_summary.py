@@ -75,12 +75,19 @@ def test_compose_gap_banner_exposes_the_flag() -> None:
 
 
 def test_prompt_log_line_names_the_data_source_gap_count() -> None:
-    """`📉` 行只在 prompt_block 非空时打印；六盘口与 31 表都是 0 时，那一定是
-    数据源缺口——日志必须把它写出来，否则就是「缺 0 块、0 组」却挂着缺口横幅。"""
+    """缺口披露那一行只在真有缺口时打印，且必须写出数据源缺口的项数。
+
+    2026-12-06 之前这里是**两行**（`📉 [缺口进提示词]` + `📢 [降级横幅]`），
+    说的却是同一份 `_gap`。用户要求同一信息只出现一次，两行合成了一行
+    `📉 [缺口披露·进提示词/进横幅]`；这里的断言跟着改到那唯一一行上。
+    """
     source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
-    at = source.index('📉 [缺口进提示词]')
-    window = source[at:at + 300]
+    at = source.index('📉 [缺口披露·')
+    window = source[at:at + 500]
     assert "数据源缺口 {_gap.get('matrix_gap_count') or 0} 项" in window, window
+    # 旧的第二处披露不许回来：只查真正的打印语句，注释里提到它是为了说明历史。
+    assert 'print(f"   📢 [降级横幅]' not in source, '缺口披露又有第二行了'
+    assert "print(f\"   📉 [缺口进提示词]" not in source, '旧的一行又回来了'
 
 
 def _mutated(old: str, new: str, name: str) -> types.ModuleType:
