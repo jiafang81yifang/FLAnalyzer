@@ -241,13 +241,20 @@ def test_over_odds_is_taken_from_the_mobile_over_water_slot() -> None:
 
 
 def test_legacy_flat_exposure_keys_still_reach_the_engine() -> None:
-    """旧记录的摊平键（`exposure_direction` 等）也必须被认，不需要嵌套 dict。"""
+    """旧记录的摊平键（`exposure_direction` 等）也必须被认，不需要嵌套 dict。
+
+    `hot_score` 这里断言的是「摊平键确实被读进来了」，而不是「它就等于记录的
+    `exposure_score`」：31 表识别出市短压赔陷阱时，`hot_score` 优先取
+    `cs31_heat_scores[0]`（用户 2026-12-06 给定的连带影响），会盖过记录里的
+    那个比分。摊平键是否被读到，用 `max_exposure_dir` / `defense_focus` 与
+    「`hot_score` 非空」共同证明——这两项没有第二来源可以顶替。
+    """
     rec = _record()
     assert 'ai_fund_signal' not in rec, '夹具必须走旧形状：只有摊平键'
     ctx = (_rebuild(rec).get('critical_matrix') or {}).get('ctx') or {}
     assert ctx.get('max_exposure_dir') == 'home', ctx
-    assert ctx.get('hot_score') == '2-0', ctx
     assert ctx.get('defense_focus') == 'draw', ctx
+    assert ctx.get('hot_score'), ctx
 
 
 def test_new_records_persist_the_nested_signal_too() -> None:
