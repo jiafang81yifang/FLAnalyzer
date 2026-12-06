@@ -106,7 +106,7 @@ def _pack() -> dict:
     )
 
 
-#: 每一个**区块**：名字 → 渲染它那一段的纯文本行。三套比分矩阵 / 市均前16 /
+#: 每一个**区块**：名字 → 渲染它那一段的纯文本行。比分矩阵 / 市均前16 /
 #: 视角7 由各自的模块渲染（它们也是报告里真实出现的段）。
 def _sections() -> dict[str, list[str]]:
     pack = _pack()
@@ -135,13 +135,13 @@ def _sections() -> dict[str, list[str]]:
     }
     for index, page in enumerate(tgt.build_goal_table_messages_text(GOAL_SAMPLE), 1):
         out[f'0球~7+ 均赔/比分表 第{index}页'] = page.splitlines()
-    # 三套比分矩阵：一页一份（每份自带段标题 + 页标题）。
+    # 比分矩阵：一页一份（每份自带段标题 + 页标题）。
     # 竞彩价统一比市均高 0.5，|Δ| 恒等（熔断拒绝全零 Δ 的输入）。
     matrix_jc = {s: {'odds': round(v + 0.5, 2), 'heat_seats': i % 6}
                  for i, (s, v) in enumerate(MARKET.items())}
     for index, page in enumerate(sm.format_matrices_telegram(
             sm.build_score_matrices('M1', dict(MARKET), matrix_jc)), 1):
-        out[f'三套比分矩阵 第{index}页'] = page.splitlines()
+        out[f'比分矩阵 第{index}页'] = page.splitlines()
     for index, page in enumerate(
             sm.format_goal_odds_matrix_messages(rec, match_id='M1')[0].split('\x0c'), 1):
         out[f'市均前16·进球赔率矩阵 第{index}页'] = page.splitlines()
@@ -192,8 +192,8 @@ def test_every_table_row_is_inside_a_pre_block(name: str) -> None:
     assert not escaped, f'{name}: {len(escaped)} 行表格体裸奔在等宽块外: {escaped[:3]}'
 
 
-#: 没有任何 `<pre>` 也算合法的段：它们不是矩阵（三套矩阵的第 3/4 页是
-#: 「最低前 8 均差矩阵」之外的摘要页，市热矩阵的「未形成」分支只有一句说明）。
+#: 没有任何 `<pre>` 也算合法的段：它们不是矩阵（比分矩阵的摘要页是
+#: 「三向 |Δ| 摘要」而非网格，市热矩阵的「未形成」分支只有一句说明）。
 #: 用**判据**而不是白名单：段内表体行数 ≥ 2 就必须有等宽块。
 @pytest.mark.parametrize('name', sorted(SECTIONS))
 def test_pre_blocks_hold_a_contiguous_table(name: str) -> None:
