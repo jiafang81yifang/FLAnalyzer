@@ -1266,15 +1266,31 @@ def test_goal_matrix_pages_split_into_three_messages_with_header_first() -> None
 # --------------------------------------------------------------------------- #
 # 报告接线：矩阵段与进球赔率段真的进了 TG 报告，且互相隔离
 # --------------------------------------------------------------------------- #
-def test_app_source_wires_both_matrix_sections_into_the_tg_report() -> None:
-    """app 的组装处必须真的调用这两个小节，否则模块再好也不会出现在报告里。"""
+def test_app_source_wires_the_goal_matrix_section_but_not_the_score_matrix() -> None:
+    """app 的组装处只挂【市均前16·进球赔率矩阵】；🎯【比分矩阵】已整段关闭。
+
+    用户 2026-12-06 要求关闭 TG 报告里的【比分矩阵】段（31 项网格 + 三向 |Δ|
+    摘要）。删的是**装配点**，不是渲染器：`format_matrices_tg_messages` 仍是
+    31 项市均/竞彩/Δ 与三向 |Δ| 的唯一渲染出口，模块自检与十余份测试直调它
+    核对数字，所以本体必须还在（判据同 `format_market_vs_jingcai_odds_tg_lines`）。
+    """
     app_source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
-    assert 'format_matrices_tg_messages' in app_source
+    # app 里有一整块「内嵌运行时模块」的 JSON 载荷，按字面包含 `score_matrices.py`
+    # 的全文（含这个函数的定义），判「有没有活的装配点」必须先把它切掉。
+    _start = app_source.find('# >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>')
+    _end = app_source.find('# <<< FLANALYZER_EMBEDDED_RUNTIME_MODULES <<<')
+    assert _start >= 0 and _end > _start, '内嵌块的哨兵不见了'
+    app_source = app_source[:_start] + app_source[_end:]
     assert 'format_goal_odds_matrix_messages' in app_source
-    # 两段各自包在 try 里，且矩阵段有前置分页符（第一页也从新消息开始）
-    # 用原始字符串比对源码里的转义写法（普通字符串里 \x0c 会变成真实的换页符）
-    assert r"_final_sections.append('\x0c' + '\x0c'.join(_matrix_pages))" in app_source
     assert r"_final_sections.append('\x0c' + _goal_msg)" in app_source
+    # 比分矩阵段：装配点与它的降级分支都不许留在 app 里（注释里的迁移说明不算）。
+    live = [
+        ln for ln in app_source.splitlines()
+        if ('format_matrices_tg_messages' in ln or '_matrix_pages' in ln
+            or '🎯【比分矩阵】' in ln)
+        and not ln.lstrip().startswith('#')
+    ]
+    assert not live, f'app 里仍有比分矩阵段的活的装配点: {live}'
 
 
 def test_report_sections_are_isolated_when_one_layer_fails() -> None:

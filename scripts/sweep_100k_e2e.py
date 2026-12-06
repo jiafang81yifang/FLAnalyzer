@@ -89,9 +89,14 @@ TG_SECTIONS = (
     # 什么都不缺——清单必须跟着装配走，否则守卫量的不是报告的真样子。
     'DeepSeek 数据分析研判报告',
 )
-#: `市热矩阵｜Δ=市均%−理论%>0` 已按用户 2026-12-06 的要求整段关闭，所以它既不在
-#: 上面的必备段清单里，也必须**不出现**在正文里——出现在这里就是缺陷。
-CLOSED_SECTIONS = ('市热矩阵',)
+#: 已按用户要求整段关闭、出现即缺陷的段（2026-12-06）：
+#:   * `市热矩阵`——`🔥【市热矩阵｜Δ=市均%−理论%>0】`（PR #100）；
+#:   * `比分矩阵`——`🎯【比分矩阵】`（31 项网格 + 三向 |Δ| 摘要）。
+#: 两者都不在上面的必备段清单里，正文里出现就是缺陷。判据用字面量而不是
+#: 正则：`市短比分矩阵` / `市热·胜平负比分矩阵` 是**另两段仍在报告的**，
+#: `比分矩阵` 这三个字是它们名字的一部分——只按「这几个字出现」判会把它们
+#: 一起冤枉。`_closed_section_hits` 因此按标题行（`【…】` 收尾）匹配。
+CLOSED_SECTIONS = ('市热矩阵', '比分矩阵')
 DEGRADED_MARKERS = (
     '跳过系统分析', '报告内容为空', '31全表未抓全', '暂不分析', '阶段2缺省',
     '无法输出 DeepSeek 研判',
@@ -957,6 +962,28 @@ def _sections_of(text: str) -> dict[str, str]:
     return found
 
 
+def _closed_section_hits(text: str) -> list[str]:
+    """已关闭段名在正文里以**标题**出现的那些（按 `【…】` 收尾的行判定）。
+
+    裸子串不够：`市短比分矩阵` 与 `市热·胜平负比分矩阵` 仍是要发的段，
+    `比分矩阵` 三个字是它们名字的一部分，只按字面包含就会把它们一起判成
+    「关闭段复活」。关闭段真正可能的复活形态只有两种：
+      * `🎯【比分矩阵】` 这类真标题行；
+      * 分页重挂的同一标题（同样落在标题行上）。
+    所以判据是「行里有这个名字，且这行是个【…】标题」，与
+    `DeepSeekAnalyzer._section_title` 认标题的方式一致。
+    """
+    out: list[str] = []
+    for name in CLOSED_SECTIONS:
+        for line in text.splitlines():
+            if name not in line:
+                continue
+            if re.search(r'【[^】\n]*】\s*$', line):
+                out.append(name)
+                break
+    return out
+
+
 def _check_report(case: dict[str, Any], sent: list[str], stdout: str) -> list[tuple[str, str]]:
     defects: list[tuple[str, str]] = []
 
@@ -1048,8 +1075,10 @@ def _check_report(case: dict[str, Any], sent: list[str], stdout: str) -> list[tu
     missing = [name for name in required if name not in sections]
     if missing:
         defects.append(('E3', 'missing_sections:' + ','.join(missing)))
-    # 已关闭的段：出现即算缺陷（用户 2026-12-06 要求整段关闭市热矩阵）。
-    still_open = [name for name in CLOSED_SECTIONS if name in text]
+    # 已关闭的段：出现即算缺陷（用户 2026-12-06 要求整段关闭
+    # 市热矩阵与 🎯【比分矩阵】）。按**标题行**匹配，不用裸子串：
+    # `市短比分矩阵` / `市热·胜平负比分矩阵` 仍在报告里，裸子串会把它们冤枉。
+    still_open = _closed_section_hits(text)
     if still_open:
         defects.append(('E3', 'closed_sections_present:' + ','.join(still_open)))
 

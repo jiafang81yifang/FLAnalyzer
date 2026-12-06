@@ -7505,14 +7505,14 @@ class DeepSeekAnalyzer:
           1. 正文里真的塞了两遍同一段（100k sweep 报的「标题重复」，以及
              `📌 [周六001] 📌 [周六001] …` 那种标题行复制）—— 这是缺陷，要合并；
           2. 分页重挂表头 —— `paginate_tg_sections` 按 Telegram 上限切页时，
-             每一页都用所属小节的头行开头，`format_matrices_telegram` 因此会在
-             3 页里各出现一次 `【一、31 项比分矩阵】`。那是**设计**，删掉它读者
-             就不知道自己在看哪张表。
+             每一页都用所属小节的头行开头，`format_goal_odds_matrix_messages`
+             因此会在 3 页里各出现一次 `【市均前16·进球赔率矩阵】`。那是
+             **设计**，删掉它读者就不知道自己在看哪张表。
 
         区别在「标题之间有没有换页符」：第 2 种必然以 `\\x0c` 分页符隔开
-        （`format_matrices_tg_messages` 与 `format_goal_odds_matrix_messages`
-        都用 `\\x0c` 拼页）。所以 `collapse_repeated_judgment_blocks` 只在
-        **同一个分页之内**合并同名标题，跨分页的重复一律保留。
+        （`format_goal_odds_matrix_messages` 用 `\\x0c` 拼页）。所以
+        `collapse_repeated_judgment_blocks` 只在**同一个分页之内**合并同名
+        标题，跨分页的重复一律保留。
         """
         text = str(line or '')
         match = DeepSeekAnalyzer._SECTION_TITLE_RE.match(text)
