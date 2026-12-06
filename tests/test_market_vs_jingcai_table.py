@@ -407,11 +407,14 @@ def test_every_section_reaches_the_assembled_report() -> None:
     ))
     order = [text.find(n) for n in (
         '31项市均×竞彩对比表', '市短比分矩阵',
-        '市热矩阵', '市热·胜平负比分矩阵',
+        '市热·胜平负比分矩阵',
         '【市热·市短分布｜冷门窗口】', '市均前15·进球赔率矩阵', 'HEATM',
     )]
     assert all(i >= 0 for i in order), order
     assert order == sorted(order), order
+    # 市热矩阵（Δ=市均%−理论%>0）已整段关闭（用户 2026-12-06）：它不在上面这条
+    # 顺序里，也不在报告里。上面保留的两段是**另外两段**，不受这次改动影响。
+    assert '市热矩阵' not in text
 
 
 def test_removed_section_never_reaches_the_assembled_report() -> None:

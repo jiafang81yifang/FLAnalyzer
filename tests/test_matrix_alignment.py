@@ -179,7 +179,12 @@ def test_short_matrix_rows_are_equal_width() -> None:
 
 
 def test_hot_matrix_rows_are_equal_width() -> None:
-    """市热矩阵同样已是真网格：判据与市短一致。"""
+    """市热矩阵同样已是真网格：判据与市短一致。
+
+    这一段自 2026-12-06 起**不进 TG 报告**（用户要求整段关闭，装配点已删），
+    但渲染器本体保留给引擎侧与口径测试直调，所以它的等宽版式仍是一条有效契约：
+    哪天被加回装配点，表不能是歪的。
+    """
     lines = DSA.format_mkt_hot_wdl_matrix_tg_lines(_pack(), home='曼城', away='阿森纳')
     assert_grid_aligned(lines, '市热矩阵')
 
