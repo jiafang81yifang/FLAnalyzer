@@ -80,13 +80,15 @@ TG_SECTIONS = (
     '31项市均×竞彩对比表',
     '市均***竞彩对比表',
     '市短比分矩阵',
-    '市热矩阵',
     '市热·胜平负比分矩阵',
     '【市热·市短分布｜冷门窗口】',
     '市热超理论专表',
     '市均前15·进球赔率矩阵',
     'DeepSeek 数据分析研判报告',
 )
+#: `市热矩阵｜Δ=市均%−理论%>0` 已按用户 2026-12-06 的要求整段关闭，所以它既不在
+#: 上面的必备段清单里，也必须**不出现**在正文里——出现在这里就是缺陷。
+CLOSED_SECTIONS = ('市热矩阵',)
 DEGRADED_MARKERS = (
     '跳过系统分析', '报告内容为空', '31全表未抓全', '暂不分析', '阶段2缺省',
     '无法输出 DeepSeek 研判',
@@ -1043,6 +1045,10 @@ def _check_report(case: dict[str, Any], sent: list[str], stdout: str) -> list[tu
     missing = [name for name in required if name not in sections]
     if missing:
         defects.append(('E3', 'missing_sections:' + ','.join(missing)))
+    # 已关闭的段：出现即算缺陷（用户 2026-12-06 要求整段关闭市热矩阵）。
+    still_open = [name for name in CLOSED_SECTIONS if name in text]
+    if still_open:
+        defects.append(('E3', 'closed_sections_present:' + ','.join(still_open)))
 
     defects.extend(_check_31_rows(text, sections, case))
     defects.extend(_check_split(text))
@@ -1320,9 +1326,10 @@ def _check_31_rows(text: str, sections: dict[str, str],
         (_rec.get('lam_h') is not None and _rec.get('lam_a') is not None)
         or (_rec.get('lam_home') is not None and _rec.get('lam_away') is not None)
     )
-    # The theory value is visible either as the 市热矩阵 '理论' column or as the
-    # Δ column in the 31 table (Δ = 市均 − 理论, so Δ present means theory was
-    # computed). Requiring the word '理论' alone flagged a table that does show Δ.
+    # The theory value is visible either as the Δ column in the 31 table or as the
+    # theory column the 31 table renders; 市热矩阵 no longer carries a '理论' column
+    # (that section is closed since 2026-12-06). Δ present means theory was computed.
+    # Requiring the word '理论' alone flagged a table that does show Δ.
     if has_theory and '理论' not in text and 'Δ' not in text:
         out.append(('E4', 'theory_column_absent'))
     return out
