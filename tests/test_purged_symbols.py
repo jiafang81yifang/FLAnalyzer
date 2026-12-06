@@ -81,6 +81,9 @@ PURGED = (
     'REPORTS_DIR',
     # dead since #28 deleted the mark_* call block; definition-only, zero callers
     'settle_display_score_pair',
+    # 2026-12-06: 「市场−理论为正·场次汇总」整段删除（全量结束后的那一轮汇总推送）。
+    # 22 场里方向提示/候选/质量三向全空，只有「Δ>0 项数」一个值，零信息量。
+    'emit_mkt_over_theo_matches_digest',
 )
 
 
@@ -229,6 +232,41 @@ def test_settle_display_score_pair_has_no_surviving_caller() -> None:
                         f'{path.relative_to(ROOT)}:{node.lineno}: string {node.value!r}'
                     )
     assert not offenders, f'{target} still referenced: {offenders}'
+
+
+def test_mkt_over_theo_matches_digest_is_gone_and_has_no_surviving_call_site() -> None:
+    """2026-12-06 整段删除「市场−理论为正·场次汇总」，本守卫钉住它不许回来。
+
+    删的是**全量结束后那一轮汇总推送**（`📈【…场次汇总】`），不是每场报告里的
+    `📉【市热超理论专表】`——两者是两段不同的东西，删后者的装配会把每场报告的
+    必备段一起打掉。所以这里只钉三样：
+
+      1. 函数名不在 app 里，也不在任何 sibling 模块里；
+      2. 段的三个专属字面量在源码里零出现；
+      3. 它给 `history` 留的三个字段与那两个 payload 键也不再被写。
+    """
+    symbols = {'emit_mkt_over_theo_matches_digest',
+               'mkt_over_theo_count', 'mkt_over_theo_rows', 'mkt_over_theo_flag',
+               'system_theo_mkt_prejudge', 'system_prejudge'}
+    literals = ('市场−理论为正', '场次汇总', 'Δ>0项', '预判仅提示非终裁')
+
+    app = _app()
+    for symbol in symbols:
+        assert not hasattr(app, symbol), f'{symbol} 回到了 app_v84_hermes.py'
+
+    sources = [ROOT / 'app_v84_hermes.py']
+    sources += [ROOT / name for name in _embedded_module_names()]
+    for path in sources:
+        source = path.read_text(encoding='utf-8')
+        # 跳过单文件内嵌块：那是生成物，由 build_single_file.py 重算。
+        if path.name == 'app_v84_hermes.py':
+            start = source.index('# >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>')
+            end = source.index('# <<< FLANALYZER_EMBEDDED_RUNTIME_MODULES <<<')
+            source = source[:start] + source[end:]
+        for symbol in symbols:
+            assert symbol not in source, f'{path.name} 仍有 {symbol}'
+        for literal in literals:
+            assert literal not in source, f'{path.name} 仍有字段字面量 {literal!r}'
 
 
 def test_report_generator_guard_survives_its_deletion() -> None:
