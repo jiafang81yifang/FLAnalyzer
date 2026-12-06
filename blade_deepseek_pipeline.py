@@ -4548,6 +4548,15 @@ class DeepSeekAnalyzer:
             if cs31_report.get('cs31_short_scores'):
                 short_scores = merged['market_short_scores']
                 score_funding['market_short_scores_cs31'] = '31表识别'
+            elif cs31_report.get('cs31_heat_scores'):
+                # 只有陷阱侧命中、真筹侧一个都没命中时也必须清一次：31 表的陷阱判据
+                # （竞彩占比高于市均）与 `split_hot_short` 的市短判据（市均赔率低于
+                # 竞彩）指向的就是同一批比分，两个名单各说各话会把同一个比分同时
+                # 送进第二刀斩杀和第五步 +60 加权。这里只做剔除，不重排也不截断——
+                # 真筹侧没产出，调用方那份市短名单的其余内容不该被动。
+                _heat_set = set(heat_scores or [])
+                if _heat_set:
+                    short_scores = [s for s in (short_scores or []) if s not in _heat_set]
             if cs31_report.get('is_draw_inverted'):
                 short_dirs = merged['market_short_dirs']
 
@@ -4976,29 +4985,21 @@ class DeepSeekAnalyzer:
         两个名单的名字按语义读：`市短压赔陷阱` 来自 `cs31_heat_scores`（竞彩占比
         高于市均 = 国内散户拥堵火坑），`国际真筹正偏离` 来自 `cs31_short_scores`
         （市均占比不低且显著高于理论 = 值得保护）。
+
+        **只印这四行。** 严重度 / 强度明细只留在 `cs31_report` 里给出报层与落盘，
+        不在正文再念一遍同一批比分：名单行已经点过名字，明细行再列一次就是
+        「同一事实两种说法」，也正是本仓「同一信息只出现一次」要清掉的东西。
         """
         r = report if isinstance(report, dict) else {}
         if not r:
             return []
-        traps = list(r.get('jingcai_short_traps') or [])
-        true_value = list(r.get('intl_true_value') or [])
         heat = [str(s) for s in (r.get('cs31_heat_scores') or [])]
         short = [str(s) for s in (r.get('cs31_short_scores') or [])]
-
-        def _fmt(rows: list[Any], field: str, label: str) -> str:
-            parts = [
-                f'{row.get("score")}({label}{float(row.get(field) or 0):+.2f})'
-                for row in rows if isinstance(row, dict)
-            ]
-            return ' '.join(parts) if parts else '无'
-
         return [
             '🔍 【31项波胆自动诊断报告】',
             f'  - 平局低赔倒挂预警: {bool(r.get("is_draw_inverted"))}',
             f'  - 市短压赔陷阱(必杀): {heat if heat else "无"}',
             f'  - 国际真筹正偏离(锁定): {short if short else "无"}',
-            f'  - 陷阱明细(严重度降序): {_fmt(traps, "severity", "严重度")}',
-            f'  - 真筹明细(强度降序): {_fmt(true_value, "strength", "强度")}',
         ]
 
     @staticmethod

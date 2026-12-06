@@ -558,6 +558,28 @@ def test_engine_ctx_merges_scores_into_heat_and_short() -> None:
     assert built['ctx']['market_short_scores'] == ['3-2', '1-1', '2-2', '0-0']
 
 
+def test_engine_ctx_heat_still_purges_short_when_no_true_value() -> None:
+    """只命中陷阱侧、真筹侧空时，市短里与市热重叠的比分仍须剔除。
+
+    两张表的判据指向同一批比分（竞彩占比高于市均 ⇔ 市均赔率低于竞彩），
+    只合并一边会让同一个比分同时进第二刀斩杀和第五步 +60 加权。
+    这里不动调用方市短名单的**其余内容**：不重排、不截断，只摘重叠项。
+    """
+    rows = sample_rows()
+    for row in rows:
+        # 把真筹侧的 Δ对理论全部压到门槛下，只留陷阱侧。
+        if row['delta'] >= 0:
+            row['delta'] = 0.0
+    built = _engine_ctx(rows, market_short_scores=['1-2', '0-0'],
+                        market_heat_scores=[], market_short_dirs=['away'])
+    assert built['cs31_report']['cs31_heat_scores'] == ['2-1', '3-1', '1-2']
+    assert built['cs31_report']['cs31_short_scores'] == []
+    assert built['ctx']['market_heat_scores'] == ['2-1', '3-1', '1-2']
+    assert '1-2' not in built['ctx']['market_short_scores']
+    assert built['ctx']['market_short_scores'] == ['0-0']
+
+
+
 # --------------------------------------------------------------------------- #
 # 7. 样例的完整输出（用户 §4 的前四行 + 后三行的定性）
 # --------------------------------------------------------------------------- #
@@ -661,3 +683,19 @@ def test_void_recognition_renders_no_diagnostic_block() -> None:
     """识别作废时不印空壳诊断块（没有名单就没有这一段）。"""
     assert DSA.format_cs31_recognition_tg_lines({}) == []
     assert DSA.format_cs31_recognition_tg_lines(None) == []
+
+
+def test_diagnostic_block_is_exactly_four_lines() -> None:
+    """诊断块只有四行：标题 + 倒挂 + 两个名单。
+
+    严重度 / 强度明细留在 `cs31_report` 里给出报层与落盘，**不进正文**：
+    名单行已经点过那三个比分，明细行再按 `比分(严重度+10.07)` 列一遍，
+    同一批比分就在同一段里出现两次——那正是全仓「同一信息只出现一次」要清掉
+    的东西，也正是 PAR-106 去重要抓的重复形状。
+    """
+    lines = DSA.format_cs31_recognition_tg_lines(recognize(sample_rows()))
+    assert len(lines) == 4, lines
+    joined = '\n'.join(lines)
+    for score in ('2-1', '3-1', '1-2', '3-2', '1-1', '2-2'):
+        assert joined.count(f"'{score}'") == 1, (score, lines)
+    assert '明细' not in joined, lines
