@@ -231,26 +231,30 @@ def test_unavailable_reason_names_how_many_columns_each_source_gave() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 3. 渲染：8 档逐值出现在两页里（比内容，不只比长度）
+# 3. 渲染：8 档逐值出现在三页里（比内容，不只比长度）
 # --------------------------------------------------------------------------- #
 def test_rendered_pages_carry_all_eight_true_values() -> None:
-    """两页合计 8 个真值全部出现，且 7+ 那一格是市场价 17.00（compact 下 17）。"""
+    """三页合计 8 个真值全部出现，且 7+ 那一格是市场价 17.00（compact 下 17）。"""
     markets = app.parse_api_football_markets(_af_market_payload())
     built = app.goal_table_payload(
         rec={'api_football_market': {'total_goals': markets['total_goals']}}, payload={},
     )
     messages = app.build_goal_table_tg_messages(built)
-    assert len(messages) == 2
-    first, second = messages
-    assert '0球~3球（1/2）' in first
-    assert '4球~7+（2/2）' in second
+    assert len(messages) == 3
+    first, second, third = messages
+    assert '0球~2球（1/3）' in first
+    assert '3球~5球（2/3）' in second
+    assert '6球~7+（3/3）' in third
     assert '0球~7+ 表出处:' in first
-    # 第 1 页的均赔行：15 / 6.5 / 4 / 4
+    # 第 1 页的均赔行：15 / 6.5 / 4
     avg_row_1 = next(ln for ln in first.splitlines() if ln.strip().startswith('|   均'))
-    assert [cell.strip() for cell in avg_row_1.split('|')[2:-1]] == ['15', '6.5', '4', '4']
-    # 第 2 页的均赔行：5 / 8 / 15 / 17
+    assert [cell.strip() for cell in avg_row_1.split('|')[2:-1]] == ['15', '6.5', '4']
+    # 第 2 页的均赔行：4 / 5 / 8
     avg_row_2 = next(ln for ln in second.splitlines() if ln.strip().startswith('|   均'))
-    assert [cell.strip() for cell in avg_row_2.split('|')[2:-1]] == ['5', '8', '15', '17']
+    assert [cell.strip() for cell in avg_row_2.split('|')[2:-1]] == ['4', '5', '8']
+    # 第 3 页的均赔行：15 / 17
+    avg_row_3 = next(ln for ln in third.splitlines() if ln.strip().startswith('|   均'))
+    assert [cell.strip() for cell in avg_row_3.split('|')[2:-1]] == ['15', '17']
 
 
 def test_single_parser_only_one_definition_in_repo() -> None:

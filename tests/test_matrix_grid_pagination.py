@@ -332,16 +332,22 @@ SAMPLE_GOAL = {
 }
 
 
-def test_goal_table_is_still_exactly_two_pages() -> None:
-    """0球~7+ 表仍是恰好 2 页，页码仍是 `1/2`、`2/2`。"""
+def test_goal_table_is_still_exactly_three_pages() -> None:
+    """0球~7+ 表仍是恰好 3 页，页码是 `1/3`、`2/3`、`3/3`（用户 2026-12-06 要求）。"""
     messages = tgt.build_goal_table_messages_text(SAMPLE_GOAL)
-    assert len(messages) == 2, [m.splitlines()[0] for m in messages]
-    assert '0球~3球（1/2）' in messages[0].splitlines()[0]
-    assert '4球~7+（2/2）' in messages[1].splitlines()[0]
+    assert len(messages) == 3, [m.splitlines()[0] for m in messages]
+    assert '0球~2球（1/3）' in messages[0].splitlines()[0]
+    assert '3球~5球（2/3）' in messages[1].splitlines()[0]
+    assert '6球~7+（3/3）' in messages[2].splitlines()[0]
 
 
 def test_market_goal_top_matrix_is_still_two_fixed_pages() -> None:
-    """市均前15·进球赔率矩阵仍是「第1页 / 第2页」两页版式契约。"""
+    """市均前15·进球赔率矩阵仍是「第1页 / 第2页」两页版式契约。
+
+    它和 0球~7+ 均赔/比分表是**两张表**：本轮的 3 页要求只针对 0球表
+    （用户原话「均赔/比分表矩阵2页显示不完」）。市均前15 有自己的一份
+    `MARKET_GOAL_PAGE_SPECS`，本轮**未改**，仍是 0-3 / 4-7+ 两页。
+    """
     text = '\n'.join(DSA.format_market_goal_top_matrix_tg_lines(
         _pack(), home='曼城', away='阿森纳'))
     assert '第1页 0-3球' in text and '第2页 4-7+' in text

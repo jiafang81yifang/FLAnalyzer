@@ -267,8 +267,9 @@ def test_real_report_every_posted_message_is_balanced(pre_31, monkeypatch, capsy
     if pre_31:
         holder = [p['text'] for p in posts if T31 in p['text']]
         assert holder and '<pre>' in holder[0] and '</pre>' in holder[0]
-    pages = [p['text'] for p in posts if '0球~3球（1/2）' in p['text'] or '4球~7+（2/2）' in p['text']]
-    assert len(pages) == 2 and pages[0] != pages[1]
+    pages = [p['text'] for p in posts if '0球~2球（1/3）' in p['text'] or '3球~5球（2/3）' in p['text']
+             or '6球~7+（3/3）' in p['text']]
+    assert len(pages) == 3 and len(set(pages)) == 3
 
 
 @pytest.mark.parametrize('pre_31', [False, True], ids=['as-rendered', '31-table-in-pre'])
