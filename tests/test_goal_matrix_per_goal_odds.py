@@ -196,16 +196,28 @@ def test_a_wide_per_goal_value_widens_the_column_instead_of_fusing() -> None:
 
     反向：把球均赔从宽度计算里摘掉 → ``_fit`` 抛「单元格超宽」熔断，
     而不是悄悄截断或让 ``|`` 错位。
+
+    **2026-12-06 调整取值与判据**：这条用例原来用 ``3703.68``（球均赔
+    ``1234.56``，7 个字符）来撑宽。那个数字之所以能撑到 13 列，靠的是
+    「均」行每格印成 ``均1234.56``（11 字符）——而单位印进每一格正是
+    2026-12-06 修掉的缺陷（用户 2026-11-28：单位提到表头，不逐格重复；
+    同一行在 ``市均前15`` 里本来就是纯数字）。单位收口后 ``_goal_column_width``
+    的候选宽度里不再有 ``均{value:.2f}``，7 字符 + 2 刚好等于
+    ``_GOAL_COL_MIN_WIDTH``，于是「更宽就撑开」这条判据在 7 字符上不再成立
+    ——那是**判据的阈值**变了，不是撑宽的逻辑坏了。
+
+    所以改用 ``123456.78``（9 字符 + 2 = 11 > 9），断言仍然是原来那条：
+    球均赔本身比任何比分格都宽时，列宽必须由它撑开。
     """
-    matrix = _built({'0-0': 3703.68, '1-0': 6.00})   # 0球 球均赔 = 1234.56
-    assert matrix.pages[0].column_per_goal_odds[0] == 1234.56
+    matrix = _built({'0-0': 3703680.00, '1-0': 6.00})   # 0球 球均赔 = 1234560.00
+    assert matrix.pages[0].column_per_goal_odds[0] == 1234560.0
     width = sm._goal_column_width(matrix)
     assert width > sm._GOAL_COL_MIN_WIDTH
     page_text = sm.format_goal_odds_matrix_tg(matrix)[0]
     rows = _grid_lines(page_text)
     assert len({_pipe_columns(ln) for ln in rows}) == 1
     row = next(ln for ln in rows if ln.startswith('  球均|'))
-    assert '1234.56' in row
+    assert '1234560.00' in row
     for cell in row.split('|')[1:-1]:
         assert sm._display_width(cell) == width, cell
 
