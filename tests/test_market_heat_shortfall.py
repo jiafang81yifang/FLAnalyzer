@@ -317,30 +317,44 @@ def test_incomplete_volume_or_pnl_is_refused() -> None:
     assert out['reason'] == 'volume_or_pnl_incomplete'
 
 
-def test_fund_section_is_rendered_with_its_own_source_line() -> None:
-    """资金口径段自带来源行，与赔率差口径的段互不混排。"""
+# --------------------------------------------------------------------------- #
+# 8. 报告段已关闭：渲染器不许再存在
+#
+# 用户 2026-12-06 要求「关闭 TG 报告里的【市热·市短｜资金口径】输出」。
+# 这里断言的是**删干净**而不是加开关：渲染器本体（`format_fund_hot_short_tg_lines`）
+# 已整个删除，装配侧也不再读 `fund_hot_short` / `fund_hot_short_tg_lines`。
+# 计算层（`market_heat_shortfall` / `build_fund_snapshots_from_exchange`）**保留**：
+# 引擎第二刀的方向/比分仍由它产出，上面的用例钉住的正是这一层。
+# --------------------------------------------------------------------------- #
+def test_fund_report_section_renderer_is_gone() -> None:
+    """渲染器本体不存在；调用方即便硬塞入口，报告里也不会出现这一段。"""
+    analyzer = _analyzer()
+    assert not hasattr(analyzer, 'format_fund_hot_short_tg_lines'), (
+        'format_fund_hot_short_tg_lines 应该整份删掉，而不是留一个没人调的空壳'
+    )
+    fund = {
+        'available': True, 'market_heat_dirs': ['home'], 'market_heat_scores': ['2-0'],
+        'market_short_dirs': ['draw'], 'market_short_scores': ['1-1'],
+        'heat_concentration_ratio': 0.831, 'volume_source': 'jc_saved',
+    }
+    text = '\n'.join(analyzer.build_deepseek_only_tg_sections(
+        fund_hot_short=fund,
+        fund_hot_short_tg_lines=['💰【市热·市短｜资金口径】', ' 资金来源=成交量盈亏'],
+        ds_payload={'fund_hot_short': fund,
+                    'fund_hot_short_tg_lines': ['💰【市热·市短｜资金口径】']},
+        home='甲', away='乙',
+    ))
+    assert '市热·市短｜资金口径' not in text
+    assert '资金来源=成交量盈亏' not in text
+
+
+def test_fund_calculation_layer_still_feeds_the_engine() -> None:
+    """关的是报告段，不是资金口径本身：供给层仍能产出引擎要的四个集合。"""
     snaps = _analyzer().build_fund_snapshots_from_exchange(_fixture_exchange())
     fund = extract(
         [OutcomeMarketData(**row) for row in snaps['dir_snapshots']],
         [OutcomeMarketData(**row) for row in snaps['score_snapshots']],
     )
-    fund.update({
-        'available': True,
-        'volume_source': snaps['volume_source'],
-        'volume_denominator': snaps['volume_denominator'],
-        'missing_markets': snaps['missing_markets'],
-    })
-    text = '\n'.join(_analyzer().format_fund_hot_short_tg_lines(fund, home='甲', away='乙'))
-    assert '资金来源=成交量盈亏' in text
-    assert '取数段=jc_saved' in text
-    assert '市热集中度：0.831' in text
-    assert '缺 大小球 over/under、逐项波胆 的成交量与盈亏' in text
-
-
-def test_fund_section_refuses_to_fall_back_to_the_odds_gap_source() -> None:
-    """资金口径拿不到时，这一段自己写「未形成」，不回落赔率差口径。"""
-    text = '\n'.join(_analyzer().format_fund_hot_short_tg_lines(
-        {'available': False, 'reason': 'no_exchange_pnl_rows'}, home='甲', away='乙',
-    ))
-    assert '未形成' in text
-    assert '资金来源=无（本段不回落赔率差口径）' in text
+    assert fund['market_heat_dirs'], fund
+    assert fund['market_short_dirs'], fund
+    assert fund['heat_concentration_ratio'] is not None, fund
