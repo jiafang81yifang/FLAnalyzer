@@ -4091,6 +4091,9 @@ class DeepSeekAnalyzer:
         short_scores = kwargs.get('market_short_scores')
         concentration = kwargs.get('heat_concentration_ratio')
         effective_funding = funding
+        #: 四个集合各自的实际口径（`成交量盈亏` 走资金，`赔率差` 走 31 表）。
+        score_funding: dict[str, str] = {}
+
 
         if funding == '成交量盈亏' and fund:
             heat_dirs = fund.get('market_heat_dirs')
@@ -4098,6 +4101,26 @@ class DeepSeekAnalyzer:
             short_dirs = fund.get('market_short_dirs')
             short_scores = fund.get('market_short_scores')
             concentration = fund.get('heat_concentration_ratio')
+            # 资金口径只有**方向层**数据（胜/平/负的成交量与盈亏）。逐项波胆的
+            # 成交量/挂牌量/盈亏全仓没有来源（见 `build_fund_snapshots_from_exchange`），
+            # 所以 `market_heat_scores` / `market_short_scores` 在资金口径下恒为空。
+            # 但**比分集合另有一个合法来源**：赔率差口径的 `split_hot_short`。
+            # 以前这两格被资金口径的空列表直接顶掉，于是同一场比赛：
+            #   阶段1（赔率差口径）算出市热 9/市短 13，
+            #   报告块却写「缺 market_heat_scores，未启用第 2 刀」。
+            # 两个口径回答的是不同问题（钱压在哪个方向 / 哪个比分的市均赔率更低），
+            # 方向层用资金口径、比分层缺资金数据时回落赔率差口径，不是造数：
+            # 回落用的就是报告里那张 31 表的同一列，口径写在 `score_funding` 里。
+            if not heat_scores or not short_scores:
+                parts = DeepSeekAnalyzer.split_hot_short(DeepSeekAnalyzer._raw_odds_rows(p))
+                if not heat_scores:
+                    heat_scores = [str(r['score']) for r in parts['hot']]
+                    if heat_scores:
+                        score_funding['market_heat_scores'] = '赔率差'
+                if not short_scores:
+                    short_scores = [str(r['score']) for r in parts['short']]
+                    if short_scores:
+                        score_funding['market_short_scores'] = '赔率差'
         else:
             # 赔率差口径：这四个集合由 `split_hot_short` 给出，集中度**不存在**。
             parts = DeepSeekAnalyzer.split_hot_short(DeepSeekAnalyzer._raw_odds_rows(p))
@@ -4111,6 +4134,9 @@ class DeepSeekAnalyzer:
                 short_dirs = [_score_wdl(r['score']) for r in parts['short']]
             if short_scores is None:
                 short_scores = [str(r['score']) for r in parts['short']]
+            for name in ('market_heat_dirs', 'market_heat_scores',
+                         'market_short_dirs', 'market_short_scores'):
+                score_funding[name] = '赔率差'
             # 赔率差口径自己算不出集中度：没显式给就**不放这个键**，也不放 0.0。
             # 显式给了（生产上只有资金口径会给）就照用——那不是「赔率差算出来的」，
             # 是上游算好递进来的同一个数。
@@ -4176,6 +4202,10 @@ class DeepSeekAnalyzer:
             'missing': missing,
             'dropped_buckets': dropped,
             'funding_source': effective_funding or '赔率差',
+            # 四个集合各自的实际口径：资金口径只有方向层数据，比分层在缺资金数据时
+            # 回落赔率差口径。报告要能就这一点说清楚，而不是让读者以为
+            # 「资金来源=成交量盈亏」就代表每个集合都来自成交额。
+            'score_funding': dict(score_funding),
             'dir_seen': dir_seen,
             'score_seen': score_seen,
         }
@@ -4474,6 +4504,7 @@ class DeepSeekAnalyzer:
             'disabled_stages': disabled,
             'dropped_buckets': list(built.get('dropped_buckets') or []),
             'funding_source': funding,
+            'score_funding': dict(built.get('score_funding') or {}),
             'direction_lock_applied': _lock_applied,
             'ctx': run_ctx,
             **result,
@@ -4554,6 +4585,20 @@ class DeepSeekAnalyzer:
             f' -> [{r.get("次选博弈定性") or "常规博弈留存"}]'
         )
         lines.append(f' 资金来源={funding}')
+        # 方向层走资金口径、比分层回落赔率差口径时，必须当场说清楚是哪一格。
+        # 一句「资金来源=成交量盈亏」盖住四个集合，会让读者以为市热比分也是
+        # 按成交额算的 —— 逐项波胆的成交量全仓没有来源，那个数不存在。
+        _score_funding = r.get('score_funding') if isinstance(r.get('score_funding'), dict) else {}
+        _mixed = [
+            f'{"市热" if "heat" in key else "市短"}比分取{val}口径'
+            for key, val in _score_funding.items()
+            if 'scores' in str(key) and val and val != funding
+        ]
+        if _mixed:
+            lines.append(
+                ' 比分层：' + '｜'.join(_mixed)
+                + '（逐项波胆的成交量全仓无来源；比分层用 31 表的市均−竞彩原始赔率差，与方向层口径不同）'
+            )
         if r.get('direction_lock_applied'):
             lines.append(f' 方向锁={r.get("direction_lock_applied")}（已作为候选池入参收窄，不事后改写）')
 
