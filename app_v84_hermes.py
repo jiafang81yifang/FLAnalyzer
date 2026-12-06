@@ -35781,7 +35781,8 @@ def _cs31_source_counts(provenance):
     `jc_official`。旧实现按这三个字符串逐个 `sum(...)` 也是对的——它错的地方
     不在数法，而在**数的对象**：那三个数在 API-Football 合并成功后确实算得出来，
     可同一场还有一条路径按 `books=25 / jc=31` 报数，两条路径口径不同就互相打脸。
-    现在两条路径都走这一个函数（见 `_cs31_counts_from_record`），只有一个答案。
+    报告侧因此不读 `rec['cs31_counts']`，改为按 31 表**实际进表项**现算
+    （唯一入口 `_cs31_report_counts`），只有一个答案。
 
     无法归类的标签照实单列在 `other`，绝不被静默算进「澳比」。
     """
@@ -35799,27 +35800,19 @@ def _cs31_source_counts(provenance):
     return counts
 
 
-def _cs31_counts_from_record(rec):
-    """从记录取三个来源计数：显式 `cs31_counts` 优先，否则按出处表现算。
+def _cs31_option_order():
+    """31 表建表顺序（`blade_deepseek_pipeline.JCZQ_ALL_OPTIONS`），只此一份。
 
-    记录里没有计数时**按出处表现算**，而不是返回 0——「0 项」是最容易骗人的
-    读数：数据明明用上了，却读成一项没用。出处表也没有时返回空 dict
-    （调用方据此说「未记录」），绝不补三个 0。
+    报告侧的所有 31 项遍历都必须与建表器同序，否则同一场比赛会出现两套顺序
+    （最直接的症状就是来源列标签错位）。本模块 2742 行另有一份同名常量，
+    但那是历史副本；这里显式取建表器那一份，并在导入失败时退回本模块副本
+    ——退回只是不让日志功能整体失败，顺序仍由 `tests/` 的断言钉住。
     """
-    record = rec if isinstance(rec, dict) else {}
-    raw = record.get('cs31_counts')
-    if isinstance(raw, dict) and raw:
-        counts = _cs31_source_counts({})
-        for key, value in raw.items():
-            try:
-                counts[str(key)] = int(value)
-            except (TypeError, ValueError, OverflowError):
-                continue
-        return counts
-    prov = record.get('cs31_provenance')
-    if isinstance(prov, dict) and prov:
-        return _cs31_source_counts(prov)
-    return {}
+    try:
+        from blade_deepseek_pipeline import JCZQ_ALL_OPTIONS as _order
+    except Exception:  # noqa: BLE001 - 模块缺失时退回本模块副本
+        return tuple(JCZQ_ALL_OPTIONS)
+    return tuple(_order)
 
 
 def _cs31_report_counts(rec):
@@ -35876,7 +35869,10 @@ def _cs31_report_counts(rec):
     prov_raw = record.get('cs31_provenance')
     prov = prov_raw if isinstance(prov_raw, dict) else {}
     labels: dict[str, str] = {}
-    for option in JCZQ_ALL_OPTIONS:
+    # 遍历顺序必须与 31 表建表器**同一个常量**：`build_theo_mkt_31_pack` 是按
+    # `blade_deepseek_pipeline.JCZQ_ALL_OPTIONS` 的行序建表的，这里若用本模块
+    # 同名副本，两份定义一旦有先后差异，`labels` 的覆盖顺序就与表不同。
+    for option in _cs31_option_order():
         if option in market_keys:
             labels[option] = str(prov.get(option) or 'desktop_cs')
         elif option in jc_keys:

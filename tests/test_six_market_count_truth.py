@@ -245,3 +245,61 @@ def test_case_c_jc_count_ignores_non_dict_landings() -> None:
     assert app._jc31_count({'correct_score_jc_official': None}) == 0
     assert app._jc31_count({'correct_score_jc_official': ''}) == 0
     assert app._jc31_count({'jc_score_odds': []}) == 0
+
+
+# --------------------------------------------------------------------------- #
+# D. 遍历顺序与建表器同一个常量；日志侧的计数器不允许留第二套
+# --------------------------------------------------------------------------- #
+def test_case_d_report_counts_use_the_table_body_order() -> None:
+    """`_cs31_report_counts` 遍历的顺序必须**逐项等于**建表器那一份 31 项。
+
+    顺序不同时 `labels` 的覆盖顺序与 31 表的行序不一致，来源列迟早错位。
+    三个「其它」桶在末尾这一点也要钉住（它们在 `labels` 里最容易落错位）。
+    """
+    order = tuple(app._cs31_option_order())
+    assert order == tuple(pipe.JCZQ_ALL_OPTIONS), (
+        '报告侧 31 项顺序与建表器不同：'
+        f'{order} != {tuple(pipe.JCZQ_ALL_OPTIONS)}'
+    )
+    assert order[-3:] == ('胜其它', '平其它', '负其它'), order[-3:]
+    assert len(order) == 31 and len(set(order)) == 31, order
+
+
+def test_case_d_report_counts_labels_follow_that_order() -> None:
+    """真跑一次：每一项按建表顺序被判出处，计数落在正确的标签名下。"""
+    _parsed, _jc, merged = _merged_fixture()
+    rec = _okooo_only_record()
+    counts = app._cs31_report_counts(rec)
+
+    # 25 键市均里竞彩补位的那 9 项归 `jc_official`，其余归 `desktop_cs`；
+    # 两者和必须等于 31 表里真有市场值的行数（=31）。
+    assert counts['desktop_cs'] == merged['counts']['desktop_cs'] == 22, counts
+    assert counts['jc_official'] == merged['counts']['jc_official'] == 9, counts
+    assert sum(counts.values()) == 31, counts
+
+    # 逐项判出处：竞彩补位的 9 项就是市均向量里没有的那 9 项，两者互补、不重叠。
+    jc_src = {o for o, src in merged['provenance'].items() if src == 'jc_official'}
+    assert len(jc_src) == 9, jc_src
+    assert not (jc_src & set(rec['correct_score_books_avg'])), (
+        '竞彩补位项不该同时出现在市均 25 键里', jc_src & set(rec['correct_score_books_avg'])
+    )
+    # 遍历顺序 = 建表顺序：补位项按表序出现，最后三项正是三个「其它」桶。
+    jc_in_table_order = [o for o in pipe.JCZQ_ALL_OPTIONS if o in jc_src]
+    assert set(jc_in_table_order) == jc_src, (jc_in_table_order, jc_src)
+    assert jc_in_table_order[-3:] == ['胜其它', '平其它', '负其它'], jc_in_table_order
+
+
+def test_case_d_no_second_log_side_counter_is_left_dead() -> None:
+    """日志侧的来源计数只许有一个入口：不许再留一套零调用点的「数法」。
+
+    这一轮修的就是「同一份数据多个读法」。`_cs31_source_counts` 是被调用的
+    底层；`_cs31_report_counts` 是唯一读记录的那一份。再出现一个同层函数
+    （例如按 `cs31_counts` 直接读的那种）就是第四条口径。
+    """
+    source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
+    assert 'def _cs31_counts_from_record' not in source
+    assert source.count('def _cs31_report_counts') == 1
+    assert source.count('def _cs31_source_counts') == 1
+    # 文档里指向的那个函数必须真的存在（注释不许指向不存在的名字）。
+    assert '_cs31_counts_from_record' not in source
+
