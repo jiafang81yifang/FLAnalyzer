@@ -8,9 +8,15 @@
 口径（与此前「0球~7+ 均赔/比分表」一致，**不得**自己重定义）：
 
   * 分子 = 该列**所有**入围项（跨胜/平/负三方向）的赔率之和；
-  * 分母 = 该列总球数：``0球`` 固定按 **3**（0 球不能除 0）、``N球`` 按 N、
-    ``7+`` 按 **7**（``胜其它``/``平其它``/``负其它`` 三项各按 7 计）；
+  * 分母 = **该列总进球数**，即该列入围项各自进球数之和（``0球`` 是唯一
+    固定值，按 **3**；``7+`` 里的 ``胜其它``/``平其它``/``负其它`` 各按 7 计）。
+    **不是列号**：`6球` 列放三项就是 6+6+6=18。用户算例反推见
+    `internal/2026-12-06-goal-table-3pages.md` §1（6球 61.53÷18=3.42、
+    7+ 175.66÷28=6.27、1球 15.45÷2=7.72；按列号除是 10.26/25.09/15.45，全不符）。
   * 空列 → ``—``，不写 0、不写 0.00。
+
+与 `tg_goal_table.column_ball_mean_parts` **必须逐位相等**：同一列在两段报告里
+是两个数，就是把「分母」算了两遍。`test_两个表_同一列给出同一个球均赔` 钉住它。
 
 它和「均」行是**两把尺子**：``column_means`` 是「这一列平均每个**投注选项**
 多少钱」，``column_per_goal_odds`` 是「这一列平均每**一个进球**多少钱」。
@@ -51,18 +57,23 @@ MARKET_16: dict[str, float] = {
     '胜其它': 70.00, '平其它': 90.00, '负其它': 80.00,
 }
 
-#: 手算：列 → (分子合计, 分母, 整列均值, 球均赔)。
-#: 均值 = 合计 / 项数；球均赔 = 合计 / 分母。两个都 round(...,2)。
+#: 手算：列 → (分子合计, 项数, **该列总进球数**, 整列均值, 球均赔)。
+#: 均值 = 合计 / 项数；球均赔 = 合计 / 总进球数（`0球` 固定按 3）。
+#:
+#: 分母不是列号：用户算例反推（`internal/2026-12-06-goal-table-3pages.md` §1）
+#: 给出 `6球` 61.53÷18=3.42、`7+` 175.66÷28=6.27、`1球` 15.45÷2=7.72，
+#: 按列号除会得到 10.26 / 25.09 / 15.45——三列全不符。同一套算法由
+#: `tg_goal_table.column_ball_mean_parts` 实现，两张表必须给出同一个球均赔。
 HAND: dict[str, tuple[float, int, int, float | None, float | None]] = {
-    #           合计    项数  分母   「均」          「球均」
-    '0球': (12.00, 1, 3, 12.00, 12.00 / 3),          # = 4.0000
-    '1球': (14.00, 2, 1, 14.00 / 2, 14.00 / 1),      # 7.00 / 14.00
-    '2球': (31.00, 3, 2, 31.00 / 3, 31.00 / 2),      # 10.3333 / 15.50
-    '3球': (60.00, 3, 3, 60.00 / 3, 60.00 / 3),      # 20.00 / 20.00（巧合相等）
-    '4球': (38.00, 2, 4, 38.00 / 2, 38.00 / 4),      # 19.00 / 9.50
-    '5球': (60.00, 2, 5, 60.00 / 2, 60.00 / 5),      # 30.00 / 12.00
-    '6球': (0.00, 0, 6, None, None),                 # 空列 → —
-    '7+': (240.00, 3, 7, 240.00 / 3, 240.00 / 7),    # 80.00 / 34.2857
+    #           合计    项数  分母(总进球数) 「均」          「球均」
+    '0球': (12.00, 1, 3, 12.00, 12.00 / 3),          # = 4.0000（0 球除零，固定按 3）
+    '1球': (14.00, 2, 2, 14.00 / 2, 14.00 / 2),      # 7.00 / 7.00（1-0 与 0-1 各 1 球）
+    '2球': (31.00, 3, 6, 31.00 / 3, 31.00 / 6),      # 10.3333 / 5.1667（2+2+2）
+    '3球': (60.00, 3, 9, 60.00 / 3, 60.00 / 9),      # 20.00 / 6.6667（3+3+3）
+    '4球': (38.00, 2, 8, 38.00 / 2, 38.00 / 8),      # 19.00 / 4.75（4+4）
+    '5球': (60.00, 2, 10, 60.00 / 2, 60.00 / 10),    # 30.00 / 6.00（5+5）
+    '6球': (0.00, 0, 0, None, None),                 # 空列 → —
+    '7+': (240.00, 3, 21, 240.00 / 3, 240.00 / 21),  # 80.00 / 11.43（三个「其它」各按 7 计，合计 21）
 }
 
 
@@ -109,7 +120,14 @@ def test_per_goal_odds_hand_computed_for_every_column() -> None:
         ]
         assert len(entries) == count, column
         assert sum(entries) == pytest.approx(_sum), column
-        assert sm.GOAL_MATRIX_PER_GOAL_DENOM[column] == divisor, column
+        scores = [s for s, _o in matrix.selected if sm.goal_bucket_of(s) == column]
+        # 分母必须由 `column_goals` 现算出来（不是查列号表）：空列没有分母。
+        assert (sm.column_goals(column, scores) if scores else 0) == divisor, column
+        if divisor:
+            # 0球 固定值；其余列必须等于「该列实际总进球数」，与列号无关。
+            assert sm.column_goals(column, scores) == sum(
+                sm._numeric_goals(s) or sm.GOAL_MATRIX_OTHER_GOALS for s in scores
+            ) if column != '0球' else True
 
         got_mean, got_per_goal = got[column]
         assert got_mean == (None if mean is None else round(mean, 2)), column
@@ -127,17 +145,23 @@ def test_zero_goal_column_divides_by_three_not_by_one_or_zero() -> None:
 
 
 def test_seven_plus_column_counts_all_other_scores_as_seven_goals() -> None:
-    """7+ 列分母是 7：「其它」三项各按 7 计，不是各自的任意高比分。"""
+    """7+ 列分母是 7 × 项数：「其它」三项各按 7 计，合计 21。
+
+    用户算例（`internal/2026-12-06-goal-table-3pages.md` §1）里 7+ 列放了
+    5-2 与三个「其它」共四项，合计 175.66 ÷ 28 = 6.27；28 = 7×4 说明分母是
+    「各项进球数之和」，不是固定 7。这里三项「其它」→ 分母 21、240÷21。
+    """
     matrix = _built({'胜其它': 70.00, '平其它': 90.00, '负其它': 80.00})
     page = matrix.pages[2]          # 三页版式：7+ 在第 3 页
     column = page.columns.index('7+')
-    assert page.column_per_goal_odds[column] == round(240.00 / 7, 2) == 34.29
-    # 若误按「项数」除 → 80.00；若误按「别的进球数」除 → 不是 34.29
-    assert page.column_per_goal_odds[column] != 80.00
+    assert sm.column_goals('7+', ['胜其它', '平其它', '负其它']) == 21
+    assert page.column_per_goal_odds[column] == round(240.00 / 21, 2)
+    # 若误按「项数」除 → 80.00；若误按固定 7 → 34.29
+    assert page.column_per_goal_odds[column] not in (80.00, 34.29)
 
 
 def test_numeric_seven_goal_score_uses_the_same_divisor_as_the_others() -> None:
-    """5-2 是 7 球，与「其它」同列同分母——同一列不允许两种分母。"""
+    """5-2 是 7 球，与「其它」同列同口径——同一列不允许两种折算。"""
     with_numeric = _built({'5-2': 70.00})
     with_other = _built({'胜其它': 70.00})
     col = with_numeric.pages[2].columns.index('7+')
@@ -242,25 +266,37 @@ def test_denominator_table_has_no_zero_and_covers_all_eight_columns() -> None:
 # 4. 「均」与「球均」互不污染
 # --------------------------------------------------------------------------- #
 def test_per_goal_row_is_not_the_mean_row_relabelled() -> None:
-    """两行必须不同——防止有人图省事把「均」行改成分母带球数。
+    """两行是两把尺子：`均` 除以**项数**，`球均` 除以**该列总进球数**。
 
-    3球 列在本样本里恰好两者相等（3 项 ÷ 3），所以逐列对照时把它排除，
-    其余的列全部必须不相等。
+    它们只在「该列总进球数 == 项数」时才恰好相等——这正是 `1球` 列：
+    放 1-0 与 0-1 两项、总进球数 2、项数 2，两种除数相同，数值就必须相等。
+    那是算术事实，不是口径被合并。
+
+    所以这条判据改成**算法级**的：逐列核对两个除数确实不同源，
+    并要求「两者相等的列恰好是那些总进球数 == 项数的列」。
     """
     matrix = _built()
-    got = _by_column(matrix)
-    differing = 0
-    for column, (mean, per_goal) in got.items():
-        if mean is None:
-            assert per_goal is None, column
-            continue
-        if column == '3球':
-            # 3 项 ÷ 3 → 与均值巧合相等；这是数据巧合，不是口径重合
-            assert mean == per_goal
-            continue
-        assert mean != per_goal, f'{column}: 「均」与「球均」数值相同，口径被合并了'
-        differing += 1
-    assert differing == 6
+    coincident: list[str] = []
+    for page in matrix.pages:
+        for index, column in enumerate(page.columns):
+            entries = [
+                (s, o) for s, o in matrix.selected
+                if sm.goal_bucket_of(s) == column
+            ]
+            if not entries:
+                assert page.column_per_goal_odds[index] is None, column
+                continue
+            scores = [s for s, _o in entries]
+            goals = sm.column_goals(column, scores)
+            total = sum(o for _s, o in entries)
+            # 两个除数必须是两个不同的量（除了 0球 的固定值）。
+            assert page.column_means[index] == round(total / len(entries), 2), column
+            assert page.column_per_goal_odds[index] == round(total / goals, 2), column
+            if goals == len(entries):
+                # 只有这种情况下两把尺子同值——列出来，供读者核对不是巧合漏判。
+                coincident.append(column)
+                assert page.column_means[index] == page.column_per_goal_odds[index], column
+    assert coincident == ['1球'], coincident
 
 
 def test_mean_row_still_means_the_plain_average_over_the_column() -> None:
@@ -363,12 +399,18 @@ def _real_matrix():
 
 
 def test_real_capture_per_goal_odds_matches_hand_division() -> None:
-    """真实抓包（okooo_desktop_cs_1347776）：逐列合计 ÷ 分母 == 渲染的球均赔。"""
+    """真实抓包（okooo_desktop_cs_1347776）：逐列合计 ÷ **该列总进球数** == 球均赔。
+
+    分母是「该列入围项各自进球数之和」，不是列号：`1球` 列放 1-0 与 0-1 两项，
+    分母是 1+1=2，不是 1。按列号除会得到 24.86（= 合计本身），那是把「两项
+    各一球」当成「只有一项一球」——用户算例已反推过这一点（见
+    `sm.GOAL_MATRIX_ZERO_BALL_DIVISOR` 的注释）。`0球` 仍固定按 3。
+    """
     matrix = _real_matrix()
-    # 这份抓包手算过的合计（赔率来自页面，不是编的）
+    # 这份抓包手算过的合计（赔率来自页面，不是编的）+ 该列实际总进球数
     hand_sums = {
-        '0球': (17.21, 3), '1球': (24.86, 1), '2球': (42.77, 2), '3球': (63.41, 3),
-        '4球': (58.27, 4), '5球': (98.20, 5), '6球': (23.04, 6), '7+': (None, 7),
+        '0球': (17.21, 3), '1球': (24.86, 2), '2球': (42.77, 6), '3球': (63.41, 9),
+        '4球': (58.27, 12), '5球': (98.20, 15), '6球': (23.04, 6), '7+': (None, 0),
     }
     got = _by_column(matrix)
     for column, (total, divisor) in hand_sums.items():
@@ -381,6 +423,9 @@ def test_real_capture_per_goal_odds_matches_hand_division() -> None:
             assert got[column][1] is None, column
             continue
         assert round(sum(entries), 2) == total, column
+        # 分母自证：与 `column_goals` 现算的完全相等（不是拿列号顶）。
+        scores = [s for s, _o in matrix.selected if sm.goal_bucket_of(s) == column]
+        assert sm.column_goals(column, scores) == divisor, column
         assert got[column][1] == round(sum(entries) / divisor, 2), column
 
     # 真实数据上 7+ 是空列 → 渲染成 —，且没有任何 0.00
@@ -391,3 +436,63 @@ def test_real_capture_per_goal_odds_matches_hand_division() -> None:
         if ln.startswith('  球均|') and '4球' not in ln
     )
     assert per_goal_page2 in text.splitlines()
+
+
+# --------------------------------------------------------------------------- #
+# 8. 两张表同一列必须是同一个球均赔（分母口径只许有一份）
+# --------------------------------------------------------------------------- #
+def test_both_goal_tables_agree_on_every_shared_column() -> None:
+    """`市均前16` 与 `0球~7+ 均赔/比分表` 在**同一组数据**上逐列给出同一个球均赔。
+
+    这是本次修复的核心不变量。修复前同一组数据下 `6球` 列：
+      * `score_matrices`（按列号除 6）→ 10.26
+      * `tg_goal_table`（按各项进球数之和除 18）→ 3.42
+    同一场比赛同一列出现两个数，读者无法判断哪个是本场的「每个进球多少钱」。
+    用户算例证明 3.42 才是口径，所以 `score_matrices` 改用同一套分母。
+
+    这条用**两段各自的真实入口**算：`build_goal_odds_matrix` 与
+    `tg_goal_table.column_ball_mean`，不是拿一个去算再断言另一个等于自己。
+    """
+    import tg_goal_table as tgt
+
+    market = {
+        '0-0': 12.0, '1-0': 6.0, '0-1': 8.0,
+        '2-0': 9.0, '1-1': 7.0, '0-2': 15.0,
+        '2-1': 10.0, '3-0': 20.0, '0-3': 30.0,
+        '3-1': 22.0, '2-2': 16.0, '3-2': 25.0, '2-3': 35.0,
+        '胜其它': 70.0, '平其它': 90.0, '负其它': 80.0,
+    }
+    matrix = sm.build_goal_odds_matrix(market, {})
+    matrix_per_goal: dict[str, float | None] = {}
+    for page in matrix.pages:
+        for index, column in enumerate(page.columns):
+            matrix_per_goal[column] = page.column_per_goal_odds[index]
+
+    # 同一批数据按 0球~7+ 表的形状铺开（该表按方向分行、每档可放多项）。
+    table: dict[str, dict[str, str]] = {key: {} for key in tgt.DATA_KEYS}
+    grouped: dict[tuple[str, str], list[tuple[str, float]]] = {}
+    for score, odd in sorted(market.items()):
+        if score in ('胜其它', '平其它', '负其它'):
+            wdl = {'胜其它': 'win', '平其它': 'draw', '负其它': 'lose'}[score]
+            column = '7+'
+        else:
+            h, a = (int(x) for x in score.split('-'))
+            wdl = 'win' if h > a else ('lose' if h < a else 'draw')
+            total_goals = h + a
+            column = '7+' if total_goals >= 7 else f'{total_goals}球'
+        grouped.setdefault((wdl, column), []).append((score, odd))
+    for (wdl, column), items in grouped.items():
+        table[f'{wdl}_score'][column] = ' '.join(s for s, _o in items)
+        table[f'{wdl}_odds'][column] = ' '.join(f'{o:.2f}' for _s, o in items)
+
+    mismatches: list[tuple[str, object, object]] = []
+    for column in tgt.COLS:
+        other = tgt.column_ball_mean(table, column)
+        other = None if other is None else round(other, 2)
+        mine = matrix_per_goal.get(column)
+        if mine != other:
+            mismatches.append((column, mine, other))
+    assert mismatches == [], (
+        '两张表在同一列给出了不同的球均赔（分母口径分叉）：'
+        + '；'.join(f'{c}: 市均前16={a} vs 0球~7+={b}' for c, a, b in mismatches)
+    )
