@@ -231,6 +231,14 @@ def test_line_two_omits_the_pair_comparison_without_a_second_score() -> None:
     assert '首选与次选的差' not in crit, crit
 
 
+def test_zero_diff_is_boundary_not_opposite_signs() -> None:
+    """差恰为 0 是「边界」，既不同号也不是符号相反——不许被算成后者。"""
+    pack = _pack({'0-0': 0.0, '0-1': -3.38, '1-2': 9.72})
+    crit = _critical('\n'.join(_lines(pack)))
+    assert '首选与次选的差符号相反' not in crit, crit
+    assert '边界，两边都不算' in crit, crit
+
+
 # --------------------------------------------------------------------------- #
 # 3. 反向验证：把开关删掉，主守卫必须红
 # --------------------------------------------------------------------------- #

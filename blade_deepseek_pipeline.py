@@ -7835,6 +7835,12 @@ class DeepSeekAnalyzer:
                     f'首选与次选的差同号（{pair_diffs}），两者归属同一侧，'
                     f'首选被选错不是两侧符号打架'
                 )
+            elif 0.0 in (f_first_diff, f_second_diff):
+                # 差恰为 0 是「边界」，两边都不算——它不是符号相反的一种。
+                bits2.append(
+                    f'首选与次选的差为 {pair_diffs}，其中一项恰为 0（边界，两边都不算），'
+                    f'不构成符号相反'
+                )
             else:
                 bits2.append(
                     f'首选与次选的差符号相反（{pair_diffs}），两者分属市热与市短两侧'
