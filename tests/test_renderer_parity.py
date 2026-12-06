@@ -214,7 +214,7 @@ def _market_minus_theory_extract(text: str) -> dict[str, float]:
 
 
 # --------------------------------------------------------------------------- #
-# 4) 三套比分矩阵：Markdown（桌面）与 Telegram（分页）
+# 4) 比分矩阵：Markdown（桌面）与 Telegram（分页）
 # --------------------------------------------------------------------------- #
 def _matrix_source() -> dict[str, Any]:
     market = {sc: 10.0 for sc in sm.THIRTY_ONE_SCORES}
