@@ -237,7 +237,17 @@ def test_emit_scrubs_a_non_finite_judgment_and_still_says_why(
     if '非有限值·未形成' in body:
         tail = body.split('DeepSeek 数据分析研判报告', 1)[-1]
         assert tail.strip(), 'judgment section blanked by scrubbing'
-        assert '未形成' in tail, tail[:120]
+        # 清洗后这一段必须有**实质内容**，不能只剩一个占位符。
+        #
+        # 原先这里断言 `'未形成' in tail`，靠的是「清洗把它写成未形成」。现在
+        # 研判段末尾还会接上引擎读数的确定性三步链（2026-12-06 的补链机制），
+        # 正文本身是完整的，`未形成` 不一定出现——那就不是「被清成占位」了。
+        # 所以判据改成「有内容」：要么点名未形成，要么有实质读数（三步链 / 首选）。
+        assert (
+            '未形成' in tail
+            or '三步批判性推理' in tail
+            or '首选比分' in tail
+        ), tail[:200]
 
 
 def test_e10_detects_a_refusal_only_body() -> None:

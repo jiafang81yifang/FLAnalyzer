@@ -165,9 +165,13 @@ def test_pin_match_title_first_puts_the_title_line_above_the_gap_banner(
 
     调用点在两处 HTML 兜底里（渲染器崩了 / 渲染器返回空串）。`send_tg` 按
     「首行是不是比赛抬头」决定把 `[n/m]` 分页标记挂在抬头前还是后：抬头不在
-    首行时，`[1/6]` 会顶在缺口横幅上面，用户第一眼看到的是分页标记和警告。
+    首行时，`[1/6]` 会顶在它上面，用户第一眼看到的是分页标记和警告。
     纯文本重排，不注入任何标签——所以这条用例断言的首行是 `[周五002] …`，
     不是 `<b>[周五002] …`。
+
+    函数名里的「gap banner」是它的历史由来（那段横幅曾经排在抬头之前）；
+    横幅已按用户 2026-12-06 的要求整段关闭，但这**仍然是**它的作用——
+    兜底路径还会在抬头之前插入「研判方法论不合格」等披露块。
     """
     lock = {'locked': True, 'direction': '胜', 'scores': ['2-1', '1-0'], 'source': 'operator'}
 
@@ -183,11 +187,11 @@ def test_pin_match_title_first_puts_the_title_line_above_the_gap_banner(
     # HTML 兜底会把抬头行包进 `<b>`，所以先剥掉那一对标签再判首行。
     first_line = first_line.removeprefix('<b>').removesuffix('</b>')
     assert first_line.startswith('['), (
-        f'首行不是比赛抬头（{first_line[:80]!r}）——抬头没有前置，分页标记会挂在缺口横幅上'
+        f'首行不是比赛抬头（{first_line[:80]!r}）——抬头没有前置，分页标记会挂在披露块上'
     )
     # 首行逐字符就是那一条抬头（常量手抄，不由渲染器现算）。
     assert first_line == '[周五002] 海登海姆 vs 纽伦堡 2026-11-28 03:30', first_line
-    assert '本场缺口' in body, '缺口横幅被整段丢了：这个函数只该重排，不该删内容'
+    assert '本场缺口' not in body, '缺口横幅已关闭，这个函数不该把它搬回来'
     assert '【31项市均×竞彩对比表】' in body, '31 表被丢了'
     # HTML 兜底这条路仍然是 HTML，但粗体只覆盖抬头行，不覆盖全篇。
     assert body.count('<b>') == 1, f'粗体不该盖住整份报告：{body[:300]}'
@@ -406,10 +410,14 @@ def test_english_markers_survive_in_the_delivered_report(
 def test_the_gap_banner_survives_without_the_six_market_sanitizer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    """`sanitize_six_market_tg_text` 当年撕的是「缺六盘口」刷屏，现在那是披露横幅。
+    """`sanitize_six_market_tg_text` 当年撕的是「缺六盘口」刷屏。
 
-    #22 之后缺口只剩顶部一条横幅（逐块盘口节已下线），不是刷屏。
-    这条用例证明：删掉该函数后，横幅仍然在、且只有一份（不是被撕掉，也不是重复）。
+    #22 之后缺口只剩顶部一条横幅（逐块盘口节已下线）；2026-12-06 用户又要求
+    连那一段也关掉。所以这条用例现在的断言是**反向**的：删掉那个 sanitizer
+    之后，六盘口缺的情况也不会在正文里刷屏，更不会凭空长回一个缺口段。
+
+    缺口数据本身没丢：它仍在提示词与控制台日志里，由
+    `tests/test_gap_banner_summary.py` 与 `tests/test_always_send_policy.py` 钉着。
     """
     rec = _record()
     rec['six_market_mobile'] = {k: None for k in (
@@ -417,13 +425,11 @@ def test_the_gap_banner_survives_without_the_six_market_sanitizer(
         'total_goals_odds', 'htft_odds')}
     _payloads, texts = _emit(monkeypatch, tmp_path, rec)
     body = _text(texts)
-    assert '本场缺口（先说清楚，不影响出报）' in body, '缺口横幅被整条撕掉了'
-    assert body.count('· 六盘口缺：') == 1, (
-        f'六盘口缺的披露应当恰好一条，实际 {body.count("· 六盘口缺：")}：{body[:800]}'
+    assert body.strip(), '正文不许因为缺盘口整份消失'
+    assert '本场缺口' not in body, '该段已按用户 2026-12-06 的要求整段关闭'
+    assert body.count('· 六盘口缺：') == 0, (
+        f'缺口行不许回到正文，实际 {body.count("· 六盘口缺：")} 条：{body[:800]}'
     )
-    # 六块盘口在事实板里每块一行，不是刷屏。
-    for label in ('亚盘让球', '大小球', '胜平负', '竞彩让球', '总进球', '半全场'):
-        assert label in body, label
 
 
 def test_direction_lock_restriction_does_not_delete_other_directions_evidence() -> None:
