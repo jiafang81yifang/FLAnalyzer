@@ -1646,15 +1646,22 @@ def format_matrices_tg_messages(
     矩阵层的 MatrixIntegrityError 在这里被翻译成报告已有的
     「未形成（原因）」口径，其余段落不受影响；绝不打印半张表。
 
-    每个分页块末尾追加 heat_seats 口径脚注（``HEAT_SEATS_DEFINITION_NOTE``），
-    读者不必翻代码就知道这列是什么、以及它还没被裁决。
+    heat_seats 口径脚注（``HEAT_SEATS_DEFINITION_NOTE``）**只挂末页**：
+    它解释的是「热」这一列，而三页共用同一张表头、同一列的语义。挂在每一页
+    末尾时，同一句解释在一份报告里出现三次（实测 3×），而读者翻到第 2 页
+    也已经从第 1 页读过了。末页是读者读完这一整段的最后一行，把口径留在这里，
+    既没有丢信息，也没有重复。
     """
     try:
         bundle = build_matrices_from_rec(rec, match_id=match_id)
     except MatrixIntegrityError as exc:
         return [f"🎯【比分矩阵】\n  未形成（{exc}）"]
     pages = format_matrices_telegram(bundle, max_len=max_len)
-    return [f"{page}\n\n  · {HEAT_SEATS_DEFINITION_NOTE}" for page in pages]
+    # 末页带脚注，其余页原样：跨页的重复不是「重挂表头」，而是一整句解释。
+    return [
+        f"{page}\n\n  · {HEAT_SEATS_DEFINITION_NOTE}" if index == len(pages) - 1 else page
+        for index, page in enumerate(pages)
+    ]
 
 
 if __name__ == "__main__":

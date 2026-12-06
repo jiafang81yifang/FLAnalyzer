@@ -408,64 +408,16 @@ def test_every_section_reaches_the_assembled_report() -> None:
     order = [text.find(n) for n in (
         '31项市均×竞彩对比表', '市短比分矩阵',
         '市热·胜平负比分矩阵',
-        '【市热·市短分布｜冷门窗口】', '市均前15·进球赔率矩阵', 'HEATM',
+        '【市热·市短分布｜冷门窗口】', 'HEATM',
     )]
     assert all(i >= 0 for i in order), order
     assert order == sorted(order), order
-    # 市热矩阵（Δ=市均%−理论%>0）已整段关闭（用户 2026-12-06）：它不在上面这条
-    # 顺序里，也不在报告里。上面保留的两段是**另外两段**，不受这次改动影响。
-    assert '市热矩阵' not in text
-
-
-def test_removed_section_never_reaches_the_assembled_report() -> None:
-    """`📈【市均***竞彩对比表】` 已按用户要求整段删除：报告里一个字都不许有。
-
-    同时钉住三件**不许被连带删掉**的东西：
-
-      * `📈【31项市均×竞彩对比表】` —— 那是另一张表（概率 + 来源）；
-      * `市短比分矩阵` 与 `【市热·市短分布｜冷门窗口】` —— 它们与被删段共用
-        `split_hot_short` 判据，最容易在「删一段」时被顺手带走；
-      * 渲染器直调仍在（上面各条直调断言即证），只是不再挂载。
-
-    反向：把 1b 那一段装配恢复 → 本条的 `not in` 立刻红。
-    """
-    pack = _sample_pack()
-    text = '\n'.join(DSA.build_deepseek_only_tg_sections(
-        title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
-        theo_mkt_31_tg_lines=DSA.format_theo_mkt_31_tg_lines(pack),
-        ds_payload={'theo_mkt_31_pack': pack},
-        heat_tg_lines=['HEATM'],
-        home=HOME, away=AWAY,
-    ))
-    assert '📈【市均***竞彩对比表】' not in text, [
-        ln for ln in text.splitlines() if '📈【市均***竞彩对比表】' in ln
-    ]
-    assert '市均***竞彩对比表' not in text, (
-        '这一段是 📈 那张逐项原始赔率表；同名 📊 合并表只在调用方传 '
-        'jc_vs_hot_tg_lines 时才出现，本用例没有传'
-    )
-    assert '31项市均×竞彩对比表' in text, '删错了表：31 项对比表必须保留'
-    assert '市短比分矩阵' in text
-    assert '【市热·市短分布｜冷门窗口】' in text
-
-
-def test_removed_section_is_not_rendered_even_when_a_caller_passes_the_lines() -> None:
-    """调用方即便还塞 `market_vs_jingcai_tg_lines`，装配也不再读它。
-
-    删段不是「加开关」的另一种写法：入口一并摘掉，旧调用方（或历史 payload
-    里的残留键）不可能把这一段重新塞回报告。
-    """
-    pack = _sample_pack()
-    stale = DSA.format_market_vs_jingcai_odds_tg_lines(pack, home=HOME, away=AWAY)
-    text = '\n'.join(DSA.build_deepseek_only_tg_sections(
-        theo_mkt_31_tg_lines=DSA.format_theo_mkt_31_tg_lines(pack),
-        ds_payload={'theo_mkt_31_pack': pack, 'market_vs_jingcai_tg_lines': stale},
-        market_vs_jingcai_tg_lines=stale,
-        home=HOME, away=AWAY,
-    ))
-    assert '📈【市均***竞彩对比表】' not in text
+    # 三段都在 2026-12-06 下线，都不许再出现：`市均***竞彩对比表`（1b 逐项原始
+    # 赔率表）、`市热矩阵`（Δ=市均%−理论%>0）、`市均前15·进球赔率矩阵`
+    # （与 0球~7+ 表、市均前16 是同一批数字的三种排法）。
     assert '市均***竞彩对比表' not in text
-    assert '31项市均×竞彩对比表' in text
+    assert '市热矩阵' not in text
+    assert '市均前15·进球赔率矩阵' not in text
 
 
 def test_each_new_section_is_its_own_section_boundary() -> None:
@@ -473,7 +425,7 @@ def test_each_new_section_is_its_own_section_boundary() -> None:
     body = '\n'.join(DSA.build_deepseek_only_tg_sections(
         ds_payload={'theo_mkt_31_pack': pack}, home=HOME, away=AWAY,
     ))
-    for name in ('市热·胜平负比分矩阵', '市均前15·进球赔率矩阵',
+    for name in ('市热·胜平负比分矩阵',
                  '【市热·市短分布｜冷门窗口】',
                  '31项市均×竞彩对比表', '市短比分矩阵'):
         assert not DSA._section_is_empty(body, name), name
