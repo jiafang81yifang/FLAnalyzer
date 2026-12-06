@@ -5527,7 +5527,12 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def build_market_goal_top_matrix(pack: Any = None, **kwargs: Any) -> dict[str, Any]:
-        """市均从低到高取前 15 项（含市短），按进球数分列成两页。"""
+        """**展示用**：市均从低到高取前 15 项（含市短），按进球数分列成两页。
+
+        这张表只铺格子，不产出判断（用户 2026-12-06 确认「市均前15」是展示）。
+        市热/市短一律问 `split_hot_short`；本函数的 `selected` / `lowest` /
+        `low_mean` 等字段只供渲染，不许被任何判定读。
+        """
         p = pack if isinstance(pack, dict) else {}
         rows = [r for r in DeepSeekAnalyzer._raw_odds_rows(p) if r['market'] is not None]
         top_n = int(kwargs.get('top_n') or DeepSeekAnalyzer.MARKET_GOAL_TOP_N)
@@ -6801,29 +6806,29 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def hot_top8_scores(info: Any) -> dict[str, Any]:
-        """取本场的「市热全列」：市均赔率最低的 8 个比分。
+        """**展示用**：本场市均赔率最便宜的 8 个比分（`display_only=True`）。
 
-        **这是全仓唯一一处「市热前 8 比分」的取数口。** 四个
-        `evaluate_result_in_hot_top8` 调用点、复盘报告、学习报告、
-        Streamlit 指标全部读它，不许各自再写一份排序——同一信息两个来源，
-        两处命中率迟早互相矛盾，那种 bug 比空桩更难查。
+        **这不是「市热」，也不许参与任何判断。** 用户 2026-12-06 的硬约束：
+        市均赔率低只说明庄家把这个比分定价便宜，不等于钱压在它身上。所以
+        这张榜只能铺格子/排版，结论（是否命中、是否在市热、是否候选、是否
+        进池）一律要看 `split_hot_short`——那边问的是 `市均 − 竞彩` 的符号。
 
-        名单来源与 `app_v84_hermes._heat_ranking_rows` **逐个键对齐**（那个
-        函数是六步收敛与方向计数用的同一份市热榜）：
-          1. `score_market_heat.ranking`（手机/澳客波胆页的合法市均热榜）
+        历史包袱：函数名与返回键里的 `hot` 是旧口径残留，落盘键
+        `hot_top8_result` 也不许改名（会破历史数据）。名字里的 `hot` 在这里
+        只表示「牌面最便宜」，不表示「市热」。
+
+        名单来源（只读既有数据，**不重算热度**）：
+          1. `score_market_heat.ranking`（手机/澳客波胆页的合法市均榜）
           2. `heat_top8`（历史遗留短名单）
           3. `heat_ranking`（payload 内同一份榜的另一个键）
-        只读既有数据，**不重算热度**。
 
         口径：
-          * 热度 = 1/赔率，所以「热」= 市均赔率低；取全部可用行里最热的 8 个。
-            上游本来就按热度排好，再排一次只保证「前 8 = 最热 8」，并列按
-            比分排，结果可复现；
+          * 排序键 = 1/赔率（市均赔率越低越靠前），并列按比分排，结果可复现；
           * 赔率必须 > 1：缺失、非数、≤1 一律不进榜（缺就是缺，不拿 0 顶替）。
 
-        返回 `{'available', 'rows', 'scores', 'source', 'reason'}`。
+        返回 `{'available', 'rows', 'scores', 'source', 'reason', 'display_only'}`。
         `available=False` 时 `reason` 说明是「没有这个键」还是「有键但没有
-        可解析的行」——调用方据此区分「无榜不计入」与「该去修抓取」。
+        可解析的行」——调用方据此区分「无榜」与「该去修抓取」。
         """
         holder = info if isinstance(info, dict) else {}
         raw: Any = None
@@ -6842,7 +6847,8 @@ class DeepSeekAnalyzer:
                     break
         if raw is None:
             return {'available': False, 'rows': [], 'scores': [], 'source': '',
-                    'reason': 'heat 榜为空或缺失（score_market_heat/heat_top8/heat_ranking 均无）'}
+                    'display_only': True,
+                    'reason': '市均最便宜榜为空或缺失（score_market_heat/heat_top8/heat_ranking 均无）'}
         rows: list[dict[str, Any]] = []
         for item in list(raw):
             score = ''
@@ -6866,41 +6872,54 @@ class DeepSeekAnalyzer:
             rows.append({'score': score, 'odds': number, 'heat': 1.0 / number})
         if not rows:
             return {'available': False, 'rows': [], 'scores': [], 'source': source,
-                    'reason': 'heat 榜没有可解析的比分/赔率行'}
-        # 热度降序、同热度比分升序：结果确定，不受上游列表顺序影响。
-        rows.sort(key=lambda row: (-row['heat'], row['score']))
+                    'display_only': True,
+                    'reason': '最便宜榜没有可解析的比分/赔率行'}
+        # 赔率升序（= 最便宜在前）、同价按比分升序：结果确定，不受上游顺序影响。
+        rows.sort(key=lambda row: (row['odds'], row['score']))
         rows = rows[:8]
         return {'available': True, 'rows': rows, 'source': source, 'reason': '',
+                'display_only': True,
                 'scores': [row['score'] for row in rows]}
 
     @staticmethod
     def evaluate_result_in_hot_top8(info: Any, actual_score: Any = None) -> dict[str, Any]:
-        """赛果是否落在本场「市热全列」（市均赔率最低的 8 个比分）里。
+        """赛果是否落在本场「市热全列」——**判据只问 `split_hot_short`**。
 
-        调用点一律按 `(info, actual_score)` 两个参数传；这里保留
-        `actual_score` 的默认值只为让位置/关键字两种写法都能进来，**不改变
-        语义**：没有赛果就无从判定，返回 `available=False`。
+        用户 2026-12-06 的硬约束：判决不许建立在「市均赔率最低前 N」上。
+        市均赔率低只说明庄家把这个比分定价便宜，不等于钱压在它身上；把
+        「最便宜前 8」当市热判据，005 海伦芬 vs 坎布尔 就会把实际比分 2-1
+        （市均 16.47、11 项市热里第 6 位）判成「不在市热全列」。所以这里
+        改成问全仓唯一判据 `split_hot_short`（`市均 − 竞彩` 的符号：>0 市热、
+        <0 市短、=0 边界、缺赔 missing），与复盘归因 `attribute_actual_score`
+        同一份口径。
 
-        **不要再把它改回一行 `return {'available': False, ...}`**：那正是
-        缺陷的本体——方法体只剩桩值时，四个调用点全部 TypeError 被
-        `except Exception` 吞掉，「市热全列」命中率一次都没算出来，日志里
-        永远只剩「无矩阵」。`tests/test_hot_top8_result.py` 的三条守卫钉住它
-        真的在算，`test_evaluate_result_in_hot_top8_is_not_a_stub` 钉住它
-        不会退化成桩。
+        「市均最便宜前 8」仍然存在，但只作为**展示**存在：
+        `hot_top8_scores` 带 `display_only=True`，本函数的返回值把它放在
+        `market_cheapest8` 这个自报口径的键里，**绝不参与判定**。
 
-        返回键（四个调用点全部用到，少一个就会让下面某个 `get` 落空）：
-          available    榜单存在**且**拿到了可判定的赛果（False = 本场不计入命中率）
-          in_hot8      三态语义，必须能区分「没数据」与「没命中」：
-                        没有榜单 / 没有赛果 → False + available=False（无矩阵不计入）
-                        有榜单、未命中     → False + available=True
-                        有榜单、命中       → True  + available=True
-          rank         actual 在榜里的位次（1 起），不在榜为 0
-          actual_score 归一化后的赛果（`1:1` → `1-1`）
-          hot8 / hot8_count / source / reason
+        落盘键名 `hot_top8_result` 与返回键 `in_hot8` / `rank` / `hot8` /
+        `hot8_count` 都不改名（历史数据与下游都在读），只改它们背后的判据。
+
+        返回键：
+          available         有 31 全表、有可判定的赛果、且该比分两侧赔率齐全
+                            （False = 本场不计入命中率）
+          in_hot8           三态语义，必须能区分「没数据」与「没命中」：
+                              无 31 全表 / 无赛果 / 缺赔 → False + available=False
+                              在市热组                 → True  + available=True
+                              有差但不在市热组         → False + available=True
+          rank              在市热组内的位次（差降序，1 起），不在为 0
+          diff              `市均 − 竞彩` 原始赔率差（判据本身），缺赔为 None
+          hot8 / hot8_count 市热组比分（差降序）与其项数
+          market_cheapest8  展示用的「市均最便宜前 8」，不参与判定
+          basis             判据自报：`split_hot_short`
         """
-        board = DeepSeekAnalyzer.hot_top8_scores(info)
         actual = _norm_score(actual_score)
-        if not board.get('available'):
+        # 展示榜独立取：它只铺格子，判据不看它。
+        display = DeepSeekAnalyzer.hot_top8_scores(info)
+        cheapest = [str(row.get('score') or '') for row in (display.get('rows') or [])]
+        pack = DeepSeekAnalyzer.record_31_pack(info)
+        rows = DeepSeekAnalyzer._raw_odds_rows(pack) if pack else []
+        if not rows or not any(r.get('diff') is not None for r in rows):
             return {
                 'available': False,
                 'in_hot8': False,
@@ -6908,31 +6927,62 @@ class DeepSeekAnalyzer:
                 'actual_score': actual,
                 'hot8': [],
                 'hot8_count': 0,
-                'source': board.get('source') or '',
-                'reason': board.get('reason') or '市热全列未形成',
+                'market_cheapest8': cheapest,
+                'diff': None,
+                'basis': 'split_hot_short',
+                'source': 'split_hot_short',
+                'reason': '没有可判定的 31 全表（市均−竞彩 全缺）',
             }
-        scores = list(board.get('scores') or [])
+        parts = DeepSeekAnalyzer.split_hot_short(rows)
+        hot_rows = sorted(
+            parts['hot'],
+            key=lambda r: (-float(r.get('diff') or 0.0), score_sort_key(r.get('score'))),
+        )
+        hot_scores = [str(r.get('score') or '') for r in hot_rows]
         if not actual:
-            # 榜单在、但没有可判定的赛果：同样不计入命中率，且不改写赛果。
+            # 表在、但没有可判定的赛果：同样不计入命中率，且不改写赛果。
             return {
                 'available': False,
                 'in_hot8': False,
                 'rank': 0,
                 'actual_score': '',
-                'hot8': scores,
-                'hot8_count': len(scores),
-                'source': board.get('source') or '',
+                'hot8': hot_scores,
+                'hot8_count': len(hot_scores),
+                'market_cheapest8': cheapest,
+                'diff': None,
+                'basis': 'split_hot_short',
+                'source': 'split_hot_short',
                 'reason': '没有可判定的完场比分',
             }
-        rank = scores.index(actual) + 1 if actual in scores else 0
+        row = next((r for r in rows if str(r.get('score') or '') == actual), None)
+        diff = row.get('diff') if isinstance(row, dict) else None
+        if row is None or diff is None:
+            # 缺赔就是缺：不知道，不是「不在市热」。
+            return {
+                'available': False,
+                'in_hot8': False,
+                'rank': 0,
+                'actual_score': actual,
+                'hot8': hot_scores,
+                'hot8_count': len(hot_scores),
+                'market_cheapest8': cheapest,
+                'diff': None,
+                'basis': 'split_hot_short',
+                'source': 'split_hot_short',
+                'reason': '实际比分缺市均或竞彩赔率，无法判定',
+            }
+        rank = hot_scores.index(actual) + 1 if actual in hot_scores else 0
         return {
             'available': True,
             'in_hot8': bool(rank),
             'rank': rank,
             'actual_score': actual,
-            'hot8': scores,
-            'hot8_count': len(scores),
-            'source': board.get('source') or '',
+            'hot8': hot_scores,
+            'hot8_count': len(hot_scores),
+            'market_cheapest8': cheapest,
+            'diff': diff,
+            'basis': 'split_hot_short',
+            'source': 'split_hot_short',
             'reason': '',
         }
 
@@ -7779,43 +7829,9 @@ class DeepSeekAnalyzer:
                 'hit_rate_pct': (entry['hit'] / denominator * 100.0) if denominator else None,
             }
         return out
-        """统计「赛果落在市热全列」的比例。
-
-        这是复盘报告、学习报告、Streamlit 指标三处读的**唯一**统计口。
-
-        **分母只算有矩阵的场次**：没有市热榜单的场次不进分母（这是口径，
-        不是容错）——把它们算进去等于把「没数据」当成「没命中」。
-
-        数据来自 `hot_top8_scores`（市均赔率最低前 8 的市热榜，读记录上的
-        `score_market_heat.ranking` / `heat_top8` / `heat_ranking`），**与已关闭的
-        「市热矩阵｜Δ=市均%−理论%>0」渲染段不是同一份东西**。用户 2026-12-06
-        只关掉了那一段的渲染，这条统计照旧成立。
-
-        键名同时给两套，因为三个调用点历史上一半读这一套、一半读那一套：
-          hit / eligible / hit_rate_pct   ← 三个调用点实际读的（`_hot8_sum.get('hit')`）
-          hits / total / hit_rate         ← 旧键，保留给既有调用点不炸
-        `hit_rate_pct` 是**百分数**（0~100），`hit_rate` 是**小数**（0~1）。
-        曾经这里只给旧键，于是三个调用点全部 `get('hit')` 到 None、
-        `eligible` 为 0，报告永远打「无可用市热榜，不计入」——又一条静默失败。
-        """
-        rows = list(items or []) if not isinstance(items, dict) else list(items.values())
-        annotated = [
-            r for r in rows
-            if isinstance(r, dict)
-            and isinstance(r.get('hot_top8_result'), dict)
-            and r['hot_top8_result'].get('available')
-        ]
-        hits = sum(1 for r in annotated if r['hot_top8_result'].get('in_hot8'))
-        total = len(rows)
-        eligible = len(annotated)
-        return {
-            'hit': hits,
-            'eligible': eligible,
-            'hit_rate_pct': (hits / eligible * 100.0) if eligible else None,
-            'hits': hits,
-            'total': total,
-            'hit_rate': (hits / eligible) if eligible else 0.0,
-        }
+        # 旧的第二份 `summarize_hot_top8_hit_rate` docstring 曾黏在这个 `return`
+        # 之后（不可达的死字符串，两份口径并存）。2026-12-06 的判据改动顺手删掉，
+        # 只保留上面这一份活的实现。
 
     # ------------------------------------------------------------------ #
     # 实际比分归因（市短 / 市热）：本场机器学习与复盘共用这一份判定

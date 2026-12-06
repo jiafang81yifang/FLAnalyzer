@@ -72,12 +72,12 @@ LEAGUE_PRESSURE_SOURCE_UNAVAILABLE = 'unavailable'
 #: 联赛 → 压力权重。默认空字典：没有可靠来源，查不到就如实报缺。
 LEAGUE_PRESSURE_WEIGHTS: dict[str, float] = {}
 
-#: 护栏 3 的「席位」窗口：热度榜单前 N 行。
-#: 席位定义见 ``guardrail_3_inducing_trap`` 的 docstring。
-HEAT_SEAT_WINDOW = 8
-
-#: 护栏 3 的席位阈值：某方向在窗口内占 >= 4 席即为散户热度集中。
+#: 护栏 3 的「席位」阈值：某方向在市热组里占 >= 4 席即为散户热度集中。
 HEAT_SEAT_THRESHOLD = 4
+
+#: 护栏 3 的**展示**窗口：回显「市均最便宜的那批」有多少行给读者看。
+#: 它**不参与**席位计数——席位来自 `split_hot_short` 的市热组（用户 2026-12-06）。
+HEAT_SEAT_WINDOW = 8
 
 #: 护栏 3 的均差阈值：中低赔常见比分 Δ > +0.50（赔率量纲）。
 TRAP_DELTA_THRESHOLD = 0.50
@@ -616,21 +616,30 @@ def guardrail_2_even_match(abs_deltas: Any = None, league_name: str | None = Non
 # 护栏 3：诱多蜜罐
 # --------------------------------------------------------------------------- #
 def guardrail_3_inducing_trap(
-    heat_ranking: Any = None,
+    hot_scores: Any = None,
     score_deltas: Any = None,
+    heat_ranking: Any = None,
 ) -> dict[str, Any]:
-    """诱多蜜罐：某方向散户热度 >= 4 席，且其中低赔常见比分 Δ > +0.50。
+    """诱多蜜罐：某方向市热项 >= 4 席，且其中低赔常见比分 Δ > +0.50。
 
-    **「席位」的定义（写死，不允许二次解释）**：某方向在热度榜单**前
-    ``HEAT_SEAT_WINDOW`` (=8) 行**中出现的**比分个数**。不是排名加和、
-    不是赔率权重、也不是行数按方向加权。
+    **判据是市热组，不是「市均赔率最低前 8」。** 用户 2026-12-06 的硬约束：
+    市均赔率低只说明庄家定价便宜，不等于钱压在它身上；拿「最便宜前 8 行」
+    数方向席位再判陷阱，正是被禁的那条写法（005 海伦芬 vs 坎布尔的 2-1
+    就是被它误判的）。所以席位来源改为调用方传入的 `hot_scores`——即
+    全仓唯一判据 `DeepSeekAnalyzer.split_hot_short(...)['hot']` 的比分集合
+    （`市均 − 竞彩 > 0`）。
 
-    **「中低赔常见比分」的定义**：落在同一个前 8 行窗口内的**非聚合**比分。
-    依据是引擎的热榜由 ``heat = 1/odds`` 降序排（``build_score_market_heat_ranking``
-    就是这么排的），所以前 8 行天然就是赔率最低的那批（中低赔）；
+    `heat_ranking` 仍保留在签名里，但**只用于展示**（`seat_window_display`
+    回显给读者看「最便宜的那批是哪些」），**绝不再参与席位计数或陷阱判定**：
+    有 `heat_ranking` 而没有 `hot_scores` 时护栏不生效并报缺，不拿最便宜榜
+    顶替市热组。
+
+    **「席位」的定义（写死，不允许二次解释）**：某方向的比分在市热组里出现的
+    个数。不是排名加和、不是赔率权重、也不是行数按方向加权。
+
     ``胜其它 / 平其它 / 负其它`` 属于聚合桶，不算「常见比分」，不参与蜜罐判定。
 
-    席位缺失（榜单为空 / 行里没有可解析的 ``score``）时护栏**不生效**并写入
+    席位缺失（市热组为空 / 行里没有可解析的 ``score``）时护栏**不生效**并写入
     ``missing``，**不按 0 席处理** —— 0 席会让护栏静默「通过」，看起来像查过。
     """
     result: dict[str, Any] = {
@@ -638,7 +647,8 @@ def guardrail_3_inducing_trap(
         'status': 'skipped',
         'triggered': False,
         'flag': '',
-        'seat_window': HEAT_SEAT_WINDOW,
+        'seat_source': 'split_hot_short.hot',
+        'seat_window_display': [],
         'seat_threshold': HEAT_SEAT_THRESHOLD,
         'delta_threshold': TRAP_DELTA_THRESHOLD,
         'weight_factor': TRAP_WEIGHT_FACTOR,
@@ -650,23 +660,30 @@ def guardrail_3_inducing_trap(
         'missing': [],
         'invalid': [],
     }
-    rows = heat_ranking if isinstance(heat_ranking, (list, tuple)) else []
+    # 展示用的「最便宜那批」：原样回显，但一个数都不参与下面的判定。
+    if isinstance(heat_ranking, (list, tuple)):
+        result['seat_window_display'] = [
+            _cs_key(item.get('score') or item.get('name') or '')
+            if isinstance(item, dict) else _cs_key(item[0] if isinstance(item, (list, tuple)) and item else item)
+            for item in heat_ranking
+        ][:HEAT_SEAT_WINDOW]
+
+    rows = hot_scores if isinstance(hot_scores, (list, tuple)) else []
     if not rows:
-        reason = 'heat_ranking 为空或缺失：护栏不生效（不按 0 席处理）'
+        reason = '市热组未给出（需要 split_hot_short 的 hot 集合）：护栏不生效（不按 0 席处理）'
         result['reason'] = reason
-        result['missing'].append({'field': 'heat_ranking', 'reason': reason})
+        result['missing'].append({'field': 'hot_scores', 'reason': reason})
         return result
-    window = rows[:HEAT_SEAT_WINDOW]
     seats: dict[str, int] = {'H': 0, 'D': 0, 'A': 0}
     seat_scores: dict[str, list[str]] = {'H': [], 'D': [], 'A': []}
     parsed_rows = 0
-    for item in window:
+    for item in rows:
         if isinstance(item, dict):
             raw_score = item.get('score') or item.get('name') or ''
         elif isinstance(item, (list, tuple)) and item:
             raw_score = item[0]
         else:
-            raw_score = ''
+            raw_score = item
         score = _cs_key(raw_score)
         bucket = _score_bucket(score)
         if not score or not bucket:
@@ -676,9 +693,9 @@ def guardrail_3_inducing_trap(
         seats[direction] += 1
         seat_scores[direction].append(score)
     if parsed_rows == 0:
-        reason = 'heat_ranking 前 8 行没有可解析的 score：护栏不生效（不按 0 席处理）'
+        reason = '市热组里没有可解析的 score：护栏不生效（不按 0 席处理）'
         result['reason'] = reason
-        result['missing'].append({'field': 'heat_ranking[].score', 'reason': reason})
+        result['missing'].append({'field': 'hot_scores[].score', 'reason': reason})
         return result
 
     hot = [direction for direction in DIRECTIONS if seats[direction] >= HEAT_SEAT_THRESHOLD]
@@ -1053,7 +1070,8 @@ def evaluate_market_guardrails(payload: Any = None) -> dict[str, Any]:
     ``tier_diff``         宏观档位差；只能显式传入（C6）
     ``abs_deltas``        三向 |Δ| 均值 ``{胜,平,负}``，赔率量纲
     ``score_deltas``      逐比分有符号 Δ ``{比分: Δ}``，赔率量纲
-    ``heat_ranking``      热度榜（按 heat 降序，前 8 行即中低赔窗口）
+    ``hot_scores``        **市热组比分**（`split_hot_short(...)['hot']`），席位来源
+    ``heat_ranking``      市均最便宜的榜（**只回显展示**，不参与席位与陷阱判定）
     ``primary_weight``    Step6 首选的 ``total``（0–1 尺度）
     ``secondary_weight``  Step6 次选的 ``total``（0–1 尺度）
     ``multi_signal_conflict`` 多向信号是否冲突（bool）
@@ -1100,7 +1118,10 @@ def evaluate_market_guardrails(payload: Any = None) -> dict[str, Any]:
     macro = guardrail_1_macro_dominance(data.get('tier_diff'))
     neighborhood = guardrail_2_neighborhood(data.get('abs_deltas'))
     even_match = guardrail_2_even_match(data.get('abs_deltas'), data.get('league_name'))
-    trap = guardrail_3_inducing_trap(data.get('heat_ranking'), data.get('score_deltas'))
+    trap = guardrail_3_inducing_trap(
+        data.get('hot_scores'), data.get('score_deltas'),
+        heat_ranking=data.get('heat_ranking'),
+    )
     decay = guardrail_4_confidence_decay(
         data.get('primary_weight'),
         data.get('secondary_weight'),

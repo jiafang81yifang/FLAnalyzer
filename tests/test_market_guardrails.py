@@ -96,12 +96,12 @@ def test_c1_missing_weight_is_reported_not_defaulted() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# C2 护栏 3：席位 = 前 8 行里该方向的比分个数
+# C2 护栏 3：席位 = 市热组里该方向的比分个数（判据 split_hot_short）
 # --------------------------------------------------------------------------- #
 def test_c2_trap_fires_on_four_seats_and_positive_delta() -> None:
     """主胜占 4 席且 1-0 的 Δ=+0.60 > +0.50 → 该比分权重 ×0.20 且失去首选资格。"""
-    heat = _heat(['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2'])
-    out = g.guardrail_3_inducing_trap(heat, {'1-0': 0.60, '2-0': 0.10})
+    hot = ['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2']
+    out = g.guardrail_3_inducing_trap(hot, {'1-0': 0.60, '2-0': 0.10})
 
     assert out['seats'] == {'H': 4, 'D': 2, 'A': 2}
     assert out['hot_directions'] == ['H']
@@ -110,12 +110,13 @@ def test_c2_trap_fires_on_four_seats_and_positive_delta() -> None:
     assert out['trap_scores'] == ['1-0']
     assert out['weight_multipliers'] == {'1-0': 0.20}
     assert out['first_pick_eligible'] == {'1-0': False}
+    assert out['seat_source'] == 'split_hot_short.hot'
 
 
 def test_c2_three_seats_is_below_threshold() -> None:
     """3 席 < 4 席 → 不触发（阈值不得被悄悄放宽）。"""
-    heat = _heat(['1-0', '2-0', '2-1', '1-1', '0-0', '0-1', '0-2', '2-2'])
-    out = g.guardrail_3_inducing_trap(heat, {'1-0': 0.90})
+    hot = ['1-0', '2-0', '2-1', '1-1', '0-0', '0-1', '0-2', '2-2']
+    out = g.guardrail_3_inducing_trap(hot, {'1-0': 0.90})
 
     assert out['seats']['H'] == 3
     assert out['triggered'] is False
@@ -124,29 +125,29 @@ def test_c2_three_seats_is_below_threshold() -> None:
 
 def test_c2_delta_exactly_at_threshold_does_not_fire() -> None:
     """Δ = +0.50 是「> +0.50」的边界，不得命中。"""
-    heat = _heat(['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2'])
-    out = g.guardrail_3_inducing_trap(heat, {'1-0': 0.50})
+    hot = ['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2']
+    out = g.guardrail_3_inducing_trap(hot, {'1-0': 0.50})
 
     assert out['triggered'] is False
 
 
 def test_c2_seats_count_scores_not_ranks_or_odds() -> None:
     """席位只数同向比分个数：赔率高低不影响，聚合比分也不额外加权。"""
-    heat = _heat(['1-0', '2-0', '2-1', '3-0', '胜其它', '0-1', '0-0', '0-2'])
-    out = g.guardrail_3_inducing_trap(heat, {'1-0': 0.90})
+    hot = ['1-0', '2-0', '2-1', '3-0', '胜其它', '0-1', '0-0', '0-2']
+    out = g.guardrail_3_inducing_trap(hot, {'1-0': 0.90})
 
     assert out['seats'] == {'H': 5, 'D': 1, 'A': 2}
     assert out['hot_directions'] == ['H']
 
 
-def test_c2_empty_ranking_is_missing_not_zero_seats() -> None:
-    """空榜单 → 护栏不生效并写入 missing，绝不按 0 席静默通过。"""
+def test_c2_empty_hot_group_is_missing_not_zero_seats() -> None:
+    """市热组为空 → 护栏不生效并写入 missing，绝不按 0 席静默通过。"""
     out = g.guardrail_3_inducing_trap([], {'1-0': 0.90})
 
     assert out['status'] == 'skipped'
     assert out['triggered'] is False
     assert out['seats'] == {}
-    assert [entry['field'] for entry in out['missing']] == ['heat_ranking']
+    assert [entry['field'] for entry in out['missing']] == ['hot_scores']
 
 
 def test_c2_rows_without_score_are_missing_not_zero_seats() -> None:
@@ -155,16 +156,34 @@ def test_c2_rows_without_score_are_missing_not_zero_seats() -> None:
 
     assert out['status'] == 'skipped'
     assert out['seats'] == {}
-    assert [entry['field'] for entry in out['missing']] == ['heat_ranking[].score']
+    assert [entry['field'] for entry in out['missing']] == ['hot_scores[].score']
 
 
 def test_c2_hot_seats_without_score_deltas_is_missing() -> None:
     """有 4 席但没给逐比分 Δ → 报缺，不猜成 0 再判「不触发」。"""
-    heat = _heat(['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2'])
-    out = g.guardrail_3_inducing_trap(heat, None)
+    hot = ['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2']
+    out = g.guardrail_3_inducing_trap(hot, None)
 
     assert out['triggered'] is False
     assert [entry['field'] for entry in out['missing']] == ['score_deltas']
+
+
+def test_c2_cheapest_ranking_never_creates_seats() -> None:
+    """禁令守卫：只给「市均最便宜前 8」而不给市热组 → 护栏不生效。
+
+    用户 2026-12-06：市均赔率低只说明定价便宜，不等于钱压在它身上。把
+    最便宜的一批当席位来源是被禁的写法，护栏必须拒绝并报缺，不能拿它顶替。
+    """
+    cheapest = _heat(['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2'])
+    out = g.guardrail_3_inducing_trap(None, {'1-0': 0.90}, heat_ranking=cheapest)
+
+    assert out['status'] == 'skipped'
+    assert out['triggered'] is False
+    assert out['seats'] == {}
+    assert out['hot_directions'] == []
+    assert [entry['field'] for entry in out['missing']] == ['hot_scores']
+    # 展示回显保留，但它不产生任何席位。
+    assert out['seat_window_display'] == ['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2']
 
 
 # --------------------------------------------------------------------------- #
@@ -634,11 +653,11 @@ def test_trap_note_survives_the_scanner_even_without_negation_exemption() -> Non
 
 def test_trap_trigger_no_longer_invalidates_the_evaluation() -> None:
     """护栏 3 触发 + 输入给了可锁定比分 → status 不是 invalid，locked_scores 不为空。"""
-    heat = _heat(['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2'])
+    hot = ['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2']
     common = {
         'direction': 'H',
         'abs_deltas': {'胜': 0.40, '平': 0.60, '负': 0.50},
-        'heat_ranking': heat,
+        'hot_scores': hot,
         'locked_scores': [{'score': '2-1'}, {'score': '1-0'}],
     }
     with_trap = g.evaluate_market_guardrails(dict(common, score_deltas={'1-0': 0.90}))
@@ -720,7 +739,7 @@ def test_every_string_in_the_result_is_language_clean() -> None:
     这是「输出侧干净」的硬证明：比只测 risk_notes 强，连嵌套 dict、
     被拒列表里的 reason、flag 名称都覆盖到。
     """
-    heat = _heat(['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2'])
+    hot = ['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2']
     out = g.evaluate_market_guardrails({
         'direction': 'H',
         'tier_diff': 0,
@@ -729,7 +748,7 @@ def test_every_string_in_the_result_is_language_clean() -> None:
             '1-0': 0.90, '2-0': -0.70, '2-1': 0.80, '1-1': -0.90,
             '0-1': -0.80, '胜其它': 30.0, '负其它': 30.0,
         },
-        'heat_ranking': heat,
+        'hot_scores': hot,
         'primary_weight': 0.30,
         'secondary_weight': 0.251,
         'locked_scores': [{'score': '2-1'}, {'score': '1-0'}],
@@ -1012,7 +1031,7 @@ def test_no_guardrail_output_contains_a_second_direction_in_any_pick_set() -> No
             '1-0': -0.60, '2-0': -0.70, '1-1': -0.90, '2-1': 0.80,
             '0-1': -0.80, '胜其它': 30.0, '负其它': 30.0,
         },
-        'heat_ranking': _heat(['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2']),
+        'hot_scores': ['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2'],
         'primary_weight': 0.30,
         'secondary_weight': 0.251,
         'locked_scores': [{'score': '2-1'}, {'score': '1-0'}],

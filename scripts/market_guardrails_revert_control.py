@@ -163,23 +163,42 @@ def main() -> int:
         lambda: mod.home_away_abs_ratio({'胜': 0.40, '平': 0.60, '负': 0.0}),
     ))
 
-    # C2: report zero seats instead of a missing heat board.
+    # C2: report zero seats instead of a missing heat group.
     mod = _load_from(_mutate(
         original,
-        "        reason = 'heat_ranking 为空或缺失：护栏不生效（不按 0 席处理）'\n"
+        "        reason = '市热组未给出（需要 split_hot_short 的 hot 集合）：护栏不生效（不按 0 席处理）'\n"
         "        result['reason'] = reason\n"
-        "        result['missing'].append({'field': 'heat_ranking', 'reason': reason})\n"
+        "        result['missing'].append({'field': 'hot_scores', 'reason': reason})\n"
         "        return result",
-        "        reason = 'heat_ranking 为空或缺失：护栏不生效（不按 0 席处理）'\n"
+        "        reason = '市热组未给出（需要 split_hot_short 的 hot 集合）：护栏不生效（不按 0 席处理）'\n"
         "        result['reason'] = reason\n"
         "        result.update({'status': 'ok', 'seats': {'H': 0, 'D': 0, 'A': 0}})\n"
-        "        result['missing'].append({'field': 'heat_ranking', 'reason': reason})\n"
+        "        result['missing'].append({'field': 'hot_scores', 'reason': reason})\n"
         "        return result",
         'C2',
     ), 'mr_c2')
     results.append(_case(
-        'C2 empty board must leave seats empty (silent 0 seats is the failure)',
+        'C2 empty hot group must leave seats empty (silent 0 seats is the failure)',
         lambda: mod.guardrail_3_inducing_trap([], {'1-0': 0.90}).get('seats'),
+    ))
+
+    # C2b: fall back to the cheapest-odds ranking as if it were the hot group.
+    # That is the exact defect the 2026-12-06 ban names; the guard is
+    # `test_c2_cheapest_ranking_never_creates_seats`.
+    mod = _load_from(_mutate(
+        original,
+        "    rows = hot_scores if isinstance(hot_scores, (list, tuple)) else []",
+        "    rows = hot_scores if isinstance(hot_scores, (list, tuple)) and hot_scores else (\n"
+        "        heat_ranking if isinstance(heat_ranking, (list, tuple)) else []\n"
+        "    )",
+        'C2b cheapest-ranking-as-hot',
+    ), 'mr_c2b')
+    results.append(_case(
+        'C2b cheapest market ranking must not become the hot group',
+        lambda: mod.guardrail_3_inducing_trap(
+            None, {'1-0': 0.90},
+            heat_ranking=_heat(['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2']),
+        ).get('triggered'),
     ))
 
     # C4: drop the source label where the protection stage actually sets it.
