@@ -4025,7 +4025,8 @@ class ModuleVerdictAdapters:
         """从BetfairSqueeze分析器产出独立判决
         
         Betfair判决逻辑（资金流硬数据，非概率）：
-        - 庄家死亡敞口方向 = 庄家最恐惧的真实方向
+        - 亏损敞口方 = 市场疯买、庄家巨亏的方向（= squeeze_true_direction）
+        - 掩护方向 = 亏损敞口方的反面（= squeeze_covered_side，仅记录）
         - 陷阱方向 = 庄家诱导散户追逐的方向（必须剥离）
         """
         if not betfair_data or not isinstance(betfair_data, dict):
@@ -4038,7 +4039,8 @@ class ModuleVerdictAdapters:
             true_dir = betfair_data.get('squeeze_true_direction', '')
             trap_dir = betfair_data.get('squeeze_trap_direction', '')
             
-            # 方向：庄家恐惧方向=真实方向
+            # 方向：亏损敞口方（市场疯买、庄家巨亏的那一边）= squeeze_true_direction。
+            # 不是「庄家掩护方向」（那是它的反面，只作记录，不在这里定方向）。
             direction = ''
             if true_dir in ('home', 'draw', 'away'):
                 direction = true_dir
@@ -21777,9 +21779,14 @@ class ScoreClusterGrouping:
 # 无法对冲的"死亡敞口"(Death Exposure)，并以此作为下游胜平负方向的绝对真理。
 #   - LOW_LIQUIDITY  : 交易量不足基准线，资金池为假性，方向不可信
 #   - SEVERE_SQUEEZE : 盈亏极差巨大(一端巨亏、一端巨盈)，庄家死亡敞口暴露：
-#                        · true_direction  = 庄家最大亏损方向 = 庄家极度恐惧的真实方向
+#                        · true_direction  = 最大亏损方向 = 市场疯买的「亏损敞口方」
+#                                           （别名 exposure_side，两者恒等）
+#                        · covered_side    = 主/客中与亏损方相反的一侧 = 「庄家掩护方向」
 #                        · trap_direction  = 庄家最大盈利方向 = 刻意诱导散户的陷阱方向
-#                      此状态下 true_direction 对下游胜平负判定产生铁锚级强约束力。
+#                      亏损方与掩护方互为反面，是两件事、两个值，不是同一件事的两种叫法：
+#                      亏损方说钱压在哪，掩护方说庄家把钱引向对面。
+#                      下游总线里只认一个方向键（squeeze_dir = 亏损敞口方），
+#                      掩护方向只作记录（bf_covered_side），不参与方向约束。
 #   - NORMAL         : 盈亏极差不显著，无绝对方向真理
 # 单位说明：本系统 betfair_data 盈亏/交易量以"万"为单位（如 358.0 = 358万）。
 # 全程由调用方 try/except 降级保护：任何异常不影响主流程。
@@ -21793,7 +21800,8 @@ class BetfairSqueezeAnalyzer:
         """
         bf_data 格式（单位：万）: {'home_profit': 358.0, 'draw_profit': 230.4, 'away_profit': -347.5, 'volume': 833.0}
         兼容主系统字段 home_profit_loss / draw_profit_loss / away_profit_loss。
-        返回: {'status': ..., 'true_direction': 'home'|'draw'|'away'|'UNKNOWN', 'trap_direction'?: ...}
+        返回: {'status': ..., 'true_direction': 'home'|'draw'|'away'|'UNKNOWN',
+               'exposure_side': 同 true_direction（亏损敞口方）, 'covered_side'?: ...}
         """
         if not isinstance(bf_data, dict):
             return {"status": "LOW_LIQUIDITY", "true_direction": "UNKNOWN"}
@@ -21821,7 +21829,7 @@ class BetfairSqueezeAnalyzer:
             'away': _pick('away_profit', 'away_profit_loss', 'away_pnl'),
         }
 
-        # 2. 计算最大亏损方 (庄家的死亡敞口)
+        # 2. 计算最大亏损方 (庄家的死亡敞口 = 市场疯买的那一边)
         worst_outcome = min(profits, key=lambda key: profits[key])
         max_loss = profits[worst_outcome]
 
@@ -21829,11 +21837,22 @@ class BetfairSqueezeAnalyzer:
         best_outcome = max(profits, key=lambda key: profits[key])
         max_profit = profits[best_outcome]
 
+        # 4. 庄家掩护方向：只有主/客这一轴才有「反面」。
+        #    亏损方=home 时庄家掩护 away，亏损方=away 时掩护 home；
+        #    亏损方=draw 时三向里没有反面可言，留空。
+        covered_side = {'home': 'away', 'away': 'home'}.get(worst_outcome, '')
+
         # 如果盈亏极差巨大（亏损超过 200万，盈利超过 200万）
         if max_loss < -200.0 and max_profit > 200.0:
             return {
                 "status": "SEVERE_SQUEEZE",
-                "true_direction": worst_outcome,   # 庄家极度恐惧的真实方向
+                # 亏损敞口方 = 市场疯买、庄家巨亏的那一边。
+                # 保留 true_direction 这个名字只为旧读取点（模块适配器/历史统计）不断；
+                # 它与 exposure_side 是同一个值，别把它当成「庄家真方向」。
+                "true_direction": worst_outcome,
+                "exposure_side": worst_outcome,
+                # 庄家掩护方向 = 亏损方的反面（主/客互斥）。仅记录，不是方向约束。
+                "covered_side": covered_side,
                 "trap_direction": best_outcome,    # 庄家刻意诱导的陷阱方向
                 "max_loss": max_loss,
                 "max_profit": max_profit,
@@ -38144,16 +38163,22 @@ def analyze_match(m_obj, i=0, total=0, first_leg_score=None, all_first_scores=No
             if isinstance(betfair_data, dict) and betfair_data.get('available'):
                 _squeeze_analyzer = BetfairSqueezeAnalyzer(min_volume=10.0)
                 _bf_squeeze_result = _squeeze_analyzer.analyze_death_exposure(betfair_data)
-                # 将死亡敞口结果回写 betfair_data，供下游模块与 AI/TG 文案透传
+                # 将死亡敞口结果回写 betfair_data，供下游模块与 AI/TG 文案透传。
+                # 一个方向只落一个键：亏损敞口方 = squeeze_true_direction（历史名字，
+                # 模块适配器与命中率统计读它）；掩护方向另落 squeeze_covered_side。
                 betfair_data['squeeze_status'] = _bf_squeeze_result.get('status')
                 betfair_data['squeeze_true_direction'] = _bf_squeeze_result.get('true_direction')
+                betfair_data['squeeze_covered_side'] = _bf_squeeze_result.get('covered_side', '')
                 betfair_data['squeeze_trap_direction'] = _bf_squeeze_result.get('trap_direction', '')
                 _cn_map = {'home': '主胜', 'draw': '平局', 'away': '客胜', 'UNKNOWN': '未知'}
                 if _bf_squeeze_result.get('status') == 'SEVERE_SQUEEZE':
                     _sq_true = _bf_squeeze_result.get('true_direction', 'UNKNOWN')
                     _sq_trap = _bf_squeeze_result.get('trap_direction', '')
-                    print(f"      🔥 [必发死亡敞口] 检测到 SEVERE_SQUEEZE！庄家真实方向(铁锚级)="
-                          f"{_cn_map.get(_sq_true, _sq_true)} | 诱导陷阱方向={_cn_map.get(_sq_trap, _sq_trap)} | "
+                    _sq_covered = _bf_squeeze_result.get('covered_side', '')
+                    print(f"      🔥 [必发死亡敞口] 检测到 SEVERE_SQUEEZE！亏损敞口方(市场疯买)="
+                          f"{_cn_map.get(_sq_true, _sq_true)} | 庄家掩护方向="
+                          f"{(_cn_map.get(_sq_covered, _sq_covered) + '（与亏损方相反）') if _sq_covered else '无（亏损方即平局，无反面）'} | "
+                          f"诱导陷阱方向={_cn_map.get(_sq_trap, _sq_trap)} | "
                           f"极差亏损={_bf_squeeze_result.get('max_loss', 0):.1f}万/盈利={_bf_squeeze_result.get('max_profit', 0):.1f}万")
                 elif _bf_squeeze_result.get('status') == 'LOW_LIQUIDITY':
                     print("      ℹ️ [必发死亡敞口] 流动性不足(交易量<10万)，方向不可信，不注入绝对真理")
@@ -39354,33 +39379,33 @@ trap_signal: true/false（是否存在陷阱信号）
                 _dti_boosted = False
                 _lh_gain = 0.0
                 _la_gain = 0.0
-                # 【硬伤3修复·资金顺势穿盘方向修正】
-                # 逻辑：某边庄家盈亏巨亏 = 市场疯买那边 = 庄家在掩护 反方向 穿盘。
-                #   away方盈亏<-100万（庄家客胜巨亏，市场疯买客胜）→ 实际穿盘方向=主队 → 给主队λ增益
-                #   home方盈亏<-100万（庄家主胜巨亏，市场疯买主胜）→ 实际穿盘方向=客队 → 给客队λ增益
-                # 即：哪边庄家亏损大，λ增益就给另一边（庄家掩护的那一边）。
+                # 【方向语义】两个不同的方向，别混成一个：
+                #   亏损敞口方  = 庄家盈亏巨亏的那一边 = 市场疯买的那一边（= 死亡敞口分析器的
+                #                 true_direction / exposure_side）。
+                #   庄家掩护方向 = 亏损敞口方的反面（主/客互斥）。λ 增益给的是它。
+                #   away方盈亏<-100万（庄家客胜巨亏，市场疯买客胜）→ 亏损敞口方=客队 → 掩护方向=主队 → 给主队λ增益
+                #   home方盈亏<-100万（庄家主胜巨亏，市场疯买主胜）→ 亏损敞口方=主队 → 掩护方向=客队 → 给客队λ增益
                 _home_trap = (_bf_h is not None and _bf_h < _DTI_PNL_THRESHOLD)
                 _away_trap = (_bf_a is not None and _bf_a < _DTI_PNL_THRESHOLD)
-                # 取负值更深的一边作为“庄家亏损最重”方向（避免双边同时提权冲突），
-                # 然后λ增益给到其 反方向（实际穿盘方向）。
+                # 取负值更深的一边作为「亏损敞口方」（避免双边同时提权冲突），
+                # 然后λ增益给到其反面（庄家掩护方向）。
                 if _home_trap or _away_trap:
                     _h_val = _bf_h if _home_trap else 0.0
                     _a_val = _bf_a if _away_trap else 0.0
                     if (_h_val if _home_trap else 0.0) <= (_a_val if _away_trap else 0.0):
-                        # 主队盈亏负值更深（或仅主队触发）→ 庄家主胜巨亏 → 实际穿盘方向=客队 → 给客队增益
                         if _home_trap:
                             _la_gain = _pnl_to_lambda_gain(_bf_h)
-                            _trap_dir, _trap_pnl, _loss_side = 'away', _bf_h, 'home'  # 庄家主胜亏损→穿盘方向=客队
+                            _covered_dir, _trap_pnl, _exposure_side = 'away', _bf_h, 'home'  # 亏损方=主 → 掩护=客
                         else:
                             _lh_gain = _pnl_to_lambda_gain(_bf_a)
-                            _trap_dir, _trap_pnl, _loss_side = 'home', _bf_a, 'away'  # 庄家客胜亏损→穿盘方向=主队
+                            _covered_dir, _trap_pnl, _exposure_side = 'home', _bf_a, 'away'  # 亏损方=客 → 掩护=主
                     else:
                         if _away_trap:
                             _lh_gain = _pnl_to_lambda_gain(_bf_a)
-                            _trap_dir, _trap_pnl, _loss_side = 'home', _bf_a, 'away'  # 庄家客胜亏损→穿盘方向=主队
+                            _covered_dir, _trap_pnl, _exposure_side = 'home', _bf_a, 'away'  # 亏损方=客 → 掩护=主
                         else:
                             _la_gain = _pnl_to_lambda_gain(_bf_h)
-                            _trap_dir, _trap_pnl, _loss_side = 'away', _bf_h, 'home'  # 庄家主胜亏损→穿盘方向=客队
+                            _covered_dir, _trap_pnl, _exposure_side = 'away', _bf_h, 'home'  # 亏损方=主 → 掩护=客
                     _bf_lock_dir = ''
                     try:
                         _bf_gain_lp = lookup_direction_lock_payload(
@@ -39394,11 +39419,11 @@ trap_signal: true/false（是否存在陷阱信号）
                             )
                     except Exception:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
                         _bf_lock_dir = ''
-                    if _bf_lock_dir and _trap_dir != _bf_lock_dir:
-                        print(f"   🔒 [方向锁] 必发穿盘不改向，锁={_bf_lock_dir}，原穿盘={_trap_dir}")
+                    if _bf_lock_dir and _covered_dir != _bf_lock_dir:
+                        print(f"   🔒 [方向锁] 必发穿盘不改向，锁={_bf_lock_dir}，原穿盘={_covered_dir}")
                         _lh_gain = 0.0
                         _la_gain = 0.0
-                        _trap_dir = _bf_lock_dir
+                        _covered_dir = _bf_lock_dir
 
                     # 1) DTI 至少翻 3 倍（下限 0.060，上限 1.0）
                     _old_dti = float(dynamic_context.get('dynamic_dti', 0.0) or 0.0)
@@ -39408,10 +39433,14 @@ trap_signal: true/false（是否存在陷阱信号）
                     # 2) 写入 λ 绝对增益，供 apply_dynamic_lambda_adjustments 消费
                     dynamic_context['dti_lambda_home_gain'] = _lh_gain
                     dynamic_context['dti_lambda_away_gain'] = _la_gain
+                    # 3) 只作记录：两条链（亏损敞口方 / 庄家掩护方向）各自的名字与取值，
+                    #    供日志与下游对账。总线方向约束只认亏损敞口方那一个键。
+                    dynamic_context['bf_loss_side'] = _exposure_side
+                    dynamic_context['bf_covered_side'] = _covered_dir
                     _dti_boosted = True
                     print(
-                        f"   💰 [必发资金顺势穿盘] 庄家{_loss_side}方盈亏={_trap_pnl:.2f}万<{_DTI_PNL_THRESHOLD:.0f}万(市场疯买{_loss_side}) → "
-                        f"实际穿盘方向={_trap_dir}(庄家掩护) | "
+                        f"   💰 [必发资金顺势穿盘] 亏损敞口方={_exposure_side}(庄家该方盈亏{_trap_pnl:.2f}万<{_DTI_PNL_THRESHOLD:.0f}万，市场疯买{_exposure_side}) → "
+                        f"庄家掩护方向={_covered_dir}(λ增益给这一侧) | "
                         f"DTI {_old_dti:.3f}×3→{dynamic_context['dynamic_dti']:.3f} | "
                         f"λ增益 主+{_lh_gain:.2f}/客+{_la_gain:.2f}"
                     )
@@ -39652,7 +39681,7 @@ trap_signal: true/false（是否存在陷阱信号）
         #   λ_away_final = max(0.1, λ_away_calibrated - Bf_Away_Decay)
         # 这样 +0.50 能实打实转化为最终进攻火力，不会在重归一化中被稀释或反向倒灌。
         # （Bf_Home_Gain / Bf_Away_Decay 即主链路写入的 dti_lambda_home_gain / dti_lambda_away_gain，
-        #   为同一“实际穿盘方向增益”，同一时刻只会有一侧为正。）
+        #   是「庄家掩护方向」的增益，同一时刻只会有一侧为正。）
         # ======================================================================
         try:
             _bf_home_gain = 0.0
@@ -40102,61 +40131,22 @@ trap_signal: true/false（是否存在陷阱信号）
         # 【】预存 ou_trajectory 供下游引擎读取
         if ai_handicap_signal and isinstance(ai_handicap_signal, dict):
             anomaly_payload_out['ou_trajectory'] = ai_handicap_signal.get('ou_trajectory', 'neutral')
-
-        # ===== 【必发死亡敞口→异常总线铁锚注入】 =====
-        # 将上游已计算的 BetfairSqueezeAnalyzer 结果（_bf_squeeze_result）写入
-        # anomaly_payload_out：当 SEVERE_SQUEEZE 时，true_direction 作为胜平负方向的
-        # 绝对真理，以铁锚级强约束力（复用 is_squeeze/squeeze_dir/ultimate_trap 总线）
-        # 向熔断链/V-Entropy 引擎广播，无需改造下游读取逻辑。
-        # 全程 try/except 降级，异常不中断主流程。
+        # 必发死亡敞口的铁锚输入在这里先存一份：下面 execute_15to2_matrix 会
+        # clear() 这个容器再灌自己的载荷，写在前面的键会被抹掉。所以真正常驻的
+        # 注入点放在引擎返回之后（见下方【必发死亡敞口→异常总线铁锚注入】）。
+        _bf_anchor_input = None
         try:
             if ('_bf_squeeze_result' in locals() and isinstance(_bf_squeeze_result, dict)
                     and _bf_squeeze_result.get('status') == 'SEVERE_SQUEEZE'):
-                _sq_true = _bf_squeeze_result.get('true_direction', 'UNKNOWN')
-                _sq_trap = _bf_squeeze_result.get('trap_direction', '')
-                anomaly_payload_out['bf_death_exposure_active'] = True
-                anomaly_payload_out['bf_true_direction'] = _sq_true
-                anomaly_payload_out['bf_trap_direction'] = _sq_trap
-                if _sq_true in ('home', 'away'):
-                    # 真实方向为主/客：同步为铁锚级穿盘方向（与自适应逼空引擎总线对齐）
-                    anomaly_payload_out['is_squeeze'] = True
-                    anomaly_payload_out['squeeze_dir'] = _sq_true
-                    anomaly_payload_out['squeeze_reason'] = (
-                        (anomaly_payload_out.get('squeeze_reason', '') or '')
-                        + f' | 必发死亡敞口铁锚:真实方向={_sq_true}(绝对真理)')
-                    # 陷阱方向（庄家最大盈利方）设为终极陷阱诱多方
-                    if _sq_trap in ('home', 'away') and _sq_trap != _sq_true:
-                        anomaly_payload_out['ultimate_trap_active'] = True
-                        anomaly_payload_out['ultimate_trap_bait'] = _sq_trap
-                    print(f"   🔥 [必发死亡敞口→总线] 铁锚级穿盘方向={_sq_true} 已写入异常总线，"
-                          f"诱导陷阱方向={_sq_trap or '无'}，作为下游胜平负方向绝对真理强约束")
-                elif _sq_true == 'draw':
-                    # 真实方向为平：诱导方（主/客）为终极陷阱，双向压制→强制平局力场
-                    if _sq_trap in ('home', 'away'):
-                        anomaly_payload_out['ultimate_trap_active'] = True
-                        anomaly_payload_out['ultimate_trap_bait'] = _sq_trap
-                    print(f"   🔥 [必发死亡敞口→总线] 真实方向=平局(绝对真理)，诱导陷阱方向="
-                          f"{_sq_trap or '无'} 已标记为终极陷阱，将激发下游平局力场")
-        except Exception as _sq_bus_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
-            print(f"   ⚠️ [必发死亡敞口→总线] 写入异常(已降级): {_sq_bus_err}")
-        try:
-            _bf_lp = lookup_direction_lock_payload(
-                history if isinstance(locals().get('history'), dict) else None,
-                fid,
-                locals().get('_blade_direction_lock_payload'),
-            )
-            if _bf_lp and DeepSeekAnalyzer is not None and isinstance(anomaly_payload_out, dict):
-                _bf_locked = {'胜': 'home', '平': 'draw', '负': 'away'}.get(
-                    DeepSeekAnalyzer.matrix_direction_lock(_bf_lp).get('direction') or ''
-                )
-                _bf_now = str(anomaly_payload_out.get('bf_true_direction') or anomaly_payload_out.get('squeeze_dir') or '')
-                if _bf_locked and _bf_now and _bf_now != _bf_locked:
-                    print(f"   🔒 [方向锁] 必发方向 {_bf_now} → {_bf_locked}")
-                    anomaly_payload_out['bf_true_direction'] = _bf_locked
-                    if anomaly_payload_out.get('squeeze_dir'):
-                        anomaly_payload_out['squeeze_dir'] = _bf_locked
-        except Exception as _bf_lock_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
-            print(f"   ⚠️ [方向锁] 必发方向未收口: {_bf_lock_err}")
+                _bf_anchor_input = {
+                    'exposure_side': _bf_squeeze_result.get('exposure_side')
+                    or _bf_squeeze_result.get('true_direction', 'UNKNOWN'),
+                    'covered_side': _bf_squeeze_result.get('covered_side', ''),
+                    'trap_direction': _bf_squeeze_result.get('trap_direction', ''),
+                }
+        except Exception as _bf_anchor_prep_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
+            print(f"   ⚠️ [必发死亡敞口→总线] 铁锚输入准备异常(已降级): {_bf_anchor_prep_err}")
+            _bf_anchor_input = None
 
         # 大球即时赔率：`execute_15to2_matrix` 的入参里没有六盘口那一格，而
         # `odds_1x2_dict` 从来没有 `'Over'` 键（所以以前那里恒为 None、第三刀的
@@ -40273,6 +40263,67 @@ trap_signal: true/false（是否存在陷阱信号）
                         anomaly_payload_out['squeeze_dir'] = _m15_dir
         except Exception as _m15_lock_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             print(f"   ⚠️ [方向锁] 15进2收口检查异常: {_m15_lock_err}")
+
+        # ===== 【必发死亡敞口→异常总线铁锚注入】 =====
+        # 放在**引擎返回之后**：execute_15to2_matrix 开头会 anomaly_payload_out.clear()
+        # 再灌自己的载荷，写在调用之前的键（旧版就是这样写的）一条都活不到下游。
+        # 语义只有一条：总线里唯一的方向键 `squeeze_dir` = 亏损敞口方（市场疯买、庄家
+        # 巨亏的那一边，= 分析器 true_direction），它才是方向约束。
+        # 庄家掩护方向（亏损方的反面）只以 `bf_covered_side` 记录，不参与方向约束。
+        # 全程 try/except 降级，异常不中断主流程。
+        try:
+            if isinstance(_bf_anchor_input, dict):
+                _sq_exposure = _bf_anchor_input.get('exposure_side', 'UNKNOWN')
+                _sq_covered = _bf_anchor_input.get('covered_side', '')
+                _sq_trap = _bf_anchor_input.get('trap_direction', '')
+                anomaly_payload_out['bf_death_exposure_active'] = True
+                anomaly_payload_out['bf_true_direction'] = _sq_exposure
+                anomaly_payload_out['bf_covered_side'] = _sq_covered
+                anomaly_payload_out['bf_trap_direction'] = _sq_trap
+                if _sq_exposure in ('home', 'away'):
+                    # 亏损敞口方为主/客：同步到总线唯一方向键（与自适应逼空引擎总线对齐）
+                    anomaly_payload_out['is_squeeze'] = True
+                    anomaly_payload_out['squeeze_dir'] = _sq_exposure
+                    anomaly_payload_out['squeeze_reason'] = (
+                        (anomaly_payload_out.get('squeeze_reason', '') or '')
+                        + f' | 必发死亡敞口铁锚:亏损敞口方={_sq_exposure}(绝对真理)')
+                    # 陷阱方向（庄家最大盈利方）设为终极陷阱诱多方
+                    if _sq_trap in ('home', 'away') and _sq_trap != _sq_exposure:
+                        anomaly_payload_out['ultimate_trap_active'] = True
+                        anomaly_payload_out['ultimate_trap_bait'] = _sq_trap
+                    print(f"   🔥 [必发死亡敞口→总线] 亏损敞口方={_sq_exposure} 已写入总线唯一方向键，"
+                          f"庄家掩护方向={_sq_covered or '无'}(仅记录，不作方向约束)，"
+                          f"诱导陷阱方向={_sq_trap or '无'}，作为下游胜平负方向绝对真理强约束")
+                elif _sq_exposure == 'draw':
+                    # 亏损敞口方为平：诱导方（主/客）为终极陷阱，双向压制→强制平局力场
+                    if _sq_trap in ('home', 'away'):
+                        anomaly_payload_out['ultimate_trap_active'] = True
+                        anomaly_payload_out['ultimate_trap_bait'] = _sq_trap
+                    print(f"   🔥 [必发死亡敞口→总线] 亏损敞口方=平局(绝对真理)，诱导陷阱方向="
+                          f"{_sq_trap or '无'} 已标记为终极陷阱，将激发下游平局力场")
+        except Exception as _sq_bus_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
+            print(f"   ⚠️ [必发死亡敞口→总线] 写入异常(已降级): {_sq_bus_err}")
+        # 方向锁收口：锁里的方向同样按「亏损敞口方」这一语义收口，掩护方向跟着翻面记录。
+        try:
+            _bf_lp = lookup_direction_lock_payload(
+                history if isinstance(locals().get('history'), dict) else None,
+                fid,
+                locals().get('_blade_direction_lock_payload'),
+            )
+            if _bf_lp and DeepSeekAnalyzer is not None and isinstance(anomaly_payload_out, dict):
+                _bf_locked = {'胜': 'home', '平': 'draw', '负': 'away'}.get(
+                    DeepSeekAnalyzer.matrix_direction_lock(_bf_lp).get('direction') or ''
+                )
+                _bf_now = str(anomaly_payload_out.get('bf_true_direction') or anomaly_payload_out.get('squeeze_dir') or '')
+                if _bf_locked and _bf_now and _bf_now != _bf_locked:
+                    print(f"   🔒 [方向锁] 必发亏损敞口方 {_bf_now} → {_bf_locked}")
+                    anomaly_payload_out['bf_true_direction'] = _bf_locked
+                    # 锁的方向落在 draw 时没有「反面」可言，掩护方向留空。
+                    anomaly_payload_out['bf_covered_side'] = {'home': 'away', 'away': 'home'}.get(_bf_locked, '')
+                    if anomaly_payload_out.get('squeeze_dir'):
+                        anomaly_payload_out['squeeze_dir'] = _bf_locked
+        except Exception as _bf_lock_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
+            print(f"   ⚠️ [方向锁] 必发方向未收口: {_bf_lock_err}")
 
         # 偏差分层只记事实。已经收口的两个比分不再被分层结果替换。
         try:
