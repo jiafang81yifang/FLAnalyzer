@@ -477,7 +477,9 @@ def test_six_board_gate_names_structural_vs_transient() -> None:
     assert gate['disclosure'] == 'missing_boards'
     assert '结构性不可达' in gate['reject_reason']
     assert '亚盘让球' in gate['reject_reason']
-    assert '结构性不可达' in gate['banner']
+    # 结构性/可修的区分同时进提示词块；报告段已按用户 2026-12-06 的要求关闭。
+    assert '结构性不可达' in gate['gap']['prompt_block']
+    assert 'banner' not in gate
 
     # 竞彩侧的项没解析出来时，必须标成「可修」而不是结构性缺
     boards2 = dict(boards, total_goals_odds={}, htft_odds={},
@@ -1251,7 +1253,9 @@ def test_each_missing_board_is_disclosed_with_its_own_name(board_key, label) -> 
     assert gate['disclosure'] == 'missing_boards'
     assert gate['missing_boards'] == [label], (board_key, gate['missing_boards'])
     assert label in gate['reject_reason']
-    assert label in gate['banner']
+    # 报告段已关闭，缺的盘口名改在 `gap` 的提示词块里点名。
+    assert label in gate['gap']['prompt_block']
+    assert 'banner' not in gate, '缺口横幅字段已随该段一并删除'
 
 
 # ---------------------------------------------------------------------------
@@ -1306,4 +1310,4 @@ def test_gate_still_flags_when_line_in_no_layer() -> None:
     assert gate['reject'] is False
     assert gate['disclosure'] == 'missing_boards'
     assert gate['missing_boards'] == ['亚盘让球', '大小球']
-    assert '亚盘让球' in gate['banner'] and '大小球' in gate['banner']
+    assert '亚盘让球' in gate['gap']['prompt_block'] and '大小球' in gate['gap']['prompt_block']

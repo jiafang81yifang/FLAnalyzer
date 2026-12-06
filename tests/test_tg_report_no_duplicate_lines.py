@@ -429,11 +429,27 @@ def test_missing_odds_list_is_named_once() -> None:
 
 
 def test_gap_disclosure_is_logged_once() -> None:
-    """⑥ 缺口披露：`📉 [缺口进提示词]` 与 `📢 [降级横幅]` 说的是同一份缺口，合成一行。"""
+    """⑥ 缺口披露：`📉 [缺口披露·…]` 是**唯一**一处打印。
+
+    判据看 `print(` / `f"` 这类**可执行语句行**，不是「这些字出现在源码里」：
+
+      * 多处 docstring 会引用历史两行（`📢 [降级横幅]` / `📉 [缺口进提示词]`）
+        来解释「为什么合成一行」，以及说明 `⚠️【本场缺口…】` 那一段已关闭而
+        日志必须留下；
+      * app 顶部还有一段**内嵌运行时模块的 JSON 载荷**，里面整份模块源码被
+        转义成字符串，那些 docstring 的字面量也在其中，但它们不是活代码。
+
+    所以逐行挑「真正会执行的行」（以 `print(` / `f"` / `f'` 起头、或以
+    `print` 结尾的参数行），再看那两行旧日志有没有在其中。
+    """
     source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
-    code = '\n'.join(
-        line for line in source.split('\n') if not line.lstrip().startswith('#')
-    )
-    assert '📢 [降级横幅]' not in code, '缺口披露的第二次打印又回来了'
-    assert '📉 [缺口进提示词]' not in code, '旧的一行又回来了'
-    assert '📉 [缺口披露·' in code, '合并后那唯一一行不见了'
+    live_lines = [
+        line for line in source.split('\n')
+        if not line.lstrip().startswith('#')
+        and not line.lstrip().startswith(('"', "'", '`'))
+        and ('print(' in line or line.lstrip().startswith(('f"', "f'")))
+    ]
+    live = '\n'.join(live_lines)
+    assert '📢 [降级横幅]' not in live, '缺口披露的第二次打印又回来了'
+    assert '📉 [缺口进提示词' not in live, '旧的一行又回来了'
+    assert '📉 [缺口披露·' in live, '合并后那唯一一行不见了'

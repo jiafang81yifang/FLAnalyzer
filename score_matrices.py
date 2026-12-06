@@ -1522,6 +1522,10 @@ def _goal_matrix_tail_note(
 def format_goal_odds_matrix_tg(matrix: GoalOddsMatrix, max_len: int = 4096) -> list[str]:
     """渲染【市均前16·进球赔率矩阵】，两页用 ``\\x0c`` 分隔。
 
+    **当前无报告挂载点**（用户 2026-12-06 要求关闭 TG 报告里的这一段，
+    `emit_pipeline_deepseek_tg_report` 里的挂载已删）。渲染器本体保留，
+    它是「市均前 N 铺 0..7+ 列 + 均/球均赔」这份版式与分母口径的定义。
+
     版式严格照用户给的样子：每页一行标题、一行列头、一行「均」，
     然后【胜】【平】【负】三行，每行两行（比分行 + 赔率行）。
     纯文本等宽，不用 markdown 表格（TG 不渲染）。
@@ -1601,6 +1605,12 @@ def format_goal_odds_matrix_messages(
     max_len: int = 4096,
 ) -> list[str]:
     """生产入口：记录 -> 两页进球赔率矩阵（``\\x0c`` 分隔，send_tg 会切成两条）。
+
+    **当前无报告挂载点**（用户 2026-12-06 要求关闭 TG 报告里的这一段，
+    `emit_pipeline_deepseek_tg_report` 里的挂载已删）。本体保留：它是
+    「市均前 N 铺 0..7+ 列 + 球均赔分母」这套口径的唯一实现，四个测试文件
+    二十多处直调在守它（分母只认市场出处、竞彩独有格不计入、截断披露、
+    球均赔分母）。
 
     市均口径由 :func:`_market_evidenced_scores` 单点定义：``page_avg`` 里没有
     市场出处证据的比分（竞彩官方补位的格子）不计入分母、不参与排序、不进
