@@ -41834,8 +41834,15 @@ Top5比分及概率：
         if not _gt_saved and isinstance(_gt_code, dict):
             _gt_saved = _gt_code
         _gt_count = len(_gt_saved)
+        # 口径标记：`deepseek_game_signal_count` 的两种来源语义不同——
+        #   * 有 `deepseek_game_signals` 时它是**代码模型触发数**；
+        #   * 回落时它是 `_market_short_count`，即**市短项数**（`市均−竞彩<0`）。
+        # 用户 2026-12-06 裁定把回落口径从「市热」改成「市短」，历史记录里的旧值
+        # 因此不可比。这里只多写一个 `deepseek_game_signal_count_basis` 让复盘能
+        # 分辨，**不做**任何迁移或兼容判断。
+        _gt_basis = 'model_signals' if _gt_count else 'short'
         if not _gt_count:
-            _gt_count = _positive_mkt_gap_count(_doko) or _positive_mkt_gap_count(_old_match_record)
+            _gt_count = _market_short_count(_doko) or _market_short_count(_old_match_record)
         history[str(fid)] = {
             "match": cn_name,
             "home_team": _ventropy_home_team,
@@ -42056,6 +42063,9 @@ Top5比分及概率：
             "step3_game_signal_raw": step3_gt_signal_raw[:6000] if step3_gt_signal_raw else "",
             "deepseek_game_signals": _gt_saved,
             "deepseek_game_signal_count": _gt_count,
+            # 上面那个数的口径：`model_signals` = 代码模型触发数；
+            # `short` = 市短项数（市均−竞彩<0）。新记录必有这个键，老记录没有。
+            "deepseek_game_signal_count_basis": _gt_basis,
             "llm_features": llm_features,
             "llm_feature_vector": llm_feature_vector,
             # 【EV升级】保存模型原始推荐与EV推荐结论，便于历史复盘
@@ -45578,19 +45588,35 @@ def _history_payload(info):
     return payload
 
 
-def _positive_mkt_gap_count(source):
-    """市**热**项数（市均赔率**高于**竞彩赔率的比分个数）。空的标签不参与。不写 first_score。
+def _market_short_count(source):
+    """市**短**项数：`市均 − 竞彩 < 0` 的比分个数。空的标签不参与。不写 first_score。
 
-    ## 名字与口径
+    ## 口径
 
-    函数名说的是「正的市均−竞彩差」，所以它数的是**市热**（市均更高），
-    不是市短。这个函数的几个调用点（`deepseek_game_signal_count` 的回落、
-    `_formed_game_signal_count`）要的都是「有多少比分被市场推高了」这一个量，
-    口径本身没问题；但这里原先的 docstring 写成「市短项数」，与代码相反——
-    读者照着 docstring 去核对报告，会以为「市短 N 项」这个数来自这里。
-    现在按实际口径写清楚，两条取数路径（行里的 `mkt_minus_jc` 与下面按
-    page_avg/books_avg 现算）都数 `市均 − 竞彩 > 0`，互相一致。
+    与 `DeepSeekAnalyzer.split_hot_short(rows)['short']` **逐项一致**，因为这里
+    直接调它，不另写分桶——「差恰为 0」判边界、「缺赔」不进任何一侧、容差取
+    `_DIFF_EPS`（只吸浮点噪声），全部由那一份判据决定。
+
+    两条取数路径都汇到 `split_hot_short`：
+
+    1. **现算路径**：记录/研判包里已经落盘的市均与竞彩并集 →
+       折成 `_raw_odds_rows` 认的行（`market_odds_raw` / `jc_odds_raw`）→ 同一份判据；
+    2. **行数据路径**：`inversion_cognition.items` / `jc_cross_rows` /
+       `direction_full_rows` 的行自带 `mkt_minus_jc`（或 `delta` / `diff`），
+       这些行只有差、没有两侧原始赔率，装不成 `_raw_odds_rows` 的行，
+       所以直接问 `_diff_bucket` —— 那正是 `split_hot_short` 内部用的同一个分桶。
+
+    ## 语义变更（用户 2026-12-06 裁定：选 2）
+
+    本函数原名 `_positive_mkt_gap_count`，数的是 `市均 − 竞彩 > 0`（**市热**），
+    与名字里的 positive 一致、与 docstring 里写的「市短」相反。用户裁定把它
+    **真的改成市短**：`deepseek_game_signal_count` 的回落值因此从「市热项数」
+    变成「市短项数」，历史记录里的旧值与新值**不可比**（已接受，不做兼容垫片）。
+    落盘处另写 `deepseek_game_signal_count_basis='short'` 标明口径。
     """
+    analyzer = _ensure_deepseek_analyzer()
+    if analyzer is None:
+        return 0
     source = source if isinstance(source, dict) else {}
     payload = source
     bundle = _as_dict(source.get('pipeline_report_bundle'))
@@ -45599,8 +45625,54 @@ def _positive_mkt_gap_count(source):
         payload = nested
     elif isinstance(source.get('ds_payload'), dict):
         payload = _as_dict(source.get('ds_payload'))
-    scores = set()
-    rows = []
+
+    def _short_of(rows: list[dict[str, Any]]) -> set[str]:
+        """一份**已带原始赔率**的行 -> 市短比分集合。判据只有 `split_hot_short`。
+
+        行必须是 `_raw_odds_rows` 认的形状（`market_odds_raw` / `jc_odds_raw`），
+        所以这里先过一次它的取数入口，再交给 `split_hot_short`——
+        手搓 `{'score','market_odds_raw','jc_odds_raw'}` 直接喂给 `split_hot_short`
+        是错的：它读的是 `diff` / `diff_exact`，那些行两个都没有，会被整批算成缺赔。
+        """
+        parts = analyzer.split_hot_short(analyzer._raw_odds_rows({'rows': rows}))
+        return {str(r.get('score') or '') for r in parts['short'] if str(r.get('score') or '')}
+
+    # ---- 1. 现算路径：市均与竞彩都用并集 ----
+    # `a or b` 会让第一份非空的把第二份合法的值整份遮住，某些行因此没有两侧
+    # 赔率、也就判不出市短，项数随之少算。
+    books = _merge_jc_odds_sources(
+        source.get('correct_score_page_avg'),
+        source.get('correct_score_books_avg'),
+        payload.get('correct_score_page_avg'),
+        payload.get('correct_score_books_avg'),
+    )
+    official = _merge_jc_odds_sources(
+        source.get('correct_score_jc_official'),
+        source.get('jc_score_odds'),
+        payload.get('correct_score_jc_official'),
+        payload.get('jc_score_odds'),
+    )
+    short_scores: set[str] = set()
+    if isinstance(books, dict) and isinstance(official, dict):
+        computed: list[dict[str, Any]] = []
+        for score, avg in books.items():
+            token = str(score or '').replace('：', '-').replace(':', '-').strip()
+            if not token:
+                continue
+            jc_odds = official.get(score, official.get(token))
+            computed.append({
+                'score': token,
+                'market_odds_raw': avg,
+                'jc_odds_raw': jc_odds,
+            })
+        short_scores |= _short_of(computed)
+
+    # ---- 2. 行数据路径：行自带差，直接问同一个分桶函数 ----
+    # 这些行只有 `mkt_minus_jc` / `delta` / `diff`，没有两侧原始赔率，
+    # 装不成 `_raw_odds_rows` 的行。所以这里调 `_diff_bucket`——
+    # 那正是 `split_hot_short` 内部用的那一个分桶，仍是同一份判据，
+    # 不构成「第三份分桶」。
+    rows: list[dict[str, Any]] = []
     cog = _as_dict(payload.get('inversion_cognition'))
     rows.extend(cog.get('items') or [])
     rows.extend(payload.get('jc_cross_rows') or [])
@@ -45614,47 +45686,24 @@ def _positive_mkt_gap_count(source):
         if gap is None:
             gap = row.get('delta') if row.get('delta') is not None else row.get('diff')
         try:
-            gap_n_opt = MathUtils.safe_float(gap)
-            if gap_n_opt is None:
-                continue
-            gap_n = gap_n_opt
+            gap_n = MathUtils.safe_float(gap)
         except (TypeError, ValueError, OverflowError):
             continue
         token = str(row.get('score') or '').replace('：', '-').replace(':', '-').strip()
-        if token and gap_n > 0:
-            scores.add(token)
-    # 市均与竞彩都用并集，不再各取一份：记录与研判包经常各缺一半，
-    # `a or b` 会让第一份非空的把第二份合法的值整份遮住，市热行数随之少算。
-    books = _merge_jc_odds_sources(
-        source.get('correct_score_page_avg'),
-        source.get('correct_score_books_avg'),
-        payload.get('correct_score_page_avg'),
-        payload.get('correct_score_books_avg'),
-    )
-    official = _merge_jc_odds_sources(
-        source.get('correct_score_jc_official'),
-        source.get('jc_score_odds'),
-        payload.get('correct_score_jc_official'),
-        payload.get('jc_score_odds'),
-    )
-    if isinstance(books, dict) and isinstance(official, dict):
-        for score, avg in books.items():
-            token = str(score or '').replace('：', '-').replace(':', '-').strip()
-            jc = official.get(score, official.get(token))
-            try:
-                avg_num = MathUtils.safe_float(avg)
-                jc_num = MathUtils.safe_float(jc)
-                if avg_num is None or jc_num is None:
-                    continue
-                if token and avg_num - jc_num > 0:
-                    scores.add(token)
-            except (TypeError, ValueError, OverflowError):
-                continue
-    return len(scores)
+        if not token or gap_n is None:
+            continue
+        if analyzer._diff_bucket(gap_n) == 'short':
+            short_scores.add(token)
+    return len(short_scores)
 
 
 def _formed_game_signal_count(info):
-    """博弈信号数。已落盘的正数优先；0 视为停用标签留下的空计数，改读市热项数。"""
+    """博弈信号数。已落盘的正数优先；0 视为停用标签留下的空计数，改读市短项数。
+
+    两条来源的语义不同，落盘处用 `deepseek_game_signal_count_basis` 标注：
+    `model_signals` = 代码模型触发数；`short` = 市短项数（`市均−竞彩<0`）。
+    用户 2026-12-06 裁定把回落口径从市热改成市短，历史记录里的旧值不可比。
+    """
     info = info if isinstance(info, dict) else {}
     try:
         stored_n = int(info.get('deepseek_game_signal_count') or 0)
@@ -45662,13 +45711,33 @@ def _formed_game_signal_count(info):
         stored_n = 0
     if stored_n > 0:
         return stored_n
-    gap_n = _positive_mkt_gap_count(info)
+    gap_n = _market_short_count(info)
     if gap_n:
         return gap_n
     signals = info.get('deepseek_game_signals')
     if isinstance(signals, dict) and signals:
         return len(signals)
     return 0
+
+
+def _game_signal_count_basis(info):
+    """`博弈信号数` 这个数是哪种口径：`model_signals` / `short` / `''`（无从判断）。
+
+    优先读落盘时写的伴随键；老记录没有这个键，按「有没有 `deepseek_game_signals`」
+    判断——那只影响**措辞**，不改任何数字（用户已接受新旧不可比）。
+    """
+    info = info if isinstance(info, dict) else {}
+    stored = str(info.get('deepseek_game_signal_count_basis') or '').strip()
+    if stored in ('model_signals', 'short'):
+        return stored
+    signals = info.get('deepseek_game_signals')
+    if isinstance(signals, dict) and signals:
+        return 'model_signals'
+    try:
+        n = int(info.get('deepseek_game_signal_count') or 0)
+    except (TypeError, ValueError):
+        n = 0
+    return 'short' if n > 0 else ''
 
 
 def _fmt_prompt_measure(value, places: int = 2) -> str:
@@ -45750,6 +45819,12 @@ def _direction_lock_ledger_line(info, index=None):
         if top_text or focus:
             drop_bits.append(f'{lab}最大降幅{top_text or "无"}重点{focus or "无"}')
     game_n = _formed_game_signal_count(info)
+    # 口径跟着数一起印：这个数可能是「代码模型触发数」，也可能是「市短项数」。
+    # 只写一个数字，读者没法知道它数的是什么——两种口径的历史值不可比。
+    _basis_label = {'model_signals': '模型', 'short': '市短'}.get(
+        _game_signal_count_basis(info), ''
+    )
+    _game_n_text = f'{game_n}（{_basis_label}）' if _basis_label else str(game_n)
     token = f'台账{int(index):02d}' if index else '台账单场'
     return (
         f'{token}|锁定={direction or "未落盘"}|日志={lock.get("log_code") or "无"}'
@@ -45757,7 +45832,7 @@ def _direction_lock_ledger_line(info, index=None):
         f'|实际方向={actual_wdl or "无"}|核对={agree}'
         f'|概率面份额={wdl_pct or "未落盘"}'
         f'|降幅概率面={"；".join(drop_bits) if drop_bits else "未落盘"}'
-        f'|博弈信号数={game_n}|DTI={_ledger_measure(info.get("dti"))}'
+        f'|博弈信号数={_game_n_text}|DTI={_ledger_measure(info.get("dti"))}'
     )
 
 

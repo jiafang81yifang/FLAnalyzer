@@ -329,3 +329,108 @@ def test_unknown_handicap_text_still_degrades_instead_of_crashing() -> None:
             1.4, 1.1, [{'ah': {'line': '???'}, 'ou': {'line': '???'}}],
         )
     assert (h, a) == (1.4, 1.1)
+
+
+# --------------------------------------------------------------------------- #
+# G1 已裁定（2026-12-06）：`_market_short_count` 真的数市短
+# --------------------------------------------------------------------------- #
+def _sample_31_rows() -> tuple[dict, dict]:
+    """005 海伦芬 vs 坎布尔那份 31 行真实样例表 → (市均, 竞彩) 两张赔率表。"""
+    table = [
+        ('1-0', 11.69, 12.00), ('2-0', 12.12, 10.00), ('2-1', 16.47, 6.75),
+        ('3-0', 12.06, 13.00), ('3-1', 16.91, 9.00), ('3-2', 12.35, 12.00),
+        ('4-0', 16.95, 23.00), ('4-1', 13.59, 16.00), ('4-2', 38.55, 20.00),
+        ('5-0', 50.00, 50.00), ('5-1', 36.00, 34.00), ('5-2', 65.00, 40.00),
+        ('0-0', 26.81, 28.00), ('1-1', 9.22, 9.75), ('2-2', 11.56, 10.50),
+        ('3-3', 27.75, 28.00), ('0-1', 20.62, 24.00), ('0-2', 29.34, 36.00),
+        ('1-2', 24.96, 15.00), ('0-3', 55.71, 80.00), ('1-3', 54.54, 32.00),
+        ('2-3', 22.59, 25.00), ('0-4', 106.46, 200.00), ('1-4', 63.64, 90.00),
+        ('2-4', 54.18, 75.00), ('0-5', 500.00, 500.00), ('1-5', 350.00, 350.00),
+        ('2-5', 300.00, 300.00), ('胜其它', 15.00, 15.00), ('平其它', 100.00, 80.00),
+        ('负其它', 50.00, 50.00),
+    ]
+    market = {score: mkt for score, mkt, _jc in table}
+    jc = {score: jc for score, _mkt, jc in table}
+    return market, jc
+
+
+def test_market_short_count_returns_the_short_side_not_the_hot_side() -> None:
+    """3 项市短（市均 < 竞彩）+ 2 项市热 → 返回 **3**。
+
+    这就是用户裁定要的那个验收读数：同一张表在旧实现（数 `市均−竞彩 > 0`）下
+    返回 2，改成语义为市短之后必须返回 3。
+    """
+    app = _app()
+    source = {
+        'correct_score_page_avg': {'1-0': 5.0, '2-0': 6.0, '0-0': 7.0,
+                                   '1-1': 9.0, '2-1': 8.0},
+        'correct_score_jc_official': {'1-0': 6.0, '2-0': 7.0, '0-0': 8.0,
+                                      '1-1': 8.0, '2-1': 7.0},
+    }
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert app._market_short_count(source) == 3
+
+
+def test_market_short_count_equals_split_hot_short_on_the_real_sample() -> None:
+    """005 那份 31 行真实样例表：与 `split_hot_short(rows)['short']` 逐例相等（14 项）。
+
+    这条钉住的是「不写第三份分桶」：现算路径走 `split_hot_short`，
+    行路径走它内部用的 `_diff_bucket`，两条都落在同一份判据上。
+    任何一处改回自己比大小，这条就会与 14 对不上。
+    """
+    app = _app()
+    market, jc = _sample_31_rows()
+    source = {
+        'correct_score_page_avg': market,
+        'correct_score_jc_official': jc,
+    }
+    with contextlib.redirect_stdout(io.StringIO()):
+        counted = app._market_short_count(source)
+
+    pack = {'rows': [{'score': s, 'market_odds_raw': market[s], 'jc_odds_raw': jc[s]}
+                     for s in market]}
+    parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
+    assert counted == len(parts['short'])
+    assert counted == 14, (counted, [r['score'] for r in parts['short']])
+
+
+def test_market_short_count_row_path_agrees_with_the_diff_bucket() -> None:
+    """行数据路径（只有 `mkt_minus_jc`）也数市短，而不是市热。
+
+    行的差是 `市均 − 竞彩`：负值才是市短。3 负 2 正 → 3。
+    """
+    app = _app()
+    payload = {'ds_payload': {'jc_cross_rows': [
+        {'score': '1-0', 'mkt_minus_jc': -1.0},
+        {'score': '2-0', 'mkt_minus_jc': -1.0},
+        {'score': '0-0', 'mkt_minus_jc': -1.0},
+        {'score': '1-1', 'mkt_minus_jc': 1.0},
+        {'score': '2-1', 'mkt_minus_jc': 1.0},
+    ]}}
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert app._market_short_count(payload) == 3
+
+
+def test_market_short_count_dedupes_across_both_paths() -> None:
+    """两条路径命中同一个比分时只算一次（并集，不是相加）。"""
+    app = _app()
+    source = {
+        'correct_score_page_avg': {'1-0': 4.0, '2-0': 4.0},
+        'correct_score_jc_official': {'1-0': 5.0, '2-0': 5.0},
+        'ds_payload': {'jc_cross_rows': [
+            {'score': '1-0', 'mkt_minus_jc': -1.0},
+            {'score': '2-0', 'mkt_minus_jc': -1.0},
+        ]},
+    }
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert app._market_short_count(source) == 2
+
+
+def test_game_signal_count_records_which_basis_it_used() -> None:
+    """落盘时必须能看出这个数是哪种口径：伴随键 `_basis`。
+
+    只加这一个键，不做迁移逻辑；老记录没有它。
+    """
+    src = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
+    assert 'deepseek_game_signal_count_basis' in src
+    assert "_gt_basis = 'model_signals' if _gt_count else 'short'" in src
