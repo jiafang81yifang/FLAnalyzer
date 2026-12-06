@@ -1008,10 +1008,16 @@ GOAL_MATRIX_TOP_N = 16
 """市均前 16：按真实市均赔率升序（赔率最低 = 最被看好）取前 16 项。"""
 
 GOAL_MATRIX_PAGE_SPECS: tuple[tuple[int, tuple[str, ...]], ...] = (
-    (1, ('0球', '1球', '2球', '3球')),
-    (2, ('4球', '5球', '6球', '7+')),
+    (1, ('0球', '1球', '2球')),
+    (2, ('3球', '4球', '5球')),
+    (3, ('6球', '7+')),
 )
-"""两页四列：第 1 页 0-3 球，第 2 页 4/5/6/7+。"""
+"""三页：第 1 页 0/1/2 球，第 2 页 3/4/5 球，第 3 页 6球/7+。
+
+这是**版式契约**，与 `tg_goal_table.PAGE_SPECS` 是同一份：8 列拆 3/3/2 严格
+按 0球→7+ 升序。两处必须一字不差，否则同一份报告里两张表的分页点会打架
+（`tests/test_tg_goal_table.py` 有一条断言直接比对两者）。
+"""
 
 OTHER_SCORES = ('胜其它', '平其它', '负其它')
 """三个「其它」项一律归 7+ 列：它们是「未列出的高比分」，语义属于 7+。
@@ -1353,7 +1359,7 @@ GOAL_MATRIX_EMPTY_LEGEND = f'{GOAL_MATRIX_EMPTY} = 该格无入围项（不是�
 """``—`` 的唯一解释，全表只写一次（不在格子里逐个重复）。"""
 
 GOAL_MATRIX_PER_GOAL_LEGEND = (
-    '球均赔=该列赔率合计÷该列总球数（0球按3计，7+与其它项按7计）'
+    '球均赔=该列赔率合计÷总球数（0球按3计，7+与其它项按7计）'
 )
 """「球均」行的唯一口径说明，全表只写一次（不在格子里逐个重复）。
 
@@ -1366,18 +1372,26 @@ _GOAL_NOTE_INDENT = ' ' * _display_width(_GOAL_NOTE_HEAD)
 #: 球均赔口径句的两半：前半是公式，后半是分母特例。合成一行放不下就折行——
 #: 表宽由最长的比分格决定，最窄时 47 列（两格 ``2-1 / 3-0``），塞一行必然溢出。
 #: ``GOAL_MATRIX_PER_GOAL_LEGEND`` 就是这两半拼接，不另写一份全文。
-_GOAL_PER_GOAL_CLAUSE = '球均赔=该列赔率合计÷该列总球数'
+_GOAL_PER_GOAL_CLAUSE = '球均赔=该列赔率合计÷总球数'
 _GOAL_PER_GOAL_DENOM_CLAUSE = '（0球按3计，7+与其它项按7计）'
 assert GOAL_MATRIX_PER_GOAL_LEGEND == _GOAL_PER_GOAL_CLAUSE + _GOAL_PER_GOAL_DENOM_CLAUSE
 
 
 def _per_goal_legend_lines(prefix: str, table_width: int) -> list[str]:
-    """球均赔口径：一行放得下就一行，放不下就在两个分句之间折行。"""
+    """球均赔口径：一行放得下就一行，放不下就在两个分句之间折行。
+
+    三页版式下最窄的一页只有 2 列（6球/7+），表宽降到 35 列；所以公式句
+    写成「球均赔=该列赔率合计÷总球数」（26 列）而不是重复一遍「该列」——
+    加 6 列缩进后 32 列，与后半句（6+29=35）都刚好落在表宽内，两行都不越界。
+    写全「÷该列总球数」会让第一行变 36 列，比表格右边框还宽 1 列。
+    """
     whole = prefix + _GOAL_PER_GOAL_CLAUSE + _GOAL_PER_GOAL_DENOM_CLAUSE
     if _display_width(whole) <= table_width:
         return [whole]
-    first = prefix + _GOAL_PER_GOAL_CLAUSE
-    return [first, _GOAL_NOTE_INDENT + _GOAL_PER_GOAL_DENOM_CLAUSE]
+    return [
+        prefix + _GOAL_PER_GOAL_CLAUSE,
+        _GOAL_NOTE_INDENT + _GOAL_PER_GOAL_DENOM_CLAUSE,
+    ]
 
 
 def _jc_only_scores(

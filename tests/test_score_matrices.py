@@ -1160,14 +1160,15 @@ def test_goal_matrix_both_pages_have_three_rows_and_aligned_pipes() -> None:
         if s not in sm._jc_filled_scores(rec)
     }
     matrix = sm.build_goal_odds_matrix(real_market, {}, home='A', away='B')
-    assert len(matrix.pages) == 2
-    assert matrix.pages[0].columns == ('0球', '1球', '2球', '3球')
-    assert matrix.pages[1].columns == ('4球', '5球', '6球', '7+')
+    assert len(matrix.pages) == 3
+    assert matrix.pages[0].columns == ('0球', '1球', '2球')
+    assert matrix.pages[1].columns == ('3球', '4球', '5球')
+    assert matrix.pages[2].columns == ('6球', '7+')
     for page in matrix.pages:
         assert [r.direction for r in page.rows] == ['胜', '平', '负']
         for row in page.rows:
-            assert len(row.cells) == 4
-        assert len(page.column_means) == 4
+            assert len(row.cells) == len(page.columns)
+        assert len(page.column_means) == len(page.columns)
 
     pages = sm.format_goal_odds_matrix_tg(matrix)
     for page_text in pages:
@@ -1192,12 +1193,17 @@ def test_goal_matrix_column_means_are_hand_computed() -> None:
         '0-0': 8.00,    # 0球 平
     }
     matrix = sm.build_goal_odds_matrix(market, {}, home='H', away='A')
-    page1 = matrix.pages[0]
-    means = dict(zip(page1.columns, page1.column_means))
-    assert means['0球'] == 8.00            # 0-0
-    assert means['1球'] == 6.00            # 1-0
-    assert means['2球'] is None            # 没有 2 球比分 → —，不是 0
-    assert means['3球'] == 20.00           # (10+20+30)/3 = 20.00
+    # 3球 现在落在第 2 页（0/1/2 一页、3/4/5 一页、6/7+ 一页）。
+    by_column = {
+        column: mean
+        for page in matrix.pages
+        for column, mean in zip(page.columns, page.column_means)
+    }
+    assert by_column['0球'] == 8.00            # 0-0
+    assert by_column['1球'] == 6.00            # 1-0
+    assert by_column['2球'] is None            # 没有 2 球比分 → —，不是 0
+    assert by_column['3球'] == 20.00           # (10+20+30)/3 = 20.00
+    assert matrix.pages[1].columns[0] == '3球'
 
 
 def test_goal_matrix_empty_cell_renders_dash_not_zero() -> None:
@@ -1239,8 +1245,8 @@ def test_goal_matrix_no_market_prices_fuses() -> None:
         sm.build_goal_odds_matrix({}, {})
 
 
-def test_goal_matrix_pages_split_into_two_messages_with_header_first() -> None:
-    """两页用 \\x0c 分隔，切分后每页第一行都是自己的表头。"""
+def test_goal_matrix_pages_split_into_three_messages_with_header_first() -> None:
+    """三页用 \\x0c 分隔，切分后每页第一行都是自己的表头。"""
     import blade_deepseek_pipeline as pipe
 
     rec = _real_rec()
@@ -1250,7 +1256,7 @@ def test_goal_matrix_pages_split_into_two_messages_with_header_first() -> None:
     assert len(msgs) == 1
     assert '\x0c' in msgs[0]
     parts = pipe.split_tg_html_preserving_pre(msgs[0], 4000)
-    assert len(parts) == 2, [len(p) for p in parts]
+    assert len(parts) == 3, [len(p) for p in parts]
     for idx, part in enumerate(parts, 1):
         first = part.splitlines()[0]
         assert first.startswith('【市均前16·进球赔率矩阵】'), first

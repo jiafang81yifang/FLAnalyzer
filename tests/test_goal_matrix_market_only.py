@@ -35,7 +35,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import blade_deepseek_pipeline as pipe
 import score_matrices as sm
+
+DSA = pipe.DeepSeekAnalyzer
 
 LEGEND = '— = 该格无入围项（不是未抓取）'
 TITLE = '【市均前16·进球赔率矩阵】 海伦芬 对 坎布尔'
@@ -59,13 +62,23 @@ MARKET_25: dict[str, float] = {
 #: 手写期望：修后表尾（逐字取自用户本机 31 键原样跑出来的对照）。
 #: 末两行是 2026-12-06 新增「球均」行时补的口径句（用户要求只写一次）。
 TAIL_AFTER_FIX = [
-    '  注：市均 25 项，按赔率取前 16；未入表 9 项：0-2 29.34 /',
-    '      4-2 38.55 / 负其它 50.00 / 2-4 54.18 / 1-3 54.54 /',
-    '      0-3 55.71 / 1-4 63.64 / 平其它 100.00 / 0-4 106.46',
+    '  注：市均 25 项，按赔率取前 16；未入表 9 项：',
+    '      0-2 29.34 / 4-2 38.55 /',
+    '      负其它 50.00 / 2-4 54.18 /',
+    '      1-3 54.54 / 0-3 55.71 /',
+    '      1-4 63.64 / 平其它 100.00 /',
+    '      0-4 106.46',
     '      ' + LEGEND,
-    '      球均赔=该列赔率合计÷该列总球数',
+    '      球均赔=该列赔率合计÷总球数',
     '      （0球按3计，7+与其它项按7计）',
 ]
+"""表尾手写期望（三页版式）。
+
+**为什么换行点变了**：表尾注按**最后一页的表格宽度**折行。0球表改成三页后，
+市均前16 也跟着同一份 `GOAL_MATRIX_PAGE_SPECS` 分成 0-2 / 3-5 / 6-7+，
+最后一页只剩 2 列，可用宽度变窄，同一条注因此多折了一行。逐项点名的
+**内容与顺序完全没变**（9 项、赔率升序），变的只是折行位置。
+"""
 
 #: 手写期望：修前表尾（同一场，31 键全当市均时的渲染）。
 TAIL_BEFORE_FIX = [
@@ -161,9 +174,35 @@ def test_this_match_denominator_is_25_not_28_and_not_31() -> None:
 def test_this_match_tail_is_verbatim_the_user_reference() -> None:
     """表尾逐字等于用户本机 31 键原样跑出来的对照（含 `—` 图例）。"""
     pages, _log = _render(_this_match_rec())
-    assert len(pages) == 2
+    assert len(pages) == 3
     assert _tail(pages[-1]) == TAIL_AFTER_FIX, _tail(pages[-1])
     assert pages[-1].splitlines()[0] == TITLE
+
+
+def test_last_page_with_two_columns_still_wraps_every_row_in_pre() -> None:
+    """三页版式里最后一页只有 2 个球数列：它的**每一行**都必须包进 `<pre>`。
+
+    缺陷形态（三页版式暴露出来的）：`市均前16` 的数据行前半段是「6 宽空白
+    行标签 + `|`」，`table_row_columns` 曾用 `line.strip('|')` 切格，把这格
+    空白标签吃掉，只剩 2 格 → 低于 `GRID_MIN_COLUMNS=3` → 判成「不是表格」
+    → 那些行裸奔在 `<pre>` 外，整页列宽散掉。判据本身是"这一行有几格"，
+    行标签是空格也是**一格**。
+    """
+    rec = {'correct_score_page_avg': dict(MARKET_25), 'home': '曼联', 'away': '考文垂'}
+    msg = sm.format_goal_odds_matrix_messages(rec, 'M25')[0]
+    last_page = msg.split('\x0c')[-1]
+    grid_rows = [ln for ln in last_page.split('\n') if '|' in ln]
+    assert len(grid_rows) == 9, grid_rows          # 表头 + 均 + 球均 + 三向各两行
+    # 两列页（6球/7+）的每一行都必须是表格行——**包括**行标签为空白的那几行。
+    assert all(pipe.is_table_row(ln) for ln in grid_rows), [
+        ln for ln in grid_rows if not pipe.is_table_row(ln)
+    ]
+    html = DSA.format_matrix_dual_prejudge_html(last_page)
+    body = html.partition('<pre>')[2]
+    assert body, f'整页没有一个 <pre>：{html[:120]!r}'
+    inside = body.partition('</pre>')[0]
+    for row in grid_rows:
+        assert row in inside, f'网格行落在 <pre> 之外：{row!r}'
 
 
 def test_tail_row_count_equals_available_market_count() -> None:

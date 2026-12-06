@@ -129,7 +129,7 @@ def test_zero_goal_column_divides_by_three_not_by_one_or_zero() -> None:
 def test_seven_plus_column_counts_all_other_scores_as_seven_goals() -> None:
     """7+ 列分母是 7：「其它」三项各按 7 计，不是各自的任意高比分。"""
     matrix = _built({'胜其它': 70.00, '平其它': 90.00, '负其它': 80.00})
-    page = matrix.pages[1]
+    page = matrix.pages[2]          # 三页版式：7+ 在第 3 页
     column = page.columns.index('7+')
     assert page.column_per_goal_odds[column] == round(240.00 / 7, 2) == 34.29
     # 若误按「项数」除 → 80.00；若误按「别的进球数」除 → 不是 34.29
@@ -140,9 +140,9 @@ def test_numeric_seven_goal_score_uses_the_same_divisor_as_the_others() -> None:
     """5-2 是 7 球，与「其它」同列同分母——同一列不允许两种分母。"""
     with_numeric = _built({'5-2': 70.00})
     with_other = _built({'胜其它': 70.00})
-    col = with_numeric.pages[1].columns.index('7+')
-    assert with_numeric.pages[1].column_per_goal_odds[col] == 70.00 / 7
-    assert with_other.pages[1].column_per_goal_odds[col] == 70.00 / 7
+    col = with_numeric.pages[2].columns.index('7+')
+    assert with_numeric.pages[2].column_per_goal_odds[col] == 70.00 / 7
+    assert with_other.pages[2].column_per_goal_odds[col] == 70.00 / 7
 
 
 # --------------------------------------------------------------------------- #
@@ -151,7 +151,7 @@ def test_numeric_seven_goal_score_uses_the_same_divisor_as_the_others() -> None:
 def test_every_grid_line_shares_the_same_pipe_columns() -> None:
     """表头/均/球均/胜负负的全部行，`|` 显示列完全一致（含新加的「球均」行）。"""
     pages = sm.format_goal_odds_matrix_tg(_built())
-    assert len(pages) == 2
+    assert len(pages) == 3          # 三页版式（3/3/2）
     for page_text in pages:
         rows = _grid_lines(page_text)
         assert len(rows) == 9, rows      # 表头 + 均 + 球均 + 3×(比分, 赔率)
@@ -186,7 +186,7 @@ def test_per_goal_cells_are_centered_by_the_shared_column_width() -> None:
     page_text = sm.format_goal_odds_matrix_tg(matrix)[0]
     row = next(ln for ln in page_text.splitlines() if ln.startswith('  球均|'))
     cells = row.split('|')[1:-1]
-    assert len(cells) == 4
+    assert len(cells) == 3          # 第 1 页 0/1/2 球三列
     for cell in cells:
         assert sm._display_width(cell) == width, cell
 
@@ -281,18 +281,18 @@ def test_mean_row_still_means_the_plain_average_over_the_column() -> None:
 # --------------------------------------------------------------------------- #
 def test_empty_column_renders_dash_not_zero() -> None:
     matrix = _built()
-    page2 = sm.format_goal_odds_matrix_tg(matrix)[1]
-    row = next(ln for ln in page2.splitlines() if ln.startswith('  球均|'))
+    last = sm.format_goal_odds_matrix_tg(matrix)[-1]
+    row = next(ln for ln in last.splitlines() if ln.startswith('  球均|'))
     cells = row.split('|')[1:-1]
-    # 6球 是第 3 格（4球/5球/6球/7+）
-    assert cells[2].strip() == sm.GOAL_MATRIX_EMPTY
-    assert '0.00' not in row and '0' not in cells[2].strip()
+    # 6球 是第 3 页的第 1 格（三页版式末页 = 6球/7+）
+    assert cells[0].strip() == sm.GOAL_MATRIX_EMPTY
+    assert '0.00' not in row and '0' not in cells[0].strip()
 
 
 def test_all_columns_empty_but_one_does_not_write_zeros() -> None:
     text = '\n'.join(sm.format_goal_odds_matrix_tg(_built({'1-0': 6.00})))
     per_goal_rows = [ln for ln in text.splitlines() if ln.startswith('  球均|')]
-    assert len(per_goal_rows) == 2
+    assert len(per_goal_rows) == 3          # 三页各一行
     assert '0.00' not in text
     # 1球 是第 2 格：6.00 / 1 = 6.00，其余六格是 —
     assert per_goal_rows[0].split('|')[2].strip() == '6.00'
@@ -317,17 +317,21 @@ def test_per_goal_definition_is_written_once_and_stays_out_of_the_grid() -> None
 def test_per_goal_legend_folds_instead_of_overflowing_the_table() -> None:
     """表宽只有 47 时口径句放不下一行 → 折行，且每行都不比表宽长。"""
     pages = sm.format_goal_odds_matrix_tg(_built())
-    grid_widths = {sm._display_width(ln) for ln in pages[-1].splitlines() if '|' in ln}
-    assert len(grid_widths) == 1
-    table_width = next(iter(grid_widths))
-    tail = pages[-1].split('\n')[max(
-        i for i, ln in enumerate(pages[-1].split('\n')) if '|' in ln) + 1:]
-    legend = [ln for ln in tail if '球均赔' in ln or '按7计' in ln]
-    assert legend, tail
-    for line in legend:
-        assert '|' not in line, line
-        assert not line.endswith(' '), line
-        assert sm._display_width(line) <= table_width, line
+    # 三页版式下最窄的一页是末页（6球/7+，只有 2 列，表宽 35）——口径句必须
+    # 也在这张表上不越界，所以逐页都验，不能只验第一页。
+    for page in pages:
+        grid_widths = {sm._display_width(ln) for ln in page.splitlines() if '|' in ln}
+        assert len(grid_widths) == 1
+        table_width = next(iter(grid_widths))
+        tail = page.split('\n')[max(
+            i for i, ln in enumerate(page.split('\n')) if '|' in ln) + 1:]
+        legend = [ln for ln in tail if '球均赔' in ln or '按7计' in ln]
+        if not legend:
+            continue          # 注文只挂在最后一页
+        for line in legend:
+            assert '|' not in line, line
+            assert not line.endswith(' '), line
+            assert sm._display_width(line) <= table_width, (line, table_width)
 
 
 # --------------------------------------------------------------------------- #

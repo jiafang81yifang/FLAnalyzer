@@ -288,12 +288,27 @@ TABLE_MIN_ROWS = 2
 
 
 def _table_cells(line: Any) -> tuple[str, ...]:
-    """把一行按**单元格**切开：网格行按 `|`，空格对齐行按 ≥2 个空格。"""
-    text = str(line or '').strip()
+    """把一行按**单元格**切开：网格行按 `|`，空格对齐行按 ≥2 个空格。
+
+    **行标签列也是表格列**，哪怕是空白的。`市均前16` 的行标签是「右补空格到
+    6 宽再跟 `|`」，数据行（`      |  21.00  |  19.00  |`）前面没有 `|`，
+    第一个 `|` 之前那一格就是**空白行标签**。按 `strip('|')` 切会把这一格吃掉，
+    于是只有 2 个数据列的页（三页版式的最后一页就是 6球/7+ 两列）每行只数出
+    2 格，掉到 `GRID_MIN_COLUMNS` 以下被判成「不是表格」，整页裸奔在 `<pre>`
+    之外——列宽当场散掉。这里按「首尾分隔符各去掉一个，中间的空白标签留下」
+    切，行标签因此始终算一格。
+    """
+    raw = str(line if line is not None else '')
+    text = raw.strip()
     if not text:
         return ()
     if GRID_SEP in text:
-        return tuple(part.strip() for part in text.strip(GRID_SEP).split(GRID_SEP))
+        parts = raw.rstrip().split(GRID_SEP)
+        if raw.startswith(GRID_SEP):
+            parts = parts[1:]           # 行首那一个 `|` 只是分隔符，不是空标签
+        if parts and parts[-1] == '':
+            parts = parts[:-1]
+        return tuple(part.strip() for part in parts)
     return tuple(part.strip() for part in _TABLE_GAP_RE.split(text))
 
 
@@ -324,12 +339,14 @@ def table_row_columns(line: Any) -> tuple[str, ...]:
     于是所有空格对齐表（31 项对比表就是这种）都被漏在 `<pre>` 外面：
     报告在 Telegram 的比例字体里逐列错开，用户看到的是一堆歪掉的数字。
     """
-    text = str(line or '').strip()
-    if not text:
+    text = str(line if line is not None else '')
+    stripped = text.strip()
+    if not stripped:
         return ()
-    if GRID_SEP in text:
-        if not _is_grid_line(text):
+    if GRID_SEP in stripped:
+        if not _is_grid_line(stripped):
             return ()
+        # 传**原始行**：行首的空白决定第一格是不是一个（空白的）行标签列。
         cells = _table_cells(text)
         if len(cells) < GRID_MIN_COLUMNS:
             return ()
@@ -5853,18 +5870,20 @@ class DeepSeekAnalyzer:
 
         # 4b) 0球~7+ 均赔/比分表：必须排在 31 项表与市短/市热之后、研判正文之前。
         #     缺数据时调用方传的是「未形成（原因）」那一行，不会静默消失。
-        #     表固定两页（0~3 球 / 4~7+），用 `\x0c` 强制分页让两页各自成条。
-        #     分页符挂在**本段开头**（把本段与上一节切开）和两页之间；段尾不带
-        #     分页符——调用方用 `\n\n` 拼段，尾部 `\x0c` 只会让下一段以空行起头，
-        #     真正把第 2 页和后面的 4b2 / 六盘口 / 研判正文切开的是**下一段**
-        #     自己的前置分页符（`_carry_page_breaks` 会把段尾符交给下一段开头）。
+        #     表固定三页（0/1/2 球 / 3/4/5 球 / 6球+7+），用 `\x0c` 强制分页让
+        #     每页各自成条。分页符挂在**本段开头**（把本段与上一节切开）和页之间；
+        #     段尾不带分页符——调用方用 `\n\n` 拼段，尾部 `\x0c` 只会让下一段以
+        #     空行起头，真正把最后一页和后面的 4b2 / 六盘口 / 研判正文切开的是
+        #     **下一段**自己的前置分页符（`_carry_page_breaks` 会把段尾符交给
+        #     下一段开头）。
         _goal_lines = _as_lines(kwargs.get('goal_table_tg_lines'))
         if not _goal_lines and isinstance(payload, dict):
             _goal_lines = _as_lines(payload.get('goal_table_tg_lines'))
         if _goal_lines:
-            # 每页自带 `\x0c` 前缀；段尾也留一个，交给 `_carry_page_breaks`
+            # 每页自带 `\x0c` 前缀（页数由 `tg_goal_table.PAGE_SPECS` 决定，
+            # 这里不写死 2 或 3）；段尾也留一个，交给 `_carry_page_breaks`
             # 挪到下一段开头——调用方 `'\n\n'.join` 会让段尾符落在两段之间，
-            # 只留前缀时「第 2 页」会和六盘口/heat/正文挤进同一条消息（实测过）。
+            # 只留前缀时最后一页会和六盘口/heat/正文挤进同一条消息（实测过）。
             sections.append('\x0c' + '\x0c'.join(_goal_lines) + '\x0c')
 
         # 4b2) 市均前15·进球赔率矩阵：两页网格，等宽对齐。
