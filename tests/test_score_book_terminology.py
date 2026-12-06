@@ -283,3 +283,77 @@ def test_closed_market_hot_matrix_section_renderers_are_unassembled() -> None:
     # 为一个不存在的段落切一刀。
     assert '市热矩阵' not in bd.DeepSeekAnalyzer.REQUIRED_TG_SECTIONS
     assert '市热矩阵' not in bd.DeepSeekAnalyzer.REGISTERED_TG_SECTIONS
+
+
+# --------------------------------------------------------------------------- #
+# 🎯【比分矩阵】：已按用户要求整段关闭（删装配，不是隐藏开关）
+# --------------------------------------------------------------------------- #
+#: 用户 2026-12-06 要求关闭 TG 报告里的【比分矩阵】段。历史上它叫「三套比分
+#: 矩阵」，那两张已在 #99 / #100 下线，剩下的是**一张 31 项网格 + 三向 |Δ|
+#: 摘要**，页标题 `🎯【比分矩阵】`。
+#:
+#: 删掉的是**装配**；渲染器 `format_matrices_telegram` /
+#: `format_matrices_tg_messages` / `format_matrices_markdown` 本体**保留**：
+#: 它们是 31 项市均/竞彩/Δ 与三向均差的唯一渲染出口，`market_guardrails` 的
+#: 护栏 2 集成与十余份测试直调它们核对数字（判据同
+#: `format_market_vs_jingcai_odds_tg_lines`：口径唯一出口只摘挂载）。
+CLOSED_SCORE_MATRIX_HEADS = ('🎯【比分矩阵】', '【一、31 项比分矩阵】', '三向 |Δ| 摘要')
+
+
+def test_closed_score_matrix_section_is_not_assembled_but_its_renderers_survive() -> None:
+    """报告里不得出现这一段；三个渲染器的本体必须仍在。
+
+    四条判据，各自反向都有人管：
+      1. 装配结果里没有段标题、没有【一、31 项比分矩阵】、没有三向 |Δ| 摘要；
+      2. 装配源码里没有活的调用点（`build_deepseek_only_tg_sections` 与
+         `app_v84_hermes` 两处都不许有，内嵌载荷块先切掉）；
+      3. 渲染器本身还能照常出网格——删了它，市均/竞彩/Δ 口径的校验一起没了；
+      4. 另两段同名近似的段**不是**这次要关的东西，仍在报告里。
+    """
+    import score_matrices as sm
+
+    pack = _short_pack()
+    report = '\n'.join(bd.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
+        title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
+        theo_mkt_31_tg_lines=bd.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(
+            pack, home='海登海姆', away='纽伦堡'),
+        ds_payload={'theo_mkt_31_pack': pack},
+        heat_tg_lines=['HEATMARK'],
+        home='海登海姆', away='纽伦堡',
+    ))
+    for head in CLOSED_SCORE_MATRIX_HEADS:
+        assert head not in report, head
+    # 近似名字的两段仍在：只关这一块，不连坐。
+    assert '市短比分矩阵' in report
+    assert '市热·胜平负比分矩阵' in report
+
+    # 装配源码：两处都必须是历史注释，不是活代码。
+    pipe_source = (ROOT / 'blade_deepseek_pipeline.py').read_text(encoding='utf-8')
+    app_source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
+    _start = app_source.find('# >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>')
+    _end = app_source.find('# <<< FLANALYZER_EMBEDDED_RUNTIME_MODULES <<<')
+    assert _start >= 0 and _end > _start, '内嵌块的哨兵不见了'
+    app_shell = app_source[:_start] + app_source[_end:]
+    for source, label in ((pipe_source, 'blade_deepseek_pipeline'), (app_shell, 'app_v84_hermes')):
+        live = [
+            ln for ln in source.splitlines()
+            if ('format_matrices_tg_messages' in ln or '_matrix_pages' in ln)
+            and not ln.lstrip().startswith(('#', 'def '))
+        ]
+        assert not live, f'{label} 里仍有活的装配点: {live}'
+
+    # 渲染器本体保留：三个入口都还能出真内容。
+    market = {sc: 10.0 for sc in sm.THIRTY_ONE_SCORES}
+    market['2-1'] = 5.0
+    jc = {sc: {'odds': 4.0, 'heat_seats': 0} for sc in sm.THIRTY_ONE_SCORES}
+    jc['2-1'] = {'odds': 4.5, 'heat_seats': 3}
+    bundle = sm.build_score_matrices('M_CLOSED', market, jc)
+    pages = sm.format_matrices_telegram(bundle, max_len=100000)
+    assert pages and any(ln.startswith('|') for ln in '\n'.join(pages).splitlines())
+    assert sm.format_matrices_markdown(bundle).startswith('# 赛事 ')
+    rec = {'correct_score_page_avg': dict(market), 'correct_score_books_avg': dict(market),
+           'correct_score_jc_official': {k: v['odds'] for k, v in jc.items()},
+           'jc_score_odds': {k: {'odds': v['odds']} for k, v in jc.items()},
+           'score_market_heat': {'ranking': [{'score': s} for s in sm.THIRTY_ONE_SCORES]}}
+    msgs = sm.format_matrices_tg_messages(rec, 'M_CLOSED')
+    assert msgs and msgs[0].startswith('📊 赛事 M_CLOSED')

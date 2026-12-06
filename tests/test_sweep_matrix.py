@@ -397,6 +397,12 @@ def _check_case(pool_size, water, channel, source, stub_shape, gap_state) -> lis
     # 市热矩阵（Δ=市均%−理论%>0）已按用户 2026-12-06 整段关闭：出现即算缺陷。
     if '市热矩阵' in _tg:
         fails.append('(xiii) TG payload still carries the 市热矩阵 section')
+    # 🎯【比分矩阵】（31 项网格 + 三向 |Δ| 摘要）同日整段关闭：标题、页标题与
+    # 摘要段三者出现任一即算缺陷。判据用这三个确切字面量，不用裸「比分矩阵」
+    # ——`市短比分矩阵` / `市热·胜平负比分矩阵` 是仍要发的那两段的名字。
+    for _closed in ('🎯【比分矩阵】', '【一、31 项比分矩阵】', '三向 |Δ| 摘要'):
+        if _closed in _tg:
+            fails.append(f'(xiii) TG payload still carries the closed 比分矩阵 section: {_closed}')
 
     # ---- (xiv) cache rejection naming ----
     import pathlib as _pl
@@ -447,6 +453,10 @@ def _check_case(pool_size, water, channel, source, stub_shape, gap_state) -> lis
     # 市热矩阵（Δ=市均%−理论%>0）已整段关闭（用户 2026-12-06）：出现即算缺陷。
     if '市热矩阵' in _tg16:
         fails.append('(xvi) TG assembly still carries the 市热矩阵 section')
+    # 🎯【比分矩阵】同日整段关闭：这三个确切字面量出现任一即算缺陷。
+    for _closed16 in ('🎯【比分矩阵】', '【一、31 项比分矩阵】', '三向 |Δ| 摘要'):
+        if _closed16 in _tg16:
+            fails.append(f'(xvi) TG assembly still carries the closed 比分矩阵 section: {_closed16}')
     # Section headers must all be present. An individual matrix may honestly say
     # 未形成 on this synthetic flat-odds input (no qualifying row), which is fine —
     # what must never happen is the whole assembly collapsing to 未形成-only.
@@ -496,3 +506,35 @@ if __name__ == '__main__':
         print('FAIL ' + failure)
     print(f'SWEEP n_cases={n_cases} failures={len(failure_list)}')
     raise SystemExit(0 if not failure_list else 1)
+
+
+# --------------------------------------------------------------------------- #
+# 已关闭段的「出现即缺陷」判据（E3）
+# --------------------------------------------------------------------------- #
+def test_closed_sections_judge_a_title_line_not_a_bare_substring() -> None:
+    """`CLOSED_SECTIONS` 必须按**标题行**判，不能按裸子串。
+
+    两个仍在报告的段名里都含「比分矩阵」：`市短比分矩阵`（还是必备段）与
+    `市热·胜平负比分矩阵`。按裸子串判，它们每一份正常报告都被判成
+    「关闭段复活」——这正是 #98 那次「同名第二张表被连坐」的同型缺陷。
+    反向：把 `_closed_section_hits` 退回 `name in text` → 下面两条正向断言变红。
+    """
+    scripts = str(ROOT / 'scripts')
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import sweep_100k_e2e as S
+
+    assert '比分矩阵' in S.CLOSED_SECTIONS
+    # 仍在报告里的两段（正常标题行）不得被点名。
+    live = (
+        '市短比分矩阵\n'
+        '  甲队 对 乙队\n'
+        '市热·胜平负比分矩阵\n'
+        '  甲队 对 乙队'
+    )
+    assert S._closed_section_hits(live) == []
+    # 真复活形态必须被抓到：页标题与分页重挂的摘要段标题。
+    for revived in ('🎯【比分矩阵】\n  未形成（boom）',
+                    '【一、31 项比分矩阵】\n|x|y|',
+                    '🔥【市热矩阵｜Δ=市均%−理论%>0】\n|x|y|'):
+        assert S._closed_section_hits(revived), revived

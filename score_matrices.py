@@ -17,6 +17,17 @@
 Markdown 侧同步下线这一节：它与 TG 是同一份「比分矩阵」报告的两种渲染，
 只删一边会让桌面看到一个 TG 已经不存在的小节（「15 战术池」那次也是两边一起下线）。
 
+用户 2026-12-06 又要求关闭 TG 报告里剩下的这一整段 ``🎯【比分矩阵】``
+（31 项网格 + 三向 |Δ| 摘要），这次**只摘装配、不删本体**：``score_matrices``
+仍是 31 项市均/竞彩/Δ 与三向均差的唯一渲染出口，``market_guardrails`` 的护栏 2
+集成、``scripts/runtime_module_self_check.py`` 与十余份测试都直调
+``build_score_matrices`` / ``format_matrices_telegram`` /
+``format_matrices_markdown`` / ``format_matrices_tg_messages`` 核对数字与版式，
+连函数一起删会把那些守卫一并废掉（判据与 ``format_market_vs_jingcai_odds_tg_lines``
+相同：口径唯一出口，摘挂载、留本体）。装配侧的两个入口
+（``build_deepseek_only_tg_sections`` 与该段在 ``app_v84_hermes`` 里的调用）都已删除，
+报告里不再出现这一节；本模块的所有渲染函数因此**当前没有报告侧调用点**。
+
 ``THIRTY_ONE_SCORES`` / ``CANONICAL_PIPELINE_ORDER`` / ``PIPELINE_POSITION``
 三者关系见各自 docstring。
 """
@@ -542,6 +553,12 @@ def _direction_cn_label(direction: Any) -> str:
 def format_matrices_markdown(bundle: CompleteScoreMatrices) -> str:
     """将比分矩阵与三向 |Δ| 摘要格式化为 Markdown 表格输出。
 
+    **当前不进任何报告面**：用户 2026-12-06 要求关闭 TG 报告里的
+    ``🎯【比分矩阵】`` 整段，装配点已删除；本函数是该段在桌面/Markdown 侧的
+    同一份渲染（「15 战术池」那次也是两边同批下线），一并摘挂载、保留本体
+    ——它与 ``format_matrices_telegram`` 是同源数字的两种渲染，
+    ``tests/test_renderer_parity.py`` 靠两条渲染对账。
+
     市均无报价的行（竞彩填充项）在「市均赔率 / 均差 / 绝对均差」三列显示 ``—``，
     绝不显示 0.0000——那会被读成「完全贴合盘口」。
 
@@ -645,6 +662,10 @@ def paginate_tg_sections(
 
 def format_matrices_telegram(bundle: CompleteScoreMatrices, max_len: int = 4096) -> list[str]:
     """把比分矩阵与三向 |Δ| 摘要排成可直接发给 Telegram 的消息列表（按行分页，永不截断）。
+
+    **当前不进 TG 报告**：用户 2026-12-06 要求关闭报告里的 ``🎯【比分矩阵】``
+    整段（31 项网格 + 三向 |Δ| 摘要），装配点已删除，本函数只作为该口径的
+    渲染出口保留给模块自检与测试直调（见模块 docstring）。
 
     市均无报价的行显示 ``—``，不显示 0.00。
 
@@ -1616,8 +1637,14 @@ def format_matrices_tg_messages(
 ) -> list[str]:
     """生产入口：记录 -> 可发送的 TG 消息列表；失败时给一段「未形成（原因）」。
 
-    这是报告层唯一的调用点。矩阵层的 MatrixIntegrityError 在这里被翻译成
-    报告已有的「未形成（原因）」口径，其余段落不受影响；绝不打印半张表。
+    **当前不进 TG 报告**：用户 2026-12-06 要求关闭报告里的 ``🎯【比分矩阵】``
+    整段，装配点（``build_deepseek_only_tg_sections`` 与
+    ``app_v84_hermes.emit_pipeline_deepseek_tg_report``）都已删除。本体保留：
+    它是「记录形状 -> 31 项矩阵」的唯一适配口，模块自检与十余份测试直调它
+    核对未形成文案与分页，删掉会把那些守卫一并废掉。
+
+    矩阵层的 MatrixIntegrityError 在这里被翻译成报告已有的
+    「未形成（原因）」口径，其余段落不受影响；绝不打印半张表。
 
     每个分页块末尾追加 heat_seats 口径脚注（``HEAT_SEATS_DEFINITION_NOTE``），
     读者不必翻代码就知道这列是什么、以及它还没被裁决。
