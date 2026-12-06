@@ -21,6 +21,11 @@
      盘面本身没抓到时不许这么说；
   C  反向：**真的**没发的 tab 仍要如实出现在缺口块，且原因码正确；
      同一格不得同时出现在两个原因分组里。
+
+2026-12-06：报告里那段「本场缺口」已整段关闭，上面这些**判据一条没变**，
+只是它们的可见出口从「报告顶部横幅」换成了「送进模型的缺失数据块」
+（`data_gap_report['prompt_block']`）——`_gap_text` 走的就是这条路径。
+`match_data_matrix.format_gap_banner` 本身仍是渲染层，直调它的用例保留。
 """
 from __future__ import annotations
 
@@ -85,13 +90,18 @@ def board_match(board: dict[str, Any]) -> dict[str, Any]:
     return next(m for m in board['matches'] if m['order'] == '5002')
 
 
-def _banner(rec: dict[str, Any]) -> str:
-    """走生产路径：`build_match_matrix_once` → `data_gap_report`。"""
+def _gap_text(rec: dict[str, Any]) -> str:
+    """走生产路径：`build_match_matrix_once` → `data_gap_report` 的缺口文本。
+
+    报告里的「本场缺口」段已按用户 2026-12-06 的要求整段关闭，缺口清单现在
+    只剩**提示词**这一条消费路径，所以这里断言的正是送进模型的那份文本——
+    它和原来那段横幅出自同一个 `matrix_line`，措辞与原因码完全一致。
+    """
     matrix, err = app.build_match_matrix_once(rec)
     assert err == '', err
     assert matrix is not None
     gap = DA.data_gap_report(boards_missing=[], cs31_missing=[], matrix=matrix)
-    return str(gap['banner'])
+    return str(gap['prompt_block'])
 
 
 def _row(rec: dict[str, Any]) -> dict[str, Any]:
@@ -126,9 +136,9 @@ def test_scraped_tabs_are_not_reported_as_not_fetched(
         assert cell['value'] is not None, (field, cell)
         assert 'm.okooo.com' in cell['url'], (field, cell)
 
-    banner = _banner(rec)
-    assert 'tab_not_fetched' not in banner, banner
-    assert '本轮未抓取' not in banner, banner
+    gap_text = _gap_text(rec)
+    assert 'tab_not_fetched' not in gap_text, gap_text
+    assert '本轮未抓取' not in gap_text, gap_text
 
 
 def test_the_record_literal_keeps_the_collected_structures() -> None:
@@ -197,8 +207,8 @@ def test_board_fetched_without_this_match_is_reported_as_absent(
     }
     row = _row(rec)
     assert row['fields']['home']['reason'] == 'no_such_match_in_source', row['fields']['home']
-    banner = _banner(rec)
-    assert '该来源里没有这场比赛' in banner, banner
+    gap_text = _gap_text(rec)
+    assert '该来源里没有这场比赛' in gap_text, gap_text
 
 
 def test_board_not_fetched_is_never_reported_as_no_such_match(
@@ -218,8 +228,8 @@ def test_board_not_fetched_is_never_reported_as_no_such_match(
     row = _row(rec)
     assert row['fields']['home']['reason'] != 'no_such_match_in_source', row['fields']['home']
     assert row['fields']['home']['reason'] == 'source_not_collected', row['fields']['home']
-    banner = _banner(rec)
-    assert '该来源里没有这场比赛' not in banner, banner
+    gap_text = _gap_text(rec)
+    assert '该来源里没有这场比赛' not in gap_text, gap_text
 
 
 def test_default_call_with_no_structures_is_not_blamed_on_the_request() -> None:
@@ -257,12 +267,12 @@ def test_tabs_that_really_were_not_requested_still_say_so(
     }
     row = _row(rec)
     assert row['fields']['pnl_saved']['reason'] == 'tab_not_fetched', row['fields']['pnl_saved']
-    banner = _banner(rec)
-    assert 'tab_not_fetched' in banner, banner
-    assert '本轮未抓取' in banner, banner
+    gap_text = _gap_text(rec)
+    assert 'tab_not_fetched' in gap_text, gap_text
+    assert '本轮未抓取' in gap_text, gap_text
     # 只报字段名不够：必须说清**哪一页**没发请求，读者才知道该补哪一页。
-    assert '未发起请求的页：' in banner, banner
-    assert '盈亏' in banner, banner
+    assert '未发起请求的页：' in gap_text, gap_text
+    assert '盈亏' in gap_text, gap_text
     # 真抓到的亚盘列仍然有值，不许被这条兜底连带说成缺。
     assert row['fields']['asian_handicap']['reason'] == 'ok', row['fields']['asian_handicap']
 

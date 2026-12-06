@@ -8,6 +8,9 @@
 两行读起来互相打架。判据钉在 `compose_gap_banner` 的 `matrix_has_gap` 上
 （只数 `  · ` 缺口行，赛前状态行不算），`data_gap_report` 透传，摘要读它；
 `📉` 那行同时写出数据源缺口的项数，不再只报两组 0。
+
+2026-12-06：报告里的「本场缺口」段已整段关闭，`data_gap_report` 不再产
+`banner`。这份判据仍原样需要——它现在是**日志与提示词**的唯一依据。
 """
 from __future__ import annotations
 
@@ -76,9 +79,15 @@ def test_compose_gap_banner_exposes_the_flag() -> None:
 
 def test_prompt_log_line_names_the_data_source_gap_count() -> None:
     """`📉` 行只在 prompt_block 非空时打印；六盘口与 31 表都是 0 时，那一定是
-    数据源缺口——日志必须把它写出来，否则就是「缺 0 块、0 组」却挂着缺口横幅。"""
+    数据源缺口——日志必须把它写出来，否则就是「缺 0 块、0 组」却挂着一个
+    说不清缺什么的日志行。
+
+    断言打在**日志调用点所在的 f-string**上，不是打在第一次出现该 emoji 的位置：
+    文档串里引用这条日志是合法的（解释消费点时必须要提），按首次出现切片会
+    把「文档里提了一句」当成「日志行写错了」。
+    """
     source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
-    at = source.index('📉 [缺口进提示词]')
+    at = source.index("f\"   📉 [缺口进提示词]")
     window = source[at:at + 300]
     assert "数据源缺口 {_gap.get('matrix_gap_count') or 0} 项" in window, window
 

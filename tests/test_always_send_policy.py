@@ -3,8 +3,14 @@
 政策反转（用户明确要求，对应 PR #18 与阶段2 质量门实现的旧行为）：
 以前缺六盘口、31 表不齐、模型调用失败，这些场次只会收到一条
 「暂不分析 / 质量门拒发 / 未发研判正文」的告警，用户拿不到任何研判。
-现在这三件事都是**披露标签**：正文照发，缺口在顶部横幅、六盘口事实板、
-31 表缺项行里逐条点名；缺的数据写「无数据（原因：…）」，绝不估算。
+现在这三件事都是**披露标签**：正文照发，缺的数据写「无数据（原因：…）」，
+绝不估算；缺项清单进提示词与控制台日志。
+
+2026-12-06 追加：`⚠️【本场缺口（先说清楚，不影响出报）】` 这一段已按要求
+整段关闭——缺口清单不再作为报告段进正文，所以本文件里原先「横幅必须在
+正文里」的断言一律改为「不得出现」。缺口数据本身（原因码、清单、提示词
+文本）仍在，见 `tests/test_gap_banner_summary.py` 与
+`tests/test_gap_tab_provenance.py`。
 
 本文件的两个反假绿要求（上一个工人在此连栽两次）：
   1. 断言点必须是**真实 emit 调用点** `emit_pipeline_deepseek_tg_report`，
@@ -189,7 +195,7 @@ def _bodies(sent: list[str]) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# 1. 31 表不齐：正文照发，横幅点名缺的比分选项
+# 1. 31 表不齐：正文照发，31 表自己的缺项行点名缺的比分选项
 # --------------------------------------------------------------------------- #
 def test_31_table_incomplete_still_sends_and_names_the_missing_options(
     telegram: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
@@ -200,9 +206,11 @@ def test_31_table_incomplete_still_sends_and_names_the_missing_options(
     body = _bodies(telegram)
     assert telegram, '31 表不齐也必须把正文发出去'
     assert SHELL_MARKER in body, body[:1500]
-    assert '本场缺口（先说清楚，不影响出报）' in body
+    # `⚠️【本场缺口…】` 整段已按用户 2026-12-06 的要求关闭：缺口清单还在
+    # 提示词与控制台日志里，但**不再**作为报告段出现在正文里。
+    assert '本场缺口' not in body, body[:1500]
     # 缺的具体比分选项必须点名在 31 表**自己那一行**上，写成「无数据（原因：…）」。
-    # 断言必须落在 31 表段内、且以比分选项开头——否则六盘口事实板里的
+    # 断言必须落在 31 表段内、且以比分选项开头——否则别处的
     # 「无数据（原因：…）」会把这条测试顶成假绿（这一条正是上一轮栽过的坑）。
     table_start = body.find('【31项市均×竞彩对比表】')
     assert table_start >= 0, '31 表段整段丢了'
@@ -227,7 +235,7 @@ def test_31_table_incomplete_still_sends_and_names_the_missing_options(
 
 
 # --------------------------------------------------------------------------- #
-# 2. 六盘口全缺：正文照发，横幅点名六块
+# 2. 六盘口全缺：正文照发，缺口只在提示词/日志里点名
 # --------------------------------------------------------------------------- #
 def test_six_boards_absent_still_sends_and_banner_names_all_six(
     telegram: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
@@ -237,17 +245,18 @@ def test_six_boards_absent_still_sends_and_banner_names_all_six(
     body = _bodies(telegram)
     assert telegram, '六盘口全缺也必须把正文发出去'
     assert SHELL_MARKER in body
-    assert '本场缺口（先说清楚，不影响出报）' in body
-    for label in ('亚盘让球', '大小球', '胜平负', '竞彩让球', '总进球', '半全场'):
-        assert label in body, (label, body[:2500])
-    # 结构性 vs 本次没解析出 必须分开写。
-    assert '结构性不可达' in body
-    assert '本次未解析出' in body
-    # 六盘口事实板已按用户要求整段删除；缺口现在只在顶部横幅里逐块点名，
-    # 所以这里断言的是横幅本身，而不是某一节的渲染行。
-    assert '无数据（原因：' in body or '结构性不可达' in body
+    # `⚠️【本场缺口…】` 整段已关闭：正文里不再有它，也不再挂着六块盘口清单段。
+    assert '本场缺口' not in body, body[:1500]
+    # 缺口清单仍然进了控制台日志（模型与运维都必须知道缺了什么）。
+    log = '\n'.join(lines)
+    assert '结构性不可达' in log, '缺口日志里必须分开写结构性/本次未解析'
+    assert '本次未解析出' in log
+    assert '降级横幅' in log or '缺口进提示词' in log
+    # 缺的数据在正文里只能是「无数据（原因：…）」，绝不估算。
+    assert '无数据（原因：' in body
     for banned in ('暂不分析', '质量门拒发'):
         assert banned not in body
+        assert banned not in log
 
 
 # --------------------------------------------------------------------------- #
@@ -257,18 +266,18 @@ def test_both_gaps_at_once_still_sends(
     telegram: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     rec = _record(_missing_six(), lam=False)
-    _saved, _lines = _run_emit(monkeypatch, tmp_path, rec)
+    _saved, lines = _run_emit(monkeypatch, tmp_path, rec)
     body = _bodies(telegram)
     assert telegram, '六盘口全缺 + 31 表不齐，仍然必须发'
     assert SHELL_MARKER in body
-    assert '本场缺口（先说清楚，不影响出报）' in body
-    assert '亚盘让球' in body and '半全场' in body
-    # 31 表这一组必须在横幅自己的那一条子线上，而不是靠正文里别处的字凑。
-    banner = body[: body.find('\n\n')] if '\n\n' in body else body[:1500]
-    assert '· 31 表缺：' in banner, banner[:1200]
-    assert '· 六盘口缺：' in banner, banner[:1200]
-    # 两个缺口都要在横幅里；横幅紧跟抬头，抬头是第一条消息的第一行
-    # （用户给定规范：每场报告的第一行必须是 `[周X NNN] 队名 vs 队名 年-月-日 时间`）。
+    assert '本场缺口' not in body, '该段已按用户 2026-12-06 的要求整段关闭'
+    # 两个缺口都要点名——但落在提示词/日志那一侧，不再是报告段。
+    log = '\n'.join(lines)
+    assert any(label in log for label in ('亚盘让球', '大小球', '胜平负',
+                                          '竞彩让球', '总进球', '半全场')), log[-2000:]
+    # 抬头是第一条消息的第一行（用户给定规范：
+    # 每场报告的第一行必须是 `[周X NNN] 队名 vs 队名 年-月-日 时间`），
+    # 原来的缺口横幅不再顶在它前面。
     first_chunk = telegram[0]
     lines = [
         re.sub(r'^\[\d+/\d+\]\n', '', ln.strip().removeprefix('<b>').removesuffix('</b>'))
@@ -276,15 +285,11 @@ def test_both_gaps_at_once_still_sends(
     ]
     lines = [ln for ln in lines if ln]
     assert lines[0] == '[周五002] 海登海姆 vs 纽伦堡 2026-11-28 03:30', lines[:3]
-    banner_at = next(
-        (i for i, ln in enumerate(lines) if ln.startswith('⚠️【本场缺口（先说清楚，不影响出报）】')),
-        None,
-    )
-    assert banner_at is not None, lines[:5]
-    # 抬头之后只允许一个 `[n/m]` 分页标记，横幅紧随其后（标记不许顶在抬头上面）。
-    between = lines[1:banner_at]
-    assert all(re.fullmatch(r'\[\d+/\d+\]', ln) for ln in between), (
-        f'抬头与横幅之间只允许分页标记: {lines[:5]}'
+    # 抬头之后紧跟的只允许一个 `[n/m]` 分页标记，然后再是正文——
+    # 曾经的缺口横幅就插在这个位置，它下线后不许有别的块顶回来。
+    assert not any(ln.startswith('⚠️【本场缺口') for ln in lines), lines[:5]
+    assert all(re.fullmatch(r'\[\d+/\d+\]', ln) for ln in lines[1:2]), (
+        f'抬头与正文之间只允许分页标记: {lines[:5]}'
     )
 
 
@@ -388,9 +393,9 @@ def test_matrix_is_built_once_and_shared_by_banner_and_section(
 ) -> None:
     """同一场比赛只许装配一次矩阵。
 
-    横幅第三组与正文的 `🧩【两源合并数据矩阵】` 若各建一次，两遍之间只要有一处
-    输入不同，横幅说缺的和正文印的就是两回事。这里数真实调用次数，并断言
-    正文里出现的那份矩阵就是横幅读到的那一份。
+    两源矩阵仍是缺口日志（`📉 [缺口进提示词]` 的「数据源缺口 N 项」）与
+    `data_gap_report` 的唯一输入。若正文那一段与日志各建一次，两遍之间只要
+    有一处输入不同，两边数出来的缺口项数就是两回事。这里数真实调用次数。
     """
     calls: list[dict[str, Any]] = []
     real_build = app.build_match_matrix_once
@@ -403,8 +408,8 @@ def test_matrix_is_built_once_and_shared_by_banner_and_section(
     monkeypatch.setattr(app, 'build_match_matrix_once', _counting)
     rec = _record(_missing_six())
     _saved, _lines = _run_emit(monkeypatch, tmp_path, rec)
-    # 两源合并数据矩阵段已整段删除；横幅第三组仍只读同一份矩阵，
-    # 所以装配次数仍必须是 1 次（再多就是「横幅和正文各建一份」的老毛病）。
+    # 两源合并数据矩阵段已整段删除；缺口清单仍只读同一份矩阵，
+    # 所以装配次数仍必须是 1 次（再多就是「两处各建一份」的老毛病）。
     assert len(calls) == 1, f'矩阵被装配了 {len(calls)} 次，应为 1 次'
     body = _bodies(telegram)
     assert '🧩【两源合并数据矩阵】' not in body
@@ -413,7 +418,7 @@ def test_matrix_is_built_once_and_shared_by_banner_and_section(
 def test_matrix_build_failure_yields_no_third_group_and_no_crash(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    """矩阵装配失败：第三组自然缺席，但正文照发，绝不因为矩阵拖垮报告。"""
+    """矩阵装配失败：正文照发，绝不因为矩阵拖垮报告。"""
     monkeypatch.setattr(app, 'build_match_matrix_once',
                         lambda *a, **k: (None, 'RuntimeError: matrix exploded'))
     sent: list[str] = []
@@ -431,8 +436,9 @@ def test_matrix_build_failure_yields_no_third_group_and_no_crash(
         _run_emit(monkeypatch, tmp_path, rec)
         body = '\n'.join(sent)
         assert body, '矩阵失败不能连累正文'
-        assert '· 六盘口缺：' in body
+        assert SHELL_MARKER in body, body[:1200]
         assert '两源合并数据矩阵' not in body  # 该段已整段删除
+        assert '本场缺口' not in body  # 该段已按用户 2026-12-06 的要求整段关闭
     finally:
         app.reset_tg_delivery_state()
 
@@ -449,13 +455,12 @@ def test_no_fabricated_value_appears_for_a_missing_board(
     这类形状——缺的位置只能是「无数据（原因：…）」。
     """
     rec = _record(_missing_six())
-    _saved, _lines = _run_emit(monkeypatch, tmp_path, rec)
+    _saved, lines = _run_emit(monkeypatch, tmp_path, rec)
     body = _bodies(telegram)
-    # 六盘口事实板已整段删除：缺的盘口不再逐块渲染成「标签：值」行，
-    # 只在顶部缺口横幅里按「结构性不可达 / 本次未解析」分类点名。
+    # 六盘口事实板与缺口横幅都已整段删除：缺的盘口不再在正文里渲染成
+    # 「标签：值」行，也不再作为报告段出现，只在提示词/日志里点名。
     for label in ('亚盘让球', '大小球', '胜平负', '竞彩让球', '总进球', '半全场'):
         assert f'{label}：' not in body, f'{label} 仍被逐块渲染（该段已删除）'
-    banner = next((ln for ln in body.splitlines() if '六盘口缺' in ln), '')
-    assert banner, body[:1500]
-    for label in ('亚盘让球', '大小球'):
-        assert label in banner, banner
+    assert '本场缺口' not in body, body[:1500]
+    log = '\n'.join(lines)
+    assert '亚盘让球' in log and '大小球' in log, '缺口日志必须点名这两块'

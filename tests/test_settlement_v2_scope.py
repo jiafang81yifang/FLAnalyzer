@@ -1,9 +1,10 @@
-"""清算v2 的成功行必须自己写明覆盖面：只覆盖三项，其余看缺口横幅。
+"""清算v2 的成功行必须自己写明覆盖面：只覆盖三项，其余见提示词的缺口清单。
 
 背景：同一份 TG 报告里，「六盘口×市均清算v2 status=可用」与「本场缺口：六盘口缺…」
 会同时出现。两者判的本来就不是一个东西——
 
-  * 缺口横幅：读 payload，判六盘口**六项**齐不齐；
+  * 缺口清单：读 payload，判六盘口**六项**齐不齐；它进提示词与控制台日志，
+    不再作为报告段输出（用户 2026-12-06 要求关闭「本场缺口」那一段）；
   * 清算v2：读记录 `rec`，只判 ou / ah / 比分盘**三项**。
 
 三项是六项的真子集，容器也不同，所以两句话同时成立是对的。唯一的瑕疵是
@@ -11,7 +12,7 @@
 
 本文件的守卫只管文案，不碰判据：
 
-  1. 真跑一遍抓取路径，从 stdout 里取那一行，断言它点名了三项并指向缺口横幅；
+  1. 真跑一遍抓取路径，从 stdout 里取那一行，断言它点名了三项并指向缺口清单；
   2. 反证：把覆盖面说明去掉，第 1 条必须变红（说明不是摆设）；
   3. 说明全仓只有一处字面量、两个调用点都复用它（否则迟早各写一份、互相漂移）；
   4. `status=可用` 这个取值不许跟着改（下游与测试都认它）。
@@ -102,12 +103,12 @@ def _success_line(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 
 
 def _assert_line_names_scope(line: str) -> None:
-    """这一行的文案契约：点名三项 + 指向缺口横幅 + 不碰 status 取值。"""
+    """这一行的文案契约：点名三项 + 指向缺口清单 + 不碰 status 取值。"""
     assert 'status=可用' in line, f'status 取值被改了：{line}'
     for item in SCOPE_ITEMS:
         assert item in line, f'成功行没点名「{item}」：{line}'
     assert '三项' in line, f'成功行没说只覆盖三项：{line}'
-    assert '缺口横幅' in line, f'成功行没指向缺口横幅：{line}'
+    assert '缺口清单' in line, f'成功行没指向缺口清单：{line}'
     # 一行的要求：不许换行成两行（splitlines 已保证），也别长到读不下去。
     # 140 是「说明 + 三个读数」都在最长形态（ah=-0.75 等）下的上限，不是随手取的值。
     assert len(line) <= 140, f'成功行过长（{len(line)} 字），已经读不成一行：{line}'
@@ -137,7 +138,7 @@ def test_success_line_says_it_only_covers_three_items(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """成功行必须自己写明覆盖面：大小球/亚盘/比分盘三项，其余看缺口横幅。"""
+    """成功行必须自己写明覆盖面：大小球/亚盘/比分盘三项，其余见缺口清单。"""
     _assert_line_names_scope(_success_line(monkeypatch, tmp_path, capsys))
 
 

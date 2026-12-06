@@ -6089,8 +6089,10 @@ class DeepSeekAnalyzer:
         why = str(reason or '').strip() or '上游未提供'
         return f'无数据（原因：{why}）'
 
-    # 缺口横幅的唯一标题。**跨模块共享常量**：PR #20 的
-    # `match_data_matrix.format_gap_banner` 也读它，两处绝不各写一份字符串。
+    # 缺口块的标题字面量。**它不再被打印**：用户 2026-12-06 要求关闭 TG 报告里
+    # 「本场缺口」这一段，报告装配点已摘除。保留常量是因为本模块还要**解析**
+    # `match_data_matrix.format_gap_banner` 的输出——那组行里第一行就是这个标题，
+    # 合并进「数据源缺」时必须先把它认出来并跳过。
     # 放在这里而不是 match_data_matrix，是因为本模块是所有 sibling 里最底层的
     # 一个（不 import 任何兄弟模块），谁都能安全地从这里取常量。
     GAP_BANNER_HEADER: ClassVar[str] = '⚠️【本场缺口（先说清楚，不影响出报）】'
@@ -6103,14 +6105,26 @@ class DeepSeekAnalyzer:
     def compose_gap_banner(boards_missing: Any = None,
                            cs31_missing: Any = None,
                            matrix: Any = None) -> dict[str, Any]:
-        """把三个轴的缺口合成**一个**横幅块。
+        """把三个轴的缺口整理成结构化数据。
 
-        三条子行，任何一条没有内容就整条省略；三条都空则整块省略：
+        **当前无报告挂载点，仅供正文标注与提示词。** 用户 2026-12-06 要求关闭
+        TG 报告里的「本场缺口」那一段后，报告顶部不再挂这个块：它的渲染层
+        `gap_banner_lines` 已随装配点一起删除，`banner` 字段也不再拼标题行。
+        保留计算层是因为它还喂着四处真实消费点：
 
-            ⚠️【本场缺口（先说清楚，不影响出报）】
-              · 六盘口缺：…（结构性不可达 / 本次未解析，分开写）
-              · 31 表缺：…（点名的比分选项）
-              · 数据源缺：…#20 的 reason_text 行
+          * `data_gap_report['prompt_block']` —— 送进模型提示词的缺失数据块
+            （`missing_data_block`），模型据此写正文里的「无数据（原因：…）」；
+          * `data_gap_report['summary']` —— 控制台 `📢 [降级横幅]` 与
+            「缺口进提示词」那两行日志；
+          * `matrix_has_gap` / `matrix_gap_count` —— 日志与测试的判据；
+          * `matrix_line` / `boards_line` / `cs31_line` —— 同一份文案的数据形态。
+
+        四个字段都是**数据**，不是排好版的报告段：
+
+          boards_line   `  · 六盘口缺：…（结构性不可达 / 本次未解析，分开写）`
+          cs31_line     `  · 31 表缺：…（点名的比分选项）`
+          matrix_line   `  · 数据源缺：…`（#20 的 reason_text 行，首行接在这里）
+          status_line   赛前状态行，不是缺口
 
         第三组**不重写**：直接调 `match_data_matrix.format_gap_banner`，把那边的
         行去掉它自己的标题后原样并入。这样 `REASON_TEXT` 只有一处真源，
@@ -6157,7 +6171,7 @@ class DeepSeekAnalyzer:
         status_rows = [ln for ln in matrix_body if _is_matrix_status_line(ln)]
         matrix_line = ''
         if gap_rows:
-            # #20 的渲染是「每行一个原因码」；并入本块时把首行接到
+            # #20 的渲染是「每行一个原因码」；并进这一组时把首行接到
             # 「数据源缺：」后面，其余行保持缩进，读者仍然逐码可读。
             first = gap_rows[0].strip()
             first = first[1:].strip() if first.startswith('·') else first
@@ -6170,12 +6184,6 @@ class DeepSeekAnalyzer:
         status_line = '\n'.join(ln.rstrip() for ln in status_rows)
 
         sub_lines = [ln for ln in (board_line, cs31_line, matrix_line) if ln]
-        banner = ''
-        if sub_lines or status_line:
-            banner = '\n'.join(
-                [DeepSeekAnalyzer.GAP_BANNER_HEADER, *sub_lines]
-                + ([status_line] if status_line else [])
-            )
         return {
             'header': DeepSeekAnalyzer.GAP_BANNER_HEADER,
             'boards_line': board_line,
@@ -6186,42 +6194,7 @@ class DeepSeekAnalyzer:
             'matrix_gap_count': len(gap_rows),
             'status_line': status_line,
             'lines': sub_lines,
-            'banner': banner,
         }
-
-    @staticmethod
-    def gap_banner_lines(boards_missing: Any = None, cs31_missing: Any = None,
-                         matrix: Any = None) -> list[str]:
-        """报告顶部缺口块的**唯一**渲染入口。
-
-        合成规则（与 PR #20 的 `match_data_matrix` 约定一致）：
-          * 三条子行谁有内容写谁，都没有就返回空列表（不加横幅）；
-          * 标题与「数据源缺」组由 #20 的 `format_gap_banner` 负责——它在
-            `REASON_TEXT` 的中文措辞上有唯一真源，本模块**不重写**那套文案；
-            本模块只提供「六盘口缺」与「31 表缺」两行，插在标题之后。
-          * #20 不在时（未合并 / 内嵌环境缺模块）本模块自己补标题，
-            这样只有本模块一组缺口时横幅依然成立。
-
-        这样合并后只有**一个**标题字符串、一组「数据源缺」行，不会出现两个
-        打架的抬头。
-        """
-        gap = DeepSeekAnalyzer.compose_gap_banner(
-            boards_missing=boards_missing, cs31_missing=cs31_missing, matrix=matrix,
-        )
-        own = [gap['boards_line'], gap['cs31_line']]
-        own = [ln for ln in own if ln]
-        try:
-            from match_data_matrix import format_gap_banner  # noqa: PLC0415 - 见 compose_gap_banner 的导入说明
-            pr20 = [str(ln) for ln in (format_gap_banner(matrix) or [])] if matrix else []
-        except Exception:  # noqa: BLE001 - #20 不可用：本模块自己标题
-            pr20 = []
-        if pr20:
-            header = pr20[0]
-            rest = [ln for ln in pr20[1:] if ln.strip()]
-            return [header, *own, *rest]
-        if own:
-            return [DeepSeekAnalyzer.GAP_BANNER_HEADER, *own]
-        return []
 
     @staticmethod
     def _matrix_gap_lines(matrix: Any) -> list[str]:
@@ -6242,8 +6215,13 @@ class DeepSeekAnalyzer:
                         matrix: Any = None) -> dict[str, Any]:
         """把「到底缺什么」整理成一份可复用的降级说明。
 
-        这是缺口信息的**唯一**来源：报告顶部横幅、31 表缺项行、
-        以及送进模型提示词的缺失数据块，全部读这一份，所以三者不可能互相矛盾。
+        这是缺口信息的**唯一**来源：31 表缺项行、送进模型提示词的缺失数据块、
+        控制台日志，全部读这一份，所以它们不可能互相矛盾。
+
+        **不再产生报告段。** 用户 2026-12-06 要求关闭 TG 报告里的「本场缺口」
+        那一段，`banner` 字段已删除（连带那句指向它的
+        「以上缺口在正文里逐条标为『无数据（原因：…）』」——段没了，那句话
+        就成了悬空引用）。报告装配点不再读本函数，只剩提示词与日志两类消费。
 
         返回值（全部是数据，不含结论）：
           boards        缺的六盘口中文名（顺序与 SIX_MARKET_BOARDS 一致）
@@ -6254,7 +6232,6 @@ class DeepSeekAnalyzer:
                         数据源矩阵里真正的缺口行（`  · ` 开头）有没有 / 几行；
                         赛前状态行不计入
           summary       一行摘要，用于日志
-          banner        报告顶部横幅正文（多行，空字符串表示不缺任何东西）
           prompt_block  送进模型提示词的缺失数据块（空字符串表示不缺任何东西）
         """
         gap = DeepSeekAnalyzer.compose_gap_banner(
@@ -6277,15 +6254,6 @@ class DeepSeekAnalyzer:
         if gap.get('status_line'):
             summary_bits.append('赛前状态已披露')
         summary = '、'.join(summary_bits)
-
-        banner_lines: list[str] = []
-        if gap.get('banner'):
-            banner_lines.extend(gap['banner'].split('\n'))
-            # 这句只对**缺口**成立：赛前状态行不是「缺」，正文里也没有对应占位。
-            if gap.get('lines'):
-                banner_lines.append(
-                    '  以上缺口在正文里逐条标为「无数据（原因：…）」，未估算、未补占位值。'
-                )
 
         prompt_lines: list[str] = []
         if boards:
@@ -6314,7 +6282,6 @@ class DeepSeekAnalyzer:
             'matrix_gap_count': int(gap.get('matrix_gap_count') or 0),
             'summary': summary,
             'header': gap['header'],
-            'banner': '\n'.join(banner_lines),
             'prompt_block': '\n'.join(prompt_lines),
         }
 
@@ -6333,7 +6300,7 @@ class DeepSeekAnalyzer:
 
         政策的反转点（用户明确要求）：以前缺六盘口或缺 DeepSeek 外壳会 `reject`，
         整份报告被换成一条「暂不分析 / 质量门拒发」的告警，用户什么都看不到。
-        现在这两件事都是**披露标签**：正文照发，缺口在顶部横幅、
+        现在这两件事都是**披露标签**：正文照发，缺的项在 `reject_reason` 与
         31 表缺项行里逐条点名。检测逻辑一点没变（三层并集、结构性 vs 本次未解析），
         变的只有结论：`reject` 恒为 False。
 
@@ -6343,7 +6310,6 @@ class DeepSeekAnalyzer:
           reject          恒 False——保留字段只为让旧调用点/日志不炸
           reject_reason   **不再是拒发原因**，而是缺失数据的一句话描述
           disclosure      'missing_boards' / 'missing_shell' / ''（本次缺的是什么）
-          banner          顶部降级横幅（不缺数据时为空串）
           missing_boards  缺的六盘口项（中文名）
           missing_sections 缺的报告段
           section_status  各段是否在场
@@ -6396,19 +6362,18 @@ class DeepSeekAnalyzer:
             reasons.append('缺六盘口(' + '/'.join(missing_boards) + ')｜' + '；'.join(_bits))
         if missing_sections:
             reasons.append('缺DeepSeek外壳(' + '/'.join(missing_sections) + ')')
-        gap = DeepSeekAnalyzer.data_gap_report(boards_missing=missing_boards)
         return {
             'text': body,
             'ok': not reasons,
-            # 政策反转过：缺数据不再阻止发送，报告一律照发并由横幅披露。
+            # 政策反转过：缺数据不再阻止发送，报告一律照发，缺的项由
+            # `reject_reason` / `disclosure` 与 31 表缺项行披露。
             'reject': False,
             'reject_reason': '；'.join(reasons),
             'disclosure': (
                 ('missing_boards' if missing_boards else '')
                 or ('missing_shell' if missing_sections else '')
             ),
-            'banner': gap['banner'],
-            'gap': gap,
+            'gap': DeepSeekAnalyzer.data_gap_report(boards_missing=missing_boards),
             'missing_boards': missing_boards,
             'missing_sections': missing_sections,
             'section_status': section_status,
@@ -6928,7 +6893,7 @@ class DeepSeekAnalyzer:
         lines = raw.split('\n')
         # 首行加粗的规则与 `bold_tg_match_title_html` 完全一致：只加粗第一个
         # 非空行，且它必须是比赛抬头（`[周X NNN] 队名 vs 队名 时间`）。
-        # 缺口横幅不是抬头，不加粗。
+        # 披露块不是抬头，不加粗。
         first_content = next((i for i, ln in enumerate(lines) if ln.strip()), None)
         bold_line = (
             first_content is not None
@@ -7094,7 +7059,7 @@ class DeepSeekAnalyzer:
         看到的仍是同一批字符（测量：真实 emit 正文 -0/+0 行）。
         调用点在两处 HTML 兜底里，那里 `send_tg` 会按「首行是不是比赛抬头」
         决定把 `[n/m]` 分页标记挂在抬头前还是后；抬头不在首行时标记会挤在
-        缺口横幅上面，读者看到的第一条消息以 `[1/6]` + `⚠️` 开头。
+        最前面的披露块上面，读者看到的第一条消息以 `[1/6]` + `⚠️` 开头。
         """
         raw = str(text or '')
         lines = raw.split('\n')

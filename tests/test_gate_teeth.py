@@ -340,7 +340,7 @@ def test_gate_discloses_missing_boards_instead_of_refusing() -> None:
     assert verdict.get('reject') is False, verdict
     assert verdict['missing_boards'], verdict
     assert '缺六盘口' in verdict['reject_reason'], verdict
-    assert verdict.get('disclosure') or verdict.get('banner') or verdict.get('gap'), verdict
+    assert verdict.get('disclosure') or verdict.get('gap'), verdict
 
 
 def test_gate_rejects_a_report_missing_the_deepseek_shell() -> None:
