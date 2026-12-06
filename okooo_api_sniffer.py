@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
 import json
 import re
 import sys
@@ -74,6 +75,142 @@ _TARGET_KEYWORDS = (
     'odds', 'betfair', 'asia', 'overunder', 'daxiao', 'yapan',
     'oupei', 'bifa', 'ajax', 'match', 'data',
 )
+
+#: 远端已经挂断连接时，`socket.shutdown()` 在各平台报的错误码。
+#: `ConnectionResetError` 的 errno 不一定是 ECONNRESET：Linux 上对端先 close 常是
+#: ENOTCONN(107)/EPIPE(32)/ECONNABORTED(103)，macOS 上已 shutdown 过是 EINVAL(22)。
+#: Windows 则把 WSAECONNRESET(10054) 放进 `winerror`，`errno` 可能是 0 甚至同值——
+#: 所以下面同时收 Windows 码，两种落点都能命中。
+_PEER_CLOSED_ERRNOS: frozenset[int] = frozenset({
+    errno.ECONNRESET,    # 104；Windows 同一含义的 WinError 是 10054
+    errno.ECONNABORTED,  # 103
+    errno.EPIPE,         # 32
+    errno.ESHUTDOWN,     # 108
+    errno.ENOTCONN,      # 107
+    errno.EINVAL,        # macOS：socket 已 shutdown/关闭后再次 shutdown
+})
+
+#: Windows 的 `WinError` 码，与上面同义。Python 在 Windows 上把
+#: `OSError.winerror` 设为 10054 一类；`errno` 可能是 0，所以必须单独看。
+_PEER_CLOSED_WINERRORS: frozenset[int] = frozenset({
+    10054,  # WSAECONNRESET 远程主机强迫关闭了一个现有的连接
+    10053,  # WSAECONNABORTED 软件导致连接中止
+    10058,  # WSAESHUTDOWN 传输端点已发送数据后无法再发送
+    10038,  # WSAENOTSOCK 句柄已不是有效 socket
+})
+
+#: 判据统一成一张码表：`winerror` 与 `errno` 都按它比。
+#: Windows 的码也收进 `errno` 一侧——有的路径把 10054 直接塞在 errno 里，
+#: 而 10054 在任何 POSIX 平台上都不是合法 errno，不会有误伤。
+_PEER_CLOSED_CODES: frozenset[int] = _PEER_CLOSED_ERRNOS | _PEER_CLOSED_WINERRORS
+
+#: 断连降级后打的那一行。测试与运维都按这一行 grep，措辞改动会同时改动报告。
+_PEER_CLOSED_LOG_PREFIX = '[事件循环] 连接被远端关闭'
+
+#: 已装过处理器的 loop 上的标记。Streamlit 每次 rerun 都会重跑脚本顶层，
+#: 不挡住就会一层层套 handler（链越套越长，最后每个回调异常过 N 个闭包）。
+_FILTER_ATTR = '_flanalyzer_peer_closed_filter'
+
+
+def _describe_peer_closed(exc: BaseException) -> str:
+    """`ConnectionResetError(10054)` → `WinError 10054` / 其他 → `errno N`。
+
+    只用于日志；判据在 `is_peer_closed_disconnect` 里看类型与错误码。
+    """
+    _winerror = getattr(exc, 'winerror', None)
+    if isinstance(_winerror, int) and _winerror:
+        return f'WinError {_winerror}'
+    _errno = getattr(exc, 'errno', None)
+    if isinstance(_errno, int) and _errno:
+        return f'errno {_errno}'
+    return type(exc).__name__
+
+
+def is_peer_closed_disconnect(exc: BaseException | None) -> bool:
+    """这条异常是否只是「远端/本端 socket 已关闭」，与业务无关。
+
+    判据是**类型 + 错误码**，不解析 traceback 文本：
+
+      * 类型必须是 `ConnectionResetError` / `ConnectionAbortedError` /
+        `BrokenPipeError` / `ConnectionError`；
+      * 错误码必须落在 `_PEER_CLOSED_CODES`。Windows 的 10054 记在 `winerror`
+        上（`errno` 可能是 0），Linux/macOS 记在 `errno` 上，两处都看。
+
+    `ConnectionError` 家族里没有任何错误码的实例也接受：transport 层自己抛的
+    就是 `ConnectionResetError()` 这种无参实例，拒绝它等于把同一类噪音放回去。
+    `TimeoutError` / `CancelledError` / 任何 `ValueError` 等一律返回 False。
+    """
+    if exc is None or isinstance(exc, (asyncio.CancelledError, TimeoutError)):
+        return False
+    if not isinstance(exc, (ConnectionResetError, ConnectionAbortedError,
+                            BrokenPipeError, ConnectionError)):
+        return False
+    for _code in (getattr(exc, 'winerror', None), getattr(exc, 'errno', None)):
+        if isinstance(_code, int) and _code:
+            return _code in _PEER_CLOSED_CODES
+    # 无错误码的 ConnectionError 家族实例：transport 层自己构造的那种。
+    return True
+
+
+def install_peer_closed_filter(loop: asyncio.AbstractEventLoop,
+                               *, from_other_thread: bool = False) -> bool:
+    """在这个 loop 上把「远端已关闭」这一类异常降级成一行日志。
+
+    **只挂在本项目自己创建/启动的 loop 上**（`sniff()` 里的 `asyncio.run`、
+    独立线程里的 loop、以及本进程 Streamlit 服务器那个 loop）。不碰全局事件
+    循环策略、不 patch `proactor_events`、不动 `sys.excepthook`：其它 loop
+    （框架内部新建的、测试用的）保持默认。
+
+    处理器只降级 `is_peer_closed_disconnect()` 为真的异常，其余**原样**交给
+    `loop.default_exception_handler()`，所以真实回调异常照旧打完整 traceback。
+
+    幂等：同一个 loop 上重复调用直接返回 True，不会把 handler 套成链。
+    `from_other_thread=True` 时用 `call_soon_threadsafe` 装（`set_exception_handler`
+    本身不是线程安全的，而我们是从 Streamlit 的脚本线程去碰服务器 loop）。
+
+    返回 True 表示装上了（或早就装着）；循环已关闭或调用失败返回 False，
+    绝不影响抓包主流程。
+    """
+    try:
+        if loop.is_closed():
+            return False
+        if getattr(loop, _FILTER_ATTR, False):
+            return True
+
+        def _mark_and_install(loop_: asyncio.AbstractEventLoop) -> None:
+            if getattr(loop_, _FILTER_ATTR, False) or loop_.is_closed():
+                return
+            _previous = loop_.get_exception_handler()
+
+            def _handler(lp: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+                exc = context.get('exception')
+                if is_peer_closed_disconnect(exc):
+                    # 与 context['message'] 拼在一起打印，保留「哪条回调断的」这一信息，
+                    # 否则同一行日志无法区分是传输层关闭还是别的回调。
+                    _where = str(context.get('message') or '').strip()
+                    _tail = f'（{_where}）' if _where else ''
+                    print(f'{_PEER_CLOSED_LOG_PREFIX}（{_describe_peer_closed(exc)}），'
+                          f'已忽略{_tail}', flush=True)
+                    return
+                # 其余异常照原样交给上一个处理器；没有就用 loop 的默认实现。
+                if _previous is not None:
+                    try:
+                        _previous(lp, context)
+                    except Exception:  # noqa: BLE001 - 上一个处理器自己抛也不能再向上
+                        lp.default_exception_handler(context)
+                    return
+                lp.default_exception_handler(context)
+
+            loop_.set_exception_handler(_handler)
+            setattr(loop_, _FILTER_ATTR, True)
+
+        if from_other_thread:
+            loop.call_soon_threadsafe(_mark_and_install, loop)
+        else:
+            _mark_and_install(loop)
+        return True
+    except Exception:  # noqa: BLE001 - 装不上只影响日志噪音，绝不能拖垮抓包
+        return False
 
 
 class PlaywrightUnavailable(RuntimeError):
@@ -334,6 +471,14 @@ class OkoooApiSniffer:
                   tabs: tuple[tuple[str, tuple[str, ...]], ...] = DEFAULT_TABS) -> dict[str, Any]:
         """打开比赛详情页、逐个切换数据标签、导出全部截获报文。"""
         async_playwright = _load_playwright()
+        # 在**本次抓包自己的** loop 上装断连过滤器（`sniff()` 里 `asyncio.run`
+        # 新建的、或独立线程里那一个）。放在 `run()` 内而不是 `sniff()` 里，
+        # 是因为同步入口可能被单测直接 await，这时同样需要生效；作用域仍是
+        # 当前 loop，离开即随 loop 一起销毁，不影响进程里其它 loop。
+        try:
+            install_peer_closed_filter(asyncio.get_running_loop())
+        except RuntimeError:  # 被当作协程手动驱动时没有 running loop
+            pass
         print(f'[*] 启动澳客移动端接口嗅探器 | 目标: {self.match_url}')
 
         async with async_playwright() as pw:
