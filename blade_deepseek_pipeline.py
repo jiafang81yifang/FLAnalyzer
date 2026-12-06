@@ -4941,6 +4941,21 @@ class DeepSeekAnalyzer:
             return _empty(f'ctx_build_failed:{exc}')
         result = CriticalMatrixEngineV2(ctx).execute()
 
+        # ---- 次选波胆不得等于首选 ----------------------------------------
+        # 引擎第五步之后是「`primary = ranked[0]`，`secondary = ranked[1] if len>=2
+        # else ('1-1', 0.0, '系统兜底')`」。池内只剩**一个**候选时，那句兜底
+        # 会把 `1-1` 写成次选——首选恰好也是 `1-1` 时，同一场比赛就出现了
+        # 「首选 = 次选」，等于只给了一个比分却印了两行。用户给的兜底值是
+        # 引擎代码（一份逐字照抄、一个字不改的模块）的一部分，不能在那里改，
+        # 所以在**适配层**收口：次选与首选相同时置空，由下游按「缺次选」如实披露。
+        #
+        # 这不是「改引擎的结论」：引擎的 `完整推演排序_raw` 原样保留，只有
+        # 「次选」这一个对外字段在重复时被清掉，理由与 `build_final_judgement`
+        # 里「同一比分当次选等于只给了一个」完全一致。
+        if str(result.get('次选波胆') or '') == str(result.get('首选波胆') or ''):
+            result['次选波胆'] = ''
+            result['次选博弈定性'] = ''
+
         # ---- 把停掉那几刀自己的日志换成「未启用」-------------------------
         logs = list(result.get('五阶绞杀日志') or [])
         reasons = {
@@ -5140,7 +5155,19 @@ class DeepSeekAnalyzer:
                 + '（市短压赔陷阱进市热、国际真筹正偏离进市短，与基础名单去重后各截 4）'
             )
         if r.get('direction_lock_applied'):
-            lines.append(f' 方向锁={r.get("direction_lock_applied")}（已作为候选池入参收窄，不事后改写）')
+            # 锁的两种结果必须分开说。`(池内无该方向比分，未收窄)` 是**没生效**，
+            # 后面若照样接「已作为候选池入参收窄」，同一行就自相矛盾——读者会
+            # 以为锁起作用了，而实际候选池一个都没被摘掉，主推方向可以是别的方向。
+            _lock_applied = str(r.get('direction_lock_applied'))
+            if '未收窄' in _lock_applied:
+                lines.append(
+                    f' 方向锁={_lock_applied}（锁内没有该方向的候选比分，'
+                    '候选池原样保留，本次结论不保证落在锁的方向上）'
+                )
+            else:
+                lines.append(
+                    f' 方向锁={_lock_applied}（已作为候选池入参收窄，不事后改写）'
+                )
 
         logs = [str(x) for x in (r.get('五阶绞杀日志') or [])]
         if logs:
