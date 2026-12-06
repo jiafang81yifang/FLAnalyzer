@@ -175,7 +175,12 @@ def test_b3_settlement_reports_the_real_values() -> None:
 
 
 def test_b3_waters_present_plus_blocked_is_named_not_left_contradictory() -> None:
-    """三根标量线在场、手机六盘口包不可用：合法组合，必须写明判据不同。"""
+    """三根标量线在场、手机六盘口包不可用：合法组合，必须写明是哪一层。
+
+    r14 实机日志里这一行原来写「未抓到六盘口」，紧邻的 `[水位]` 又写
+    「六盘口水位已齐」，两句并列被读成自相否定。公司行包与三根标量线是两个
+    判据，所以这一行只说公司行包这一层，并点明「仅有标量水位」。
+    """
     rec = {
         'asian_handicap': -0.5, 'ou_line': 2.5, 'odds_1x2': {'Home': 1.9},
         'six_market_mobile': {'available': False, 'block_reason': 'okooo_six_market_incomplete'},
@@ -184,16 +189,19 @@ def test_b3_waters_present_plus_blocked_is_named_not_left_contradictory() -> Non
     assert status['waters_present'] is True
     assert status['detected'] is False
     line = app._six_market_contradiction_line(status)
-    assert '未抓到六盘口' in line
-    assert '两者判据不同' in line
+    assert '公司行包不可用' in line
+    assert '仅有标量水位' in line
+    # 这一句是 r14 里被读成互相否定的那一句，不许再出现。
+    assert '未抓到六盘口' not in line
     assert '0条' not in line
 
 
 def test_b3_waters_absent_does_not_add_the_note() -> None:
-    """三根线全缺时不该硬塞「在场」那句话。"""
+    """三根线全缺时不该硬塞「仅有标量水位」那句话。"""
     rec = {'six_market_mobile': {'available': False, 'block_reason': 'x'}}
     line = app._six_market_contradiction_line(app._six_market_contradiction_status(rec, []))
-    assert '两者判据不同' not in line
+    assert '仅有标量水位' not in line
+    assert '标量水位同样不足' in line
 
 
 # --------------------------------------------------------------------------- #

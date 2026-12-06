@@ -365,16 +365,23 @@ def bare_token_present(text: str, token: str) -> bool:
 def test_english_markers_survive_in_the_delivered_report(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    """`Δ` / `pp` 必须活下来；来源只印中文缩写，英文令牌不下正文。
+    """`Δ` 必须活下来；来源只印中文缩写，英文令牌不下正文。
 
     这条用例原来钉的是「`desktop_cs` / `Δ` / `pp` 三个都必须原样印在正文里」，
     用来证明 `strip_tg_english` 那种「按名字剔英文」的删法会毁数据。那个理由
-    对 `Δ` / `pp` 仍然成立——它们是单位符号，删掉读者就看不懂列了。但用户的
+    对 `Δ` 仍然成立——它是单位符号，删掉读者就看不懂列了。但用户的
     现行要求是**正文全部中文**：31 表来源列只印「澳比 / 竞比」，中文长名与
     `desktop_cs` 留在常量与日志里，正文一个英文标识都不带。
 
-    所以断言改成分层，而不是放宽：
-      * 单位符号 `Δ` / `pp` 必须在（删了就是毁数据）；
+    **`pp` 这一条随市热矩阵一起下线**（用户 2026-12-06 整段关闭
+    `🔥【市热矩阵｜Δ=市均%−理论%>0】`）：全仓唯一印 `pp` 的地方就是那一段的
+    `Δ(pp)` 列头，31 表的同类列头写的是 `Δ对理论`（不带 `pp`）。报告里不再有
+    `pp` 不是「单位被删了」，而是那一段整段没有了——所以这里改判 `pp` 不出现在
+    **正文**里，同时直调渲染器确认它的单位仍在（渲染器本体保留给引擎侧与口径
+    测试，不是把单位一起删了）。
+
+    断言仍然分层，没有放宽：
+      * 单位符号 `Δ` 必须在（删了就是毁数据）；
       * 中文来源缩写必须在（这是用户要求的那一层：31 表来源列只印「澳比 /
         竞比」，长名与 `desktop_cs` 留在 `SOURCE_LABELS` / 日志里）；
       * 英文令牌一个都不许出现在正文里（不是「只许在括号里」）。
@@ -382,13 +389,18 @@ def test_english_markers_survive_in_the_delivered_report(
     _payloads, texts = _emit(monkeypatch, tmp_path, _record())
     body = _text(texts)
     assert 'Δ' in body, 'Δ 列被删了'
-    assert 'pp' in body, '百分点单位被删了'
+    assert 'pp' not in body, f'市热矩阵已整段关闭，正文不该还有 pp 单位：{body[:800]}'
     assert '澳比' in body, f'31 表的来源缩写不见了：{body[:800]}'
     # 来源的长名与英文标识都不再上表；长名这一层仍在常量里（不是删掉）。
     assert '澳客桌面比分均' not in body, f'来源长名又回到表里了：{body[:800]}'
     assert bare_token_present(body, 'desktop_cs') is False, (
         f'desktop_cs 作为裸文本出现在正文里：{body[:800]}'
     )
+    # `pp` 单位仍在渲染器里（不是被删掉，只是那一段不再进报告）。
+    hot_matrix = '\n'.join(DA.format_mkt_hot_wdl_matrix_tg_lines(
+        {'pos_rows': [{'score': '1-0', 'market': 60.0, 'theory': 55.0}]},
+    ))
+    assert 'Δ(pp)' in hot_matrix, hot_matrix
 
 
 def test_the_gap_banner_survives_without_the_six_market_sanitizer(

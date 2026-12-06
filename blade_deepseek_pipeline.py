@@ -288,12 +288,27 @@ TABLE_MIN_ROWS = 2
 
 
 def _table_cells(line: Any) -> tuple[str, ...]:
-    """把一行按**单元格**切开：网格行按 `|`，空格对齐行按 ≥2 个空格。"""
-    text = str(line or '').strip()
+    """把一行按**单元格**切开：网格行按 `|`，空格对齐行按 ≥2 个空格。
+
+    **行标签列也是表格列**，哪怕是空白的。`市均前16` 的行标签是「右补空格到
+    6 宽再跟 `|`」，数据行（`      |  21.00  |  19.00  |`）前面没有 `|`，
+    第一个 `|` 之前那一格就是**空白行标签**。按 `strip('|')` 切会把这一格吃掉，
+    于是只有 2 个数据列的页（三页版式的最后一页就是 6球/7+ 两列）每行只数出
+    2 格，掉到 `GRID_MIN_COLUMNS` 以下被判成「不是表格」，整页裸奔在 `<pre>`
+    之外——列宽当场散掉。这里按「首尾分隔符各去掉一个，中间的空白标签留下」
+    切，行标签因此始终算一格。
+    """
+    raw = str(line if line is not None else '')
+    text = raw.strip()
     if not text:
         return ()
     if GRID_SEP in text:
-        return tuple(part.strip() for part in text.strip(GRID_SEP).split(GRID_SEP))
+        parts = raw.rstrip().split(GRID_SEP)
+        if raw.startswith(GRID_SEP):
+            parts = parts[1:]           # 行首那一个 `|` 只是分隔符，不是空标签
+        if parts and parts[-1] == '':
+            parts = parts[:-1]
+        return tuple(part.strip() for part in parts)
     return tuple(part.strip() for part in _TABLE_GAP_RE.split(text))
 
 
@@ -324,12 +339,14 @@ def table_row_columns(line: Any) -> tuple[str, ...]:
     于是所有空格对齐表（31 项对比表就是这种）都被漏在 `<pre>` 外面：
     报告在 Telegram 的比例字体里逐列错开，用户看到的是一堆歪掉的数字。
     """
-    text = str(line or '').strip()
-    if not text:
+    text = str(line if line is not None else '')
+    stripped = text.strip()
+    if not stripped:
         return ()
-    if GRID_SEP in text:
-        if not _is_grid_line(text):
+    if GRID_SEP in stripped:
+        if not _is_grid_line(stripped):
             return ()
+        # 传**原始行**：行首的空白决定第一格是不是一个（空白的）行标签列。
         cells = _table_cells(text)
         if len(cells) < GRID_MIN_COLUMNS:
             return ()
@@ -2663,6 +2680,13 @@ class DeepSeekAnalyzer:
 
         口径声明：与 build_theo_mkt_31_pack.pos_rows 相同（market > theory），
         不是「市均 vs 竞彩」——后者是市短比分矩阵。
+
+        **当前不进 TG 报告，仅供引擎侧与测试直调。** 用户 2026-12-06 要求关闭
+        报告里 `🔥【市热矩阵｜Δ=市均%−理论%>0】` 这一整块，装配点已删除
+        （`build_deepseek_only_tg_sections` 与 `app_v84_hermes.py` 各一处）。
+        本函数保留是因为引擎侧的市短/市热比对与多条测试要直调它核对 Δ 口径，
+        删掉它等于把「Δ=市均%−理论%」这把尺子一起删了。要恢复渲染，
+        必须在装配点显式加回调用，而不是在这里加开关。
         """
         p = payload if isinstance(payload, dict) else {}
         head = '🔥【市热矩阵｜Δ=市均%−理论%>0】'
@@ -3444,9 +3468,10 @@ class DeepSeekAnalyzer:
                 return 'jc_official'
             return token
 
-        # 两列赔率走**同一份取数**：`_raw_odds_rows(pack)` 是
-        # `📈【市均***竞彩对比表】` 的唯一取数入口。31 表与那张表看的是同一份
-        # 31 全表，同一信息全仓只能有一个权威取值路径——这里再自己从
+        # 两列赔率走**同一份取数**：31 表与 `📈【市均***竞彩对比表】`（渲染器
+        # 仍在，段已按用户要求从 TG 报告整段删除）看的是同一份 31 全表。
+        # `_raw_odds_rows(pack)` 是那份原始赔率差的唯一取数入口。同一信息全仓
+        # 只能有一个权威取值路径——这里再自己从
         # `row['market_odds_raw']` / `row['jc_odds']` 取一遍就会两边分叉：
         # `_raw_odds_rows` 的竞彩赔率取 `jc_odds_raw`，而
         # `jc_odds_raw = _f(row.get('jc_odds')) or _raw_jc.get(option)` 有回退，
@@ -3880,6 +3905,13 @@ class DeepSeekAnalyzer:
         与既有 `📈【31项市均×竞彩对比表】` 并存，两段看的是同一份 31 全表，
         但列不同：那段给概率与来源，这段给**原始赔率**与它们的差。
         `市-竞` 为负即「市短」，段尾必须把全部负数项逐个列全，并写明项数。
+
+        **本段已按用户要求整段删除（2026-12-06），这里只保留渲染器本体。**
+        TG 装配里不再有它的调用点，报告也不再出现这一节；留着它是因为八份
+        测试直接调它校口径（31 行顺序、原始赔率差不是隐含概率差、市短清单
+        不截断且项数三方一致、缺赔写「不适用」、跨表同值……），删掉函数等于
+        把「31 项原始赔率差」这条口径的守卫一起废掉。谁要恢复这一段，只需
+        在装配里重新挂载，不要另写一份渲染。
         """
         p = pack if isinstance(pack, dict) else {}
         rows = DeepSeekAnalyzer._raw_odds_rows(p)
@@ -3981,6 +4013,77 @@ class DeepSeekAnalyzer:
     #: 方向口径：引擎说 'home'/'away'/'draw'/'over'/'under'，报告与记录说 胜/平/负。
     #: 映射只在这里写一份，别处各自写一份迟早会出现「home ≠ 胜」。
     _DIR_TO_WDL: ClassVar[dict[str, str]] = {'home': '胜', 'draw': '平', 'away': '负'}
+
+    #: 首选概率合理性闸门的界：首选的理论概率必须达到**池内最高理论概率的这一
+    #: 比例**，否则不算「最可能的结果」，改由池内下一个合格者担任首选。
+    #:
+    #: 0.65 这个数的依据（r14 七场实测，见 2026-12-06 报告）：退化场里 0-0 的
+    #: 池内概率只有最高项的 27%–42%；而它该被保留的那些场次（0-0 本身就在池内
+    #: 前列）都在 65% 以上。放宽到 0.45 时 7 场里 5 场仍是 0-0（等于没修），
+    #: 收紧到 0.75 会把合理首选 1-1 / 1-0 也挡掉。取 0.65 时：用例 A 得 1-1、
+    #: 用例 B 得 1-0（主胜方向）、用例 C（低盘口，0-0 是池内第一）仍是 0-0。
+    PRIMARY_FLOOR_RATIO: ClassVar[float] = 0.65
+
+    @staticmethod
+    def _pool_probability_floor(pool: list[str] | None,
+                                probs: dict[str, float] | None,
+                                floor_ratio: float) -> tuple[set[str], float]:
+        """池内「理论概率不低于最高值 `floor_ratio` 倍」的比分集合。
+
+        池为空或概率全 0 时返回空集合——调用方据此**不加界**（没有概率就没有
+        依据，不能凭空造一条界）。
+        """
+        scores = [str(s) for s in (pool or []) if str(s or '').strip()]
+        p = probs if isinstance(probs, dict) else {}
+        if not scores:
+            return set(), 0.0
+        top = max(float(p.get(s, 0.0) or 0.0) for s in scores)
+        if top <= 0:
+            return set(), 0.0
+        return {s for s in scores if float(p.get(s, 0.0) or 0.0) >= floor_ratio * top}, top
+
+    @staticmethod
+    def _plausibility_gate(ranked: list[tuple[str, float, str]],
+                           pool: list[str] | None,
+                           probs: dict[str, float] | None) -> dict[str, Any]:
+        """首选的理论概率必须达到池内最高值的 `PRIMARY_FLOOR_RATIO` 倍。
+
+        引擎第五步只把 30% 权重给了泊松概率，其余 70% 是博弈加成。这在本意上是
+        用户的设计，但当「0 球格独占的 +60 与 +35」合计 95 分、比任何非零球格的
+        理论概率上限（≈11 分）高一个数量级时，排序已经不再表达「最可能的结果」：
+        r14 实机里 7 场有 6 场的首选是 0-0，其中前进之鹰那场 0-0 的泊松概率只有
+        2.54%（池内第一名的 27%）。本条闸门因此只做一件事：首位不达标时，**换成
+        引擎排序里第一个达标的比分**。
+
+        不删比分、不改分数、不硬挑：不合格项仍然留在 `完整推演排序` 里，报告里
+        也能看到引擎原本怎么排的（`完整推演排序_raw` 保留原样，`plausibility_gate`
+        记下被换下的那个）。整个排序里一个都不达标时**原样返回**。
+        """
+        rows = list(ranked or [])
+        allowed, top = DeepSeekAnalyzer._pool_probability_floor(
+            pool, probs, DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO,
+        )
+        if not rows or not allowed:
+            return {'ranked': rows, 'demoted': None, 'bound_applied': False}
+        if rows[0][0] in allowed:
+            return {'ranked': rows, 'demoted': None, 'bound_applied': True,
+                    'pool_top_prob': top}
+        pick = next((r for r in rows if r[0] in allowed), None)
+        if pick is None:
+            # 一个都不合格：闸门无话可说，原样放行（不删、不改、不硬挑）。
+            return {'ranked': rows, 'demoted': None, 'bound_applied': True,
+                    'pool_top_prob': top, 'no_eligible': True}
+        rest = [r for r in rows if r[0] != pick[0]]
+        return {
+            'ranked': [pick] + rest,
+            'demoted': rows[0][0],
+            'demoted_prob': float((probs or {}).get(rows[0][0], 0.0) or 0.0),
+            'promoted': pick[0],
+            'promoted_prob': float((probs or {}).get(pick[0], 0.0) or 0.0),
+            'bound_applied': True,
+            'pool_top_prob': top,
+            'floor_ratio': DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO,
+        }
 
     @staticmethod
     def engine_ctx_from_pack(pack: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -4498,6 +4601,39 @@ class DeepSeekAnalyzer:
                     logs[index] = text
                     break
 
+        # ---- 首选概率合理性闸门 ------------------------------------------
+        # 引擎第五步把 30% 权重给了泊松概率、其余给了博弈加成。0 球格独占的
+        # +60 与 +35 合计 95 分，比任何非零球格的理论概率上限高一个数量级，
+        # 于是某个比分靠固定加成恒定夺魁、而它的概率只有池内第一名的 27%。
+        # 这条闸门只换首位，**不删比分、不改分数**（`完整推演排序_raw` 保留
+        # 引擎原样那一份）。
+        gate = DeepSeekAnalyzer._plausibility_gate(
+            list(result.get('完整推演排序') or []),
+            run_ctx.get('candidates_15'), run_ctx.get('poisson_probs'),
+        )
+        gated_ranked = list(gate['ranked'])
+        gated = dict(result)
+        if gated_ranked:
+            gated['完整推演排序'] = gated_ranked
+            gated['首选波胆'] = str(gated_ranked[0][0])
+            gated['首选博弈定性'] = str(gated_ranked[0][2])
+            if len(gated_ranked) >= 2:
+                gated['次选波胆'] = str(gated_ranked[1][0])
+                gated['次选博弈定性'] = str(gated_ranked[1][2])
+            # 主推赛果必须由**换过之后的**首选反推，否则报告会写「首选 2-0 / 主推 平」。
+            # `_score_wdl` 直接返回 胜/平/负，与 `主推赛果` 同一套字面，不需要再映射。
+            gated['主推赛果'] = _score_wdl(gated['首选波胆']) or gated.get('主推赛果') or ''
+        if gate.get('demoted'):
+            # 措辞守则：报告面上不许出现裸的「首选 / 次选」（只许 `首选波胆` 这类
+            # 确切短语）。这一行说的是引擎首位被谁替下，所以写「首位」而不是「首选」。
+            logs.append(
+                f'[合理性闸门] 引擎首位 {gate["demoted"]} 池内理论概率'
+                f'{gate.get("demoted_prob", 0.0) * 100:.2f}% 低于池内最高值的'
+                f'{DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO:.0%}，改由 '
+                f'{gate.get("promoted")}（{gate.get("promoted_prob", 0.0) * 100:.2f}%）'
+                '担任首位；其余比分与分数原样保留'
+            )
+
         return {
             'available': True,
             'reason': '',
@@ -4507,8 +4643,10 @@ class DeepSeekAnalyzer:
             'funding_source': funding,
             'score_funding': dict(built.get('score_funding') or {}),
             'direction_lock_applied': _lock_applied,
+            'plausibility_gate': gate,
             'ctx': run_ctx,
-            **result,
+            '完整推演排序_raw': list(result.get('完整推演排序') or []),
+            **gated,
             '五阶绞杀日志': logs,
         }
 
@@ -5042,7 +5180,7 @@ class DeepSeekAnalyzer:
                 continue
             grid_rows.append([
                 f'【{d}】', str(len(items)),
-                # 只列比分：赔率已在 `市均***竞彩对比表` 与 `市均前15` 网格里。
+                # 只列比分：赔率已在 `市均前15` 网格里。
                 ' / '.join(str(r['score']) for r in items),
             ])
         # 与市短比分矩阵一样走同一个网格出口（列不同：这里是逐比分一行）。
@@ -5446,7 +5584,9 @@ class DeepSeekAnalyzer:
     def build_deepseek_only_tg_sections(*args: Any, **kwargs: Any) -> list[str]:
         """按读取顺序组装 DeepSeek-only TG 报告。
 
-        顺序：31对比表 → 市短 → 市热 → 市热超理论 → 0球~7+ 表 → heat → desc。
+        顺序：31对比表 → 市短 → 市热超理论 → 0球~7+ 表 → heat → desc。
+        （`市热矩阵｜Δ=市均%−理论%>0` 已按用户 2026-12-06 的要求整段关闭，
+        见第 3) 处注释——它不再是本装配顺序里的一节。）
 
         pack 的来源有三层，生产调用点只给 ds_payload（pack 藏在里面）：
           1. 显式 theo_mkt_31_pack / pack kwarg
@@ -5592,16 +5732,19 @@ class DeepSeekAnalyzer:
             space_table=True,
         )
 
-        # 1b) 市均***竞彩对比表：31 项**原始赔率**逐项对照（与上面那张表并存，
-        #     但列不同 —— 那段给概率与来源，这段给市均/竞彩/市-竞）。取数同为 31 全表。
-        _raw_diff = _as_lines(kwargs.get('market_vs_jingcai_tg_lines'))
-        if not _raw_diff and isinstance(payload, dict):
-            _raw_diff = _as_lines(payload.get('market_vs_jingcai_tg_lines'))
-        if not _raw_diff:
-            _raw_diff = DeepSeekAnalyzer.format_market_vs_jingcai_odds_tg_lines(
-                pack, home=kwargs.get('home'), away=kwargs.get('away'),
-            )
-        _append_matrix(_raw_diff)
+        # 1b) 市均***竞彩对比表已按用户要求整段删除（不是隐藏开关）：报告里
+        #     不再出现这一段，装配侧也不再读 `market_vs_jingcai_tg_lines`——
+        #     kwargs 与 payload 两处入口一并摘掉（全仓原本没有任何产出点，
+        #     这两个键从来只有这里读，摘掉后不会留下「写进 payload 没人读」的
+        #     半截渲染）。
+        #     渲染器 `format_market_vs_jingcai_odds_tg_lines` **保留**：它仍是
+        #     31 项原始赔率差的唯一口径出口，八份测试直接调它验对齐网格、
+        #     市短清单项数、原始赔率差与跨表同值（见 tests/test_market_vs_
+        #     jingcai_table.py 等），连函数一起删会把那些守卫一并废掉。它只
+        #     渲染、不再挂载：本装配里没有任何调用点。
+        #
+        # 注意：`📈【31项市均×竞彩对比表】`（上面 1 那段）是**另一张表**，
+        # 给的是概率与来源，与本段无关，必须保留。
 
         # 2) 市短比分矩阵：市短 = 市均赔率 − 竞彩赔率为负的比分，按胜平负分三行。
         #    判据只有 `split_hot_short` 一份；取数就是 31 全表本身，不另算隐含概率。
@@ -5611,10 +5754,12 @@ class DeepSeekAnalyzer:
             away=str(kwargs.get('away') or ''),
         ))
 
-        # 3) 市热矩阵：市均 vs 理论（pos_rows 就是这份口径）
-        _append_matrix(DeepSeekAnalyzer.format_mkt_hot_wdl_matrix_tg_lines(
-            pack, home=kwargs.get('home'), away=kwargs.get('away'),
-        ))
+        # 3) 市热矩阵已按用户要求整段关闭（不是隐藏开关）：装配点删除，
+        #    `app_v84_hermes.py` 里那次直接调用一并删除，报告里不再出现
+        #    `🔥【市热矩阵｜Δ=市均%−理论%>0】` 这一节。
+        #    Δ=市均%−理论% 的口径仍在引擎内部用于市短/市热比对（`pack['pos_rows']`），
+        #    只是不再渲染进 TG 报告。渲染器 `format_mkt_hot_wdl_matrix_tg_lines`
+        #    本体保留：引擎侧与多个测试仍直调它做口径校验。
 
         # 3b) 市热·胜平负比分矩阵：市热项（原始赔率差 > 0），比分列按市均升序。
         _hot_wdl = _as_lines(kwargs.get('jingcai_hot_wdl_tg_lines'))
@@ -5725,18 +5870,20 @@ class DeepSeekAnalyzer:
 
         # 4b) 0球~7+ 均赔/比分表：必须排在 31 项表与市短/市热之后、研判正文之前。
         #     缺数据时调用方传的是「未形成（原因）」那一行，不会静默消失。
-        #     表固定两页（0~3 球 / 4~7+），用 `\x0c` 强制分页让两页各自成条。
-        #     分页符挂在**本段开头**（把本段与上一节切开）和两页之间；段尾不带
-        #     分页符——调用方用 `\n\n` 拼段，尾部 `\x0c` 只会让下一段以空行起头，
-        #     真正把第 2 页和后面的 4b2 / 六盘口 / 研判正文切开的是**下一段**
-        #     自己的前置分页符（`_carry_page_breaks` 会把段尾符交给下一段开头）。
+        #     表固定三页（0/1/2 球 / 3/4/5 球 / 6球+7+），用 `\x0c` 强制分页让
+        #     每页各自成条。分页符挂在**本段开头**（把本段与上一节切开）和页之间；
+        #     段尾不带分页符——调用方用 `\n\n` 拼段，尾部 `\x0c` 只会让下一段以
+        #     空行起头，真正把最后一页和后面的 4b2 / 六盘口 / 研判正文切开的是
+        #     **下一段**自己的前置分页符（`_carry_page_breaks` 会把段尾符交给
+        #     下一段开头）。
         _goal_lines = _as_lines(kwargs.get('goal_table_tg_lines'))
         if not _goal_lines and isinstance(payload, dict):
             _goal_lines = _as_lines(payload.get('goal_table_tg_lines'))
         if _goal_lines:
-            # 每页自带 `\x0c` 前缀；段尾也留一个，交给 `_carry_page_breaks`
+            # 每页自带 `\x0c` 前缀（页数由 `tg_goal_table.PAGE_SPECS` 决定，
+            # 这里不写死 2 或 3）；段尾也留一个，交给 `_carry_page_breaks`
             # 挪到下一段开头——调用方 `'\n\n'.join` 会让段尾符落在两段之间，
-            # 只留前缀时「第 2 页」会和六盘口/heat/正文挤进同一条消息（实测过）。
+            # 只留前缀时最后一页会和六盘口/heat/正文挤进同一条消息（实测过）。
             sections.append('\x0c' + '\x0c'.join(_goal_lines) + '\x0c')
 
         # 4b2) 市均前15·进球赔率矩阵：两页网格，等宽对齐。
@@ -5793,18 +5940,34 @@ class DeepSeekAnalyzer:
     # 报告外壳：没有这一段就不是「DeepSeek 标准研判报告」。
     JUDGMENT_SHELL_MARKER: ClassVar[str] = 'DeepSeek 数据分析研判报告'
 
-    # 「缺了就是缺陷」的段：发报体检按这三段 + 外壳判定报告是否完整。
+    # 「缺了就是缺陷」的段：发报体检按这两段 + 外壳判定报告是否完整。
     # 新增的四段**刻意不进来**：它们描述的是「市均−竞彩」这一种关系，
     # 一场比赛可以合法地既无市短也无市热，把它列为必备会让正常报告被判残缺。
+    # `市热矩阵` 已按用户 2026-12-06 的要求整段关闭（不是隐藏开关），
+    # 报告里不再渲染这一节，因此它也从必备段清单里移除——留着会让每一份
+    # 正常报告都被体检判成「缺段」。
     REQUIRED_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
-        '31项市均×竞彩对比表', '市短比分矩阵', '市热矩阵', 'DeepSeek 数据分析研判报告',
+        '31项市均×竞彩对比表', '市短比分矩阵', 'DeepSeek 数据分析研判报告',
     )
 
     # 所有**已登记**的段名（必备 + 可选）。两件事都读它：
     #   1. `_section_is_empty` 的段边界判定——一个段到哪里结束；
     #   2. 测试与审计脚本点名段时的白名单。
     # 新段必须登记在这里，否则它会被当成上一段正文的一部分，边界永远算错。
+    #
+    # `市热矩阵` 不在其中：用户 2026-12-06 要求整段关闭后它不再渲染，
+    # 登记一个不会出现的段名只会让边界扫描为一个不存在的段切一刀。
     OPTIONAL_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
+        # `市均***竞彩对比表` 这一**段**已按用户要求整段删除（2026-12-06），
+        # 但这个名字**仍然保留登记**——它不是为了那段，而是因为另一个还没删的
+        # 段用的是同一个字面量：`📊【市均***竞彩对比表】`（市热×竞彩合并表，
+        # `sporttery_jc.format_merged_heat_jc_tg_lines`，经 `jc_vs_hot_tg_lines`
+        # 挂在装配末尾）。两段同名，`_section_is_empty` 只按字面量找边界，所以
+        # 摘掉登记会让 `市均前15·进球赔率矩阵` 与 `【最终判定】` 的边界一直吃到
+        # 这张合并表里去——实测：
+        #   `市均前15` 尾部接 `📊…` 合并表时，未登记 → 判空从 True 变 False
+        #   （「未形成」的段被合并表里的数字救了回来，缺数据不再被认出来）。
+        # 结论：登记留给边界判定，段本身（`📈【市均***竞彩对比表】`）已不再输出。
         '市均***竞彩对比表',
         '市热·胜平负比分矩阵',
         '市均前15·进球赔率矩阵',
@@ -6283,7 +6446,7 @@ class DeepSeekAnalyzer:
 
         返回 `{'available', 'rows', 'scores', 'source', 'reason'}`。
         `available=False` 时 `reason` 说明是「没有这个键」还是「有键但没有
-        可解析的行」——调用方据此区分「无矩阵不计入」与「该去修抓取」。
+        可解析的行」——调用方据此区分「无榜不计入」与「该去修抓取」。
         """
         holder = info if isinstance(info, dict) else {}
         raw: Any = None
@@ -7236,12 +7399,17 @@ class DeepSeekAnalyzer:
         **分母只算有矩阵的场次**：没有市热榜单的场次不进分母（这是口径，
         不是容错）——把它们算进去等于把「没数据」当成「没命中」。
 
+        数据来自 `hot_top8_scores`（市均赔率最低前 8 的市热榜，读记录上的
+        `score_market_heat.ranking` / `heat_top8` / `heat_ranking`），**与已关闭的
+        「市热矩阵｜Δ=市均%−理论%>0」渲染段不是同一份东西**。用户 2026-12-06
+        只关掉了那一段的渲染，这条统计照旧成立。
+
         键名同时给两套，因为三个调用点历史上一半读这一套、一半读那一套：
           hit / eligible / hit_rate_pct   ← 三个调用点实际读的（`_hot8_sum.get('hit')`）
           hits / total / hit_rate         ← 旧键，保留给既有调用点不炸
         `hit_rate_pct` 是**百分数**（0~100），`hit_rate` 是**小数**（0~1）。
         曾经这里只给旧键，于是三个调用点全部 `get('hit')` 到 None、
-        `eligible` 为 0，报告永远打「无可用市热矩阵，不计入」——又一条静默失败。
+        `eligible` 为 0，报告永远打「无可用市热榜，不计入」——又一条静默失败。
         """
         rows = list(items or []) if not isinstance(items, dict) else list(items.values())
         annotated = [

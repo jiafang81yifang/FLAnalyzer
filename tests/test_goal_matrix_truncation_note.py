@@ -88,9 +88,9 @@ def _tail(page: str) -> list[str]:
 def test_market_25_tail_names_every_excluded_score_and_odds() -> None:
     assert len(MARKET_25) == 25 and len(EXCLUDED_25) == 9
     pages = _pages(MARKET_25)
-    assert len(pages) == 2
+    assert len(pages) == 3
     tail = _tail(pages[-1])
-    assert tail, f'第 2 页表尾什么都没写：{pages[-1][-200:]!r}'
+    assert tail, f'最后一页表尾什么都没写：{pages[-1][-200:]!r}'
     note = '\n'.join(tail)
     assert '注：市均 25 项，按赔率取前 16；未入表 9 项：' in tail[0], tail[0]
     assert '等 9 项' not in note and '…' not in note and '...' not in note
@@ -125,9 +125,11 @@ def test_market_15_keeps_the_short_note_and_writes_no_excluded_list() -> None:
     assert len(MARKET_15) == 15
     pages = _pages(MARKET_15)
     tail = _tail(pages[-1])
-    assert [ln.strip() for ln in tail] == [
+    assert [ln.strip() for ln in tail[:2]] == [
         '注：真实市均仅 15 项，前 16 不足（已按实际 15 项出表）', LEGEND,
     ], tail
+    # 表更窄时口径句折成两行，宽时一行——两种都合法，只要求口径说明完整
+    assert ''.join(ln.strip() for ln in tail[2:]) == sm.GOAL_MATRIX_PER_GOAL_LEGEND, tail
     assert '未入表' not in '\n'.join(pages)
 
 
@@ -136,7 +138,9 @@ def test_exactly_16_writes_neither_short_nor_excluded_note() -> None:
     pages = _pages(market)
     text = '\n'.join(pages)
     assert '未入表' not in text and '前 16 不足' not in text
-    assert [ln.strip() for ln in _tail(pages[-1])] == [f'注：{LEGEND}']
+    tail = [ln.strip() for ln in _tail(pages[-1])]
+    assert tail[0] == f'注：{LEGEND}', tail
+    assert ''.join(tail[1:]) == sm.GOAL_MATRIX_PER_GOAL_LEGEND, tail
 
 
 # --------------------------------------------------------------------------- #
@@ -164,7 +168,7 @@ def test_note_is_outside_pre_but_in_the_same_message_right_after_the_table() -> 
     msg = sm.format_goal_odds_matrix_messages(rec, 'M25')[0]
     html = DSA.format_matrix_dual_prejudge_html(msg)
     chunks = pipe.split_tg_html_preserving_pre(html, 4000)
-    assert len(chunks) == 2
+    assert len(chunks) == 3
     last = chunks[-1]
     assert last.count('<pre>') == 1 and last.count('</pre>') == 1
     inside = last[last.index('<pre>'):last.index('</pre>')]
@@ -223,8 +227,9 @@ def _report_html() -> str:
 
 
 def test_real_report_every_marker_is_alone_and_separated_from_pre(monkeypatch) -> None:
+    # 抬头 + 正文一条，市均前16 三页各一条 = 4 条（页数从 2 变 3 后多一条）。
     posts = _send(_report_html(), monkeypatch)
-    assert len(posts) == 3, [p[:40] for p in posts]
+    assert len(posts) == 4, [p[:40] for p in posts]
     for index, text in enumerate(posts, 1):
         _assert_marker_layout(text, f'[{index}/{len(posts)}]')
 
@@ -259,27 +264,30 @@ def test_keep_title_branch_leaves_a_blank_line_before_pre(monkeypatch) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 5. 两页绝不拼成一条
+# 5. 三页绝不拼成一条
 # --------------------------------------------------------------------------- #
 def _strip_marker(text: str) -> list[str]:
     return [ln for ln in text.split('\n') if ln.strip() and not re.fullmatch(r'\[\d+/\d+\]', ln)]
 
 
-def test_two_matrix_pages_are_two_messages_each_with_its_own_title(monkeypatch) -> None:
+def test_three_matrix_pages_are_three_messages_each_with_its_own_title(monkeypatch) -> None:
     posts = _send(_report_html(), monkeypatch)
     goal_posts = [p for p in posts if GOAL_TITLE in p]
-    assert len(goal_posts) == 2, [p[:60] for p in posts]
+    assert len(goal_posts) == 3, [p[:60] for p in posts]
     pages = [_strip_marker(re.sub(r'</?pre>', '', p)) for p in goal_posts]
     for no, lines in enumerate(pages, 1):
         assert lines[0] == GOAL_TITLE, lines[:2]
         assert lines[1].startswith(f'第{no}页'), lines[:2]
         assert sum(GOAL_TITLE in ln for ln in lines) == 1, '同一条里出现了两个页标题'
     own = [set(lines) for lines in pages]
-    assert not (own[1] - own[0]) & own[0]
-    for a, b in ((0, 1), (1, 0)):
-        foreign = own[b] - own[a]
-        leaked = [ln for ln in pages[a] if ln in foreign]
-        assert not leaked, f'第 {a + 1} 页里混进了第 {b + 1} 页的行：{leaked[:3]}'
+    # 每一页都不许混进**其它任意一页**的独有行（2 页时只比一对，3 页要比三对）。
+    for a in range(len(pages)):
+        for b in range(len(pages)):
+            if a == b:
+                continue
+            foreign = own[b] - own[a]
+            leaked = [ln for ln in pages[a] if ln in foreign]
+            assert not leaked, f'第 {a + 1} 页里混进了第 {b + 1} 页的行：{leaked[:3]}'
     # 用户样例里的「表格行 + 下一页标题」同行形态绝不出现。
     for text in posts:
         for line in text.split('\n'):

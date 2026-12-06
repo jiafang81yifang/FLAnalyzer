@@ -213,7 +213,7 @@ def test_hit_rate_summary_keys_match_what_the_call_sites_read() -> None:
 
     这是第二个静默失败：以前这里只返回 `hits`/`total`/`hit_rate`，三个调用点
     全部 `get('hit')` 到 None、`eligible` 为 0，报告永远打
-    「无可用市热矩阵，不计入」——命中率一次都没印出来。
+    「无可用市热榜（市均赔率最低前8），不计入」——命中率一次都没印出来。
     """
     import re
     source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
