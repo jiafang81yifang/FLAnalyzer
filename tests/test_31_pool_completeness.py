@@ -467,14 +467,16 @@ def test_quality_gate_signature_matches_the_app_call() -> None:
     assert isinstance(gate, dict), type(gate)
     for key in ('text', 'ok', 'reject', 'reject_reason', 'missing_boards',
                 'missing_sections', 'section_status', 'passed_sections',
-                'disclosure', 'banner', 'gap'):
+                'disclosure', 'gap'):
         assert key in gate, key
+    # `banner` 字段已随「本场缺口」整段关闭而删除：报告里不再有这一段，
+    # 再挂一个永远不渲染的横幅字段只会让调用点以为还能贴。
+    assert 'banner' not in gate, gate.keys()
     # 没有六盘口：仍然点名，但结论是「披露」，不是「拒发」。
     assert gate['reject'] is False
     assert gate['disclosure'] == 'missing_boards'
     assert gate['ok'] is False
     assert '缺六盘口' in gate['reject_reason']
-    assert '本场缺口（先说清楚，不影响出报）' in gate['banner']
 
 
 def test_quality_gate_accepts_a_complete_payload() -> None:
@@ -502,7 +504,7 @@ def test_quality_gate_treats_zero_lines_as_present() -> None:
 def test_emit_sends_when_six_boards_are_missing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    """缺六盘口：研判正文**照发**，顶部横幅点名每一块，且绝不发拒发告警。"""
+    """缺六盘口：研判正文**照发**，缺口进提示词与日志，绝不发拒发告警。"""
     jc = _jc31_odds()
     rec = _history_record(jc, lam_keys={'lam_h': 1.45, 'lam_a': 1.10})
     # 只剩亚盘：大小球/胜平负/竞彩让球/总进球/半全场全缺。
@@ -516,14 +518,12 @@ def test_emit_sends_when_six_boards_are_missing(
     assert reports, '缺盘口也不许只发一条告警'
     body = '\n'.join(reports)
     assert pipe_mod.DeepSeekAnalyzer.JUDGMENT_SHELL_MARKER in body, body[:2000]
-    # 横幅点名每一块缺的盘口。六盘口事实板已整段删除，所以缺的盘口只出现在
-    # 顶部横幅那一行里（逐块 `标签：无数据（原因：…）` 的渲染行不再存在）。
-    assert '本场缺口（先说清楚，不影响出报）' in body
-    banner = next((ln for ln in body.splitlines() if '六盘口缺' in ln), '')
-    assert banner, body[:2000]
+    # `⚠️【本场缺口…】` 已按用户 2026-12-06 的要求整段关闭：报告里不再出现它。
+    assert '本场缺口' not in body, body[:2000]
+    # 缺的盘口仍必须被点名——落在提示词/日志那一侧（正文照发的依据）。
     missing_any = [label for label in ('大小球', '胜平负', '竞彩让球', '总进球', '半全场')
-                   if label in banner]
-    assert missing_any, banner
+                   if label in joined]
+    assert missing_any, joined[-2000:]
     # 逐块盘口行已随该段删除：不许再出现 `亚盘让球：<值>` 这种「一节六行」的形状。
     assert '🔎【六盘口事实板】' not in body
     # 记录里留下披露，复盘能看到。
@@ -563,7 +563,7 @@ def test_emit_sends_when_the_deepseek_shell_is_missing(
 def test_emit_still_sends_when_the_gate_passes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    """完整 payload：体检放行，正文照常发出，且没有降级横幅。"""
+    """完整 payload：体检放行，正文照常发出，且没有任何降级披露块。"""
     jc = _jc31_odds()
     rec = _history_record(jc, lam_keys={'lam_h': 1.45, 'lam_a': 1.10})
     reports: list[str] = []
@@ -574,10 +574,8 @@ def test_emit_still_sends_when_the_gate_passes(
     assert any(pipe_mod.DeepSeekAnalyzer.JUDGMENT_SHELL_MARKER in r for r in reports), reports
     assert not saved.get('tg_quality_gate_reject')
     assert not saved.get('tg_quality_gate_disclosure')
-    # 本模块拥有的两组必须整组不出现。#20 的「数据源缺」组不在此断言范围内：
-    # 未开赛场次的比分位本来就是 `not_started`，那边把它当作要印出来的缺口
-    # 是 #20 自己的决定（其测试明确断言），与「本场缺六盘口/31 表」无关。
-    banner_start = '\n'.join(reports).find('⚠️【本场缺口')
-    banner = '\n'.join(reports)[banner_start:].split('\n\n')[0] if banner_start >= 0 else ''
-    assert '· 六盘口缺：' not in banner, banner
-    assert '· 31 表缺：' not in banner, banner
+    # 整段缺口块已关闭，六盘口/31 表两组行都不许在任何位置出现。
+    body = '\n'.join(reports)
+    assert '本场缺口' not in body, body[:800]
+    assert '· 六盘口缺：' not in body, body[:800]
+    assert '· 31 表缺：' not in body, body[:800]

@@ -313,18 +313,13 @@ def test_user_named_number_anchors_are_all_present() -> None:
         assert token in body, token
     for gone in ('对次位', '得分胜', '对抗', '形态', '落点'):
         assert gone not in body, f'{gone} 应随 decide_market_shape/score_market_pairwise 删除'
-    # 少球/多球均值与占比、15 项入选
-    #
-    # 2026-12-06：`市均前15·进球赔率矩阵` 已整段下线（它与 0球~7+ 表、市均前16
-    # 是同一批数字的三种排法，违反「同一信息全仓只出现一次」）。而当时改成的
-    # 两个代替锚点也随之消失了：`均赔` 当时靠 `市均赔率` 这个表头子串凑出来
-    # （那张表已在同一天被删），`胜平负: ` 靠市热矩阵表尾（那一段也已关闭）。
-    # 两个锚点都不该靠子串凑，也不该钉在已下线的段上。改钉**仍在出报**的
-    # 两条真实读数：0球~7+ 表由调用方传入（见上），它的 `均` 行是本用例要证明的
-    # 那批汇总；市热·胜平负比分矩阵的 `计数：` 行是它自己的汇总。
-    goal_body = '\n'.join(goal_table_lines)
-    for token in ('均', '进球'):
-        assert token in goal_body, (token, goal_body[:200])
-    assert '计数：' in body, body[:400]
-    # 前15 下线后，它的汇总行不该再出现在报告里。
-    assert '市均前15·进球赔率矩阵' not in body
+    # 少球/多球均值与占比、15 项入选、均赔 —— 这些数字锚原本只由
+    # `市均前15·进球赔率矩阵` 那一段提供。该段已按用户 2026-12-06 的要求整段
+    # 关闭（4b2 装配点已删），所以它们**不该**再出现在装配后的正文里；
+    # 但渲染器本体保留（口径定义），锚点改由它的直调输出守住——数字没被删，
+    # 只是不再进报告。
+    assert '少球' not in body and '入选' not in body, '这一段应已整段关闭'
+    goal_top = '\n'.join(DSA.format_market_goal_top_matrix_tg_lines(
+        pack, home='曼城', away='阿森纳'))
+    for token in ('少球', '多球', '均赔', '入选'):
+        assert token in goal_top, f'渲染器本体丢了用户点名的数字锚: {token}'
