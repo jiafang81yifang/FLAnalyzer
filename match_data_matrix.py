@@ -88,6 +88,7 @@ REASON_CODES: frozenset[str] = frozenset({
     'not_started',
     'no_such_match_in_source',
     'no_match_id',
+    'source_not_collected',
 })
 
 # `parse_stage`（`okooo_analysis_tabs` 的逐页解析阶段）→ 用户侧原因码。
@@ -104,6 +105,37 @@ STAGE_REASON_CODES: dict[str, str] = {
 # 未抓取 = 本轮**没有发起请求**。与 `source_blocked`（请求发了、被源站按出口 IP
 # 拦了）是两件不同的事，所以绝不复用那个码：后者的文案是一个我们无法成立的断言。
 TAB_NOT_FETCHED_REASON = 'tab_not_fetched'
+
+#: 矩阵字段 → 它来自澳客哪一个分析页。缺口块要说「哪个 tab 没抓」，只报字段名
+#: 读者还得自己猜那是哪一页。这张表是**唯一**映射：字段名来自 `build_match_matrix`
+#: 的 `add(...)` 调用，tab 名与 `okooo_analysis_tabs.TAB_LABELS` 的键一致。
+FIELD_TAB: dict[str, str] = {
+    'asian_handicap': 'ah', 'asian_handicap_text': 'ah', 'ah_start_line': 'ah',
+    'ah_home_water': 'ah', 'ah_away_water': 'ah', 'ah_companies': 'ah',
+    'ah_summary': 'ah', 'ah_zuizhi': 'ah',
+    'ou_line': 'ou', 'ou_over_water': 'ou', 'ou_under_water': 'ou',
+    'ou_companies': 'ou', 'ou_summary': 'ou',
+    'odds_1x2': 'eu', 'eu_zuizhi': 'eu',
+    'handicap_1x2': 'rq',
+    'pnl_saved': 'pnl', 'pnl_popularity': 'pnl', 'pnl_betfair': 'pnl',
+    'pnl_distribution': 'pnl', 'pnl_five_factors': 'pnl',
+}
+
+#: tab 键 → 用户点击路径上的名字（与 `okooo_analysis_tabs.TAB_LABELS` 同值）。
+#: 只覆盖矩阵会用到的四页；其余页不在本表里就没有 tab 名，绝不编一个。
+TAB_NAMES: dict[str, str] = {
+    'ah': '亚指',
+    'ou': '大小球',
+    'eu': '欧指·赔率',
+    'rq': '欧指·让球',
+    'pnl': '盈亏',
+}
+
+# 抓取结果没进披露表：记录里没有该来源的结构，于是每一格都空着。它既不是
+# 「没发请求」，也不是「该来源没有这场比赛」——两者都是我们无法成立的断言。
+# 单独一个码，让读者看出「缺的是落盘/采集，不是请求」，也让这个缺陷不可能
+# 再被印成「未抓取」或「没有这场比赛」。
+SOURCE_NOT_COLLECTED_REASON = 'source_not_collected'
 
 # 可选格：这些市场本来就可能不存在（必发未挂盘、让球面板由 JS 渲染）。
 # 它们没数时不算「缺口」，但仍带原因码，读者照样知道为什么是空的。
@@ -135,6 +167,7 @@ REASON_TEXT: dict[str, str] = {
     'not_started': '比赛未开赛，比分/半场/技术统计/首发按赛程尚未产生（非抓取缺失）',
     'no_such_match_in_source': '该来源里没有这场比赛',
     'no_match_id': '缺少该来源的场次号，无法定位页面',
+    'source_not_collected': '本轮抓取结果没有进入披露表（记录里没有该来源结构，缺的是采集/落盘，不是请求）',
 }
 
 #: 未知原因码的兜底：必须是中文，原令牌放进括号供排障。
@@ -255,17 +288,24 @@ def _pick(field: str, candidates: dict[str, _Cell]) -> _Cell:
     return _Cell(None, reason='no_such_match_in_source')
 
 
-def _okooo_cells(tab_entry: dict[str, Any] | None, field_path: tuple[str, ...]) -> _Cell:
+def _okooo_cells(tab_entry: dict[str, Any] | None, field_path: tuple[str, ...],
+                *, pack_present: bool = True) -> _Cell:
     """从澳客某一页的解析结果里取值，出处跟着那一页（URL/状态/字节/阶段）。
 
     页面**根本没抓**（`tab_entry` 不是 dict）时也必须带 `source=SRC_OKOOO`：
     不带的话 `add()` 会把它存成 `'_'` 键，`_pick` 在 `FIELD_PRECEDENCE` 里
     找不到它 → 返回 `no_such_match_in_source`，把「这一轮没抓这几个分析页」
     说成「澳客没有这场比赛」。这两个结论的处置完全不同。
+
+    `pack_present=False` 表示我们连**这一轮的整包结果**都没拿到（调用方没把
+    `scrape_okooo_analysis_tabs` 的返回值传进来）。此时「本轮未抓取，未发起
+    请求」是一个我们无法成立的断言——抓取可能发生过、只是结果没进披露表，
+    所以用 `source_not_collected`。两者分开，读者才分得清「没发请求」与
+    「发了但结果丢了」。
     """
     if not isinstance(tab_entry, dict):
-        return _Cell(None, source=SRC_OKOOO, reason=TAB_NOT_FETCHED_REASON,
-                     stage=TAB_NOT_FETCHED_REASON)
+        reason = TAB_NOT_FETCHED_REASON if pack_present else SOURCE_NOT_COLLECTED_REASON
+        return _Cell(None, source=SRC_OKOOO, reason=reason, stage=reason)
     ev = {
         'url': str(tab_entry.get('url') or ''),
         'status': int(tab_entry.get('status') or 0),
@@ -309,6 +349,7 @@ def build_match_matrix(
     five_hundred_odds: dict[str, Any] | None = None,
     okooo_tabs: dict[str, Any] | None = None,
     okooo_boards: dict[str, Any] | None = None,
+    sources_fetched: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """把一场的两源数据合成一行矩阵。
 
@@ -343,10 +384,16 @@ def build_match_matrix(
     # 澳客在场 = 抓到过分析页，或至少知道它的 MatchID。只有 MatchID 也入场：
     # 「这场在澳客存在，只是那几页没抓到」与「这场澳客没有」是两件事。
     src_okooo_present = bool(tab_map or boards or okooo_match_id or tabs.get('match_id'))
+    fetched = sources_fetched if isinstance(sources_fetched, dict) else {}
 
     def _500(field: str, value: Any, ev: dict[str, Any]) -> _Cell:
         if not src_500_present:
-            return _Cell(None, reason='not_in_source')
+            # 500 侧结构一个都没交进来。这时「这场 500 没有」是一个我们无法
+            # 成立的断言，除非调用方明确说本轮盘面抓到了（`sources_fetched`）。
+            # 抓过盘面而这一行不在其中，才是真正的「该来源里没有这场比赛」。
+            if fetched.get(SRC_500):
+                return _Cell(None, source=SRC_500, reason='no_such_match_in_source', **ev)
+            return _Cell(None, source=SRC_500, reason=SOURCE_NOT_COLLECTED_REASON, **ev)
         if value in (None, ''):
             # 未开赛的比分位为空是正确状态，不是缺数据。
             reason = 'not_started' if board.get('started') is False else 'not_in_source'
@@ -370,7 +417,12 @@ def build_match_matrix(
     def _okooo(tab_entry: dict[str, Any] | None, field_path: tuple[str, ...]) -> _Cell | None:
         if not src_okooo_present and not isinstance(tab_entry, dict):
             return None
-        return _okooo_cells(tab_entry, field_path)
+        # `tabs` 里连 `tabs` 这个键都没有 = 调用方没把这一轮**整包结果**交进来
+        # （抓取函数无论成败都会写 `tabs`，哪怕是个空 dict）。此时「本轮未抓取，
+        # 未发起请求」是我们无法成立的断言——抓取可能发生过、只是结果没落进记录，
+        # 所以换成「结果没进披露表」。
+        pack_present = isinstance(tabs.get('tabs'), dict)
+        return _okooo_cells(tab_entry, field_path, pack_present=pack_present)
 
     add('home', _500('home', board.get('home'), board_ev))
     if not fields_src['home'].get(SRC_500, _Cell()).filled and detail.get('home'):
@@ -842,25 +894,41 @@ def format_gap_banner(matrix: dict[str, Any], max_items: int = 6) -> list[str]:
     rows = [r for r in (matrix.get('rows') or []) if isinstance(r, dict)]
     buckets: dict[str, list[str]] = {}
     status_fields: dict[str, list[str]] = {}
-    for row in rows:
+    # 同一格只许出现在**一个**原因分组里。`dedupe_rows` 之后仍可能有两行描述
+    # 同一场比赛（不同抓取轮次各一行），同名字段在两边带的可能是不同的原因码；
+    # 直接按码分桶就会把同一格印两遍，读者无法判断到底缺了几格。这里按行序
+    # 先到先得：先出现的那个原因码留下这一格，后面的行跳过它。
+    #
+    # 只跨行去重，不跨同一条 `gaps` 内部：一行里每个字段本来就只产出一个原因码，
+    # 那里出现重复只可能是调用方自己拼的合成结构（用来验证原因码文案），
+    # 按格吞掉会把码也一起吞掉。
+    seen_fields: set[str] = set()
+    for index, row in enumerate(rows):
         for field, cell in (row.get('fields') or {}).items():
             if not isinstance(cell, dict):
                 continue
             code = str(cell.get('reason') or '')
             if code in NON_GAP_REASONS:
                 status_fields.setdefault(code, []).append(str(field))
+        row_fields: set[str] = set()
         for gap in row.get('gaps') or []:
             if not isinstance(gap, dict):
                 continue
+            field = str(gap.get('field') or '')
+            if index and field and field in seen_fields:
+                continue
+            row_fields.add(field)
             code = str(gap.get('reason') or '')
             if code in ('', 'ok'):
                 continue
             if code in NON_GAP_REASONS:
                 # 兜底：调用方若自己拼了一份含 `not_started` 的 gaps（旧结构），
                 # 仍然按状态行印，不按缺口印。语义只有一处定义。
-                status_fields.setdefault(code, []).append(str(gap.get('field') or ''))
+                status_fields.setdefault(code, []).append(field)
                 continue
-            buckets.setdefault(code, []).append(str(gap.get('field') or ''))
+            buckets.setdefault(code, []).append(field)
+        seen_fields |= row_fields
+    ordered_codes = sorted(buckets, key=lambda c: (-len(buckets[c]), c))
     status_lines = [
         _premarket_status_line(status_fields[code], code, max_items)
         for code in sorted(status_fields)
@@ -868,9 +936,20 @@ def format_gap_banner(matrix: dict[str, Any], max_items: int = 6) -> list[str]:
     if not buckets and not status_lines:
         return []
     lines = [GAP_BANNER_HEADER]
-    for code in sorted(buckets, key=lambda c: (-len(buckets[c]), c)):
+    for code in ordered_codes:
+        if code not in buckets:
+            continue
         shown = '、'.join(_field_names(buckets[code], max_items))
         more = f" 等{len({f for f in buckets[code] if f})}格" if len({f for f in buckets[code] if f}) > max_items else ''
-        lines.append(f'  · {reason_text(code)}（{shown}{more}｜{code}）')
+        tab_note = ''
+        if code == TAB_NOT_FETCHED_REASON:
+            # 「没抓」必须说清是**哪一页**没抓：只报字段名，读者还得自己猜那几格
+            # 属于哪个 tab，也就无法判断该不该补齐。tab 名按点击路径上的叫法。
+            tabs_missing = sorted({
+                TAB_NAMES.get(FIELD_TAB.get(f, ''), '') for f in buckets[code]
+            } - {''})
+            if tabs_missing:
+                tab_note = f'未发起请求的页：{"/".join(tabs_missing)}；'
+        lines.append(f'  · {reason_text(code)}（{tab_note}{shown}{more}｜{code}）')
     lines.extend(status_lines)
     return lines
