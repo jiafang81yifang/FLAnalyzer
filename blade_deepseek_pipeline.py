@@ -818,7 +818,7 @@ REASON_LABELS: dict[str, str] = {
     'lam_away': '客队进球期望 λ',
     'goal_expect': '进球预期档位',
     'pool31_rows': '31 项比分行',
-    'heat_top8': '市热前 8 榜',
+    'heat_top8': '市均报价最低前 8 榜',
     'handicap_side': '盘口方向',
     'tier_diff': '实力差档位',
     'direction_directive': '方向指定',
@@ -6424,22 +6424,38 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def hot_top8_scores(info: Any) -> dict[str, Any]:
-        """取本场的「市热全列」：市均赔率最低的 8 个比分。
+        """取本场的「市均报价最低前8」：市均报价最低的 8 个比分（**仅定价读数**）。
 
-        **这是全仓唯一一处「市热前 8 比分」的取数口。** 四个
+        名字里没有「市热」二字是有意的，而且只说它真是什么：
+
+          * 「市均报价最低前8」——排的是市均报价，取前 8 项，**有界**；
+          * 「仅定价，不代表资金拥挤」——它不是资金面结论，不能读成「这 8 项
+            有人在压」。展示点必须带上这半句。
+
+        与 `split_hot_short` 的市热组（差 = 市均 − 竞彩 > 0，项数不固定，005 那场
+        是 11 项）**不是同一份名单**，两者会对同一个比分给出不同答案（2-1 在市均
+        报价最低前8 之外，却在 31 项市热里排第 6）。旧名「市热全列」把两份名单
+        混成一个词，同一场比赛因此印出「不在市热全列」与「市热第 6 位」两句相反
+        的话。判据是否改成 `split_hot_short` 由另一任务负责，这里只保证名字不骗人。
+
+        落盘键名**不改**：历史数据按既有键存，改键就是让旧记录读不出来。
+
+        **这是全仓唯一一处「市均前 8 比分」的取数口。** 四个
         `evaluate_result_in_hot_top8` 调用点、复盘报告、学习报告、
         Streamlit 指标全部读它，不许各自再写一份排序——同一信息两个来源，
         两处命中率迟早互相矛盾，那种 bug 比空桩更难查。
 
         名单来源与 `app_v84_hermes._heat_ranking_rows` **逐个键对齐**（那个
-        函数是六步收敛与方向计数用的同一份市热榜）：
+        函数是六步收敛与方向计数用的同一份市均热榜；它是上游的「热度榜」，
+        与 `split_hot_short` 的 31 项市热组不是一回事）：
           1. `score_market_heat.ranking`（手机/澳客波胆页的合法市均热榜）
           2. `heat_top8`（历史遗留短名单）
           3. `heat_ranking`（payload 内同一份榜的另一个键）
         只读既有数据，**不重算热度**。
 
         口径：
-          * 热度 = 1/赔率，所以「热」= 市均赔率低；取全部可用行里最热的 8 个。
+          * 热度 = 1/赔率，所以「热」= 市均报价低；取全部可用行里最低的 8 个。
+            这只是**定价**排序，不含成交量/盈亏，不能读成资金拥挤。
             上游本来就按热度排好，再排一次只保证「前 8 = 最热 8」，并列按
             比分排，结果可复现；
           * 赔率必须 > 1：缺失、非数、≤1 一律不进榜（缺就是缺，不拿 0 顶替）。
@@ -6498,7 +6514,10 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def evaluate_result_in_hot_top8(info: Any, actual_score: Any = None) -> dict[str, Any]:
-        """赛果是否落在本场「市热全列」（市均赔率最低的 8 个比分）里。
+        """赛果是否落在本场「市均报价最低前8」（市均报价最低的 8 个比分）里。
+
+        **这是定价口径，不是资金口径**：榜按市均报价最低取前 8，不代表这 8 项
+        资金拥挤。展示文案必须把「仅定价，不代表资金拥挤」一起写出来。
 
         调用点一律按 `(info, actual_score)` 两个参数传；这里保留
         `actual_score` 的默认值只为让位置/关键字两种写法都能进来，**不改变
@@ -6506,7 +6525,7 @@ class DeepSeekAnalyzer:
 
         **不要再把它改回一行 `return {'available': False, ...}`**：那正是
         缺陷的本体——方法体只剩桩值时，四个调用点全部 TypeError 被
-        `except Exception` 吞掉，「市热全列」命中率一次都没算出来，日志里
+        `except Exception` 吞掉，「市均报价最低前8」命中率一次都没算出来，日志里
         永远只剩「无矩阵」。`tests/test_hot_top8_result.py` 的三条守卫钉住它
         真的在算，`test_evaluate_result_in_hot_top8_is_not_a_stub` 钉住它
         不会退化成桩。
@@ -6532,7 +6551,7 @@ class DeepSeekAnalyzer:
                 'hot8': [],
                 'hot8_count': 0,
                 'source': board.get('source') or '',
-                'reason': board.get('reason') or '市热全列未形成',
+                'reason': board.get('reason') or '市均报价最低前8榜未形成',
             }
         scores = list(board.get('scores') or [])
         if not actual:
@@ -7283,11 +7302,11 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def summarize_hot_top8_hit_rate(items: Any) -> dict[str, Any]:
-        """统计「赛果落在市热全列」的比例。
+        """统计「赛果落在市均报价最低前8」的比例（定价口径，不是资金口径）。
 
         这是复盘报告、学习报告、Streamlit 指标三处读的**唯一**统计口。
 
-        **分母只算有矩阵的场次**：没有市热榜单的场次不进分母（这是口径，
+        **分母只算有榜的场次**：没有市均报价最低前8 榜的场次不进分母（这是口径，
         不是容错）——把它们算进去等于把「没数据」当成「没命中」。
 
         键名同时给两套，因为三个调用点历史上一半读这一套、一半读那一套：
@@ -7392,43 +7411,6 @@ class DeepSeekAnalyzer:
                 'hit_rate_pct': (entry['hit'] / denominator * 100.0) if denominator else None,
             }
         return out
-        """统计「赛果落在市热全列」的比例。
-
-        这是复盘报告、学习报告、Streamlit 指标三处读的**唯一**统计口。
-
-        **分母只算有矩阵的场次**：没有市热榜单的场次不进分母（这是口径，
-        不是容错）——把它们算进去等于把「没数据」当成「没命中」。
-
-        数据来自 `hot_top8_scores`（市均赔率最低前 8 的市热榜，读记录上的
-        `score_market_heat.ranking` / `heat_top8` / `heat_ranking`），**与已关闭的
-        「市热矩阵｜Δ=市均%−理论%>0」渲染段不是同一份东西**。用户 2026-12-06
-        只关掉了那一段的渲染，这条统计照旧成立。
-
-        键名同时给两套，因为三个调用点历史上一半读这一套、一半读那一套：
-          hit / eligible / hit_rate_pct   ← 三个调用点实际读的（`_hot8_sum.get('hit')`）
-          hits / total / hit_rate         ← 旧键，保留给既有调用点不炸
-        `hit_rate_pct` 是**百分数**（0~100），`hit_rate` 是**小数**（0~1）。
-        曾经这里只给旧键，于是三个调用点全部 `get('hit')` 到 None、
-        `eligible` 为 0，报告永远打「无可用市热榜，不计入」——又一条静默失败。
-        """
-        rows = list(items or []) if not isinstance(items, dict) else list(items.values())
-        annotated = [
-            r for r in rows
-            if isinstance(r, dict)
-            and isinstance(r.get('hot_top8_result'), dict)
-            and r['hot_top8_result'].get('available')
-        ]
-        hits = sum(1 for r in annotated if r['hot_top8_result'].get('in_hot8'))
-        total = len(rows)
-        eligible = len(annotated)
-        return {
-            'hit': hits,
-            'eligible': eligible,
-            'hit_rate_pct': (hits / eligible * 100.0) if eligible else None,
-            'hits': hits,
-            'total': total,
-            'hit_rate': (hits / eligible) if eligible else 0.0,
-        }
 
     # ------------------------------------------------------------------ #
     # 实际比分归因（市短 / 市热）：本场机器学习与复盘共用这一份判定
@@ -7812,7 +7794,7 @@ class DeepSeekAnalyzer:
         else:
             step = f'错在矩阵首选这一步：本场没有落盘首选，实际 {actual} 无人给出。'
         if hot8.get('available') and hot8.get('in_hot8') is False and verdict == 'short_only':
-            step += '市热全列未含此比分，只记市热一侧失手会掩盖市短已给出的答案。'
+            step += '市均报价最低前8未含此比分，只记市热一侧失手会掩盖市短已给出的答案。'
         return [line1, line2, f'3) {step}']
 
     @staticmethod
@@ -7821,8 +7803,8 @@ class DeepSeekAnalyzer:
         """比分归因 / 研判对照 / 批判复盘 三段（本场机器学习与复盘共用）。
 
         段落顺序固定，缺数据时如实写「无法归因」，**任何分支都不写「未命中」**：
-        缺 31 全表或缺赔是「不知道」，不是「失败」。实际比分落在市短而市热全列
-        没有它时，措辞是「市热全列未含此比分」，不套用市热一侧的失败用语。
+        缺 31 全表或缺赔是「不知道」，不是「失败」。实际比分落在市短而市均报价最低前8
+        没有它时，措辞是「市均报价最低前8未含此比分」，不套用市热一侧的失败用语。
         """
         holder = kwargs.get('info') if isinstance(kwargs.get('info'), dict) else {}
         indent = str(kwargs.get('indent') or '')
@@ -7852,7 +7834,7 @@ class DeepSeekAnalyzer:
 
         out = [f'{indent}比分归因：{att["verdict_text"]}']
         if hot8.get('available') and hot8.get('in_hot8') is False and att.get('verdict') == 'short_only':
-            out[-1] += '｜市热全列未含此比分（实际比分落在市短，不计为失败）'
+            out[-1] += '｜市均报价最低前8未含此比分（实际比分落在市短，不计为失败）'
 
         if actual and first and actual == first:
             move = f'首选命中{first_side}'

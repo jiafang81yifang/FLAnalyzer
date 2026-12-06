@@ -670,7 +670,8 @@ def audit_score_attribution(audit: Audit, root: Path) -> None:
             'hot_top8_result': {'available': True, 'in_hot8': False, 'rank': 0}}
     body = '\n'.join(dsa.format_matrix_learning_tg_lines(info, '0-0'))
     audit.record('attribution:body-says-short', '实际比分 0-0 出自市短' in body)
-    audit.record('attribution:body-never-says-missed', '未命中' not in body and '市热全列未中' not in body)
+    audit.record('attribution:body-never-says-missed',
+                 '未命中' not in body and '市均报价最低前8未中' not in body and '市热全列' not in body)
     audit.record('attribution:body-has-critical-review',
                  '批判复盘' in body and '研判对照' in body and '比分归因' in body)
     unknown_body = '\n'.join(dsa.format_matrix_learning_tg_lines({'actual_score': '2-1'}, '2-1'))

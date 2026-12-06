@@ -11,7 +11,7 @@
   1. 市短口径写成「未命中」→ 反例守卫必须红；
   2. 缺赔分支退化成 `neither`（把「不知道」说成「有差但组外」）→ 红；
   3. 市短与市热合并成一个分母 → 汇总守卫红；
-  4. 「市热全列未含此比分」改回「市热全列未中」→ 反例守卫红；
+  4. 「市均报价最低前8未含此比分」改回「市均报价最低前8未中」→ 反例守卫红；
   5. 批判复盘三条被压成一句空话 → 空话/三条编号守卫红；
   6. 归因自己写一份 `diff < 0` 切组（不再走 `split_hot_short`）→ 判据唯一守卫红。
 """
@@ -120,8 +120,8 @@ def test_merging_the_two_denominators_turns_the_summary_guard_red() -> None:
 # --------------------------------------------------------------------------- #
 def test_reverting_the_short_branch_wording_turns_the_guard_red() -> None:
     _expect_red(
-        [("            out[-1] += '｜市热全列未含此比分（实际比分落在市短，不计为失败）'",
-          "            out[-1] += '｜市热全列未中'")],
+        [("            out[-1] += '｜市均报价最低前8未含此比分（实际比分落在市短，不计为失败）'",
+          "            out[-1] += '｜市均报价最低前8未中'")],
         'test_short_hit_body_says_short_and_never_a_standalone_miss',
         'short_branch_wording',
     )

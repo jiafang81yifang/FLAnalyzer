@@ -1,15 +1,15 @@
-"""市热全列核对（`evaluate_result_in_hot_top8`）的守卫。
+"""市均报价最低前8 核对（`evaluate_result_in_hot_top8`）的守卫。
 
 缺陷现场（用户 Windows 日志，20+ 次）：
 
-    ⚠️ [市热全列] 核对异常(已保留赛果):
+    ⚠️ [市均报价最低前8] 核对异常(已保留赛果):
        DeepSeekAnalyzer.evaluate_result_in_hot_top8() takes 1 positional argument
        but 2 were given
 
 根因不是「调用方多传了一个参数」，而是**方法体只有一个桩值**
 （`return {'available': False, 'in_hot8': False}`）：四个调用点全部按
 `(info, actual_score)` 两个参数调用，TypeError 被 `except Exception` 吞掉，
-于是「市热全列」命中率一次都没算出来，报告里永远是「市热全列无矩阵」。
+于是「市均报价最低前8」命中率一次都没算出来，报告里永远是「市均报价最低前8无榜」。
 
 这些守卫盯三件事：
   1. 带榜单调用**不抛 TypeError**，并且真的算出 in/out 与位次；
@@ -42,7 +42,7 @@ BOARD = {
             {'score': '0-0', 'odds': 9.60},
             {'score': '1-2', 'odds': 11.00},
             {'score': '3-1', 'odds': 12.50},
-            # 第 9 项之后不进榜：市热**全列**就是前 8。
+            # 第 9 项之后不进榜：这份榜就是市均赔率最低的前 8 项。
             {'score': '4-4', 'odds': 60.00},
         ],
     },
@@ -213,7 +213,7 @@ def test_hit_rate_summary_keys_match_what_the_call_sites_read() -> None:
 
     这是第二个静默失败：以前这里只返回 `hits`/`total`/`hit_rate`，三个调用点
     全部 `get('hit')` 到 None、`eligible` 为 0，报告永远打
-    「无可用市热榜（市均赔率最低前8），不计入」——命中率一次都没印出来。
+    「无可用市均前8榜，不计入」——命中率一次都没印出来。
     """
     import re
     source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
@@ -261,7 +261,7 @@ def test_board_sources_match_the_convergence_engine_priority() -> None:
     assert _app_scores({**block, **top8, **ranking}) == ['0-0']
     assert _app_scores({**top8, **ranking}) == ['1-1']
     assert _app_scores({**ranking}) == ['2-2']
-    # 同样的输入，市热全列取到的是同一个来源。
+    # 同样的输入，市均报价最低前8 取到的是同一个来源。
     assert DSA.hot_top8_scores({**block, **top8, **ranking})['scores'] == ['0-0']
     assert DSA.hot_top8_scores({**top8, **ranking})['scores'] == ['1-1']
     assert DSA.hot_top8_scores({**ranking})['scores'] == ['2-2']

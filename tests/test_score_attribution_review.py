@@ -8,7 +8,10 @@
 
   * 市短 / 市热两个**独立分母**，缺赔与无 31 全表的场次单列、不进分母；
   * 逐场必须写出「实际比分 → 市短/市热/边界/缺赔」以及首选/次选各自的归属；
-  * 实际比分落在市短时，`市热全列` 那一侧写**未含此比分**，不得写未中。
+  * 实际比分落在市短时，`市均报价最低前8` 那一侧写**未含此比分**，不得写未中；
+  * 「市均报价最低前8」（市均赔率最低 8 项）与 `split_hot_short` 的市热组是
+    两份名单，展示文案必须把口径写在名字上（旧名已废弃，守卫见
+    `tests/test_hot_column_naming.py`）。
 """
 from __future__ import annotations
 
@@ -96,9 +99,9 @@ def test_review_facts_carry_both_sides_and_the_pair_attribution() -> None:
     assert '比分归因：实际比分 0-0 出自市短' in facts, facts
     assert '首选 1-2 属市热' in facts, facts
     assert '次选 0-1 属市短' in facts, facts
-    # 市热一侧写「未含此比分」，不写「未中」。
-    assert '市热全列: 未含此比分' in facts, facts
-    assert '市热全列: 未中' not in facts, facts
+    # 市均报价最低前8 一侧写「未含此比分」，不写「未中」。
+    assert '市均报价最低前8: 未含此比分' in facts, facts
+    assert '市均报价最低前8: 未中' not in facts, facts
     assert '未命中' not in facts, facts
 
 
@@ -121,8 +124,8 @@ def _five_matches() -> dict:
     today = _today()
     pack = _pack(drop=('3-3',))
     neither_pack = {**_pack(), 'hot_scores': ['1-1'], 'short_scores': ['0-0']}
-    # 市热全列（市均最低前 8）：不含 0-0 / 0-1 / 1-1 / 2-2 / 3-3 任何一个实际比分，
-    # 这样每场都会走到「市热全列未含此比分」那一支——正是要钉的措辞。
+    # 市均报价最低前8（市均赔率最低 8 项）：不含 0-0 / 0-1 / 1-1 / 2-2 / 3-3 任何一个
+    # 实际比分，这样每场都会走到「市均报价最低前8未含此比分」那一支——正是要钉的措辞。
     heat = {'score_market_heat': {'ranking': [
         {'score': '1-0', 'odds': 6.5}, {'score': '2-1', 'odds': 7.0},
         {'score': '2-0', 'odds': 8.0}, {'score': '3-0', 'odds': 9.0},
@@ -169,10 +172,12 @@ def test_battle_review_lists_every_match_with_its_side() -> None:
 
 
 def test_battle_review_never_says_a_short_hit_was_missed_on_the_short_side() -> None:
-    """实际比分落在市短的场次里，`市热全列` 那一侧不得单独写成「未中」。"""
+    """实际比分落在市短的场次里，`市均报价最低前8` 那一侧不得单独写成「未中」。"""
     body = _review_body(_five_matches())
-    assert '市热全列未中' not in body, body
-    assert '市热全列未含此比分' in body, body
+    assert '市均报价最低前8未中' not in body, body
+    assert '市均报价最低前8未含此比分' in body, body
+    # 旧名「市热全列」不得再出现在任何出口：同一个词不许指两个集合。
+    assert '市热全列' not in body, body
 
 
 def test_battle_review_does_not_put_missing_odds_into_either_denominator() -> None:

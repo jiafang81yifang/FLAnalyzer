@@ -228,7 +228,7 @@ def test_all_seven_verdicts_are_reachable_and_pairwise_distinct() -> None:
 # 2. 反例守卫：市短命中不得被写成「未中」
 # --------------------------------------------------------------------------- #
 def test_short_hit_body_says_short_and_never_a_standalone_miss() -> None:
-    """实际比分落在市短、市热全列不含它时，正文必须说「市短」。
+    """实际比分落在市短、市均报价最低前8 不含它时，正文必须说「市短」。
 
     这是本任务最重要的一条：`hot_top8_result` 为 False 只说明「不在市均最低
     前 8」，而实际比分在市短里是**命中**。正文既要说清市短，也不能出现一个
@@ -247,9 +247,9 @@ def test_short_hit_body_says_short_and_never_a_standalone_miss() -> None:
     assert '比分归因' in body
     assert '市短' in body, body
     assert '实际比分 0-0 出自市短' in body, body
-    # 市热一侧的措辞是「未含此比分」，不是「未中」。
-    assert '市热全列未含此比分' in body, body
-    assert '市热全列未中' not in body, body
+    # 市均报价最低前8 一侧的措辞是「未含此比分」，不是「未中」。
+    assert '市均报价最低前8未含此比分' in body, body
+    assert '市均报价最低前8未中' not in body, body
     assert '未命中' not in body, body
     # 「未中」不得以独立成句的形式出现（前后是句读或行边界）。
     assert not re.search(r'(?<![未含])未中(?=[。；，\s]|$)', body), body
