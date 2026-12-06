@@ -99,11 +99,16 @@ REGISTERED = tuple(DSA.REGISTERED_TG_SECTIONS)
 #:   显式传 `market_goal_top_tg_lines` 才渲染」的入口，因为与 `0球~7+` 表、
 #:   `【市均前16·进球赔率矩阵】` 是同一批数字的第三种排法。见 `build_deepseek_only_tg_sections`
 #:   的 4b2 注释。
+#: * `市热超理论专表`：装配只读调用方显式传入的 `mkt_over_theo_tg_lines`，**没有
+#:   默认渲染分支**（`build_deepseek_only_tg_sections` 的 4) 处）。生产链路由
+#:   `app_v84_hermes` 显式传进来，而本长跑复现的是「装配函数本身」的形状，
+#:   不传就不出现——那不是缺陷，是这一段的设计。
 #:
 #: 段数恒等式的正确写法因此是「应出现的段**全部**出现」，不是「出现数 == 登记数」。
 _NOT_RENDERED_BY_DESIGN = {
     '市均***竞彩对比表': '边界锚：段本身已删除，名字留着给 _section_is_empty 切边界',
     '市均前15·进球赔率矩阵': '整段下线：与 0球~7+ 表/市均前16 是同一批数字的第三种排法',
+    '市热超理论专表': '无默认渲染分支：只渲染调用方显式传入的 mkt_over_theo_tg_lines',
 }
 RENDERED_SECTIONS = tuple(
     name for name in REGISTERED if name not in _NOT_RENDERED_BY_DESIGN
