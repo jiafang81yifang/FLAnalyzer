@@ -8,6 +8,9 @@
 两行读起来互相打架。判据钉在 `compose_gap_banner` 的 `matrix_has_gap` 上
 （只数 `  · ` 缺口行，赛前状态行不算），`data_gap_report` 透传，摘要读它；
 `📉` 那行同时写出数据源缺口的项数，不再只报两组 0。
+
+2026-12-06：报告里的「本场缺口」段已整段关闭，`data_gap_report` 不再产
+`banner`。这份判据仍原样需要——它现在是**日志与提示词**的唯一依据。
 """
 from __future__ import annotations
 
@@ -80,10 +83,17 @@ def test_prompt_log_line_names_the_data_source_gap_count() -> None:
     2026-12-06 之前这里是**两行**（`📉 [缺口进提示词]` + `📢 [降级横幅]`），
     说的却是同一份 `_gap`。用户要求同一信息只出现一次，两行合成了一行
     `📉 [缺口披露·进提示词/进横幅]`；这里的断言跟着改到那唯一一行上。
+
+    同日 `⚠️【本场缺口（先说清楚，不影响出报）】` 这一**报告段**也被关闭，
+    但那是渲染层的事：缺口清单仍进提示词、仍在日志里，所以 `📉` 这行必须留下。
+    这条用例守的正是「段关了，日志还在」——别把两者一起删。
     """
     source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
-    at = source.index('📉 [缺口披露·')
-    window = source[at:at + 500]
+    # 切片锚点要落在**日志调用点**上，不是文档里第一次提到这个 emoji 的位置：
+    # 现在多处 docstring 会引用这行日志解释消费点，按首次出现切会把文档切进来。
+    # 实际写法是 `print(\n            f"   📉 [缺口披露·{_gap_where}] …"`（跨行）。
+    at = source.index('f"   📉 [缺口披露·')
+    window = source[at:at + 1200]
     assert "数据源缺口 {_gap.get('matrix_gap_count') or 0} 项" in window, window
     # 旧的第二处披露不许回来：只查真正的打印语句，注释里提到它是为了说明历史。
     assert 'print(f"   📢 [降级横幅]' not in source, '缺口披露又有第二行了'

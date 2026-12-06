@@ -257,18 +257,18 @@ def test_stage2_emit_first_line_is_the_canonical_header(
 def test_gap_banner_never_precedes_the_header(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    """缺口横幅不许顶掉抬头：抬头是第一行，横幅在其后。
+    """抬头永远是第一条消息的第一行。
 
-    这条是**真的会被打红**的守卫——修复前 `tg_report` 的顺序是
-    「缺口横幅 → 抬头」，`_first_delivered_line` 拿到的是
-    `⚠️【本场缺口（先说清楚，不影响出报）】`。
+    这条守卫的来历：修复前 `tg_report` 的顺序是「缺口横幅 → 抬头」，
+    `_first_delivered_line` 拿到的是 `⚠️【本场缺口（先说清楚，不影响出报）】`。
+    2026-12-06 用户要求关掉那一段，装配点已摘除；守卫改成**双向**——
+    既要求抬头仍在首行，也要求那段不许以任何形式顶回来。
     """
     sent = _emit(monkeypatch, tmp_path)
     assert sent, 'nothing was delivered'
     body = sent[0]
     assert _first_delivered_line(sent) == FIXTURE_HEADER_FRI, _first_delivered_line(sent)
-    # 缺口横幅仍然在（只重排，不许删内容），只是排在抬头之后。
-    assert '本场缺口' in body, body[:300]
+    assert '本场缺口' not in body, body[:300]
 
 
 # --------------------------------------------------------------------------- #
