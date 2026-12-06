@@ -316,12 +316,18 @@ def test_post_match_banner_has_no_status_line(board: dict[str, Any],
 
 
 def test_status_line_is_composed_apart_from_the_data_source_gap() -> None:
-    """合进「数据源缺」组时赛前状态行必须另起一行，不能被读成缺数据。"""
+    """合进「数据源缺」组时赛前状态行必须另起一行，不能被读成缺数据。
+
+    这段计算层现在只喂提示词与日志（报告段已按用户 2026-12-06 的要求关闭），
+    所以断言打在它的**数据字段**上，不再打在一个已经没人挂载的横幅字符串上。
+    """
     pipe_mod = importlib.import_module('blade_deepseek_pipeline')
     matrix = {'rows': [{'fields': {'home_score': {'reason': 'not_started'}}, 'gaps': []}]}
     gap = pipe_mod.DeepSeekAnalyzer.compose_gap_banner(matrix=matrix)
     assert gap['matrix_line'] == '', gap
     assert gap['status_line'], gap
-    assert '数据源缺' not in gap['banner'], gap['banner']
-    assert pipe_mod.DeepSeekAnalyzer.MATRIX_STATUS_PREFIX in gap['banner']
-    assert '不影响出报' in gap['banner']
+    assert '数据源缺' not in gap['status_line'], gap['status_line']
+    assert pipe_mod.DeepSeekAnalyzer.MATRIX_STATUS_PREFIX in gap['status_line']
+    assert gap['matrix_has_gap'] is False, '赛前状态不是缺口'
+    # 计算层不再拼报告段：没有 `banner` 键，也就无从挂到某个装配点上。
+    assert 'banner' not in gap, sorted(gap)

@@ -80,7 +80,7 @@ def test_collector_writes_both_sources_onto_the_record(app: Any, rec: dict[str, 
     assert target['live500_match']['fid'] == '1430592'
     assert facts['order'] == '5002'
     # 「两源合并数据矩阵」这一段已按用户要求整段删除，所以这里只断言**取数**
-    # 仍然落在记录上：缺口横幅（报告里仍在）还要读这份结构。
+    # 仍然落在记录上：缺口清单（进提示词与控制台日志的那一份）还要读这份结构。
     assert target['live500_match'].get('fid') == '1430592'
     assert target['live500_detail']
 
@@ -397,7 +397,7 @@ def test_reason_text_covers_every_reason_code() -> None:
 
 
 def test_gap_banner_prints_chinese_not_codes_only(rec: dict[str, Any]) -> None:
-    """缺口横幅必须是人话：码可以有，但不能只有码。"""
+    """缺口行必须是人话：码可以有，但不能只有码。"""
     row = mdm.build_match_matrix(order='5002', okooo_match_id='1338958',
                                  five_hundred=rec['live500_match'],
                                  five_hundred_detail=rec['live500_detail'])
