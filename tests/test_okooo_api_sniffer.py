@@ -124,8 +124,11 @@ def test_full_capture_parses_every_market_with_captured_provenance() -> None:
     assert ctx.max_exposure_dir == 'home'
     assert ctx.hot_score == '2-1'
     assert ctx.defense_focus == 'home_win'
-    # 候选池来自抓到的比分，按隐含概率降序
-    assert ctx.candidates_15 == ['1-0', '2-1']
+    # 候选池来自抓到的比分，按**成交占比**降序（钱最多的在前）。
+    # 不许按隐含概率/赔率排：赔率低只说明定价便宜，不等于钱压在那
+    # （用户 2026-12-06 硬约束）。夹具里 2-1 成交 9%、1-0 成交 7%，
+    # 所以 2-1 在前——旧口径按 1/赔率 会把 1-0（6.0 倍）排到前面。
+    assert ctx.candidates_15 == ['2-1', '1-0']
     assert set(ctx.poisson_probs) == {'1-0', '2-1'}
 
 
@@ -325,6 +328,59 @@ def test_synthetic_dir_snapshot_values_match_the_upstream_constants() -> None:
     assert low_by_key['under'].volume_share == 0.28
     assert low_by_key['over'].bookmaker_pnl == -15000.0
     assert low_by_key['under'].bookmaker_pnl == 15000.0
+
+
+def test_candidates_pool_ranks_by_money_not_by_odds() -> None:
+    """候选池是判断：只许按成交占比（钱）排，不许按 1/赔率 取前 15。
+
+    用户 2026-12-06：市均赔率低只说明庄家定价便宜，不等于钱压在它身上。
+    这里构造一场「赔率最低的比分成交最少」的数据：按赔率排会把它顶到第一，
+    按成交排它会掉到最后。
+    """
+    dump = {
+        'target_match_url': 'https://m.okooo.com/match/1/',
+        'records': [
+            _record('切换标签页: 必发盈亏/交易', 'https://m.okooo.com/ajax/bifa.json',
+                    {'list': [
+                        # 赔率最低（6.0）但成交最少（2%）
+                        {'item': '1-0', 'odds': 6.0, 'percent': 2, 'profit': 100},
+                        # 赔率最高（20.0）但成交最多（40%）
+                        {'item': '2-1', 'odds': 20.0, 'percent': 40, 'profit': -900},
+                        {'item': '0-0', 'odds': 12.0, 'percent': 18, 'profit': -200},
+                    ]}),
+        ],
+    }
+    ctx = parser_mod.OkoooSniffedParser(dump).build_match_context().context
+
+    assert ctx.candidates_15 == ['2-1', '0-0', '1-0'], (
+        '候选池按成交占比降序：40% > 18% > 2%，与赔率高低无关'
+    )
+
+
+def test_odds_lowest_direction_is_not_written_as_exposure() -> None:
+    """欧赔最低赔率只记「热门」，绝不写成引擎的敞口方向（第一刀斩杀目标）。
+
+    反证：旧实现在没有必发盈亏时把 `min(euro_odds)` 的方向写进
+    `max_exposure_dir`，引擎第一刀就会整方向斩杀——而「赔率最低」只是定价
+    便宜，没有任何成交量证据（用户 2026-12-06 硬约束）。
+    """
+    dump = {
+        'target_match_url': 'https://m.okooo.com/match/1/',
+        'records': [
+            _record('切换标签页: 欧赔/百家欧赔', 'https://m.okooo.com/ajax/oupei.json',
+                    {'last': {'home': 1.60, 'draw': 4.00, 'away': 6.50}}),
+        ],
+    }
+    wrapped = parser_mod.OkoooSniffedParser(dump).build_match_context()
+    ctx = wrapped.context
+
+    # 欧赔确实抓到了，赔率最低的是主胜。
+    assert wrapped.provenance['euro_odds'] == parser_mod.CAPTURED
+    assert wrapped.favourite_dir == 'home'
+    # 但它不是敞口：引擎拿到的敞口是「没证据」，不是「主胜」。
+    assert ctx.max_exposure_dir == 'neutral'
+    assert ctx.defense_focus == 'neutral'
+    assert wrapped.provenance['favourite_dir_derived'] == parser_mod.DERIVED
 
 
 def test_is_trap_does_not_duplicate_the_engine_calculation() -> None:
