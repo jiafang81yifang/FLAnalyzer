@@ -34087,28 +34087,57 @@ def rebuild_pipeline_bundle_from_history(rec, fid='', cn_name=''):
                 _cm_over = _safe_odds(_ou_block.get('over'))
         except Exception:  # noqa: BLE001 - 缺就是缺
             _cm_over = None
-        _cm_block = deepseek_analyzer.run_critical_matrix(
-            pack=ds_payload.get('theo_mkt_31_pack') if isinstance(ds_payload, dict) else {},
-            candidates_15=_cm_candidates or None,
-            poisson_probs=_cm_probs or None,
-            # 敞口/热点/防守来自阶段1 Step1 的结构化信号。重建路径（旧记录）里
-            # 没有这三项时**留空**——引擎会停第一刀与第五步并如实标缺，
-            # 而不是拿 'neutral' / '' 当"已经算过"。
-            max_exposure_dir=str((rec.get('ai_fund_signal') or {}).get('exposure_direction') or '')
-            if isinstance(rec.get('ai_fund_signal'), dict) else '',
-            hot_score=str((rec.get('ai_fund_signal') or {}).get('exposure_score') or '')
-            if isinstance(rec.get('ai_fund_signal'), dict) else '',
-            defense_focus=str((rec.get('ai_fund_signal') or {}).get('defense_focus') or '')
-            if isinstance(rec.get('ai_fund_signal'), dict) else '',
-            funding_source='成交量盈亏' if _cm_fund_ctx else '赔率差',
-            fund_extract=_cm_fund_ctx if _cm_fund_ctx else None,
-            ou_line=_cm_ou,
-            over_odds=_cm_over,
-            # 方向锁（含操作员 `/方向 胜|平|负`）作为**引擎入参**收窄候选池。
-            # 重建路径原先没传它，于是操作员指令在这条路上对引擎无效——
-            # 引擎照自己的五刀出比分，只有报告标题写着「已按方向重算」。
-            direction_lock=lookup_direction_lock_payload({str(fid): rec}, str(fid), None),
+        # 引擎在一场比赛里只跑一次。它真正需要的那几项输入（A1 的 15 池、庄家敞口
+        # 三件套、市热/市短四个集合、市热集中度、大球即时赔率）只存在于
+        # `analyze_match` 的局部变量里，**不落盘**；阶段1 跑完只把结果留在
+        # `anomaly_payload.critical_matrix`。
+        #
+        # 所以这条重建路径再算一遍时，那几刀全部拿不到输入、全部被停用，引擎只剩
+        # 第四刀按总进球砍，于是**恒出`0-0/1-0`**——与阶段1 那一对无关。同一场比赛
+        # 因此出现两对：「第三步矩阵结果」（阶段1）是一对，「正文比分对照」与
+        # TG【最终判定】（读这份重建结果）是另一对，读者看到的就是自相矛盾。
+        #
+        # 记录里已经有阶段1 那份可用结果时**直接复用**，不再重算；只有记录里没有、
+        # 或方向锁读数与那份结果不一致时才重算（操作员 `/方向` 必须仍然生效）。
+        _cm_stored = _as_dict(_as_dict(rec.get('anomaly_payload')).get('critical_matrix'))
+        _cm_lock_dir = ''
+        try:
+            _cm_lock_probe = lookup_direction_lock_payload({str(fid): rec}, str(fid), None)
+            if _cm_lock_probe:
+                _cm_lock_dir = str(
+                    deepseek_analyzer.matrix_direction_lock(_cm_lock_probe).get('direction') or ''
+                )
+        except Exception:  # noqa: BLE001 - 锁读不出来按「无锁」判，与建 ctx 时同一套处理
+            _cm_lock_dir = ''
+        _cm_applied = str(_cm_stored.get('direction_lock_applied') or '')
+        _cm_reuse = bool(_cm_stored.get('available')) and (
+            _cm_applied.startswith(_cm_lock_dir) if _cm_lock_dir else not _cm_applied
         )
+        if _cm_reuse:
+            _cm_block = _cm_stored
+        else:
+            _cm_block = deepseek_analyzer.run_critical_matrix(
+                pack=ds_payload.get('theo_mkt_31_pack') if isinstance(ds_payload, dict) else {},
+                candidates_15=_cm_candidates or None,
+                poisson_probs=_cm_probs or None,
+                # 敞口/热点/防守来自阶段1 Step1 的结构化信号。重建路径（旧记录）里
+                # 没有这三项时**留空**——引擎会停第一刀与第五步并如实标缺，
+                # 而不是拿 'neutral' / '' 当"已经算过"。
+                max_exposure_dir=str((rec.get('ai_fund_signal') or {}).get('exposure_direction') or '')
+                if isinstance(rec.get('ai_fund_signal'), dict) else '',
+                hot_score=str((rec.get('ai_fund_signal') or {}).get('exposure_score') or '')
+                if isinstance(rec.get('ai_fund_signal'), dict) else '',
+                defense_focus=str((rec.get('ai_fund_signal') or {}).get('defense_focus') or '')
+                if isinstance(rec.get('ai_fund_signal'), dict) else '',
+                funding_source='成交量盈亏' if _cm_fund_ctx else '赔率差',
+                fund_extract=_cm_fund_ctx if _cm_fund_ctx else None,
+                ou_line=_cm_ou,
+                over_odds=_cm_over,
+                # 方向锁（含操作员 `/方向 胜|平|负`）作为**引擎入参**收窄候选池。
+                # 重建路径原先没传它，于是操作员指令在这条路上对引擎无效——
+                # 引擎照自己的五刀出比分，只有报告标题写着「已按方向重算」。
+                direction_lock=lookup_direction_lock_payload({str(fid): rec}, str(fid), None),
+            )
     except Exception as _cm_err:  # noqa: BLE001 - 引擎失败不影响其余段落
         print(f"   ⚠️ [五阶绞杀·重建] 引擎异常(已降级): {type(_cm_err).__name__}: {_cm_err}")
         _cm_block = {'available': False, 'reason': f'engine_raised:{type(_cm_err).__name__}',
@@ -36148,6 +36177,46 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
     _mng_tg = bundle.get('mng_result') if isinstance(bundle.get('mng_result'), dict) else None
     _heat_dual = bundle.get('heat_dual_compare') if isinstance(bundle.get('heat_dual_compare'), dict) else None
 
+    # 唯一判定块：**本函数里只装配这一次**，结果同时供
+    #   ① 下面「正文比分对照」那一行（它与模型正文比对的就是这一对）、
+    #   ② 正文/TG 的【最终判定】块、
+    #   ③ 落盘 `apply_dual_scores_to_record` 的比分
+    # 三处消费。此前「对照行」读 bundle 的 first/second，「判定块」在 DeepSeek 调用
+    # 之后**再装配一遍**，两次装配的输入不必相同，于是同一份报告里会出现两对比分。
+    #
+    # 阶段2 手上同时有引擎结果（bundle 的 `critical_matrix`）、仲裁结果
+    # （记录/包里的 `unified_arbitration`）与本场真实盘口线，所以次选可以回落到
+    # 仲裁、方向优先用引擎、大小球优先用 `calc_big_small` 的判决。
+    _fj_for_report = None
+    try:
+        _fj_arb_src = {}
+        if isinstance(rec, dict) and isinstance(rec.get('unified_arbitration'), dict):
+            _fj_arb_src = rec.get('unified_arbitration')
+        elif isinstance(_ds_payload, dict) and isinstance(_ds_payload.get('unified_arbitration'), dict):
+            _fj_arb_src = _ds_payload.get('unified_arbitration')
+        _fj_for_report = build_final_judgement(
+            bundle.get('critical_matrix') if isinstance(bundle.get('critical_matrix'), dict) else {},
+            _fj_arb_src,
+            _ou_line,
+            match_name=_record_match_text(rec, cn_name),
+            match_id=fid,
+            ou_pred=_ou_pred,
+            absent_reason=(
+                _ds_payload.get('predicted_result_absent_reason')
+                if isinstance(_ds_payload, dict) else ''
+            ),
+        )
+        # 仲裁不可得而记录里有阶段1装好的那份时，沿用它：至少方向/比分来源不会倒退。
+        _stored_fj = bundle.get('final_judgement') if isinstance(bundle.get('final_judgement'), dict) else None
+        if isinstance(_stored_fj, dict) and _stored_fj.get('available') and not _fj_for_report.get('available'):
+            _fj_for_report = _stored_fj
+    except Exception as _fj_report_err:  # noqa: BLE001 - 判定块装配失败不影响其余段落
+        print(f"   ⚠️ [最终判定] 发报前装配失败(已降级): {type(_fj_report_err).__name__}: {_fj_report_err}")
+        _fj_for_report = bundle.get('final_judgement') if isinstance(bundle.get('final_judgement'), dict) else None
+    # 判定块的两个比分（缺项时为空串），对照行与落盘都只读这一对。
+    _fj_first = str((_fj_for_report or {}).get('primary_score') or '')
+    _fj_second = str((_fj_for_report or {}).get('secondary_score') or '')
+
     try:
         os.environ['DEEPSEEK_CHAT_MODEL'] = (
             os.environ.get('DEEPSEEK_CHAT_MODEL')
@@ -36385,10 +36454,14 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
         #   1. 写进 `_ds_judge_pack['extracted_*']`，供复盘比对「模型说了什么」；
         #   2. 与引擎结果不一致时打一行告警，让排障者看得见模型跑偏。
         # 它**不写** first_score / second_score，也不参与落盘与渲染。
-        first_score = bundle.get('first_score') or (
+        #
+        # 这两个变量与下面「正文比分对照」那一行、落盘、TG【最终判定】读的是
+        # **同一份**判定块（函数开头装配的 `_fj_for_report`）。判定块不可用时才
+        # 回落到 bundle / 记录里的旧值，绝不在这里另算一对。
+        first_score = _fj_first or bundle.get('first_score') or (
             rec.get('predicted_score') if isinstance(rec, dict) else None
         ) or ''
-        second_score = bundle.get('second_score') or (
+        second_score = _fj_second or bundle.get('second_score') or (
             rec.get('second_score') if isinstance(rec, dict) else None
         ) or ''
         _second_reason = ''
@@ -36600,36 +36673,9 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
             _ds_payload.pop('api_football_status', None)
         else:
             _ds_payload['api_football_status'] = _af_status_now
-    # 唯一判定块（发报前最后一次装配，**以这一次为准**）：阶段2 手上同时有引擎结果
-    # （bundle）与仲裁结果（记录/包里的 `unified_arbitration`）以及本场真实盘口线，
-    # 因此次选可以回落到仲裁、方向优先用引擎、大小球优先用 `calc_big_small` 的判决。
-    # bundle 里落盘的那一份是阶段1装的（只有引擎与盘口线），只作输入不全时的兜底。
-    _fj_for_report = None
-    try:
-        _fj_arb_src = {}
-        if isinstance(rec, dict) and isinstance(rec.get('unified_arbitration'), dict):
-            _fj_arb_src = rec.get('unified_arbitration')
-        elif isinstance(_ds_payload, dict) and isinstance(_ds_payload.get('unified_arbitration'), dict):
-            _fj_arb_src = _ds_payload.get('unified_arbitration')
-        _fj_for_report = build_final_judgement(
-            bundle.get('critical_matrix') if isinstance(bundle.get('critical_matrix'), dict) else {},
-            _fj_arb_src,
-            _ou_line,
-            match_name=_record_match_text(rec, cn_name),
-            match_id=fid,
-            ou_pred=_ou_pred,
-            absent_reason=(
-                _ds_payload.get('predicted_result_absent_reason')
-                if isinstance(_ds_payload, dict) else ''
-            ),
-        )
-        # 仲裁不可得而记录里有阶段1装好的那份时，沿用它：至少方向/比分来源不会倒退。
-        _stored_fj = bundle.get('final_judgement') if isinstance(bundle.get('final_judgement'), dict) else None
-        if isinstance(_stored_fj, dict) and _stored_fj.get('available') and not _fj_for_report.get('available'):
-            _fj_for_report = _stored_fj
-    except Exception as _fj_report_err:  # noqa: BLE001 - 判定块装配失败不影响其余段落
-        print(f"   ⚠️ [最终判定] 发报前装配失败(已降级): {type(_fj_report_err).__name__}: {_fj_report_err}")
-        _fj_for_report = bundle.get('final_judgement') if isinstance(bundle.get('final_judgement'), dict) else None
+    # 判定块已在函数开头装配过一次（`_fj_for_report`），这里**不再重算**：
+    # 再装配一遍就是同一场的第二个判定块，两处输入一旦不同就会给出两对比分。
+    # 正文的【最终判定】节与方框的「备选」读的是同一份，对照行与落盘也是。
     _final_sections = DeepSeekAnalyzer.build_deepseek_only_tg_sections(
         title_line=_title_line,
         kickoff=str((rec.get('time') or rec.get('kickoff') or rec.get('match_time') or '') if isinstance(rec, dict) else ''),
