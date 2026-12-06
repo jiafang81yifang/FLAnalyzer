@@ -4045,7 +4045,8 @@ class DeepSeekAnalyzer:
     @staticmethod
     def _plausibility_gate(ranked: list[tuple[str, float, str]],
                            pool: list[str] | None,
-                           probs: dict[str, float] | None) -> dict[str, Any]:
+                           probs: dict[str, float] | None,
+                           market_heat_scores: list[str] | None = None) -> dict[str, Any]:
         """首选的理论概率必须达到池内最高值的 `PRIMARY_FLOOR_RATIO` 倍。
 
         引擎第五步只把 30% 权重给了泊松概率，其余 70% 是博弈加成。这在本意上是
@@ -4057,33 +4058,87 @@ class DeepSeekAnalyzer:
 
         不删比分、不改分数、不硬挑：不合格项仍然留在 `完整推演排序` 里，报告里
         也能看到引擎原本怎么排的（`完整推演排序_raw` 保留原样，`plausibility_gate`
-        记下被换下的那个）。整个排序里一个都不达标时**原样返回**。
+        记下被换下的那个）。整个排序里一个都不达标时**原样返回**，但把
+        `no_eligible=True` 连同池内最高概率与首位自己的概率一起交出去——调用方
+        据此写一行读者能看见的话，不许「既不修也不说」。
+
+        ## 额外降级理由：市热比分当选首位（`market_heat_scores`）
+
+        第二刀的安全阀会把整池市热比分放回（`critical_matrix_engine` 里的
+        `... or pool`），那一刀的语义因此归零，而排序本身看不出这件事。所以只要
+        调用方给了 `market_heat_scores`，**首位属于市热名单**本身就构成一条独立的
+        降级理由：首位换成排序里第一个「概率达标且不在市热名单」的比分。
+
+        两条理由**共用同一个阈值**：市热首位也必须先满足 `PRIMARY_FLOOR_RATIO`，
+        没有第二套阈值——市热只是让它在同样达标的前提下排到别人后面，不改变
+        「达标」是什么意思。没有别的达标者时**不换位**（宁可保留引擎首选也绝不
+        硬挑一个概率更低的），只把 `heat_demoted_blocked` 交出去让报告说明白。
         """
         rows = list(ranked or [])
+        heat = {str(s).strip() for s in (market_heat_scores or []) if str(s or '').strip()}
         allowed, top = DeepSeekAnalyzer._pool_probability_floor(
             pool, probs, DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO,
         )
         if not rows or not allowed:
             return {'ranked': rows, 'demoted': None, 'bound_applied': False}
-        if rows[0][0] in allowed:
+        _p = probs if isinstance(probs, dict) else {}
+
+        def _prob(score: str) -> float:
+            return float(_p.get(score, 0.0) or 0.0)
+
+        head = rows[0][0]
+        heat_head = head in heat
+        if head in allowed and not heat_head:
             return {'ranked': rows, 'demoted': None, 'bound_applied': True,
                     'pool_top_prob': top}
-        pick = next((r for r in rows if r[0] in allowed), None)
+
+        # 达标且（首位是市热时）不在市热名单里的第一个比分。
+        pick = next(
+            (r for r in rows
+             if r[0] in allowed and not (heat_head and r[0] in heat)),
+            None,
+        )
+        reasons: list[str] = []
+        if head not in allowed:
+            reasons.append('below_floor')
+        if heat_head:
+            reasons.append('market_heat_primary')
         if pick is None:
-            # 一个都不合格：闸门无话可说，原样放行（不删、不改、不硬挑）。
+            if heat_head and head in allowed:
+                # 首位只是市热、概率本身合格，又没有「达标且非市热」的替代者：不换位，
+                # 只披露。两种成因必须分开说——「没人达标」与「达标的全是市热」
+                # 对读者是两件事，混成一句就等于又骗了一次。
+                others_allowed = [r for r in rows[1:] if r[0] in allowed]
+                blocked = (
+                    'all_eligible_are_heat' if others_allowed else 'no_eligible_alternative'
+                )
+                return {'ranked': rows, 'demoted': None, 'bound_applied': True,
+                        'pool_top_prob': top, 'market_heat_primary': head,
+                        'heat_demoted_blocked': blocked,
+                        'heat_alternatives': [r[0] for r in others_allowed],
+                        'floor_ratio': DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO}
+            # 一个都不合格：闸门不硬挑，原样放行，但把数字交出去给报告点名。
             return {'ranked': rows, 'demoted': None, 'bound_applied': True,
-                    'pool_top_prob': top, 'no_eligible': True}
+                    'pool_top_prob': top, 'no_eligible': True,
+                    'head': head, 'head_prob': _prob(head),
+                    'head_in_pool': head in {str(s) for s in (pool or [])},
+                    'floor_ratio': DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO,
+                    'demote_reasons': reasons}
         rest = [r for r in rows if r[0] != pick[0]]
-        return {
+        out = {
             'ranked': [pick] + rest,
-            'demoted': rows[0][0],
-            'demoted_prob': float((probs or {}).get(rows[0][0], 0.0) or 0.0),
+            'demoted': head,
+            'demoted_prob': _prob(head),
             'promoted': pick[0],
-            'promoted_prob': float((probs or {}).get(pick[0], 0.0) or 0.0),
+            'promoted_prob': _prob(pick[0]),
             'bound_applied': True,
             'pool_top_prob': top,
             'floor_ratio': DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO,
+            'demote_reasons': reasons,
         }
+        if heat_head:
+            out['market_heat_primary'] = head
+        return out
 
     @staticmethod
     def engine_ctx_from_pack(pack: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -4494,6 +4549,7 @@ class DeepSeekAnalyzer:
                 'disabled_stages': [],
                 'dropped_buckets': list(built.get('dropped_buckets') or []),
                 'funding_source': funding,
+                'heat_valve': {},
                 'ctx': ctx_dict,
                 '主推赛果': '', '首选波胆': '', '次选波胆': '',
                 '首选博弈定性': '', '次选博弈定性': '',
@@ -4584,8 +4640,48 @@ class DeepSeekAnalyzer:
             return _empty(f'ctx_build_failed:{exc}')
         result = CriticalMatrixEngineV2(ctx).execute()
 
-        # ---- 把停掉那几刀自己的日志换成「未启用」-------------------------
+        # ---- 第二刀安全阀：整池市热被原样放回 ---------------------------
+        # 引擎尾部的 `... or pool` 是用户逐字给定的代码（`critical_matrix_engine.py`
+        # 有守卫测试钉死全文），改不得；但它一旦命中，第二刀的语义就归零，而且
+        # 引擎自己只留一行「触发回退保护」，下游没有任何一处把它记成停刀，报告
+        # 照常印「第二刀已执行」。唯一可行判据就是那行日志本身。
         logs = list(result.get('五阶绞杀日志') or [])
+        _valve_marker = '[第二刀-市热安全阀]'
+        _valve = [row for row in logs if _valve_marker in row]
+        heat_valve: dict[str, Any] = {}
+        heat_valve_stages: list[str] = []
+        _heat_set = {
+            str(s).strip() for s in (run_ctx.get('market_heat_scores') or [])
+            if str(s or '').strip()
+        }
+        if _valve:
+            # 放回了多少项：引擎那两行日志里只有第二刀自己那条带名单
+            # （`[第二刀-市热剿杀] … 剩余 N 个: [...]`），它记的就是安全阀放回后的池。
+            # 解析不出时按 ctx 现算（候选池 ∩ 市热名单），再算不出就填 0 并在报告里
+            # 说「项数未计数」——绝不写死一个数字。
+            _refilled: list[str] = []
+            for row in logs:
+                if '第二刀-市热剿杀' in row and '剩余' in row:
+                    _refilled = re.findall(r'(\d+-\d+)', row.split('剩余', 1)[1])
+                    break
+            if not _refilled:
+                _refilled = [str(sc) for sc in (run_ctx.get('candidates_15') or [])
+                             if str(sc) in _heat_set]
+            _all_heat = bool(_refilled) and all(str(sc) in _heat_set for sc in _refilled)
+            heat_valve = {
+                'refilled': len(_refilled),
+                'all_pool_in_heat': _all_heat,
+                'heat_size': len(_heat_set),
+            }
+            # `all_pool_in_heat`：整池都是市热，安全阀把这一刀要斩的对象原样放回；
+            # 另一种形状（极热方向熔断把池清空）是方向封杀被回退，同样要标。
+            heat_valve_stages.append('第二刀')
+            if '第二刀' not in disabled:
+                disabled['第二刀'] = (
+                    ['all_pool_in_heat'] if _all_heat else ['heat_valve_overrode_purge']
+                )
+
+        # ---- 把停掉那几刀自己的日志换成「未启用」-------------------------
         reasons = {
             '第一刀': '第一刀-敞口熔断',
             '第二刀': '第二刀-市热剿杀',
@@ -4595,7 +4691,19 @@ class DeepSeekAnalyzer:
             marker = reasons.get(stage)
             if not marker:
                 continue
-            text = f'[{marker}] 未启用（缺 {"、".join(keys)}），本刀未剔除任何候选'
+            if stage == '第二刀' and '第二刀' in heat_valve_stages:
+                # 这一刀**跑过**，只是安全阀把它斩掉的东西又放了回来：写成「未启用
+                # （缺 …）」会把「缺数据」和「判据自我回退」混成一件事。
+                if heat_valve.get('all_pool_in_heat'):
+                    detail = f'整池市热，安全阀放回 {heat_valve.get("refilled", 0)} 项市热比分'
+                else:
+                    detail = (
+                        '极热方向封杀被安全阀回退，'
+                        f'放回 {heat_valve.get("refilled", 0)} 项'
+                    )
+                text = f'[{marker}] 未生效（{detail}），本刀对候选池净影响为零'
+            else:
+                text = f'[{marker}] 未启用（缺 {"、".join(keys)}），本刀未剔除任何候选'
             for index, row in enumerate(logs):
                 if marker in row:
                     logs[index] = text
@@ -4610,6 +4718,7 @@ class DeepSeekAnalyzer:
         gate = DeepSeekAnalyzer._plausibility_gate(
             list(result.get('完整推演排序') or []),
             run_ctx.get('candidates_15'), run_ctx.get('poisson_probs'),
+            run_ctx.get('market_heat_scores'),
         )
         gated_ranked = list(gate['ranked'])
         gated = dict(result)
@@ -4626,13 +4735,68 @@ class DeepSeekAnalyzer:
         if gate.get('demoted'):
             # 措辞守则：报告面上不许出现裸的「首选 / 次选」（只许 `首选波胆` 这类
             # 确切短语）。这一行说的是引擎首位被谁替下，所以写「首位」而不是「首选」。
+            _reasons = list(gate.get('demote_reasons') or [])
+            _prob_txt = (
+                f'{gate.get("demoted_prob", 0.0) * 100:.2f}%'
+            )
+            if 'below_floor' in _reasons:
+                _cause = (
+                    f'池内理论概率{_prob_txt} 低于池内最高值的'
+                    f'{DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO:.0%}'
+                )
+            else:
+                _cause = (
+                    f'池内理论概率{_prob_txt} 本身达标，但它属第二刀的市热名单'
+                    '（安全阀已把它放回）'
+                )
+            if 'below_floor' in _reasons and 'market_heat_primary' in _reasons:
+                _cause = (
+                    f'池内理论概率{_prob_txt} 低于池内最高值的'
+                    f'{DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO:.0%}，'
+                    '且属第二刀的市热名单（安全阀已把它放回）'
+                )
             logs.append(
-                f'[合理性闸门] 引擎首位 {gate["demoted"]} 池内理论概率'
-                f'{gate.get("demoted_prob", 0.0) * 100:.2f}% 低于池内最高值的'
-                f'{DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO:.0%}，改由 '
+                f'[合理性闸门] 引擎首位 {gate["demoted"]} {_cause}，改由 '
                 f'{gate.get("promoted")}（{gate.get("promoted_prob", 0.0) * 100:.2f}%）'
                 '担任首位；其余比分与分数原样保留'
             )
+        elif gate.get('heat_demoted_blocked'):
+            # 首位是市热、概率本身合格，且没有可换的替代者：不换位，但必须说明。
+            _alt = [str(s) for s in (gate.get('heat_alternatives') or [])]
+            if _alt:
+                logs.append(
+                    f'[合理性闸门] 引擎首位 {gate.get("market_heat_primary")} 属第二刀的市热'
+                    f'名单（安全阀已把它放回），池内达到 {DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO:.0%} '
+                    f'概率界的其余比分（{"、".join(_alt)}）同样在市热名单里，'
+                    '没有非市热的替代者，不强行换位'
+                )
+            else:
+                logs.append(
+                    f'[合理性闸门] 引擎首位 {gate.get("market_heat_primary")} 属第二刀的市热'
+                    f'名单（安全阀已把它放回），但池内没有第二个达到 '
+                    f'{DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO:.0%} 概率界的比分，'
+                    '不强行换位，首位保持原样'
+                )
+        if gate.get('no_eligible'):
+            # 池里一个达标者都没有：闸门不硬挑，但也不许沉默。
+            _head = gate.get('head') or gated.get('首选波胆')
+            if gate.get('head_in_pool', True):
+                logs.append(
+                    f'[合理性闸门] 本场无比分达到池内 '
+                    f'{DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO:.0%} 概率界'
+                    f'（池内最高 {gate.get("pool_top_prob", 0.0) * 100:.2f}%，'
+                    f'首位 {_head} 只有 {gate.get("head_prob", 0.0) * 100:.2f}%），'
+                    f'首位 {_head} 未被校正'
+                )
+            else:
+                # 排序里没有一个比分能拿到池内概率（池与排序不重叠）：这时
+                # 「首位 X%」不是一个有依据的数，只有池内最高值是。
+                logs.append(
+                    f'[合理性闸门] 排序里没有一个比分属于本场候选池，'
+                    f'无法按池内 {DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO:.0%} 概率界校正'
+                    f'（池内最高 {gate.get("pool_top_prob", 0.0) * 100:.2f}%），'
+                    f'首位 {_head} 未参与校正'
+                )
 
         return {
             'available': True,
@@ -4644,6 +4808,7 @@ class DeepSeekAnalyzer:
             'score_funding': dict(built.get('score_funding') or {}),
             'direction_lock_applied': _lock_applied,
             'plausibility_gate': gate,
+            'heat_valve': heat_valve,
             'ctx': run_ctx,
             '完整推演排序_raw': list(result.get('完整推演排序') or []),
             **gated,
@@ -4706,6 +4871,46 @@ class DeepSeekAnalyzer:
             # 这里连 dataclass 的默认值都不写出来——报告里出现那个数字，
             # 下游按「盘口 2.5」解析的代码就会把它当成真实盘口。
             lines.append(' 大小球盘口未取到，按「无盘口」处理，不代入任何默认值')
+
+        # ---- 跑过但没生效的刀、闸门无话可说的场次 --------------------------
+        # 这两类都**不是**「缺数据」，所以不能写进上面那段「缺 X，未启用第 N 刀」；
+        # 但读者同样有权知道，否则报告会照常印出一个看着很权威的首位波胆。
+        _valve = r.get('heat_valve') if isinstance(r.get('heat_valve'), dict) else {}
+        if _valve.get('all_pool_in_heat') or _valve.get('refilled'):
+            _n = int(_valve.get('refilled') or 0)
+            _n_txt = f'放回 {_n} 项市热比分' if _n else '放回了市热比分（项数未计数）'
+            _lead = '整池市热' if _valve.get('all_pool_in_heat') else '安全阀回退了本刀的剔除结果'
+            lines.append(f' 第二刀未生效：{_lead}，{_n_txt}，市热斩杀本场为零')
+        _gate = r.get('plausibility_gate') if isinstance(r.get('plausibility_gate'), dict) else {}
+        _floor = DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO
+        if _gate.get('no_eligible'):
+            _head = str(_gate.get('head') or r.get('首选波胆') or '未形成')
+            _top = float(_gate.get('pool_top_prob') or 0.0) * 100
+            if _gate.get('head_in_pool', True):
+                _hp = float(_gate.get('head_prob') or 0.0) * 100
+                lines.append(
+                    f' 本场无比分达到池内 {_floor:.0%} 概率界'
+                    f'（最高 {_top:.2f}%，首位 {_head} 只有 {_hp:.2f}%），'
+                    '首位未被校正'
+                )
+            else:
+                lines.append(
+                    f' 排序里没有一个比分属于本场候选池，无法按池内 {_floor:.0%} 概率界'
+                    f'校正（池内最高 {_top:.2f}%），首位 {_head} 未参与校正'
+                )
+        elif _gate.get('heat_demoted_blocked'):
+            _alt = [str(s) for s in (_gate.get('heat_alternatives') or [])]
+            if _alt:
+                lines.append(
+                    f' 首位 {_gate.get("market_heat_primary")} 属第二刀的市热名单，'
+                    f'达到 {_floor:.0%} 概率界的其余比分（{"、".join(_alt)}）也都在市热名单里，'
+                    '无非市热替代者，未强行换位'
+                )
+            else:
+                lines.append(
+                    f' 首位 {_gate.get("market_heat_primary")} 属第二刀的市热名单，'
+                    f'但池内无第二个达到 {_floor:.0%} 概率界的比分，未强行换位'
+                )
 
         funding = str(r.get('funding_source') or '赔率差')
         dropped = [str(x) for x in (r.get('dropped_buckets') or [])]
