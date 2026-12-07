@@ -346,7 +346,155 @@ def test_card_has_no_silent_missing_cells_when_data_is_present() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# F 最终判定块走同一条不变式（报告里不只有汇总卡）
+# F1 盘口线双源：印出来的「大小盘」必须就是推导用的那个数
+# --------------------------------------------------------------------------- #
+def _printed_line(card: dict) -> str:
+    """从「其他赛果」里取出印出来的大小盘线（原样字符串）。"""
+    for bit in str(card.get('others') or '').split('｜'):
+        if bit.startswith('大小盘'):
+            return bit[len('大小盘'):]
+    return ''
+
+
+def _line_payload(line, *, board_line=None, lam_h=1.85, lam_a=1.35) -> dict:
+    payload = {'theo_mkt_31_pack': _pack(lam_h, lam_a)}
+    board = {}
+    if board_line is not None:
+        board['ou_line'] = board_line
+    board['six_market_mobile'] = {'ou_line': line}
+    payload['cross_market_board'] = board
+    return payload
+
+
+def test_payload_line_is_used_when_the_record_has_none() -> None:
+    """F1-a：rec 无线、payload.six 有 3.0 → 必须算出结论，且印的线与 derived.line 相等。
+
+    修前这里印 `大小盘3.0`、结论却是「未出（原因：盘口线未取到）」——
+    两条取值链互不相干。
+    """
+    rec = _record(ou_line=None, six_market_mobile={})
+    card = CARD(rec, _line_payload(3.0), first_score='0-0')
+    assert card['derived']['line'] == 3.0, card['derived']
+    assert _printed_line(card) == '3', card          # `{line:g}` 的写法
+    assert card['ou'] == '小', card                  # 0 球 < 3.0
+    assert '未出' not in str(card['ou']), card
+
+
+def test_printed_line_equals_the_line_used_for_the_verdict() -> None:
+    """F1-b：rec=2.5 而 payload=3.0、首选 3-0 → 印的线与推导用的线必须同一个数。
+
+    修前印 `大小盘3.0`，结论却按 2.5 判「大」。按 3.0 应是「走」（整数盘恰好
+    等于盘口）。这是「印 A 判 B」，正是用户上一轮来问的那件事。
+    """
+    rec = _record(ou_line=2.5, six_market_mobile={'ou_line': 2.5})
+    card = CARD(rec, _line_payload(3.0), first_score='3-0')
+    used = card['derived']['line']
+    assert used == 3.0, card['derived']
+    assert _printed_line(card) == f'{used:g}', (card['others'], used)
+    assert card['ou'] == '走', card                  # 3 球 == 3.0 是走盘
+    assert card['ou'] != '大'
+
+
+def test_line_source_and_candidates_are_recorded_for_audit() -> None:
+    """F1-c：命中哪一级、各级是什么值，都记进 derived 供审计（不新增报告行）。"""
+    rec = _record(ou_line=2.5, six_market_mobile={'ou_line': 2.5})
+    card = CARD(rec, _line_payload(3.0, board_line=3.0), first_score='0-0')
+    derived = card['derived']
+    assert derived['line_source'] == 'cross_market_board.ou_line', derived
+    cands = derived['line_candidates']
+    assert cands['rec.ou_line'] == 2.5, cands
+    assert cands['cross_market_board.six_market_mobile.ou_line'] == 3.0, cands
+    # 候选不一致时不许多印一行报告：结论格里只有结论，参考行只有那三行。
+    assert '反向' not in str(card['ou']) and '来源不同' not in str(card['ou'])
+
+
+def test_printed_line_appears_even_when_six_lacks_it() -> None:
+    """F1-d：six 里没有线、但记录上有 → 「其他赛果」照样要印出来。
+
+    修前这一格直接读 six，那种场次整行只剩「未出」。
+    """
+    rec = _record(ou_line=2.25, six_market_mobile={'jc_handicap': -1})
+    card = CARD(rec, {'theo_mkt_31_pack': _pack()}, first_score='0-0')
+    assert _printed_line(card) == '2.25', card['others']
+    assert card['derived']['line'] == 2.25, card['derived']
+    assert card['ou'] == '小', card
+
+
+# --------------------------------------------------------------------------- #
+# F2 概率面最高方向与结论并排时必须有说明
+# --------------------------------------------------------------------------- #
+def test_prob_note_appears_when_argmax_differs_from_the_verdict() -> None:
+    """F2-a：概率面 argmax=胜、结论=平 → 必须有说明行且写明以谁为准。"""
+    rec = _record()
+    card = _card(rec, first_score='0-0')
+    assert card['direction'] == '平', card
+    # 31 表理论列在 1.85/1.35 下必然「胜」份额最高（与比分推出的「平」不同）
+    note = card['prob_note']
+    assert note, card
+    assert '模型概率面最高方向' in note and '胜' in note, note
+    assert '以比分预判为准' in note, note
+    assert '49.24%' in note, note        # 给出具体份额，读者能自己核
+
+
+def test_prob_note_is_empty_when_argmax_matches_the_verdict() -> None:
+    """F2-b：argmax 与结论一致 → 必须为空串（不制造噪音）。"""
+    rec = _record()
+    card = _card(rec, first_score='2-0')      # 2-0 → 胜，与 argmax「胜」一致
+    assert card['direction'] == '胜', card
+    assert card['prob_note'] == '', card
+
+
+def test_prob_note_is_empty_on_a_tie() -> None:
+    """F2-c：三向并列最高 → 没有唯一方向，说它「相反」是误报，必须为空串。"""
+    assert pipe.prob_argmax_direction({'胜': 33.33, '平': 33.33, '负': 33.33})['tie'] is True
+    assert pipe.format_probability_reference_note(
+        {'胜': 33.33, '平': 33.33, '负': 33.33}, '平') == ''
+    # 缺数 / 三向不全同样不出现
+    assert pipe.format_probability_reference_note({}, '平') == ''
+    assert pipe.format_probability_reference_note({'胜': 50.0, '平': 50.0}, '平') == ''
+    assert pipe.format_probability_reference_note(
+        {'胜': 0.0, '平': 0.0, '负': 0.0}, '平') == ''
+
+
+def test_prob_note_says_lock_when_the_direction_came_from_the_lock() -> None:
+    """F2-e：没有首选比分、方向退回方向锁时，说明里不能写「以比分预判为准」。
+
+    这一格说的是假话：场上没有比分可预判。但说明仍必须存在——读者照样看到
+    「胜平负 胜」紧跟「概率面 负87.62%」。
+    """
+    rec = _record(predicted_score='', second_score='',
+                  direction_lock={'locked': True, 'direction': '胜', 'scores': []})
+    card = CARD(rec, {'theo_mkt_31_pack': _pack(0.15, 2.4)}, first_score='')
+    assert card['first'] == '未出', card
+    assert card['direction'] == '胜', card          # 退回方向锁
+    note = card['prob_note']
+    assert note, card
+    assert '模型概率面最高方向' in note, note
+    assert '方向锁' in note, note
+    assert '以比分预判为准' not in note, (
+        f'没有首选比分却写「以比分预判为准」：{note!r}'
+    )
+    assert '仅作参考' in note, note
+
+
+def test_final_judgement_carries_the_prob_note_as_a_separate_line() -> None:
+    """F2-d：【最终判定】走同一条判据，且说明**另起一行**。"""
+    pct = {'胜': 49.24, '平': 22.68, '负': 28.08}
+    j = BUILD(_cm(), {}, 3.0, prob_wdl_pct=pct)
+    assert j['direction'] == '平', j
+    assert j['prob_note'], j
+    assert '模型概率面最高方向' in j['prob_note'], j['prob_note']
+    dir_row = next(ln for ln in j['lines'] if '主推方向' in ln)
+    assert '模型概率面' not in dir_row, dir_row
+    note_rows = [ln for ln in j['lines'] if '模型概率面最高方向' in ln]
+    assert len(note_rows) == 1, j['lines']
+    # 一致时不出现
+    j2 = BUILD(_cm(首选波胆='2-0', 次选波胆='1-0', 主推赛果='胜'), {}, 1.5, prob_wdl_pct=pct)
+    assert j2['prob_note'] == '', j2
+
+
+# --------------------------------------------------------------------------- #
+# G 最终判定块走同一条不变式（报告里不只有汇总卡）
 # --------------------------------------------------------------------------- #
 def _cm(**extra) -> dict:
     base = {

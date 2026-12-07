@@ -2828,7 +2828,7 @@ def build_final_judgement(critical_matrix: Any, arbitration_result: Any, ou_line
                           match_name: str = '', match_id: str = '',
                           ou_pred: Any = '', absent_reason: Any = '',
                           expected_goals: Any = None,
-                          lock_direction: Any = '') -> dict[str, Any]:
+                          lock_direction: Any = '', prob_wdl_pct: Any = None) -> dict[str, Any]:
     """组装**唯一判定块**：首选比分 / 次选比分 / 主推方向 / 大小球，四项必填。
 
     Args:
@@ -2844,6 +2844,8 @@ def build_final_judgement(critical_matrix: Any, arbitration_result: Any, ou_line
         expected_goals: λ 期望总进球，只用进「模型概率面」那一行的说明。
         lock_direction: 方向锁的结论。同样只作参考：与比分推出的方向不一致时
             另起一行说明，**不改结论**。
+        prob_wdl_pct: 概率面三向份额 `{'胜':..,'平':..,'负':..}`。同样只作参考：
+            argmax 与比分推出的方向不一致时另起一行说明，**不改结论**。
 
     Returns:
         `{'available', 'primary_score', 'secondary_score', 'direction', 'ou',
@@ -2992,6 +2994,15 @@ def build_final_judgement(critical_matrix: Any, arbitration_result: Any, ou_line
     judgement['lock_note'] = _format_lock_reference_note(
         lock_direction, judgement['direction'],
     )
+    # 概率面三向 argmax 与比分推出的方向不一致时，也补一句说明。这是第三条
+    # 「两个数并排」的形态：胜平负=首选比分的方向，概率面=λ 三向份额，两者本可
+    # 不同，但读者看到「平」紧跟「胜49% 最高」会问为什么——标源不够，要说明。
+    # `direction` 由首选比分推出时，说明里写「以比分预判为准」；没有首选比分、
+    # 方向退回方向锁时，只能写「仅作参考」——那时场上没有比分可预判。
+    judgement['prob_note'] = format_probability_reference_note(
+        prob_wdl_pct, judgement['direction'],
+        'score' if judgement['source'].get('direction') == 'derived_from_primary' else 'lock',
+    )
 
     # ---- 汇总 ------------------------------------------------------------
     judgement['missing'] = [f for f in FINAL_JUDGEMENT_FIELDS if not judgement.get(f)]
@@ -3013,6 +3024,89 @@ def _format_lock_reference_note(lock_direction: Any, derived_direction: Any) -> 
     if lock == derived:
         return ''
     return f'（方向锁为 {lock}，与首选比分推出的{derived}不一致，以比分预判为准）'
+
+
+def prob_argmax_direction(wdl_pct: Any) -> dict[str, Any]:
+    """概率面三向里份额最高的那一个方向。
+
+    返回 `{'available', 'direction', 'pct', 'tie', 'reason'}`：
+
+      * `available=False` + `reason`：三向不全 / 缺数 / 全为 0 时如实说缺；
+      * `tie=True`：**两个或以上方向并列最高**（浮点相等）。并列没有唯一方向，
+        据此说「与结论相反」是误报，所以调用方必须据此不印说明行。
+
+    `direction` 只在 `available=True` 且有唯一 argmax 时非空。
+    """
+    pct = wdl_pct if isinstance(wdl_pct, dict) else {}
+    values: dict[str, float] = {}
+    for lab in ('胜', '平', '负'):
+        try:
+            number = float(pct.get(lab))
+        except (TypeError, ValueError, OverflowError):
+            return {'available': False, 'direction': '', 'pct': None,
+                    'tie': False, 'reason': 'pct_incomplete'}
+        if not math.isfinite(number):
+            return {'available': False, 'direction': '', 'pct': None,
+                    'tie': False, 'reason': 'pct_incomplete'}
+        values[lab] = number
+    if not any(v > 0 for v in values.values()):
+        return {'available': False, 'direction': '', 'pct': None,
+                'tie': False, 'reason': 'pct_all_zero'}
+    top = max(values.values())
+    leaders = [lab for lab, v in values.items() if v == top]
+    if len(leaders) > 1:
+        # 并列最高：没有唯一方向。「相反」这个说法在这里不成立。
+        return {'available': True, 'direction': '', 'pct': round(top, 2),
+                'tie': True, 'reason': 'argmax_tie'}
+    return {'available': True, 'direction': leaders[0], 'pct': round(top, 2),
+            'tie': False, 'reason': ''}
+
+
+def format_probability_reference_note(wdl_pct: Any, derived_direction: Any,
+                                      direction_source: str = 'score') -> str:
+    """概率面最高方向与**报告上那个方向**不一致时的那一行说明；否则空串。
+
+    **这一行与大小球那条说明是同一问题的另一个面，但不是同一种错**：
+
+      * 「胜平负」是由**首选比分**推出的方向（最可能的那个比分是谁赢）；
+      * 「模型概率面」是 λ 泊松的**三向份额**（最可能的赛果是哪一边）。
+
+    两者本来就可以不同——0-0 是最可能比分、胜是最可能赛果，数学上完全相容。
+    所以这里**不改结论**，只补一句说明，否则读者看到「平」紧跟「胜49.24% 最高」
+    会问「为什么说平却胜的概率最高」。
+
+    `direction_source` 决定这句话怎么落到「以谁为准」上，**不能一律写「以比分
+    预判为准」**：
+
+      * `'score'`：那个方向由首选比分推出 → 「与首选比分推出的X不一致，以比分预判为准」；
+      * `'lock'`：没有首选比分，方向退回**方向锁** → 「与方向锁的X不一致，仅作参考」。
+        这里若照抄「以比分预判为准」就是**假话**——场上根本没有比分可预判。
+        但「胜平负 胜」紧跟「概率面 负87.62%」仍然要说明，否则读者还是要问为什么。
+
+    不出现的情形（都刻意保持安静）：
+      * 缺数 / 三向不全 / argmax 算不出来；
+      * 三向并列最高（没有唯一方向）；
+      * argmax 与报告上的方向一致（自洽没什么可说的，多印一行是噪音）。
+    """
+    info = prob_argmax_direction(wdl_pct)
+    derived = str(derived_direction or '').strip()
+    if derived not in ('胜', '平', '负'):
+        return ''
+    if not info.get('available') or info.get('tie'):
+        return ''
+    top_dir = str(info.get('direction') or '')
+    if not top_dir or top_dir == derived:
+        return ''
+    pct = info.get('pct')
+    try:
+        pct_text = f'{float(pct):.2f}%'
+    except (TypeError, ValueError):
+        pct_text = ''
+    if str(direction_source or '') == 'lock':
+        tail = f'与方向锁的{derived}不一致，仅作参考'
+    else:
+        tail = f'与首选比分推出的{derived}不一致，以比分预判为准'
+    return f'（模型概率面最高方向：{top_dir}{pct_text}，{tail}）'
 
 
 def _fj_ou_text(value: str, ou_line: Any) -> str:
@@ -3075,7 +3169,9 @@ def format_final_judgement_lines(judgement: Any, *, ou_line: Any = None) -> list
       * `模型概率面：大球（λ 期望 3.2，盘口 3，与首选比分推出的 小球 相反，
         以比分预判为准）` —— λ 的 `predict_ou` 与比分推出的结论相反时才出现；
       * `方向锁：负（与首选比分推出的 平 不一致，以比分预判为准）` —— 锁与
-        比分推出的方向不一致时才出现。
+        比分推出的方向不一致时才出现；
+      * `模型概率面最高方向：胜49.24%，与首选比分推出的平不一致，以比分预判
+        为准` —— 概率面三向 argmax 与比分推出的方向不一致时才出现。
 
     这两行**不是结论**，是信息：结论永远在上面四行里，且四行由同一个比分派生。
     一致时它们不出现——一致没什么可说的，多印一行反而像在制造分歧。
@@ -3109,7 +3205,7 @@ def format_final_judgement_lines(judgement: Any, *, ou_line: Any = None) -> list
     ou_src = _FJ_SOURCE_LABELS.get(str(source.get('ou') or ''), '未取到')
     lines.append(f' 来源: 比分={score_src} / 方向={direction_src} / 大小球={ou_src}')
 
-    for key in ('model_note', 'lock_note'):
+    for key in ('model_note', 'lock_note', 'prob_note'):
         note = str(j.get(key) or '').strip()
         if note:
             lines.append(f' {note}')
@@ -3170,6 +3266,19 @@ class DeepSeekAnalyzer:
         """λ 概率面与比分推出的结论相反时的那一行说明；一致时为空。"""
         return format_model_reference_note(
             model_ou, score_derived_ou, expected_goals, line,
+        )
+
+    @staticmethod
+    def prob_argmax_direction(wdl_pct: Any) -> dict[str, Any]:
+        """概率面三向份额最高的方向（并列/缺数时如实说没有唯一方向）。"""
+        return prob_argmax_direction(wdl_pct)
+
+    @staticmethod
+    def format_probability_reference_note(wdl_pct: Any, derived_direction: Any,
+                                          direction_source: str = 'score') -> str:
+        """概率面 argmax 与报告上的方向不一致时的那一行说明；一致时为空。"""
+        return format_probability_reference_note(
+            wdl_pct, derived_direction, direction_source,
         )
 
     @staticmethod
