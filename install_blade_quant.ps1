@@ -88,7 +88,10 @@ try {
 #           闸门 no_eligible 静默放行、分桶各写一份）+ 方向锁三条（进仲裁方向投票、
 #           清单不再裁剪同向比分、读锁失败如实披露）+ 31项波胆市热市短识别
 #           + 三项计数共振 + 千次长跑回归脚本 + 九个报告段下线
-$PinCommit = '361cf02e568e39fbd9184190b0f9f821cea91f1c'
+# 3281319 = r16：汇总报告三格结论同源（胜平负与大小球都由首选比分推出，构造上
+#           不再打架）+ 概率面与方向锁降级为带源参考行 + 盘口线只解析一次（印刷
+#           与推导共用同一值）+ 汇总卡补上 direction_lock / wdl_pct 的真实生产者
+$PinCommit = '328131914245274ae4de5047a914aa9419fafa94'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
