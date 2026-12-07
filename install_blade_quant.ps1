@@ -83,7 +83,12 @@ try {
 #           + 缺口块读真实抓取结果（13格/10格两项假披露，新增 source_not_collected）
 #           + 特征落盘补主键（analyze_match 缺 fixture_id，特征此前从未写入）
 #           + 判定块三处统一（对照行/TG判定/落盘复用同一份引擎结果，不再恒 0-0）
-$PinCommit = '7a64f98ed4e82e1f1260daca47195346f5f47154'
+# 361cf02 = r15：数学/逻辑缺陷九条（中文盘口整场丢失、大小球误用亚盘符号、球均赔分母、
+#           判据读整后的差、方向字面量错配、市热判据取错集合、第二刀安全阀静默回池、
+#           闸门 no_eligible 静默放行、分桶各写一份）+ 方向锁三条（进仲裁方向投票、
+#           清单不再裁剪同向比分、读锁失败如实披露）+ 31项波胆市热市短识别
+#           + 三项计数共振 + 千次长跑回归脚本 + 九个报告段下线
+$PinCommit = '361cf02e568e39fbd9184190b0f9f821cea91f1c'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
