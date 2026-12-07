@@ -4,6 +4,11 @@ node_modules/
 app/public/src/vendor/
 __pycache__/
 *.pyc
+# Tool caches. `tests/conftest.py` now tolerates a `.pytest_cache/` in the repo
+# root (pytest creates it lazily, so on a fresh clone it appears mid-run); it is
+# tool bookkeeping, never a test artifact, and must not be committable either.
+.pytest_cache/
+.ruff_cache/
 /dist/
 /models/
 /europa_topology.db
