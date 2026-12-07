@@ -57,36 +57,37 @@ def test_heat_input_uses_the_union_of_market_average_copies() -> None:
     assert len(rec.get('correct_score_page_avg') or rec.get('correct_score_books_avg')) == 1
 
 
-def test_positive_mkt_gap_count_reads_both_market_average_copies() -> None:
-    """`page_avg` is non-empty but missing 5-0; `books_avg` has only 5-0.
+def test_market_short_count_reads_both_market_average_copies() -> None:
+    """`page_avg` 有 1-0、缺 5-0；`books_avg` 只有 5-0。两侧都要参与计数。
 
-    Old chain `page_avg or books_avg` picked page_avg alone, so 5-0 could never
-    contribute a positive gap. Hand-computed: page_avg 1-0=6.0 vs jc 5.0 -> +1 (counted);
-    books_avg 5-0=60.0 vs jc 50.0 -> +10 (counted). Union count = 2, old count = 1.
+    口径是**市短**（市均 < 竞彩），所以这里把赔率给成市均更低的形状：
+    page_avg 1-0=4.0 vs jc 5.0 → 市短（计入）；
+    books_avg 5-0=40.0 vs jc 50.0 → 市短（计入）。
+    并集 = 2；老写法 `page_avg or books_avg` 只读 page_avg，5-0 永远进不来 → 1。
     """
     app = _app()
     source = {
-        'correct_score_page_avg': {'1-0': 6.0},
-        'correct_score_books_avg': {'5-0': 60.0},
+        'correct_score_page_avg': {'1-0': 4.0},
+        'correct_score_books_avg': {'5-0': 40.0},
         'correct_score_jc_official': {'1-0': 5.0, '5-0': 50.0},
     }
-    assert _quiet(app._positive_mkt_gap_count, source) == 2
+    assert _quiet(app._market_short_count, source) == 2
 
 
-def test_positive_mkt_gap_count_reads_both_jc_copies() -> None:
-    """The 竞彩 side has the same rule: the official copy must not hide jc_score_odds.
+def test_market_short_count_reads_both_jc_copies() -> None:
+    """竞彩侧同理：官方那份不能把 `jc_score_odds` 遮住。
 
-    page_avg has 1-0 and 5-0. jc official only quotes 1-0; jc_score_odds only 5-0.
-    Hand-computed: 1-0 6.0 vs 5.0 -> +1; 5-0 60.0 vs 50.0 -> +10. Union = 2.
-    With the old `official = a or b`, 5-0 had no jc value and was skipped -> 1.
+    page_avg 有 1-0 与 5-0。jc 官方只报价 1-0，`jc_score_odds` 只报价 5-0。
+    page_avg 1-0=4.0 vs 5.0 → 市短；5-0=40.0 vs 50.0 → 市短。并集 = 2。
+    老写法 `official = a or b` 时 5-0 拿不到竞彩价、判不出方向 → 1。
     """
     app = _app()
     source = {
-        'correct_score_page_avg': {'1-0': 6.0, '5-0': 60.0},
+        'correct_score_page_avg': {'1-0': 4.0, '5-0': 40.0},
         'correct_score_jc_official': {'1-0': 5.0},
         'jc_score_odds': {'5-0': 50.0},
     }
-    assert _quiet(app._positive_mkt_gap_count, source) == 2
+    assert _quiet(app._market_short_count, source) == 2
 
 
 def test_pool31_rows_read_both_jc_copies_at_every_call_site() -> None:

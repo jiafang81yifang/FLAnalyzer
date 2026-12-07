@@ -122,14 +122,30 @@ def test_case_a_heerenveen_shape_never_picks_zero_zero() -> None:
 
 
 def test_case_a_gate_is_recorded_not_silent() -> None:
-    """被换下的比分与它的概率必须写进日志——不许静默改写。"""
+    """首位 0-0 必须被挡下，且任何替换都要留痕；不许静默改写名次。
+
+    ## 为什么这条不再断言「闸门把 0-0 换下来」
+
+    旧实现里，只要 `market_short_dirs` / `market_heat_dirs` 有一个是空的，
+    `run_critical_matrix` 就把**整个第五步**的输入喂空——包括调用方明明给了的
+    `market_short_scores`。于是 1-1 的 +60「市短盲区黄金比分」被丢掉，0-0 靠
+    +35 独占首位，再由合理性闸门把 0-0 换下来。**闸门在替一个适配层缺陷兜底**。
+
+    现在只清「真缺」的那几格（`market_short_dirs`），调用方给的
+    `market_short_scores` 照常生效，1-1 的 +60 还在，它本来就该是第一。
+    最终结论与旧路径一致（首选 1-1、主推 平），但不再需要闸门出手——
+    所以这条改成断言**不变量**：0-0 不得成为首选；若闸门真的换了首位，
+    就必须留下被换下者与概率。这样既守住原意，也不再依赖某一条兜底路径。
+    """
     out = _run(1.055, 2.617, 3.5, HERENVEEN_HOT, HERENVEEN_SHORT, 'away_win', 'away', '1-2')
+    assert out['首选波胆'] != '0-0', out['完整推演排序'][:3]
     gate = out.get('plausibility_gate') or {}
-    assert gate.get('demoted') == '0-0', gate
-    assert gate.get('promoted') == out['首选波胆'], gate
-    text = '\n'.join(out['五阶绞杀日志'])
-    assert '[合理性闸门]' in text, text
-    assert '0-0' in text and '2.54%' in text, text
+    if gate.get('demoted'):
+        # 换了首位就必须留痕：被换下者、它的池内概率、接任者都在。
+        assert gate.get('promoted') == out['首选波胆'], gate
+        text = '\n'.join(out['五阶绞杀日志'])
+        assert '[合理性闸门]' in text, text
+        assert gate['demoted'] in text, text
     # 报告面不许出现裸「首选」（只许 `首选波胆` 这类确切短语）：
     # `scripts/scan_report_surfaces.py` 的措辞扫描会把它算成违规。
     for line in out['五阶绞杀日志']:
@@ -138,12 +154,27 @@ def test_case_a_gate_is_recorded_not_silent() -> None:
 
 
 def test_case_a_raw_ranking_is_preserved_for_audit() -> None:
-    """引擎原样排序必须原封不动留着：闸门只换首位，不删不改分数。"""
+    """引擎原样排序必须原封不动留着：闸门只换首位，不删不改分数。
+
+    ## 为什么这里不再断言 `raw[0] == '0-0'`
+
+    `raw` 保留的是引擎**原样**那一份，它长什么样取决于喂给引擎的入参。
+    旧实现会因为缺 `market_short_dirs` 而把 `market_short_scores` 一起清空，
+    于是 0-0 靠 +35 登顶、再由闸门换下来——`raw[0] == '0-0'` 是那条缺陷
+    路径的副产物。现在只清真缺的那几格，1-1 的 +60 正常生效，引擎首位本来
+    就是 1-1，闸门无需出手。
+
+    真正要守的不变量与入参无关：`raw` 与最终排序是**同一个比分集合、同一批
+    分数**，只可能换了顺序。这一条照旧钉死。
+    """
     out = _run(1.055, 2.617, 3.5, HERENVEEN_HOT, HERENVEEN_SHORT, 'away_win', 'away', '1-2')
     raw = out.get('完整推演排序_raw') or []
-    assert raw and raw[0][0] == '0-0', raw
+    assert raw, '引擎原样排序必须留档'
     # 同一个比分集合、同一批分数，只换了顺序
     assert sorted(raw) == sorted(out['完整推演排序']), (raw, out['完整推演排序'])
+    # 闸门没有换首位时，两份必须逐位一致（没有「静默改写」）。
+    if not (out.get('plausibility_gate') or {}).get('demoted'):
+        assert raw == list(out['完整推演排序']), (raw, out['完整推演排序'])
 
 
 # --------------------------------------------------------------------------- #

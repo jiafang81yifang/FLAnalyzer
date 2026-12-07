@@ -3095,13 +3095,6 @@ def merge_cs31(
         'complete': len(scores) == 31,
         'row_count': len(scores),
     }
-    if value is None:
-        return False
-    if isinstance(value, str):
-        return bool(value.strip())
-    if isinstance(value, (list, tuple, dict, set)):
-        return bool(value)
-    return True
 
 
 def seed_mobile_ah_ou_books(record: dict[str, Any], pack: dict[str, Any] | None = None) -> dict[str, Any]:
