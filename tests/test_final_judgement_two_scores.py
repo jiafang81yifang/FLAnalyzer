@@ -90,8 +90,11 @@ def test_all_four_fields_form_a_complete_judgement() -> None:
     assert j['source'] == {
         'primary_score': 'critical_matrix',
         'secondary_score': 'critical_matrix',
+        # 引擎的 `主推赛果` 与比分推出的方向一致（都是「平」），所以标签仍是引擎；
+        # 不一致时它会变成 `derived_from_primary`（见第 8 节）。
         'direction': 'critical_matrix',
-        'ou': 'over_under_engine',
+        # 大小球**只从比分推**：`over_under_engine` 这一档已随本轮修复下线。
+        'ou': 'score_vs_line',
     }
     lines = j['lines']
     assert len(lines) == 5, lines
@@ -100,7 +103,7 @@ def test_all_four_fields_form_a_complete_judgement() -> None:
     assert lines[1] == ' 次选比分: 1-0'
     assert lines[2] == ' 主推方向: 平'
     assert lines[3] == ' 大小球　: 小（盘口 3.50）'
-    assert lines[4] == ' 来源: 比分=五阶绞杀 / 方向=五阶绞杀 / 大小球=OverUnderEngine'
+    assert lines[4] == ' 来源: 比分=五阶绞杀 / 方向=五阶绞杀 / 大小球=比分×盘口线'
 
 
 def test_full_section_has_the_head_line_and_five_rows() -> None:
@@ -181,7 +184,7 @@ def test_direction_cannot_be_derived_without_a_primary_score() -> None:
     assert j['direction'] == ''
     assert 'direction' in j['missing']
     row = next(ln for ln in j['lines'] if '主推方向' in ln)
-    assert '未形成' in row and '反推' in row
+    assert '未形成' in row and '首选比分' in row
 
 
 # --------------------------------------------------------------------------- #
@@ -287,28 +290,33 @@ def test_arbitration_box_still_uses_the_passed_second_when_no_judgement() -> Non
 
 
 # --------------------------------------------------------------------------- #
-# 8. 方向只有一处出处
+# 8. 方向与比分恒等：**比分赢**，引擎那一路降级为参考
 # --------------------------------------------------------------------------- #
-def test_engine_direction_is_never_overwritten_by_the_derivation() -> None:
-    """引擎给了方向，就不许用比分反推覆盖它（那会造第二套方向来源）。"""
-    # 首选 0-0（反推是「平」），引擎却说「负」：必须保留引擎的「负」。
+def test_direction_always_follows_the_primary_score() -> None:
+    """首选 0-0（方向「平」），引擎的 `主推赛果` 却说「负」：结论必须是「平」。
+
+    用户 2026-12-07 的裁决：三格由同一个比分派生，构造上不许打架。引擎的
+    `主推赛果` 因此**不再是结论的来源**——它与比分推出的方向不一致时，另起一行
+    说明（`lock_note` 之外的 engine 侧说明由 `source` 自报），结论永远跟比分走。
+    """
     j = BUILD(_cm(主推赛果='负', 首选波胆='0-0', 次选波胆='1-0'), _arb(), 2.5)
-    assert j['direction'] == '负'
-    assert j['source']['direction'] == 'critical_matrix'
+    assert j['direction'] == '平', j
+    assert j['source']['direction'] == 'derived_from_primary', j['source']
     row = next(ln for ln in j['lines'] if '主推方向' in ln)
-    assert '反推' not in row
-    assert '方向=五阶绞杀' in '\n'.join(j['lines'])
+    assert '由首选比分反推' in row, row
 
 
 def test_direction_has_exactly_one_source_in_the_assembly_code() -> None:
-    """装配代码里方向只有一条取值链：引擎 → 反推，没有第二处改写。"""
+    """装配代码里方向只有**一条**取值链：首选比分，没有第二处改写。"""
     source = (ROOT / 'blade_deepseek_pipeline.py').read_text(encoding='utf-8')
     start = source.index('def build_final_judgement(')
     end = source.index('def _fj_ou_text(')
     body = source[start:end]
-    assert body.count("judgement['direction'] =") == 2, body
-    assert "cm.get('主推赛果')" in body
-    assert "'derived_from_primary'" in body
+    # 只有一处赋值，且它读的是 `verdict_from_score`（比分派生的唯一出处）。
+    assert body.count("judgement['direction'] =") == 1, body
+    assert "_from_score.get('wdl')" in body, body
+    # 引擎的 `主推赛果` 不再参与结论：它最多用来判断 source 标签。
+    assert "judgement['direction'] = _cm_dir" not in body, body
 
 
 # --------------------------------------------------------------------------- #

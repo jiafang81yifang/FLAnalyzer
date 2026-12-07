@@ -81,6 +81,27 @@ def _import_runtime() -> tuple[Any, Any, Any, Any]:
     return pipe, tgt, sm, engine
 
 
+def _import_app() -> Any:
+    """汇总卡（`_batch_result_card_from_payload`）住在应用层，单独懒加载。
+
+    1000 组里 A7 每条都要过一遍汇总卡，所以只 import 一次（放在模块级缓存里）。
+    导入失败返回 None，A7 据此**跳过**并把原因写进缺陷——绝不静默当作通过。
+    """
+    global _APP
+    if _APP is not None:
+        return _APP
+    boot = io.StringIO()
+    with contextlib.redirect_stdout(boot), contextlib.redirect_stderr(boot):
+        try:
+            _APP = importlib.import_module('app_v84_hermes')
+        except Exception:  # noqa: BLE001 - 导入失败由调用方如实报缺
+            _APP = None
+    return _APP
+
+
+_APP: Any = None
+
+
 PIPE, TGT, SM, ENGINE = _import_runtime()
 DSA = PIPE.DeepSeekAnalyzer
 JC_OPTIONS = tuple(PIPE.JCZQ_ALL_OPTIONS)
@@ -1110,6 +1131,130 @@ def check_no_silent_degradation(assembled: dict[str, Any]) -> list[Defect]:
     return out
 
 
+def check_summary_card(case: Case, assembled: dict[str, Any]) -> list[Defect]:
+    """A7：全场比分预判汇总卡的三格必须真的算出来，且大小球与首选比分不许打架。
+
+    实机（r15，`361cf02`）五场全是：
+      `🔴胜平负 未出` / `🔴大小球 大球`（003，大小盘 3.0）/
+      `🔴概率面 胜未出 / 平未出 / 负未出`
+
+    根因两条，都在汇总装配层：
+
+      1. 卡读的 `payload['direction_lock']` 与 `payload['score_prob_matrix']`
+         **全仓没有生产者**（只有读侧）。所以三格永远写「未出」。
+      2. 大小球来自 λ 泊松概率面、首选比分来自五阶绞杀池，两条独立计算之间
+         没有交叉校验，于是 003 出现「判大球、首选 0-0」。
+
+    本判据只看**卡自己**（不重新实现装配），因此它红的唯一原因就是这两条：
+
+      7.1 有锁 / 有 31 表理论列时，三格不许是**无原因**的「未出」；
+      7.2 大小球结论与首选比分方向相反时，卡里必须带披露（来源不同 + 差异）；
+      7.3 自洽时不许画蛇添足地写「反向」（误报守卫）。
+    """
+    out: list[Defect] = []
+    app = _import_app()
+    if app is None:
+        return [Defect('A7', '汇总装配层不可导入（app_v84_hermes）')]
+    card_fn = getattr(app, '_batch_result_card_from_payload', None)
+    if not callable(card_fn):
+        return [Defect('A7', '汇总卡入口 `_batch_result_card_from_payload` 不存在')]
+
+    rec = assembled['rec']
+    pack = assembled['pack']
+    cm = assembled['cm']
+    first = str(cm.get('首选波胆') or '') if cm.get('available') else ''
+    second = str(cm.get('次选波胆') or '') if cm.get('available') else ''
+    # payload 与生产同形：31 表 + 六盘口板。板上的 `ou_line` 是「用户能核对的
+    # 那一处」，F1 要求印刷与推导都用它——所以必须把它带进来，否则 A7 的
+    # 「印的线 == 用的线」等于在空输入上自我验证。
+    payload = {'theo_mkt_31_pack': pack}
+    six_rec = rec.get('six_market_mobile') if isinstance(rec.get('six_market_mobile'), dict) else {}
+    if six_rec.get('ou_line') is not None:
+        payload['cross_market_board'] = {
+            'ou_line': six_rec.get('ou_line'),
+            'six_market_mobile': dict(six_rec),
+        }
+    if rec.get('ou_line') is not None:
+        payload['ou_line'] = rec.get('ou_line')
+    sink = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+            card = card_fn(rec, payload, first_score=first, second_score=second)
+    except Exception as exc:  # noqa: BLE001 - 崩溃本身就是判据
+        return [Defect('A7', f'汇总卡崩溃 {type(exc).__name__}: {exc}')]
+    # 概率面三向份额由 `_wdl_pct_from_card(card)` 在 `_summary_card_defects` 里现取，
+    # 这里不再重复算一份（重复就会是第二个答案）。
+
+    # 三格同源 / 静默缺数 / 结论格里印矛盾 / 印的线 == 用的线 / 概率面 argmax
+    # 这五组判据与反证共用同一份实现（`_summary_card_defects`），避免两处判据分叉。
+    out.extend(_summary_card_defects(rec, pack, cm, first, card))
+
+    # 7.3 λ 与比分推出的结论相反时，「模型概率面」那一行必须出现且写明以谁为准。
+    model_ou = str(rec.get('predicted_ou') or rec.get('big_small') or '').strip()
+    derived_ou = str(card.get('ou') or '').strip()
+    model_head = '大' if model_ou.startswith('大') else ('小' if model_ou.startswith('小') else '')
+    if model_head and derived_ou in ('大', '小') and model_head != derived_ou:
+        note = str(card.get('model_note') or '')
+        if '模型概率面' not in note:
+            out.append(Defect(
+                'A7', f'λ 判 {model_head} 而比分推 {derived_ou}，却没有模型概率面说明'))
+        elif '以比分预判为准' not in note:
+            out.append(Defect('A7', f'模型概率面说明没写以谁为准：{note!r}'))
+    elif (
+        model_head and model_head == derived_ou
+        and str(card.get('model_note') or '').strip()
+    ):
+        # 一致时不许画蛇添足——多印一行会让读者以为有分歧。
+        out.append(Defect('A7', 'λ 与比分结论一致却写了模型概率面说明'))
+
+    # 7.4 方向锁与比分不一致时同样另起一行，且结论仍跟比分。
+    lock = rec.get('direction_lock')
+    if isinstance(lock, dict) and lock.get('locked') and lock.get('direction') in ('胜', '平', '负'):
+        lock_dir = str(lock.get('direction'))
+        if (
+            derived_ou and str(card.get('direction') or '') not in (lock_dir, '')
+            and not str(card.get('lock_note') or '').strip()
+        ):
+            out.append(Defect(
+                'A7', f'锁 {lock_dir} 与结论 {card.get("direction")} 不一致但无说明'))
+        elif str(card.get('direction') or '') == lock_dir and str(card.get('lock_note') or '').strip():
+            out.append(Defect('A7', '锁与结论一致却写了方向锁说明'))
+    return out
+
+
+def _wdl_pct_from_card(card: dict) -> dict[str, float]:
+    """从汇总卡的「模型概率面」那一行反解析出三向份额 `{'胜':..,'平':..,'负':..}`。
+
+    卡自己是唯一真相：判据拿它渲染出来的数去核 argmax，而不是另算一遍——
+    另算就会给出第二个答案，判据本身也就失去了意义。
+    解析不出来时返回空 dict（调用方的 argmax 会如实说「缺数」）。
+    """
+    text = str(card.get('prob') or '')
+    out: dict[str, float] = {}
+    for lab in ('胜', '平', '负'):
+        match = re.search(rf'{lab}\s*(\d+(?:\.\d+)?)%', text)
+        if match:
+            try:
+                out[lab] = float(match.group(1))
+            except (TypeError, ValueError):
+                return {}
+    return out if len(out) == 3 else {}
+
+
+def _card_line(rec: dict, card: dict) -> float | None:
+    """取这一场的盘口线：与卡自己用的那一条同源（`derived.line` 优先）。"""
+    derived = card.get('derived') if isinstance(card.get('derived'), dict) else {}
+    line = derived.get('line')
+    if line is not None:
+        return line
+    for raw in (rec.get('ou_line'),):
+        try:
+            return float(raw)
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return None
+
+
 def check_case(case: Case) -> tuple[list[Defect], dict[str, Any] | None]:
     """跑一组并返回 (缺陷, 中间量)。
 
@@ -1134,6 +1279,7 @@ def check_case(case: Case) -> tuple[list[Defect], dict[str, Any] | None]:
     defects.extend(check_identities(text, assembled['pack'], case, assembled))
     defects.extend(check_direction_lock(case, assembled))
     defects.extend(check_no_silent_degradation(assembled))
+    defects.extend(check_summary_card(case, assembled))
     return defects, assembled
 
 
@@ -1246,7 +1392,322 @@ def self_test() -> list[str]:
                                            'scores': ['0-1', '1-2']}}
     _expect('A6', check_direction_lock(claim_case, claim_asm), '锁未收窄却宣称已收窄')
 
+    # R9 汇总卡：实机那三格「未出」必须让 A7 变红。
+    #     实机的形状是「数据都在、字段没人写」：把生产者临时摘掉（等价于 master
+    #     的读侧孤岛），A7 必须看得见三格静默未出。锁与理论列都给足，
+    #     所以 A7 不能靠「本来就没数据」蒙混过去。
+    app = _import_app()
+    live_case = Case(
+        index=0, seed=SEED_BASE, lam_h=1.85, lam_a=1.35, ou_line=3.0,
+        over_odds=1.95, asian=0.0, jc_handicap=0, table_shape='hot_many',
+        lock_direction='胜', boundary='diff_zero', home='A', away='B',
+        market={}, jc={}, provenance={}, lock_scores=['2-0', '1-0'],
+    )
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        live_pack = _pack(live_case)
+    live_asm = {
+        'rec': {
+            'predicted_score': '0-0', 'second_score': '0-1',
+            'predicted_ou': '大球', 'ou_line': 3.0,
+            'direction_lock': {'locked': True, 'direction': '胜',
+                               'scores': ['2-0', '1-0']},
+        },
+        'pack': live_pack,
+        'cm': {'available': True, '首选波胆': '0-0', '次选波胆': '0-1'},
+    }
+    keep_producer = getattr(app, '_ensure_summary_card_sources', None) if app is not None else None
+    if keep_producer is not None:
+        try:
+            app._ensure_summary_card_sources = lambda payload, rec: payload
+            _expect('A7', check_summary_card(live_case, live_asm),
+                    '汇总卡三格静默未出（master 的读侧孤岛形状）')
+        finally:
+            app._ensure_summary_card_sources = keep_producer
+
+    # R10 三格不同源：把大小球格改成 λ 那一套的判决（=master 的行为），
+    #     A7 必须看得见「大小球与首选比分推出的值不等」。
+    conflict_case = Case(
+        index=0, seed=SEED_BASE, lam_h=1.85, lam_a=1.35, ou_line=3.0,
+        over_odds=1.95, asian=0.0, jc_handicap=0, table_shape='hot_many',
+        lock_direction='none', boundary='diff_zero', home='A', away='B',
+        market={}, jc={}, provenance={},
+    )
+    conflict_asm = {
+        'rec': {'predicted_score': '0-0', 'second_score': '0-1',
+                'predicted_ou': '大球', 'ou_line': 3.0},
+        'pack': {'rows': [], 'available': False},
+        'cm': {'available': True, '首选波胆': '0-0', '次选波胆': '0-1'},
+    }
+    original = getattr(app, '_summary_ou_text', None) if app is not None else None
+    if original is not None:
+        # 临时把大小球格换回「λ 判决」——这正是修前的形状（判大球、首选 0-0）。
+        try:
+            app._summary_ou_text = lambda *a, **k: '大球'
+            _expect('A7', check_summary_card(conflict_case, conflict_asm),
+                    '大小球与首选比分不同源（修前形状）')
+        finally:
+            app._summary_ou_text = original
+
+    # R11 结论格里印矛盾：把「（大球，与首选反向…）」这种旧写法塞回方向格，
+    #     A7 的 7.2 必须看得见。这是上一轮被用户否掉的那种输出。
+    planted = getattr(app, '_summary_direction_text', None) if app is not None else None
+    if planted is not None:
+        try:
+            app._summary_direction_text = lambda *a, **k: '平反向 vs 首选总进球 0 < 3'
+            _expect('A7', check_summary_card(conflict_case, conflict_asm),
+                    '结论格里印了矛盾说明')
+        finally:
+            app._summary_direction_text = planted
+
+    # R12 λ 与比分相反却没有「模型概率面」那一行：把说明抹掉，A7 必须红。
+    note_attr = getattr(app, '_summary_model_note', None) if app is not None else None
+    if note_attr is not None:
+        try:
+            app._summary_model_note = lambda *a, **k: ''
+            _expect('A7', check_summary_card(conflict_case, conflict_asm),
+                    'λ 与比分相反但没有模型概率面说明')
+        finally:
+            app._summary_model_note = note_attr
+
+    # R13 印 A 判 B（F1）：直接造一张**印的线与推导用的线分叉**的卡，
+    #     看 A7 的 7.5 判据是不是真的看得见。
+    #
+    #     为什么不走真实装配：修复后两条链已合成一条，正常路径再也造不出这个
+    #     分叉——那正是修复的目的。反证要证明的是**判据有牙**，所以直接给判据
+    #     喂一张修前形状的卡（others 印 3.0、derived.line 是 2.5、结论按 2.5
+    #     判成「大」，而按 3.0 应是「走」）。
+    f1_case = Case(
+        index=0, seed=SEED_BASE, lam_h=1.85, lam_a=1.35, ou_line=2.5,
+        over_odds=1.95, asian=0.0, jc_handicap=0, table_shape='hot_many',
+        lock_direction='none', boundary='diff_zero', home='A', away='B',
+        market={}, jc={}, provenance={},
+    )
+    f1_asm = {
+        'rec': {'predicted_score': '3-0', 'second_score': '2-0',
+                'predicted_ou': '大球', 'ou_line': 2.5,
+                'six_market_mobile': {'ou_line': 2.5}},
+        'pack': {'rows': [], 'available': False},
+        'cm': {'available': True, '首选波胆': '3-0', '次选波胆': '2-0'},
+    }
+    planted_card = {
+        'direction': '胜', 'ou': '大', 'prob': '未出（原因：31 表未形成）',
+        'first': '3-0', 'second': '2-0',
+        'others': '亚盘0.25｜大小盘3｜总进球3@3.35',
+        'model_note': '', 'lock_note': '', 'prob_note': '',
+        'derived': {'line': 2.5, 'line_source': 'rec.ou_line',
+                    'line_candidates': {'rec.ou_line': 2.5,
+                                        'cross_market_board.six_market_mobile.ou_line': 3.0},
+                    'wdl': '胜', 'goals': 3, 'ou': '大'},
+    }
+    _expect('A7', _a7_on_card(f1_case, f1_asm, planted_card),
+            '印的盘口线与推导用的线分叉（印 A 判 B）')
+
+    # R14 概率面 argmax 与结论不一致却没有说明行（F2）。
+    #     用一份**真的 31 表**（理论列齐全），首选 0-0（→平）而 λ 的 argmax 是胜。
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        real_pack = _pack(Case(
+            index=0, seed=SEED_BASE, lam_h=1.85, lam_a=1.35, ou_line=3.0,
+            over_odds=1.95, asian=0.0, jc_handicap=0, table_shape='hot_many',
+            lock_direction='none', boundary='diff_zero', home='A', away='B',
+            market={}, jc={}, provenance={},
+        ))
+    f2_case = Case(
+        index=0, seed=SEED_BASE, lam_h=1.85, lam_a=1.35, ou_line=3.0,
+        over_odds=1.95, asian=0.0, jc_handicap=0, table_shape='hot_many',
+        lock_direction='none', boundary='diff_zero', home='A', away='B',
+        market={}, jc={}, provenance={},
+    )
+    f2_asm = {
+        'rec': {'predicted_score': '0-0', 'second_score': '0-1',
+                'predicted_ou': '大球', 'ou_line': 3.0,
+                'six_market_mobile': {'ou_line': 3.0}},
+        'pack': real_pack,
+        'cm': {'available': True, '首选波胆': '0-0', '次选波胆': '0-1'},
+    }
+    prob_note_attr = getattr(app, '_summary_prob_note', None) if app is not None else None
+    if prob_note_attr is not None:
+        try:
+            app._summary_prob_note = lambda *a, **k: ''
+            _expect('A7', check_summary_card(f2_case, f2_asm),
+                    '概率面 argmax 与结论不一致但没有说明行')
+        finally:
+            app._summary_prob_note = prob_note_attr
+
+    # R15 无锁却说「方向锁」（F 的第三处，`build_final_judgement` 侧的措辞硬错）。
+    #     直接造一张修前形状的卡：场上有比分（方向来自比分），但 prob_note 却把
+    #     一个不存在的东西当成冲突对象说「与方向锁的平不一致」。
+    no_lock_case = Case(
+        index=0, seed=SEED_BASE, lam_h=1.85, lam_a=1.35, ou_line=3.0,
+        over_odds=1.95, asian=0.0, jc_handicap=0, table_shape='hot_many',
+        lock_direction='none', boundary='diff_zero', home='A', away='B',
+        market={}, jc={}, provenance={},
+    )
+    no_lock_asm = {
+        'rec': {'predicted_score': '0-0', 'second_score': '0-1',
+                'predicted_ou': '大球', 'ou_line': 3.0,
+                'six_market_mobile': {'ou_line': 3.0}},   # 刻意没有 direction_lock
+        'pack': real_pack,
+        'cm': {'available': True, '首选波胆': '0-0', '次选波胆': '0-1'},
+    }
+    planted_no_lock = {
+        'direction': '平', 'ou': '小',
+        'prob': '胜49.24% / 平22.68% / 负28.08%',
+        'first': '0-0', 'second': '0-1',
+        'others': '大小盘3',
+        'model_note': '', 'lock_note': '',
+        'prob_note': '（模型概率面最高方向：胜49.24%，与方向锁的平不一致，仅作参考）',
+        'derived': {'line': 3.0, 'line_source': 'rec.ou_line',
+                    'line_candidates': {'rec.ou_line': 3.0},
+                    'wdl': '平', 'goals': 0, 'ou': '小'},
+    }
+    _expect('A7', _a7_on_card(no_lock_case, no_lock_asm, planted_no_lock),
+            '没有方向锁却说「与方向锁的X不一致」')
     return problems
+
+
+def _a7_on_card(case: Case, assembled: dict[str, Any], card: dict[str, Any]) -> list[Defect]:
+    """用一份**已构造好的卡**跑 A7 的全部子判据。
+
+    反证要能绕开「重新装配一遍」——否则植入的缺陷会被重新装配覆盖掉，
+    反证看起来总是「没红」。这里把 A7 里对卡的判据抽出来复用。
+    """
+    rec = assembled.get('rec') or {}
+    pack = assembled.get('pack') or {}
+    cm = assembled.get('cm') or {}
+    first = str(cm.get('首选波胆') or '') if cm.get('available') else ''
+    return _summary_card_defects(rec, pack, cm, first, card)
+
+
+def _summary_card_defects(rec: dict, pack: dict, cm: dict,
+                          first: str, card: dict) -> list[Defect]:
+    """A7 判据里只依赖「rec/pack/cm + 一张卡」的那部分（供正常路径与反证共用）。"""
+    out: list[Defect] = []
+    for key in ('direction', 'prob', 'ou'):
+        text = str(card.get(key) or '').strip()
+        if not text:
+            out.append(Defect('A7', f'汇总卡 {key} 为空'))
+            continue
+        if '未出' in text and '原因' not in text:
+            out.append(Defect('A7', f'汇总卡 {key} 静默未出：{text!r}'))
+
+    derive = getattr(DSA, 'verdict_from_score', None)
+    if callable(derive) and first:
+        expected = derive(first, _card_line(rec, card))
+        if (
+            expected.get('wdl') in ('胜', '平', '负')
+            and str(card.get('direction') or '') != expected['wdl']
+        ):
+            out.append(Defect(
+                'A7', f'胜平负 {card.get("direction")!r} != 首选 {first} 推出的 '
+                      f'{expected["wdl"]!r}（三格不同源）'))
+        if (
+            expected.get('ou') in ('大', '小', '走')
+            and str(card.get('ou') or '') != expected['ou']
+        ):
+            out.append(Defect(
+                'A7', f'大小球 {card.get("ou")!r} != 首选 {first} 总进球 '
+                      f'{expected.get("goals")} vs 盘口 {expected.get("line")} 推出的 '
+                      f'{expected["ou"]!r}（三格不同源）'))
+
+    theory_rows = [
+        r for r in (pack.get('rows') or [])
+        if isinstance(r, dict) and isinstance(r.get('theory'), (int, float))
+    ]
+    if theory_rows:
+        pcts = re.findall(r'(\d+\.\d+)%', str(card.get('prob') or ''))
+        if len(pcts) != 3:
+            out.append(Defect('A7', f'概率面未算出三向份额：{card.get("prob")!r}'))
+
+    for key in ('direction', 'ou'):
+        text = str(card.get(key) or '')
+        for token in ('反向', '来源不同'):
+            if token in text:
+                out.append(Defect('A7', f'{key} 格里印了矛盾说明 {token!r}：{text!r}'))
+
+    derived = card.get('derived') if isinstance(card.get('derived'), dict) else {}
+    used_line = derived.get('line')
+    printed = ''
+    for bit in str(card.get('others') or '').split('｜'):
+        if bit.startswith('大小盘'):
+            printed = bit[len('大小盘'):]
+            break
+    if used_line is not None:
+        if not printed:
+            out.append(Defect(
+                'A7', f'推导用了盘口 {used_line} 却没印出来（其他赛果={card.get("others")!r}）'))
+        else:
+            try:
+                printed_num = float(printed)
+            except (TypeError, ValueError, OverflowError):
+                printed_num = None
+            if printed_num is None or abs(printed_num - float(used_line)) > 1e-9:
+                out.append(Defect(
+                    'A7', f'印的盘口线 {printed!r} != 推导用的 {used_line!r}（印 A 判 B）'))
+        if callable(derive) and first:
+            recheck = derive(first, used_line)
+            if (
+                recheck.get('ou') in ('大', '小', '走')
+                and str(card.get('ou') or '') != recheck['ou']
+            ):
+                out.append(Defect(
+                    'A7', f'结论 {card.get("ou")!r} 不是按 line={used_line} 算的'
+                          f'（该线应为 {recheck["ou"]!r}）'))
+
+    argmax_fn = getattr(DSA, 'prob_argmax_direction', None)
+    if callable(argmax_fn):
+        info = argmax_fn(_wdl_pct_from_card(card))
+        # 比较基准是**报告上印出来的那个方向**——读者看到的就是它，而不是
+        # 「比分推出的方向」。没有首选比分时卡上的方向来自方向锁，那时读者
+        # 照样看到「胜平负 胜」紧跟「概率面 负87.62%」，这一处同样要有说明；
+        # 只是措辞不能写「以比分预判为准」（场上没有比分），由实现按来源选。
+        reported_dir = str(card.get('direction') or '')
+        note = str(card.get('prob_note') or '')
+        if (
+            info.get('available') and not info.get('tie')
+            and info.get('direction') in ('胜', '平', '负')
+            and reported_dir in ('胜', '平', '负')
+            and info['direction'] != reported_dir
+        ):
+            if '模型概率面最高方向' not in note:
+                out.append(Defect(
+                    'A7', f'概率面 argmax={info["direction"]} 而报告方向={reported_dir}，'
+                          '但没有说明行'))
+            elif not ('以比分预判为准' in note or '仅作参考' in note):
+                out.append(Defect('A7', f'概率面说明没写以谁为准：{note!r}'))
+            else:
+                # 没有首选比分时写「以比分预判为准」是假话：那一格来自方向锁。
+                derived_dir = ''
+                if callable(derive) and first:
+                    derived_dir = str(derive(first, _card_line(rec, card)).get('wdl') or '')
+                if not derived_dir and '以比分预判为准' in note:
+                    out.append(Defect(
+                        'A7', f'没有首选比分却写「以比分预判为准」：{note!r}'))
+        elif note.strip():
+            out.append(Defect(
+                'A7', f'argmax={info.get("direction")!r}（tie={info.get("tie")}）'
+                      f'与报告方向 {reported_dir!r} 无分歧却写了概率面说明：{note!r}'))
+
+    # 7.7 **没有方向锁时，任何说明行都不许提「方向锁」。**
+    #
+    # `build_final_judgement` 曾经拿 `source['direction']` 当「方向从哪来」的判据，
+    # 而那个字段的语义是「谁先给出这个值」——引擎的主推赛果本来就由首选波胆反推，
+    # 于是它恒为 `critical_matrix`，三元式恒走 else 分支，把一场**没有锁**的比赛
+    # 说成「与方向锁的平不一致」。读者无从核对一个不存在的东西。
+    #
+    # 判据：rec 上没有一把真锁（`locked` 且方向合法）时，三行说明里出现「方向锁」
+    # 就是假话。有锁的场次不拦（那时提锁是对的）。
+    raw_lock = rec.get('direction_lock')
+    has_real_lock = (
+        isinstance(raw_lock, dict) and raw_lock.get('locked')
+        and raw_lock.get('direction') in ('胜', '平', '负')
+    )
+    if not has_real_lock:
+        for key in ('model_note', 'lock_note', 'prob_note'):
+            text = str(card.get(key) or '')
+            if '方向锁' in text:
+                out.append(Defect(
+                    'A7', f'本场没有方向锁，{key} 却说「方向锁」：{text!r}'))
+    return out
 
 
 
