@@ -2849,7 +2849,14 @@ def build_final_judgement(critical_matrix: Any, arbitration_result: Any, ou_line
 
     Returns:
         `{'available', 'primary_score', 'secondary_score', 'direction', 'ou',
-        'missing', 'missing_detail', 'source', 'lines', 'model_note', 'lock_note'}`。
+        'missing', 'missing_detail', 'source', 'lines', 'model_note', 'lock_note',
+        'prob_note', 'direction_basis'}`。
+
+    **`source['direction']` 不能拿来判断「方向从哪来」**：它的语义是「这个值由谁
+    **先**给出」——引擎的 `主推赛果` 与比分推出的方向相同时记 `critical_matrix`，
+    不同时才记 `derived_from_primary`。而引擎的 `主推赛果` 本来就是由首选波胆反推的，
+    所以两者恒等、`source['direction']` 恒为 `critical_matrix`。要问「有没有比分
+    可推」请读 `direction_basis`（`'score'` / `'lock'`）。
 
     取值优先级（每一步都记进 `source`）：
 
@@ -2954,8 +2961,21 @@ def build_final_judgement(critical_matrix: Any, arbitration_result: Any, ou_line
     judgement['ou_line'] = _line
 
     _from_score = verdict_from_score(primary, _line)
+    # `direction_basis`：这个方向**是怎么来的**——`'score'` 表示由首选比分推出，
+    # `'lock'` 表示没有比分可推、这一格是空的（留给调用方/展示层退回方向锁）。
+    #
+    # 它跟 `source['direction']` 是**两个不同的问题**，绝不能混用：
+    #   * `source['direction']` 回答「这个值由谁**先**给出」——引擎的 `主推赛果`
+    #     与比分推出的方向相同时记 `critical_matrix`，不同时记 `derived_from_primary`。
+    #     而引擎的 `主推赛果` 本身就是由首选波胆反推的（引擎里 `res_map[primary_res]`），
+    #     所以它**永远等于**比分推出的方向，`source['direction']` 因此不会透露
+    #     「方向从哪来」。拿它判措辞会恒走 else 分支，把一个没有方向锁的场次说成
+    #     「与方向锁的X不一致」。
+    #   * `direction_basis` 回答「有没有比分可以推出方向」，这是措辞唯一该问的问题。
+    direction_basis = 'lock'
     if _from_score.get('wdl') in ('胜', '平', '负'):
         judgement['direction'] = _from_score['wdl']
+        direction_basis = 'score'
         source['direction'] = (
             'derived_from_primary' if not (
                 cm_ok and str(cm.get('主推赛果') or '').strip() == _from_score['wdl']
@@ -2997,12 +3017,19 @@ def build_final_judgement(critical_matrix: Any, arbitration_result: Any, ou_line
     # 概率面三向 argmax 与比分推出的方向不一致时，也补一句说明。这是第三条
     # 「两个数并排」的形态：胜平负=首选比分的方向，概率面=λ 三向份额，两者本可
     # 不同，但读者看到「平」紧跟「胜49% 最高」会问为什么——标源不够，要说明。
-    # `direction` 由首选比分推出时，说明里写「以比分预判为准」；没有首选比分、
-    # 方向退回方向锁时，只能写「仅作参考」——那时场上没有比分可预判。
+    #
+    # 措辞按 `direction_basis` 判，**不用 `source['direction']`**（见③上方的注释：
+    # 那个字段的语义是「谁先给出这个值」，恒为 `critical_matrix`，拿它判措辞会把
+    # 没有锁的场次说成「与方向锁的X不一致」）。而且 `format_probability_reference_note`
+    # 在拿不到锁方向时会自己退回「以比分预判为准」——所以这里只在**真的**由锁
+    # 兜底时才传 `'lock'`。
     judgement['prob_note'] = format_probability_reference_note(
         prob_wdl_pct, judgement['direction'],
-        'score' if judgement['source'].get('direction') == 'derived_from_primary' else 'lock',
+        direction_basis,
+        lock_direction=lock_direction,
     )
+    # 显式带出去供审计：方向是怎么来的（`source` 回答的是另一个问题）。
+    judgement['direction_basis'] = direction_basis
 
     # ---- 汇总 ------------------------------------------------------------
     judgement['missing'] = [f for f in FINAL_JUDGEMENT_FIELDS if not judgement.get(f)]
@@ -3063,7 +3090,8 @@ def prob_argmax_direction(wdl_pct: Any) -> dict[str, Any]:
 
 
 def format_probability_reference_note(wdl_pct: Any, derived_direction: Any,
-                                      direction_source: str = 'score') -> str:
+                                      direction_source: str = 'score',
+                                      lock_direction: Any = '') -> str:
     """概率面最高方向与**报告上那个方向**不一致时的那一行说明；否则空串。
 
     **这一行与大小球那条说明是同一问题的另一个面，但不是同一种错**：
@@ -3075,13 +3103,14 @@ def format_probability_reference_note(wdl_pct: Any, derived_direction: Any,
     所以这里**不改结论**，只补一句说明，否则读者看到「平」紧跟「胜49.24% 最高」
     会问「为什么说平却胜的概率最高」。
 
-    `direction_source` 决定这句话怎么落到「以谁为准」上，**不能一律写「以比分
-    预判为准」**：
+    `direction_source` 只有两种合法落点，且**必须与事实相符**：
 
       * `'score'`：那个方向由首选比分推出 → 「与首选比分推出的X不一致，以比分预判为准」；
-      * `'lock'`：没有首选比分，方向退回**方向锁** → 「与方向锁的X不一致，仅作参考」。
-        这里若照抄「以比分预判为准」就是**假话**——场上根本没有比分可预判。
-        但「胜平负 胜」紧跟「概率面 负87.62%」仍然要说明，否则读者还是要问为什么。
+      * `'lock'`：没有首选比分、方向来自**方向锁** → 「与方向锁的X不一致，仅作参考」。
+
+    `'lock'` 需要 `lock_direction` 是胜/平/负才算数：**锁不存在时绝不提「方向锁」**。
+    这是本函数唯一一条「宁可说少、不可说假」的守卫——没有锁的场次写「与方向锁的
+    X不一致」是把一个不存在的东西说成冲突对象，读者无从核对。
 
     不出现的情形（都刻意保持安静）：
       * 缺数 / 三向不全 / argmax 算不出来；
@@ -3102,7 +3131,9 @@ def format_probability_reference_note(wdl_pct: Any, derived_direction: Any,
         pct_text = f'{float(pct):.2f}%'
     except (TypeError, ValueError):
         pct_text = ''
-    if str(direction_source or '') == 'lock':
+    lock = str(lock_direction or '').strip()
+    lock_exists = str(direction_source or '') == 'lock' and lock in ('胜', '平', '负')
+    if lock_exists:
         tail = f'与方向锁的{derived}不一致，仅作参考'
     else:
         tail = f'与首选比分推出的{derived}不一致，以比分预判为准'
@@ -3275,10 +3306,11 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def format_probability_reference_note(wdl_pct: Any, derived_direction: Any,
-                                          direction_source: str = 'score') -> str:
+                                          direction_source: str = 'score',
+                                          lock_direction: Any = '') -> str:
         """概率面 argmax 与报告上的方向不一致时的那一行说明；一致时为空。"""
         return format_probability_reference_note(
-            wdl_pct, derived_direction, direction_source,
+            wdl_pct, derived_direction, direction_source, lock_direction,
         )
 
     @staticmethod

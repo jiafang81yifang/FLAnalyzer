@@ -1532,6 +1532,36 @@ def self_test() -> list[str]:
                     '概率面 argmax 与结论不一致但没有说明行')
         finally:
             app._summary_prob_note = prob_note_attr
+
+    # R15 无锁却说「方向锁」（F 的第三处，`build_final_judgement` 侧的措辞硬错）。
+    #     直接造一张修前形状的卡：场上有比分（方向来自比分），但 prob_note 却把
+    #     一个不存在的东西当成冲突对象说「与方向锁的平不一致」。
+    no_lock_case = Case(
+        index=0, seed=SEED_BASE, lam_h=1.85, lam_a=1.35, ou_line=3.0,
+        over_odds=1.95, asian=0.0, jc_handicap=0, table_shape='hot_many',
+        lock_direction='none', boundary='diff_zero', home='A', away='B',
+        market={}, jc={}, provenance={},
+    )
+    no_lock_asm = {
+        'rec': {'predicted_score': '0-0', 'second_score': '0-1',
+                'predicted_ou': '大球', 'ou_line': 3.0,
+                'six_market_mobile': {'ou_line': 3.0}},   # 刻意没有 direction_lock
+        'pack': real_pack,
+        'cm': {'available': True, '首选波胆': '0-0', '次选波胆': '0-1'},
+    }
+    planted_no_lock = {
+        'direction': '平', 'ou': '小',
+        'prob': '胜49.24% / 平22.68% / 负28.08%',
+        'first': '0-0', 'second': '0-1',
+        'others': '大小盘3',
+        'model_note': '', 'lock_note': '',
+        'prob_note': '（模型概率面最高方向：胜49.24%，与方向锁的平不一致，仅作参考）',
+        'derived': {'line': 3.0, 'line_source': 'rec.ou_line',
+                    'line_candidates': {'rec.ou_line': 3.0},
+                    'wdl': '平', 'goals': 0, 'ou': '小'},
+    }
+    _expect('A7', _a7_on_card(no_lock_case, no_lock_asm, planted_no_lock),
+            '没有方向锁却说「与方向锁的X不一致」')
     return problems
 
 
@@ -1656,6 +1686,27 @@ def _summary_card_defects(rec: dict, pack: dict, cm: dict,
             out.append(Defect(
                 'A7', f'argmax={info.get("direction")!r}（tie={info.get("tie")}）'
                       f'与报告方向 {reported_dir!r} 无分歧却写了概率面说明：{note!r}'))
+
+    # 7.7 **没有方向锁时，任何说明行都不许提「方向锁」。**
+    #
+    # `build_final_judgement` 曾经拿 `source['direction']` 当「方向从哪来」的判据，
+    # 而那个字段的语义是「谁先给出这个值」——引擎的主推赛果本来就由首选波胆反推，
+    # 于是它恒为 `critical_matrix`，三元式恒走 else 分支，把一场**没有锁**的比赛
+    # 说成「与方向锁的平不一致」。读者无从核对一个不存在的东西。
+    #
+    # 判据：rec 上没有一把真锁（`locked` 且方向合法）时，三行说明里出现「方向锁」
+    # 就是假话。有锁的场次不拦（那时提锁是对的）。
+    raw_lock = rec.get('direction_lock')
+    has_real_lock = (
+        isinstance(raw_lock, dict) and raw_lock.get('locked')
+        and raw_lock.get('direction') in ('胜', '平', '负')
+    )
+    if not has_real_lock:
+        for key in ('model_note', 'lock_note', 'prob_note'):
+            text = str(card.get(key) or '')
+            if '方向锁' in text:
+                out.append(Defect(
+                    'A7', f'本场没有方向锁，{key} 却说「方向锁」：{text!r}'))
     return out
 
 

@@ -477,6 +477,78 @@ def test_prob_note_says_lock_when_the_direction_came_from_the_lock() -> None:
     assert '仅作参考' in note, note
 
 
+def test_prob_note_never_mentions_a_lock_that_does_not_exist() -> None:
+    """无锁 + 引擎主推赛果==比分方向 + argmax≠方向 → 不许出现「方向锁」。
+
+    这是 `source['direction']` 被误用当判据的现场：引擎的 `主推赛果` 本来就由首选
+    波胆反推，所以只要比分推出来的方向与它一致，`source['direction']` 里就**没有**
+    「方向从哪来」这一层信息——修前的三元式因此恒走 else 分支，把一场**根本没有
+    方向锁**的比赛说成「与方向锁的平不一致」。
+    """
+    # 引擎主推赛果与比分推出的方向一致（都用「平」），且**不传任何锁**。
+    j = BUILD(_cm(主推赛果='平'), {}, 3.0, prob_wdl_pct=PCT_003)
+    assert j['direction'] == '平', j
+    assert j['source']['direction'] == 'critical_matrix', j['source']
+    assert j['direction_basis'] == 'score', j        # 方向确实是比分推出来的
+    note = j['prob_note']
+    assert note, j
+    assert '方向锁' not in note, f'无锁场次却说「方向锁」：{note!r}'
+    assert '以比分预判为准' in note, note
+
+
+def test_direction_basis_is_score_when_the_engine_matches_the_score() -> None:
+    """`direction_basis` 与 `source['direction']` 回答两个不同问题，不许混用。"""
+    # 引擎主推赛果与比分推出的方向**相同**（都是「平」）→ source 记引擎，basis 仍是 score
+    j = BUILD(_cm(主推赛果='平'), {}, 3.0)
+    assert j['source']['direction'] == 'critical_matrix', j['source']
+    assert j['direction_basis'] == 'score', j
+    # 引擎主推赛果为空 → source 记 derived，basis 仍是 score
+    j2 = BUILD(_cm(主推赛果=''), {}, 3.0)
+    assert j2['source']['direction'] == 'derived_from_primary', j2['source']
+    assert j2['direction_basis'] == 'score', j2
+    # 引擎主推赛果与比分方向不同 → source 记 derived；**这正是修前让三元式走错的形状**
+    j3 = BUILD(_cm(主推赛果='胜'), {}, 3.0)
+    assert j3['source']['direction'] == 'derived_from_primary', j3['source']
+    assert j3['direction_basis'] == 'score', j3
+    # 没有首选比分 → basis 是 lock（这一格根本没有方向可推）
+    j4 = BUILD(_cm(首选波胆='', 次选波胆=''), {}, 3.0)
+    assert j4['direction'] == '', j4
+    assert j4['direction_basis'] == 'lock', j4
+
+
+def test_lock_and_prob_notes_agree_on_which_direction_the_lock_is() -> None:
+    """两句说明里提到的锁方向必须一致——修前出现「锁=胜」配「与方向锁的平」。"""
+    j = BUILD(_cm(), {}, 3.0, lock_direction='胜', prob_wdl_pct=PCT_003)
+    assert j['lock_note'], j
+    assert j['prob_note'], j
+    # lock_note 说的是「方向锁为 胜」；prob_note 若提到方向锁，指的必须是同一个「胜」。
+    assert '方向锁为 胜' in j['lock_note'], j['lock_note']
+    if '方向锁' in j['prob_note']:
+        assert '方向锁的胜' in j['prob_note'], (
+            f'prob_note 把锁方向说成别的字：{j["prob_note"]!r} vs {j["lock_note"]!r}'
+        )
+    # 两句里出现的方向字面量不许互相矛盾（除比对对象本身）。
+    assert '方向锁的平' not in j['prob_note'], j['prob_note']
+
+
+def test_lock_absent_means_no_lock_note_and_no_lock_wording() -> None:
+    """无锁时 `lock_note` 必须为空串（这条已有，防回退）。"""
+    j = BUILD(_cm(), {}, 3.0, prob_wdl_pct=PCT_003)
+    assert j['lock_note'] == '', j
+
+
+def test_prob_note_falls_back_to_score_wording_when_lock_is_unusable() -> None:
+    """锁不存在 / 锁方向不是三向时，即使请求 'lock' 措辞也不许提「方向锁」。"""
+    # 锁给了一个非三向的值 → 判据自己退回比分措辞
+    assert '方向锁' not in pipe.format_probability_reference_note(
+        PCT_003, '平', 'lock', 'unknown')
+    assert '方向锁' not in pipe.format_probability_reference_note(
+        PCT_003, '平', 'lock', '')
+    # 真的给了三向锁才说方向锁
+    assert '方向锁的平' in pipe.format_probability_reference_note(
+        PCT_003, '平', 'lock', '胜')
+
+
 def test_final_judgement_carries_the_prob_note_as_a_separate_line() -> None:
     """F2-d：【最终判定】走同一条判据，且说明**另起一行**。"""
     pct = {'胜': 49.24, '平': 22.68, '负': 28.08}
@@ -496,6 +568,10 @@ def test_final_judgement_carries_the_prob_note_as_a_separate_line() -> None:
 # --------------------------------------------------------------------------- #
 # G 最终判定块走同一条不变式（报告里不只有汇总卡）
 # --------------------------------------------------------------------------- #
+#: 003 形状的三向份额：argmax 是「胜」，而首选 0-0 推出的方向是「平」。
+PCT_003 = {'胜': 49.24, '平': 22.68, '负': 28.08}
+
+
 def _cm(**extra) -> dict:
     base = {
         'available': True, '主推赛果': '胜', '首选波胆': '0-0', '次选波胆': '0-1',
