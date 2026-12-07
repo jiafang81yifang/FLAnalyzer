@@ -192,6 +192,69 @@ def test_thread_join_runs_before_the_cwd_snapshot() -> None:
     )
 
 
+def test_conftest_tolerates_pytest_own_cache_dir(tmp_path: Path) -> None:
+    """`.pytest_cache/` 在仓库根出现时不许把测试判红——它不是测试的产物。
+
+    缺陷形态：pytest 的 `Cache` 按需建 `.pytest_cache/`（`cachedir.mkdir()`
+    在第一次用到缓存时才调），全新 checkout 第一次跑 pytest 时它正好落在
+    某个用例的 teardown 窗口里，`_isolate_cwd_writes` 就把那次运行判成
+    `ERROR ... 在仓库根目录留下了文件：['.pytest_cache']`——并归因到当时
+    恰好在跑的那个用例上，正是本 fixture 要防的误归因。
+
+    用**子进程跑真实 conftest**（不是它的副本），探针在测试体里真的建这个
+    目录：conftest 必须放行（不判红），且**不能**把它当残留删掉——删了缓存
+    下次访问还得重建。真正的产物仍要被点名，见下一条。
+    """
+    probe = tmp_path / 'test_makes_pytest_cache.py'
+    probe.write_text(
+        'from pathlib import Path\n'
+        '\n'
+        'def test_creates_pytest_cache_in_repo_root():\n'
+        '    root = Path(__file__).resolve().parents[1]\n'
+        '    (root / ".pytest_cache").mkdir(exist_ok=True)\n',
+        encoding='utf-8',
+    )
+    proc = _run_probe(probe)
+    assert proc.returncode == 0, (
+        'conftest 把 pytest 自己的 `.pytest_cache/` 当成了测试产物；'
+        '全新 checkout 首跑就会因此红一次\n'
+        f'stdout={proc.stdout[-2000:]}\nstderr={proc.stderr[-2000:]}'
+    )
+    # 放行（不是删除）：`created` 只含**未**放行的名字，清理循环也只走它们。
+    # 删掉 pytest 自己的缓存目录会让缓存在下一次访问时重建，属于帮倒忙。
+    assert (ROOT / '.pytest_cache').exists(), (
+        'conftest 把 `.pytest_cache/` 连带清理了；它该被放行而不是被删'
+    )
+
+
+def test_conftest_still_reports_a_real_test_debris_file(tmp_path: Path) -> None:
+    """放行 `.pytest_cache` 不许把这条守卫整个架空：真产物仍要点名。
+
+    反证：把 `_ALLOWED_ROOT_WRITES` 放宽成「仓库根什么都允许」，这条会红
+    ——`_isolate_cwd_writes` 只该对 pytest 自己的缓存目录让路。
+    """
+    probe = tmp_path / 'test_writes_real_debris.py'
+    probe.write_text(
+        'from pathlib import Path\n'
+        '\n'
+        'def test_writes_a_program_output_into_repo_root():\n'
+        '    root = Path(__file__).resolve().parents[1]\n'
+        '    (root / "probe_debris_after_cache_allow.json").write_text("x", encoding="utf-8")\n',
+        encoding='utf-8',
+    )
+    proc = _run_probe(probe)
+    assert proc.returncode != 0, (
+        '放行 `.pytest_cache` 之后，真正写进仓库根的产物文件不再被判红了\n'
+        f'stdout={proc.stdout[-2000:]}'
+    )
+    assert 'probe_debris_after_cache_allow.json' in (proc.stdout + proc.stderr), (
+        f'报错信息没有点名真实产物文件：{proc.stdout[-2000:]}{proc.stderr[-2000:]}'
+    )
+    assert not (ROOT / 'probe_debris_after_cache_allow.json').exists(), (
+        'conftest 报了红但没清理残留'
+    )
+
+
 # --------------------------------------------------------------------------- #
 # 4. 归因必须指向**写入者**，不是之后恰好正在跑的测试
 # --------------------------------------------------------------------------- #
