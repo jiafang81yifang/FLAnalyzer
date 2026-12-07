@@ -5474,17 +5474,33 @@ class DeepSeekAnalyzer:
         # 「引擎输出 = 报告输出 = 落盘输出」始终是同一对象，不需要任何后处理
         # 去把它改回锁内（那种后处理就是第三个「产出主推」的地方）。
         _lock_applied = ''
+        # `matrix_direction_lock` 的四个失败 reason + 「读锁抛异常」必须与
+        # 「本场本来就没锁」分开：两者在下游都让池不变、都不印方向锁行，读者
+        # 无法分辨「你下了锁但没生效」和「这场没锁」。所以失败时把原因留在这里，
+        # 报告据此单印一行；成功时它是空串，报告一个字都不多加。
+        _lock_unreadable = ''
         _lock_payload = kwargs.get('direction_lock')
         if isinstance(_lock_payload, dict) and _lock_payload:
             try:
                 _lk = DeepSeekAnalyzer.matrix_direction_lock(_lock_payload)
-            except Exception:  # noqa: BLE001 - 锁读不出来就不收窄
+            except Exception as _lk_err:  # noqa: BLE001 - 锁读不出来就不收窄，但必须留痕
                 _lk = {}
+                _lock_unreadable = f'lock_read_error:{type(_lk_err).__name__}'
+            if not _lock_unreadable and not _lk.get('locked'):
+                # 四个 reason 都是既有契约（`payload_not_a_dict` /
+                # `direction_not_wdl:<值>` / `no_derivation_rule` /
+                # `no_lock_in_payload`），原样带出去，不另造一套码。
+                _lock_unreadable = str(_lk.get('reason') or 'lock_unreadable')
             _lk_dir = str(_lk.get('direction') or '') if _lk.get('locked') else ''
             # `matrix_direction_lock` 的 `direction` 已经是 胜/平/负（不是
             # home/draw/away）。以前这里多套了一层 {'home': '胜'} 映射，于是
             # 读出来恒为空、方向锁形同不存在。
             _lk_wdl = _lk_dir if _lk_dir in ('胜', '平', '负') else ''
+            if not _lk_wdl and not _lock_unreadable:
+                # locked 为真、方向却不在胜平负：契约上不该出现（
+                # `matrix_direction_lock` 已经把这种载荷判成
+                # `direction_not_wdl:<值>`），真出现了也要留痕。
+                _lock_unreadable = f'direction_not_wdl:{_lk_dir or "empty"}'
             if _lk_wdl:
                 _kept = [
                     sc for sc in ctx_dict['candidates_15']
@@ -5768,6 +5784,9 @@ class DeepSeekAnalyzer:
             'score_funding': dict(built.get('score_funding') or {}),
             'cs31_report': dict(built.get('cs31_report') or {}),
             'direction_lock_applied': _lock_applied,
+            # 锁解析失败的原因码（四个既有 reason 之一，或 `lock_read_error:<类型>`）。
+            # 空串 = 没传锁 / 锁读得出来。非空时池一定没收窄，报告另印一行。
+            'direction_lock_unreadable': _lock_unreadable,
             # 三项计数共振：五个键原样进 payload，供复盘与 TG 报告消费。
             # `weight_bonus` 只记录、**不参与引擎打分**（理由见
             # `build_three_counts_resonance` 与 PR body 的「加在哪里」一节）。
@@ -5986,6 +6005,37 @@ class DeepSeekAnalyzer:
             else:
                 lines.append(
                     f' 方向锁={_lock_applied}（已作为候选池入参收窄，不事后改写）'
+                )
+        elif r.get('direction_lock_unreadable'):
+            # 有锁、但锁读不出来，且**不能**写成「本场未启用锁」：读者会以为
+            # 这场本来就没有锁。真正的事实是「你下了锁，这次没生效」，必须点名
+            # 原因码（四个既有 reason 之一，读锁抛异常时是 `lock_read_error:<类型>`）。
+            #
+            # 四种 reason 分两类说，因为它们是两件事：
+            #   * `payload_not_a_dict` / `direction_not_wdl:<值>` / 读锁抛异常
+            #     = **锁在、但读不出来**：这是要报警的形态；
+            #   * `no_lock_in_payload` / `no_derivation_rule`
+            #     = 载荷里**本来就没有可用的锁**，那是正常状态，只是要说明白
+            #       为什么这次不收窄，同样不许沉默。
+            _why = str(r.get('direction_lock_unreadable'))
+            _label = {
+                'payload_not_a_dict': '载荷不是字典',
+                'no_lock_in_payload': '载荷里没有方向锁',
+                'no_derivation_rule': '没有可用的推导规则',
+            }.get(_why, '')
+            if _why.startswith('direction_not_wdl'):
+                _label = '锁里的方向不是胜/平/负'
+            elif _why.startswith('lock_read_error'):
+                _label = '读锁抛异常'
+            if _why in ('no_lock_in_payload', 'no_derivation_rule'):
+                lines.append(
+                    f' 方向锁未启用：{_label or "载荷里没有可用的方向锁"}（{_why}），'
+                    '候选池按原样参与五刀，本次结论不由锁方向约束'
+                )
+            else:
+                lines.append(
+                    f' 方向锁未生效：锁读不出来（{_why}，{_label or "原因未登记"}），'
+                    '候选池原样保留，本次结论没有按锁的方向收窄'
                 )
 
         # 三项计数共振：`trigger_review_alert=True` 时 `alert_message` **逐字**成段；
@@ -8527,10 +8577,28 @@ class DeepSeekAnalyzer:
 
         The lock state is already inside the payload that `lookup_direction_lock_payload`
         returns (`{'direction_lock': {'locked', 'direction', 'scores'}}`), so no
-        threshold is needed here — the allowed scores come from the payload.
+        threshold is needed here — the substitutions come from the payload.
         A score already in the locked direction keeps its position; a score
         outside it is replaced by the best unused locked score, and removed when
         the lock has no spare. Without a lock the pair is only normalised.
+
+        ## `scores` 的语义：同向推荐清单，不是允许全集
+
+        锁里 `scores` 的语义是「**这个方向的推荐比分**」，不是「本场允许出现的
+        比分全集」。本仓的既定语义是「锁只按**方向**收窄候选池」
+        （`run_critical_matrix` 的 `_kept` 只比 `_score_wdl`），所以候选池里
+        任何**同向**比分都是合法产出，即使它不在 `scores` 清单里。
+
+        因此这里只在**跨方向**时动手：`0-2` 是负向、锁是负 → 它原位保留，哪怕
+        锁的清单只有 `['0-1']`（`snap_score_pair('0-2','0-1', 锁负/scores=['0-1'])`
+        返回 `('0-2','0-1')`，`0-2` 不被替换）。清单真正的用途是**跨方向的备用**，
+        它不是「允许集合」。
+
+        清单仍然是唯一取值来源的两处，都不与上面那条冲突：
+          * 跨方向替换（`1-0` 在锁负下被换成清单里的负向比分）；
+          * 整对都空（`''/''`）：那时没有任何「合法产出」可保留，只能用清单填。
+            这一档是 P13（「未形成」被锁填成「已形成」）的现场，本函数不改它——
+            那是调用点该不该传锁的问题，不是吸附该不该动手的问题。
         """
         out = [_norm_score(first), _norm_score(second)]
         if not isinstance(lock_payload, dict):
@@ -8544,17 +8612,26 @@ class DeepSeekAnalyzer:
         allowed = [_norm_score(s) for s in (lock.get('scores') or []) if str(s or '').strip()]
         allowed = [s for s in allowed if _score_wdl(s) == direction]
 
+        # 两趟，不是一趟。理由：同向比分是**合法产出**，它的位置不能被「先来的
+        # 异向比分」抢走备用而挤没。以前的单趟循环按位置顺序处理，于是
+        # `('1-0','0-1')` 配 `scores=['0-1','0-2']` 会变成 `('0-1','')`：异向的
+        # `1-0` 先用掉 `0-1`，轮到 `0-1` 时它已被用过，`dict.fromkeys` 把它去重成
+        # 一个，一对合法的同向候选被压成单个。两趟之后 `0-1` 先在原位保留，
+        # 异向那一位再去拿剩下没被占用的备用。
+        reserved = [token if _score_wdl(token) == direction else '' for token in out]
+        used = {token for token in reserved if token}
         snapped: list[str] = []
-        for token in out:
+        for token, keep in zip(out, reserved):
             if not token:
                 continue
-            if _score_wdl(token) == direction:
-                snapped.append(token)
+            if keep:
+                snapped.append(keep)
                 continue
             # outside the lock: take the first still-unused locked score
-            spare = next((s for s in allowed if s not in snapped), '')
+            spare = next((s for s in allowed if s not in used), '')
             if spare:
                 snapped.append(spare)
+                used.add(spare)
         # a lock with no usable scores must not empty the answer: keep the input
         if allowed and not snapped:
             snapped = allowed[:2]
