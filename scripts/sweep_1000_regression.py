@@ -1182,15 +1182,29 @@ def check_summary_card(case: Case, assembled: dict[str, Any]) -> list[Defect]:
         if '未出' in text and '原因' not in text:
             out.append(Defect('A7', f'汇总卡 {key} 静默未出：{text!r}'))
 
-    # 7.1b 有锁时方向必须是锁的方向（不是「未出」）。
-    lock = rec.get('direction_lock')
-    if (
-        isinstance(lock, dict) and lock.get('locked')
-        and lock.get('direction') in ('胜', '平', '负')
-        and card.get('direction') != lock.get('direction')
-    ):
-        out.append(Defect(
-            'A7', f'有锁 {lock.get("direction")} 但汇总卡方向={card.get("direction")!r}'))
+    # 7.1b **三格由同一个比分派生**——本判据的核心，替换旧的「有锁必须是锁方向」。
+    #
+    # 旧判据要求「有锁时方向 == 锁的方向」，在新契约下是**错的**：比分赢，锁只
+    # 作参考。所以这里改成问 `verdict_from_score`：卡上的胜平负/大小球必须与
+    # 「首选比分推出的那两个值」逐字相等。任一不等就是混用了两套来源。
+    derive = getattr(DSA, 'verdict_from_score', None)
+    if callable(derive) and first:
+        expected = derive(first, _card_line(rec, card))
+        if (
+            expected.get('wdl') in ('胜', '平', '负')
+            and str(card.get('direction') or '') != expected['wdl']
+        ):
+            out.append(Defect(
+                'A7', f'胜平负 {card.get("direction")!r} != 首选 {first} 推出的 '
+                      f'{expected["wdl"]!r}（三格不同源）'))
+        if (
+            expected.get('ou') in ('大', '小', '走')
+            and str(card.get('ou') or '') != expected['ou']
+        ):
+            out.append(Defect(
+                'A7', f'大小球 {card.get("ou")!r} != 首选 {first} 总进球 '
+                      f'{expected.get("goals")} vs 盘口 {expected.get("line")} 推出的 '
+                      f'{expected["ou"]!r}（三格不同源）'))
 
     # 7.1c 31 表有理论列时概率面必须算出三个百分比。
     theory_rows = [
@@ -1202,21 +1216,60 @@ def check_summary_card(case: Case, assembled: dict[str, Any]) -> list[Defect]:
         if len(pcts) != 3:
             out.append(Defect('A7', f'概率面未算出三向份额：{card.get("prob")!r}'))
 
-    # 7.2 / 7.3 大小球与首选比分的交叉校验。
-    line = rec.get('ou_line')
-    check = getattr(DSA, 'score_ou_conflict', None)
-    if callable(check) and first:
-        verdict_text = str(card.get('ou') or '')
-        head = '大' if verdict_text.startswith('大') else ('小' if verdict_text.startswith('小') else '')
-        result = check(head, [first, second], line)
-        disclosed = ('反向' in verdict_text) or ('来源不同' in verdict_text)
-        if result.get('conflict') and not disclosed:
+    # 7.2 结论格里不许出现「把矛盾印进结论」的写法。
+    for key in ('direction', 'ou'):
+        text = str(card.get(key) or '')
+        for token in ('反向', '来源不同'):
+            if token in text:
+                out.append(Defect(
+                    'A7', f'{key} 格里印了矛盾说明 {token!r}：{text!r}'))
+
+    # 7.3 λ 与比分推出的结论相反时，「模型概率面」那一行必须出现且写明以谁为准。
+    model_ou = str(rec.get('predicted_ou') or rec.get('big_small') or '').strip()
+    derived_ou = str(card.get('ou') or '').strip()
+    model_head = '大' if model_ou.startswith('大') else ('小' if model_ou.startswith('小') else '')
+    if model_head and derived_ou in ('大', '小') and model_head != derived_ou:
+        note = str(card.get('model_note') or '')
+        if '模型概率面' not in note:
             out.append(Defect(
-                'A7', f'大小球「{verdict_text}」与首选 {first} 反向但未披露（盘口 {line}）'))
-        if not result.get('conflict') and disclosed:
+                'A7', f'λ 判 {model_head} 而比分推 {derived_ou}，但没有模型概率面说明'))
+        elif '以比分预判为准' not in note:
+            out.append(Defect('A7', f'模型概率面说明没写以谁为准：{note!r}'))
+    elif (
+        model_head and model_head == derived_ou
+        and str(card.get('model_note') or '').strip()
+    ):
+        # 一致时不许画蛇添足——多印一行会让读者以为有分歧。
+        out.append(Defect('A7', 'λ 与比分结论一致却写了模型概率面说明'))
+
+
+    # 7.4 方向锁与比分不一致时同样另起一行，且结论仍跟比分。
+    lock = rec.get('direction_lock')
+    if isinstance(lock, dict) and lock.get('locked') and lock.get('direction') in ('胜', '平', '负'):
+        lock_dir = str(lock.get('direction'))
+        if (
+            derived_ou and str(card.get('direction') or '') not in (lock_dir, '')
+            and not str(card.get('lock_note') or '').strip()
+        ):
             out.append(Defect(
-                'A7', f'大小球「{verdict_text}」与首选 {first} 自洽却写了反向说明'))
+                'A7', f'锁 {lock_dir} 与结论 {card.get("direction")} 不一致但无说明'))
+        elif str(card.get('direction') or '') == lock_dir and str(card.get('lock_note') or '').strip():
+            out.append(Defect('A7', '锁与结论一致却写了方向锁说明'))
     return out
+
+
+def _card_line(rec: dict, card: dict) -> float | None:
+    """取这一场的盘口线：与卡自己用的那一条同源（`derived.line` 优先）。"""
+    derived = card.get('derived') if isinstance(card.get('derived'), dict) else {}
+    line = derived.get('line')
+    if line is not None:
+        return line
+    for raw in (rec.get('ou_line'),):
+        try:
+            return float(raw)
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return None
 
 
 def check_case(case: Case) -> tuple[list[Defect], dict[str, Any] | None]:
@@ -1388,7 +1441,8 @@ def self_test() -> list[str]:
         finally:
             app._ensure_summary_card_sources = keep_producer
 
-    # R10 大小球与首选比分反向却不披露：把卡里的大小球格改回裸结论。
+    # R10 三格不同源：把大小球格改成 λ 那一套的判决（=master 的行为），
+    #     A7 必须看得见「大小球与首选比分推出的值不等」。
     conflict_case = Case(
         index=0, seed=SEED_BASE, lam_h=1.85, lam_a=1.35, ou_line=3.0,
         over_odds=1.95, asian=0.0, jc_handicap=0, table_shape='hot_many',
@@ -1403,13 +1457,34 @@ def self_test() -> list[str]:
     }
     original = getattr(app, '_summary_ou_text', None) if app is not None else None
     if original is not None:
-        # 临时把披露抹掉：卡只写裸结论，A7 必须看得见「打架」。
+        # 临时把大小球格换回「λ 判决」——这正是修前的形状（判大球、首选 0-0）。
         try:
             app._summary_ou_text = lambda *a, **k: '大球'
             _expect('A7', check_summary_card(conflict_case, conflict_asm),
-                    '大小球与首选比分反向且未披露')
+                    '大小球与首选比分不同源（修前形状）')
         finally:
             app._summary_ou_text = original
+
+    # R11 结论格里印矛盾：把「（大球，与首选反向…）」这种旧写法塞回方向格，
+    #     A7 的 7.2 必须看得见。这是上一轮被用户否掉的那种输出。
+    planted = getattr(app, '_summary_direction_text', None) if app is not None else None
+    if planted is not None:
+        try:
+            app._summary_direction_text = lambda *a, **k: '平反向 vs 首选总进球 0 < 3'
+            _expect('A7', check_summary_card(conflict_case, conflict_asm),
+                    '结论格里印了矛盾说明')
+        finally:
+            app._summary_direction_text = planted
+
+    # R12 λ 与比分相反却没有「模型概率面」那一行：把说明抹掉，A7 必须红。
+    note_attr = getattr(app, '_summary_model_note', None) if app is not None else None
+    if note_attr is not None:
+        try:
+            app._summary_model_note = lambda *a, **k: ''
+            _expect('A7', check_summary_card(conflict_case, conflict_asm),
+                    'λ 与比分相反但没有模型概率面说明')
+        finally:
+            app._summary_model_note = note_attr
     return problems
 
 
