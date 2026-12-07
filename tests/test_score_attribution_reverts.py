@@ -147,8 +147,10 @@ def test_collapsing_the_critical_review_turns_the_guard_red() -> None:
 def test_a_second_diff_rule_in_the_attributor_turns_the_guard_red() -> None:
     """按差的符号重切组（覆盖显式分组）→ 行为守卫必须红。"""
     _expect_red(
-        [("        diff = float(diff)\n        out['available'] = True",
-          "        diff = float(diff)\n        out['in_hot'] = diff > 0\n"
+        # `diff` 现在是展示值、判据值叫 `exact`（未取整）。坏法不变：
+        # 按符号重切组，覆盖包里给的显式分组。
+        [("        diff = float(exact)\n        out['available'] = True",
+          "        diff = float(exact)\n        out['in_hot'] = diff > 0\n"
           + "        out['in_short'] = diff < 0\n        out['available'] = True")],
         'test_attribution_honours_explicit_groups_over_the_diff_sign',
         'second_diff_rule',

@@ -86,8 +86,9 @@ def test_hardcoded_only_hot_turns_the_guard_red() -> None:
 # --------------------------------------------------------------------------- #
 def test_keeping_summary_buckets_turns_the_guard_red() -> None:
     module = _mutated(
-        [("            if opposite and r.get('wdl') == opposite and '其它' not in str(r['score'])",
-          "            if opposite and r.get('wdl') == opposite")],
+        # 「剔除汇总格」这条规则已收口到 `_is_other_bucket`（两种「其它/其他」
+        # 写法都要认），所以坏法改成「把判据放宽成恒真」。
+        [("            and not _is_other_bucket(r['score'])", "")],
         'mut_keep_other',
     )
     with pytest.raises(AssertionError):
@@ -146,8 +147,8 @@ def test_union_with_edge_items_turns_the_guard_red() -> None:
 # --------------------------------------------------------------------------- #
 def test_not_equal_candidate_rule_turns_the_sample_guard_red() -> None:
     module = _mutated(
-        [("            if opposite and r.get('wdl') == opposite and '其它' not in str(r['score'])",
-          "            if hot_dir and r.get('wdl') != hot_dir and '其它' not in str(r['score'])")],
+        [("            if opposite and r.get('wdl') == opposite",
+          "            if hot_dir and r.get('wdl') != hot_dir")],
         'mut_not_equal_candidates',
     )
     with pytest.raises(AssertionError):

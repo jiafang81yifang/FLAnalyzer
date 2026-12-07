@@ -125,8 +125,11 @@ def test_truncated_short_list_turns_the_count_guard_red() -> None:
 def test_flipped_short_predicate_turns_the_guards_red() -> None:
     """共用判据里 `diff < 0` → `diff > 0`：市短变成市热，计数与样本锚全红。"""
     module = _mutated_module(
-        [("            elif diff < 0:\n                short.append(row)",
-          "            elif diff > 0:\n                short.append(row)")],
+        # 判据已收口到 `_diff_bucket`（`split_hot_short` 不再自己写 `diff < 0`），
+        # 所以反证改成「把 short 分桶换成 hot 分桶」——坏法与原来等价：市短项
+        # 被塞进市热，计数与样本锚必须红。
+        [("            elif bucket == 'short':\n                short.append(row)",
+          "            elif bucket == 'short':\n                hot.append(row)")],
         'mut_short_pred',
     )
     # 判据反过来后市短变空、市热变两组，结论与首选出处都会跟着翻。
@@ -138,8 +141,8 @@ def test_flipped_short_predicate_turns_the_guards_red() -> None:
 def test_flipped_hot_predicate_turns_the_guards_red() -> None:
     """共用判据里 `diff > 0` → `diff < 0`：市热变成市短，同样必须红。"""
     module = _mutated_module(
-        [("            if diff > 0:\n                hot.append(row)",
-          "            if diff < 0:\n                hot.append(row)")],
+        [("            elif bucket == 'hot':\n                hot.append(row)",
+          "            elif bucket == 'hot':\n                short.append(row)")],
         'mut_hot_pred',
     )
     with pytest.raises(AssertionError):
@@ -196,8 +199,10 @@ def test_wrong_hot_sort_turns_the_order_guard_red() -> None:
 # --------------------------------------------------------------------------- #
 def test_probability_difference_turns_the_raw_odds_guard_red() -> None:
     module = _mutated_module(
-        [("diff = round(market - jc, 2) if market is not None and jc is not None else None",
-          "diff = round(100.0 / market - 100.0 / jc, 2) "
+        # `diff` 已是展示值、判据值是 `diff_exact`；两处都换成隐含概率差，
+        # 否则判据仍读原始赔率差、守卫抓不住。
+        [("exact = market - jc if market is not None and jc is not None else None",
+          "exact = (100.0 / market - 100.0 / jc) "
           "if market is not None and jc is not None else None")],
         'mut_prob_diff',
     )

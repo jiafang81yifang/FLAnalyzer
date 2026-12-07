@@ -76,6 +76,20 @@ CS31_MIN_VALID_ROWS = 15
 #: 三个汇总格不参与两条识别，也不进 heat / short。
 CS31_OTHER_TOKENS: tuple[str, ...] = ('胜其它', '平其它', '负其它')
 
+#: 「差恰为 0」的容差：只兜**浮点残差**，不兜展示精度。
+#:
+#: 两件事必须分开：
+#:
+#:   * `diff == 0` 判边界是**错的**——`1.0/3.0 - 0.333333` 这类残差让真正的同价
+#:     判不出来，边界项被静默归到某一侧。所以判据必须带容差。
+#:   * 但容差**不能**取展示精度（0.005）：`market − jc = +0.004` 是一个有方向的
+#:     真实差，按 0.005 兜进去就等于「取整后再判符号」换了个写法，缺陷原样存在。
+#:
+#: 这里取 1e-9：只吸收二进制浮点噪声，任何人类可读的赔率差（连 0.0001 都算）
+#: 都保留自己的符号。展示值（`diff`，2 位）与判据值（`diff_exact`）因此不必互相
+#: 迁就：表上印 `0.00` 的项仍可能是一个极小的市热项，报告里另有 `Δ` 列解释。
+_DIFF_EPS = 1e-9
+
 
 def _display_width(text: Any) -> int:
     """终端显示宽度：CJK 全角占 2 列，其余占 1 列。
@@ -784,10 +798,23 @@ def paginate_grid_section(title: Any, lines: Any, *, space_table: bool = False,
     return pages
 
 
+def _is_other_bucket(score: Any) -> bool:
+    """是不是竞彩的三个汇总格（`胜其它` / `平其它` / `负其它`）。
+
+    「其它」与「其他」都是数据源给过的写法（`score_books._OTHER_ALIASES` 早就
+    两种都收），所以判据也认两种。只认「其它」时，「胜其他」会被当成一个可比分
+    的普通比分——它会挤进候选池、进市热/市短名单、甚至被当成冷门候选。
+    """
+    text = _norm_score(score)
+    return any(token in text for token in ('胜其它', '胜其他',
+                                          '平其它', '平其他',
+                                          '负其它', '负其他'))
+
+
 def _goal_bucket_of(score: Any) -> str | None:
     """比分 -> '0球' … '6球' / '7+'；无法归类返回 None。"""
     text = _norm_score(score)
-    if text in ('胜其它', '平其它', '负其它'):
+    if _is_other_bucket(text):
         return '7+'
     match = re.match(r'^\s*(\d+)\s*-\s*(\d+)\s*$', text)
     if not match:
@@ -1808,11 +1835,14 @@ def _norm_score(score: Any) -> str:
 
 def _score_wdl(score: Any) -> str:
     s = _norm_score(score)
-    if '胜' in s and '其它' in s:
+    # 「其它」与「其他」两种写法数据源都给过（`score_books._OTHER_ALIASES` 早就
+    # 两种都收），这里只认「其它」会让「胜其他」整行落空：`_score_wdl` 返回空串，
+    # 它既不进任何方向的计数、也进不了任何按方向分组的网格。
+    if '胜' in s and ('其它' in s or '其他' in s):
         return '胜'
-    if '负' in s and '其它' in s:
+    if '负' in s and ('其它' in s or '其他' in s):
         return '负'
-    if '平' in s and '其它' in s:
+    if '平' in s and ('其它' in s or '其他' in s):
         return '平'
     m = re.match(r'^\s*(\d+)\s*-\s*(\d+)\s*$', s)
     if not m:
@@ -2186,7 +2216,7 @@ def recognize_cs31_hot_short(rows: Any) -> dict[str, Any]:
 
     for row in valid:
         sc = row['score']
-        if '其它' in sc:
+        if _is_other_bucket(sc):
             continue
         # 市均与竞彩的占比差值（百分点）。
         delta_share_pct = round((row['mkt_share'] - row['jc_share']) * 100, 2)
@@ -2221,7 +2251,7 @@ def recognize_cs31_hot_short(rows: Any) -> dict[str, Any]:
     intl_true_value.sort(key=lambda x: x['strength'], reverse=True)
 
     # 候选池：按市均占比降序取前 15 个非「其它」比分（并列时保持 31 表原序）。
-    non_other = [r for r in valid if '其它' not in r['score']]
+    non_other = [r for r in valid if not _is_other_bucket(r['score'])]
     non_other.sort(key=lambda x: x['mkt_share'], reverse=True)
 
     return {
@@ -3037,7 +3067,7 @@ class DeepSeekAnalyzer:
             if not items:
                 grid_rows.append([f'【{d}】', f'0/{totals[d]}', GRID_EMPTY, '（无）'])
                 continue
-            mean = sum(r['diff'] for r in items) / len(items)
+            mean = sum(DeepSeekAnalyzer._row_diff(r) or 0.0 for r in items) / len(items)
             abs_means[d] = round(abs(mean), 2)
             # 比分列只列比分：赔率与逐项差已在 31 项对比表里给过。
             grid_rows.append([
@@ -4096,16 +4126,64 @@ class DeepSeekAnalyzer:
             row = by_score.get(option) or {}
             market = _f(row.get('market_odds_raw'))
             jc = _f(row.get('jc_odds_raw'))
-            diff = round(market - jc, 2) if market is not None and jc is not None else None
+            exact = market - jc if market is not None and jc is not None else None
+            # `diff` 是**展示值**（2 位）；`diff_exact` 是**判据值**（不取整）。
+            # 二者分开是必须的：判据若读 2 位取整后的差，`market − jc = +0.004`
+            # 会变成 `0.0` 并被记成「两家同价」的边界项，而它其实是有方向的；
+            # 反过来 `hot_short_diagnostic` 用的是未取整的差，于是同一张表
+            # 两个口径给出不同的市热/市短项数（实测 市热 2 vs 市热 0）。
             out.append({
                 'score': option,
                 'wdl': _score_wdl(option),
                 'market': market,
                 'jc': jc,
-                'diff': diff,
+                'diff': round(exact, 2) if exact is not None else None,
+                'diff_exact': exact,
                 'missing': market is None or jc is None,
             })
         return out
+
+    @staticmethod
+    def _row_diff(row: dict[str, Any]) -> float | None:
+        """一行 `市均 − 竞彩` 的**判据值**：优先未取整的 `diff_exact`。
+
+        老行（外部塞进来的、只有 `diff`）照旧读 `diff`；两者都没有就是缺。
+        全仓所有「差的正负」判断都必须走这一个函数——各写一份 `diff > 0`
+        正是取整口径与未取整口径分叉的地方。
+        """
+        exact = row.get('diff_exact')
+        if isinstance(exact, (int, float)) and not isinstance(exact, bool):
+            return float(exact)
+        value = row.get('diff')
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+        return None
+
+    @staticmethod
+    def _diff_bucket(diff: float | None) -> str:
+        """差 → `'hot'` / `'short'` / `'edge'` / `'missing'`，**全仓唯一**的分桶口径。
+
+        ## 为什么不是 `diff == 0`
+
+        浮点差极少恰好等于 0：`1.0/3.0 - 0.333333` 这类残差会让「两家同价」
+        永远判不出来，边界项被静默归到某一侧。所以判据带 `_DIFF_EPS`（1e-9）。
+
+        ## 为什么不是 0.005（展示精度）
+
+        那是「取整后再判符号」的另一种写法：`+0.004` 会被兜成边界，
+        而它其实有方向。容差只负责吸收浮点噪声，不负责抹平真实差异——
+        展示值 `diff` 与判据值 `diff_exact` 因此是两个字段，各司其职。
+
+        `split_hot_short` 与 `hot_short_diagnostic` 都走这里：两处各写一份
+        `> 0 / < 0 / == 0` 时，同一张表会给出两个市热项数（实测 2 vs 0）。
+        """
+        if diff is None:
+            return 'missing'
+        if diff > _DIFF_EPS:
+            return 'hot'
+        if diff < -_DIFF_EPS:
+            return 'short'
+        return 'edge'
 
     @staticmethod
     def hot_short_diagnostic(pack: Any) -> dict[str, Any]:
@@ -4137,9 +4215,10 @@ class DeepSeekAnalyzer:
             return number if math.isfinite(number) else None
 
         def _bucket(diffs: list[tuple[str, float]]) -> dict[str, Any]:
-            hot = [d for _s, d in diffs if d > 0]
-            short = [d for _s, d in diffs if d < 0]
-            edge = [d for _s, d in diffs if d == 0]
+            kinds = [DeepSeekAnalyzer._diff_bucket(d) for _s, d in diffs]
+            hot = [d for (_s, d), k in zip(diffs, kinds) if k == 'hot']
+            short = [d for (_s, d), k in zip(diffs, kinds) if k == 'short']
+            edge = [d for (_s, d), k in zip(diffs, kinds) if k == 'edge']
             return {
                 'hot': len(hot),
                 'short': len(short),
@@ -4392,19 +4471,22 @@ class DeepSeekAnalyzer:
         * 市短 = 差 < 0；
         * 边界 = 差恰为 0（两家同价）——**两边都不算**，单列出来供读者核对；
         * 差缺失（一项赔率没取到）三项都不进，`missing` 里点名。
+
+        判据读 `_row_diff`（未取整的 `diff_exact`），不读展示用的 2 位 `diff`：
+        后者会把 `+0.004` 取整成 `0.0` 并把该项改判成边界项，而
+        `hot_short_diagnostic` 用的是未取整值——同一张表两个项数就是这么来的。
         """
         hot: list[dict[str, Any]] = []
         short: list[dict[str, Any]] = []
         edge: list[dict[str, Any]] = []
         missing: list[str] = []
         for row in rows:
-            diff = row.get('diff')
-            if diff is None:
+            bucket = DeepSeekAnalyzer._diff_bucket(DeepSeekAnalyzer._row_diff(row))
+            if bucket == 'missing':
                 missing.append(str(row.get('score') or ''))
-                continue
-            if diff > 0:
+            elif bucket == 'hot':
                 hot.append(row)
-            elif diff < 0:
+            elif bucket == 'short':
                 short.append(row)
             else:
                 edge.append(row)
@@ -4997,6 +5079,15 @@ class DeepSeekAnalyzer:
         effective_funding = funding
         #: 四个集合各自的实际口径（`成交量盈亏` 走资金，`赔率差` 走 31 表）。
         score_funding: dict[str, str] = {}
+        #: 「算出来是空」的集合（31 表有价行里一个正差/负差都没有）。它们与
+        #: `missing` 是两件事：空是本场的真实结论，缺是数据没拿到。
+        empty_groups: list[str] = []
+        #: 这四个键在任何口径下都是**算得出**的（赔率差口径由 `split_hot_short`
+        #: 切、资金口径缺比分层时回落同一份）。所以「空」只能是结论，不是缺数。
+        computed_groups: tuple[str, ...] = (
+            'market_heat_dirs', 'market_heat_scores',
+            'market_short_dirs', 'market_short_scores',
+        )
 
 
         if funding == '成交量盈亏' and fund:
@@ -5016,7 +5107,9 @@ class DeepSeekAnalyzer:
             # 方向层用资金口径、比分层缺资金数据时回落赔率差口径，不是造数：
             # 回落用的就是报告里那张 31 表的同一列，口径写在 `score_funding` 里。
             if not heat_scores or not short_scores:
-                parts = DeepSeekAnalyzer.split_hot_short(DeepSeekAnalyzer._raw_odds_rows(p))
+                _raw_fund = DeepSeekAnalyzer._raw_odds_rows(p)
+                parts = DeepSeekAnalyzer.split_hot_short(_raw_fund)
+                _has_priced_rows = len(parts['missing']) < len(_raw_fund)
                 if not heat_scores:
                     heat_scores = [str(r['score']) for r in parts['hot']]
                     if heat_scores:
@@ -5025,9 +5118,17 @@ class DeepSeekAnalyzer:
                     short_scores = [str(r['score']) for r in parts['short']]
                     if short_scores:
                         score_funding['market_short_scores'] = '赔率差'
+                if not _has_priced_rows:
+                    computed_groups = ()
         else:
             # 赔率差口径：这四个集合由 `split_hot_short` 给出，集中度**不存在**。
-            parts = DeepSeekAnalyzer.split_hot_short(DeepSeekAnalyzer._raw_odds_rows(p))
+            _raw = DeepSeekAnalyzer._raw_odds_rows(p)
+            parts = DeepSeekAnalyzer.split_hot_short(_raw)
+            # 「整张表一项有价行都没有」与「有价行切完之后某一侧为空」是两件事：
+            # 前者是**没数据**（31 表没建成 / 市均竞彩都没给），后者是**算了就是空**
+            # 这一场的真实结论。判据用 `split_hot_short` 自己报的 `missing`：
+            # 只要有一行同时拿到市均与竞彩，这张表就是算得出来的。
+            _has_priced_rows = len(parts['missing']) < len(_raw)
             if funding not in ('成交量盈亏', '赔率差'):
                 effective_funding = '赔率差'
             if heat_dirs is None:
@@ -5045,6 +5146,9 @@ class DeepSeekAnalyzer:
             # 显式给了（生产上只有资金口径会给）就照用——那不是「赔率差算出来的」，
             # 是上游算好递进来的同一个数。
             concentration = kwargs.get('heat_concentration_ratio')
+            # 整表没有任何有价行：空名单就是「没取到」，四个键都退回 `missing`。
+            if not _has_priced_rows:
+                computed_groups = ()
 
         # ---- 3b. 并入 31 表识别结果（市热·市短）-------------------------
         # 四条硬规则见 `merge_cs31_hot_short`：31 表在前、`dict.fromkeys` 去重保序、
@@ -5096,6 +5200,16 @@ class DeepSeekAnalyzer:
                 cleaned = DeepSeekAnalyzer.engine_direction_set(cleaned)
             if cleaned:
                 ctx[name] = cleaned
+            elif name in computed_groups:
+                # **算出来就是空** ≠ **没取到**。31 表有价行里一个负差都没有时，
+                # 市短名单本来就该是空列表——把它写进 `missing`，下游会把
+                # 「这一场确实没有市短比分」读成「市短数据没拿到」，进而停掉
+                # 整个第五步并把有效的 `defense_focus` 抹成 neutral（实测：
+                # 倒挂场的防守重点明明算出来了，却因为市短名单为空被清掉）。
+                # 所以这里仍然放一个空列表（引擎要的就是空列表），并单独记进
+                # `empty_groups`，报告层据此写「本场无此类比分」而不是「缺」。
+                ctx[name] = []
+                empty_groups.append(name)
             else:
                 missing.append(name)
 
@@ -5153,6 +5267,8 @@ class DeepSeekAnalyzer:
             # 回落赔率差口径。报告要能就这一点说清楚，而不是让读者以为
             # 「资金来源=成交量盈亏」就代表每个集合都来自成交额。
             'score_funding': dict(score_funding),
+            # 算出来就是空的集合（不是没取到）。报告层据此写「本场无此类比分」。
+            'empty_groups': list(empty_groups),
             'dir_seen': dir_seen,
             'score_seen': score_seen,
             # 31 表识别结果（含两条明细与倒挂标志）。诊断行渲染与落盘都用这一份，
@@ -5338,6 +5454,7 @@ class DeepSeekAnalyzer:
                 'available': False,
                 'reason': reason,
                 'missing': missing,
+                'empty_groups': list(built.get('empty_groups') or []),
                 'disabled_stages': [],
                 'dropped_buckets': list(built.get('dropped_buckets') or []),
                 'funding_source': funding,
@@ -5449,9 +5566,15 @@ class DeepSeekAnalyzer:
         ]
         if s5_missing:
             disabled['第五步'] = s5_missing
-            run_ctx['market_short_dirs'] = []
-            run_ctx['market_short_scores'] = []
-            run_ctx['defense_focus'] = 'neutral'
+            # 只把**真缺**的那几格喂空。以前整组一起清，于是「市短名单算出来就是空」
+            # 这种正常结论会把已经算对的 `defense_focus` 一起抹成 neutral——
+            # 平局倒挂场的防守重点明明是 draw，却因为市短名单为空被清掉。
+            if 'market_short_dirs' in s5_missing:
+                run_ctx['market_short_dirs'] = []
+            if 'market_short_scores' in s5_missing:
+                run_ctx['market_short_scores'] = []
+            if 'defense_focus' in s5_missing:
+                run_ctx['defense_focus'] = 'neutral'
 
         try:
             ctx = MatchContextV2(**run_ctx)
@@ -5638,6 +5761,7 @@ class DeepSeekAnalyzer:
             'available': True,
             'reason': '',
             'missing': missing,
+            'empty_groups': list(built.get('empty_groups') or []),
             'disabled_stages': disabled,
             'dropped_buckets': list(built.get('dropped_buckets') or []),
             'funding_source': funding,
@@ -5789,6 +5913,22 @@ class DeepSeekAnalyzer:
                 )
 
         funding = str(r.get('funding_source') or '赔率差')
+        # `empty_groups`：算出来就是空的那几组（不是缺数据）。不写这一行，
+        # 读者只看到「市热比分：无 / 市短比分：无」会把它当成取数失败；
+        # 事实是本场 31 表的有价行里一个正差/负差都没有。这两个结论对下游
+        # 意义完全不同，报告必须分开说。
+        _empty = [str(x) for x in (r.get('empty_groups') or [])]
+        if _empty:
+            _EMPTY_LABELS = {
+                'market_heat_dirs': '市热方向',
+                'market_heat_scores': '市热比分',
+                'market_short_dirs': '市短方向',
+                'market_short_scores': '市短比分',
+            }
+            lines.append(
+                ' 本场无此类比分（已算过，不是缺数据）：'
+                + '、'.join(_EMPTY_LABELS.get(x, x) for x in _empty)
+            )
         # 31 表识别层自己的诊断行（增量，只加这一段自己的行）。
         lines.extend(DeepSeekAnalyzer.format_cs31_recognition_tg_lines(r.get('cs31_report')))
         dropped = [str(x) for x in (r.get('dropped_buckets') or [])]
@@ -6153,7 +6293,8 @@ class DeepSeekAnalyzer:
         opposite = {'胜': '负', '负': '胜'}.get(hot_dir, '')
         candidates = [
             str(r['score']) for r in short
-            if opposite and r.get('wdl') == opposite and '其它' not in str(r['score'])
+            if opposite and r.get('wdl') == opposite
+            and not _is_other_bucket(r['score'])
         ]
         candidates.sort(key=lambda s: JCZQ_ODDS_ORDER.index(s))
         if candidates:
@@ -6417,7 +6558,18 @@ class DeepSeekAnalyzer:
         total = len(selected)
         if total:
             shares = {d: counts[d] * 100.0 / total for d in ('胜', '平', '负')}
-            top_dir = max(shares, key=lambda k: (shares[k], k))
+            # 并列最大时**必须标出来**，不能静默取一个当「最多」。
+            # `max(shares, key=lambda k: (shares[k], k))` 在并列时按字符码点取
+            # 字典序最大的那个（'负' > '平' > '胜'），三项全相等时它报「负」，
+            # 而报告上只写「最多【负】」——读者会以为是唯一领先。口径与
+            # `leading_direction` 一致：并列就列全，按 胜>平>负 固定顺序。
+            _max_share = max(shares.values())
+            _leaders = [d for d in ('胜', '平', '负')
+                        if abs(shares[d] - _max_share) < 1e-9]
+            if len(_leaders) == 1:
+                top_dir_text = f'最多【{_leaders[0]}】'
+            else:
+                top_dir_text = '并列最多【' + '='.join(_leaders) + '】'
             low_n, high_n = built['low_count'], built['high_count']
             low_share = low_n * 100.0 / total
             high_share = high_n * 100.0 / total
@@ -6437,7 +6589,7 @@ class DeepSeekAnalyzer:
                 f' 计数 胜{counts["胜"]}/平{counts["平"]}/负{counts["负"]}（入选{total}/'
                 f'市均最低前{built["top_n"]}）｜'
                 f'占比 胜{shares["胜"]:.2f}%/平{shares["平"]:.2f}%/负{shares["负"]:.2f}%'
-                f'（最多【{top_dir}】）｜'
+                f'（{top_dir_text}）｜'
                 f'少球{low_n}席{low_share:.2f}% 多球{high_n}席{high_share:.2f}%'
                 f'（主导【{lead}】）｜'
                 f'最低市均 {lowest["score"]} {lowest["market"]:.2f}（{bucket}·{lowest["wdl"]}）'
@@ -8636,7 +8788,9 @@ class DeepSeekAnalyzer:
 
         rows = DeepSeekAnalyzer._raw_odds_rows(p)
         parts = DeepSeekAnalyzer.split_hot_short(rows)
-        diff_of = {str(r['score']): r.get('diff') for r in rows}
+        # 排序键同样用未取整的判据值：`diff` 只用于展示，`+0.004` 与 `+0.9`
+        # 在 2 位取整后可能撞成同一个键，组内名次就会随展示精度漂。
+        diff_of = {str(r['score']): DeepSeekAnalyzer._row_diff(r) for r in rows}
         row_of = {str(r['score']): r for r in rows}
 
         def _order(scores: set[str], descending: bool) -> list[str]:
@@ -8653,10 +8807,12 @@ class DeepSeekAnalyzer:
             short_order = _order(hint_short, False)
         else:
             hot_order = [str(r['score']) for r in sorted(
-                parts['hot'], key=lambda r: (-float(r.get('diff') or 0.0), score_sort_key(r['score']))
+                parts['hot'],
+                key=lambda r: (-(DeepSeekAnalyzer._row_diff(r) or 0.0), score_sort_key(r['score'])),
             )]
             short_order = [str(r['score']) for r in sorted(
-                parts['short'], key=lambda r: (float(r.get('diff') or 0.0), score_sort_key(r['score']))
+                parts['short'],
+                key=lambda r: (DeepSeekAnalyzer._row_diff(r) or 0.0, score_sort_key(r['score'])),
             )]
         return {
             'explicit': explicit,
@@ -8744,8 +8900,10 @@ class DeepSeekAnalyzer:
             out['hot_rank'] = groups['hot_order'].index(actual) + 1
         if actual in groups['short_order']:
             out['short_rank'] = groups['short_order'].index(actual) + 1
-        diff = row.get('diff')
-        if row.get('missing') or diff is None:
+        # 判据读未取整的差（`_row_diff`），`diff` 只用于展示：`+0.004` 若按 2 位
+        # 取整会被判成 0.0，把一项有方向的比分说成「两家同价」。
+        exact = DeepSeekAnalyzer._row_diff(row)
+        if row.get('missing') or exact is None:
             out['missing_odds'] = True
             out['verdict'] = 'no_odds'
             out['reason'] = 'missing_side_odds'
@@ -8764,7 +8922,7 @@ class DeepSeekAnalyzer:
             out['short_rank'] = None
             return out
 
-        diff = float(diff)
+        diff = float(exact)
         out['available'] = True
         out['on_boundary'] = diff == 0
         market = row.get('market')
@@ -9420,8 +9578,9 @@ def build_hot_short_contrast(pack: Any = None, judgement: Any = None,
         nums = [float(v) for v in values if isinstance(v, (int, float))]
         return round(statistics.median(nums), 4) if nums else None
 
-    hot_diffs = [r.get('diff') for r in hot_rows]
-    short_diffs = [r.get('diff') for r in short_rows]
+    # 中位数同样取未取整的判据值：展示精度不该改变「哪一侧更极端」的结论。
+    hot_diffs = [DeepSeekAnalyzer._row_diff(r) for r in hot_rows]
+    short_diffs = [DeepSeekAnalyzer._row_diff(r) for r in short_rows]
     hot_median = _median([v for v in hot_diffs if isinstance(v, (int, float))])
     short_median = _median([v for v in short_diffs if isinstance(v, (int, float))])
 
