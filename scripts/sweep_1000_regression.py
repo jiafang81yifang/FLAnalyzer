@@ -81,6 +81,27 @@ def _import_runtime() -> tuple[Any, Any, Any, Any]:
     return pipe, tgt, sm, engine
 
 
+def _import_app() -> Any:
+    """汇总卡（`_batch_result_card_from_payload`）住在应用层，单独懒加载。
+
+    1000 组里 A7 每条都要过一遍汇总卡，所以只 import 一次（放在模块级缓存里）。
+    导入失败返回 None，A7 据此**跳过**并把原因写进缺陷——绝不静默当作通过。
+    """
+    global _APP
+    if _APP is not None:
+        return _APP
+    boot = io.StringIO()
+    with contextlib.redirect_stdout(boot), contextlib.redirect_stderr(boot):
+        try:
+            _APP = importlib.import_module('app_v84_hermes')
+        except Exception:  # noqa: BLE001 - 导入失败由调用方如实报缺
+            _APP = None
+    return _APP
+
+
+_APP: Any = None
+
+
 PIPE, TGT, SM, ENGINE = _import_runtime()
 DSA = PIPE.DeepSeekAnalyzer
 JC_OPTIONS = tuple(PIPE.JCZQ_ALL_OPTIONS)
@@ -1110,6 +1131,94 @@ def check_no_silent_degradation(assembled: dict[str, Any]) -> list[Defect]:
     return out
 
 
+def check_summary_card(case: Case, assembled: dict[str, Any]) -> list[Defect]:
+    """A7：全场比分预判汇总卡的三格必须真的算出来，且大小球与首选比分不许打架。
+
+    实机（r15，`361cf02`）五场全是：
+      `🔴胜平负 未出` / `🔴大小球 大球`（003，大小盘 3.0）/
+      `🔴概率面 胜未出 / 平未出 / 负未出`
+
+    根因两条，都在汇总装配层：
+
+      1. 卡读的 `payload['direction_lock']` 与 `payload['score_prob_matrix']`
+         **全仓没有生产者**（只有读侧）。所以三格永远写「未出」。
+      2. 大小球来自 λ 泊松概率面、首选比分来自五阶绞杀池，两条独立计算之间
+         没有交叉校验，于是 003 出现「判大球、首选 0-0」。
+
+    本判据只看**卡自己**（不重新实现装配），因此它红的唯一原因就是这两条：
+
+      7.1 有锁 / 有 31 表理论列时，三格不许是**无原因**的「未出」；
+      7.2 大小球结论与首选比分方向相反时，卡里必须带披露（来源不同 + 差异）；
+      7.3 自洽时不许画蛇添足地写「反向」（误报守卫）。
+    """
+    out: list[Defect] = []
+    app = _import_app()
+    if app is None:
+        return [Defect('A7', '汇总装配层不可导入（app_v84_hermes）')]
+    card_fn = getattr(app, '_batch_result_card_from_payload', None)
+    if not callable(card_fn):
+        return [Defect('A7', '汇总卡入口 `_batch_result_card_from_payload` 不存在')]
+
+    rec = assembled['rec']
+    pack = assembled['pack']
+    cm = assembled['cm']
+    first = str(cm.get('首选波胆') or '') if cm.get('available') else ''
+    second = str(cm.get('次选波胆') or '') if cm.get('available') else ''
+    payload = {'theo_mkt_31_pack': pack}
+    sink = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+            card = card_fn(rec, payload, first_score=first, second_score=second)
+    except Exception as exc:  # noqa: BLE001 - 崩溃本身就是判据
+        return [Defect('A7', f'汇总卡崩溃 {type(exc).__name__}: {exc}')]
+
+    # 7.1 三格不许是「一句话未出」而没有原因码。
+    #     「未出（原因：…）」是允许的：那是如实披露，不是静默缺数。
+    for key in ('direction', 'prob', 'ou'):
+        text = str(card.get(key) or '').strip()
+        if not text:
+            out.append(Defect('A7', f'汇总卡 {key} 为空'))
+            continue
+        if '未出' in text and '原因' not in text:
+            out.append(Defect('A7', f'汇总卡 {key} 静默未出：{text!r}'))
+
+    # 7.1b 有锁时方向必须是锁的方向（不是「未出」）。
+    lock = rec.get('direction_lock')
+    if (
+        isinstance(lock, dict) and lock.get('locked')
+        and lock.get('direction') in ('胜', '平', '负')
+        and card.get('direction') != lock.get('direction')
+    ):
+        out.append(Defect(
+            'A7', f'有锁 {lock.get("direction")} 但汇总卡方向={card.get("direction")!r}'))
+
+    # 7.1c 31 表有理论列时概率面必须算出三个百分比。
+    theory_rows = [
+        r for r in (pack.get('rows') or [])
+        if isinstance(r, dict) and isinstance(r.get('theory'), (int, float))
+    ]
+    if theory_rows:
+        pcts = re.findall(r'(\d+\.\d+)%', str(card.get('prob') or ''))
+        if len(pcts) != 3:
+            out.append(Defect('A7', f'概率面未算出三向份额：{card.get("prob")!r}'))
+
+    # 7.2 / 7.3 大小球与首选比分的交叉校验。
+    line = rec.get('ou_line')
+    check = getattr(DSA, 'score_ou_conflict', None)
+    if callable(check) and first:
+        verdict_text = str(card.get('ou') or '')
+        head = '大' if verdict_text.startswith('大') else ('小' if verdict_text.startswith('小') else '')
+        result = check(head, [first, second], line)
+        disclosed = ('反向' in verdict_text) or ('来源不同' in verdict_text)
+        if result.get('conflict') and not disclosed:
+            out.append(Defect(
+                'A7', f'大小球「{verdict_text}」与首选 {first} 反向但未披露（盘口 {line}）'))
+        if not result.get('conflict') and disclosed:
+            out.append(Defect(
+                'A7', f'大小球「{verdict_text}」与首选 {first} 自洽却写了反向说明'))
+    return out
+
+
 def check_case(case: Case) -> tuple[list[Defect], dict[str, Any] | None]:
     """跑一组并返回 (缺陷, 中间量)。
 
@@ -1134,6 +1243,7 @@ def check_case(case: Case) -> tuple[list[Defect], dict[str, Any] | None]:
     defects.extend(check_identities(text, assembled['pack'], case, assembled))
     defects.extend(check_direction_lock(case, assembled))
     defects.extend(check_no_silent_degradation(assembled))
+    defects.extend(check_summary_card(case, assembled))
     return defects, assembled
 
 
@@ -1246,6 +1356,60 @@ def self_test() -> list[str]:
                                            'scores': ['0-1', '1-2']}}
     _expect('A6', check_direction_lock(claim_case, claim_asm), '锁未收窄却宣称已收窄')
 
+    # R9 汇总卡：实机那三格「未出」必须让 A7 变红。
+    #     实机的形状是「数据都在、字段没人写」：把生产者临时摘掉（等价于 master
+    #     的读侧孤岛），A7 必须看得见三格静默未出。锁与理论列都给足，
+    #     所以 A7 不能靠「本来就没数据」蒙混过去。
+    app = _import_app()
+    live_case = Case(
+        index=0, seed=SEED_BASE, lam_h=1.85, lam_a=1.35, ou_line=3.0,
+        over_odds=1.95, asian=0.0, jc_handicap=0, table_shape='hot_many',
+        lock_direction='胜', boundary='diff_zero', home='A', away='B',
+        market={}, jc={}, provenance={}, lock_scores=['2-0', '1-0'],
+    )
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        live_pack = _pack(live_case)
+    live_asm = {
+        'rec': {
+            'predicted_score': '0-0', 'second_score': '0-1',
+            'predicted_ou': '大球', 'ou_line': 3.0,
+            'direction_lock': {'locked': True, 'direction': '胜',
+                               'scores': ['2-0', '1-0']},
+        },
+        'pack': live_pack,
+        'cm': {'available': True, '首选波胆': '0-0', '次选波胆': '0-1'},
+    }
+    keep_producer = getattr(app, '_ensure_summary_card_sources', None) if app is not None else None
+    if keep_producer is not None:
+        try:
+            app._ensure_summary_card_sources = lambda payload, rec: payload
+            _expect('A7', check_summary_card(live_case, live_asm),
+                    '汇总卡三格静默未出（master 的读侧孤岛形状）')
+        finally:
+            app._ensure_summary_card_sources = keep_producer
+
+    # R10 大小球与首选比分反向却不披露：把卡里的大小球格改回裸结论。
+    conflict_case = Case(
+        index=0, seed=SEED_BASE, lam_h=1.85, lam_a=1.35, ou_line=3.0,
+        over_odds=1.95, asian=0.0, jc_handicap=0, table_shape='hot_many',
+        lock_direction='none', boundary='diff_zero', home='A', away='B',
+        market={}, jc={}, provenance={},
+    )
+    conflict_asm = {
+        'rec': {'predicted_score': '0-0', 'second_score': '0-1',
+                'predicted_ou': '大球', 'ou_line': 3.0},
+        'pack': {'rows': [], 'available': False},
+        'cm': {'available': True, '首选波胆': '0-0', '次选波胆': '0-1'},
+    }
+    original = getattr(app, '_summary_ou_text', None) if app is not None else None
+    if original is not None:
+        # 临时把披露抹掉：卡只写裸结论，A7 必须看得见「打架」。
+        try:
+            app._summary_ou_text = lambda *a, **k: '大球'
+            _expect('A7', check_summary_card(conflict_case, conflict_asm),
+                    '大小球与首选比分反向且未披露')
+        finally:
+            app._summary_ou_text = original
     return problems
 
 

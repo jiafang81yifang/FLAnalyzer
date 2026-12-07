@@ -951,6 +951,8 @@ REASON_LABELS: dict[str, str] = {
     'trained_bundle': '训练好的模型包',
     'record_lambda': '记录里已有的 λ',
     'prob_matrix_empty': '概率矩阵为空',
+    'pack_missing': '31 表未形成（没有可聚合的理论列）',
+    'theory_missing': '31 表没有理论列（λ 未形成）',
     'okooo_ref_ah_ou': '澳客参考盘的亚盘/大小球',
     'external_okooo_six_market_fetch_failed': '澳客六盘口整体抓取失败',
     'external_okooo_exchange_fetch_failed': '澳客必发交易盈亏抓取失败',
@@ -2656,6 +2658,150 @@ _OU_TEXT_TO_VERDICT: dict[str, str] = {
     '走': '走', '走水': '走',
 }
 
+#: `score_prob_matrix.wdl_pct` 的**唯一生产者**。
+#:
+#: 这个键曾经没有生产者：`_batch_result_card_from_payload` / `_ledger_skill_record`
+#: / `_direction_lock_ledger_line` 三处读它，全仓却没有一处写它（`git log -S`
+#: 只追到最初导入）。于是实机报告的每一场都印「胜未出 / 平未出 / 负未出」，
+#: 而且看起来像「这场没数据」——真相是「这个键从来没人写过」。
+#:
+#: 口径：31 表的 `theory` 列（冻结 λ 泊松、已归一化到 100）按 `_score_wdl` 聚合到
+#: 三个方向。**只读 `theory`，不读 market / jc**：那一列是模型自己的概率面，
+#: 混进市场隐含概率就不再是「理论份额」。缺 `theory` 的行不参与聚合，
+#: 聚合后按实际参与行重新归一，保证三向和恒为 100。
+def build_wdl_pct_from_pack(pack: Any) -> dict[str, Any]:
+    """31 表 → `{'available', 'wdl_pct', 'reason', 'rows_used', 'source'}`。
+
+    `reason` 只在无任何可用 `theory` 行时非空，取值：
+      * `pack_missing`    —— 根本没给 pack；
+      * `theory_missing`  —— 给了 pack，但没有任何一行带 theory（λ 未形成）；
+      * `prob_matrix_empty` —— theory 全为 0（概率矩阵算出来是空的）。
+    「数据没抓到」与「算出来是空」是两件事，所以两个码分开（#118 第 3 条）。
+    """
+    p = pack if isinstance(pack, dict) else {}
+    rows = p.get('rows') if isinstance(p.get('rows'), list) else []
+    if not rows:
+        return {'available': False, 'wdl_pct': {}, 'reason': 'pack_missing',
+                'rows_used': 0, 'source': 'theo_mkt_31_pack.theory'}
+    totals = {'胜': 0.0, '平': 0.0, '负': 0.0}
+    used = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            theory = float(row.get('theory'))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(theory):
+            continue
+        label = _score_wdl(row.get('score'))
+        if label not in totals:
+            continue
+        totals[label] += theory
+        used += 1
+    if not used:
+        return {'available': False, 'wdl_pct': {}, 'reason': 'theory_missing',
+                'rows_used': 0, 'source': 'theo_mkt_31_pack.theory'}
+    grand = sum(totals.values())
+    if grand <= 0:
+        return {'available': False, 'wdl_pct': {}, 'reason': 'prob_matrix_empty',
+                'rows_used': used, 'source': 'theo_mkt_31_pack.theory'}
+    return {
+        'available': True,
+        'wdl_pct': {k: round(v * 100.0 / grand, 2) for k, v in totals.items()},
+        'reason': '',
+        'rows_used': used,
+        'source': 'theo_mkt_31_pack.theory',
+    }
+
+
+#: 大小球结论与首选比分的交叉校验。
+#:
+#: 大小球来自 `calc_big_small` → `OverUnderEngine.predict_ou`（λ 泊松 P(Over) vs
+#: P(Under)）；首选比分来自五阶绞杀引擎（用户逐字给定，不能改）。这是**两条
+#: 独立的计算**，中间没有共享量，于是 003 那种「判大球、首选 0-0」会并排印出来。
+#:
+#: 引擎改不得，所以本函数只做一件事：**把差异说出来**。判据是方向性的
+#: （首选比分总进球落在盘口哪一侧），不是针对某一个样本。
+def score_ou_conflict(ou_verdict: Any, scores: Any, ou_line: Any) -> dict[str, Any]:
+    """判定大小球结论与首选比分是否矛盾。
+
+    返回 `{'available', 'conflict', 'verdict', 'primary_goals', 'line', 'side'}`。
+
+    * `verdict`：`'大'` / `'小'`（`'走'` 与空值一律 `available=False`——
+      走盘没有方向可比，缺结论更没有）；
+    * `primary_goals`：首选比分（列表里第一个可解析的）的总进球；
+    * `side`：首选比分落在盘口的上/下/平侧；
+    * `conflict`：`verdict` 与 `side` 方向相反时为真。**平侧（总进球恰等于
+      盘口）不算矛盾**：整数盘走盘是规则允许的结果，把它说成「打架」是误报。
+    """
+    verdict = _OU_TEXT_TO_VERDICT.get(str(ou_verdict or '').strip(), '')
+    if not verdict:
+        return {'available': False, 'conflict': False, 'verdict': '',
+                'primary_goals': None, 'line': None, 'side': ''}
+    try:
+        line = float(ou_line)
+    except (TypeError, ValueError, OverflowError):
+        return {'available': False, 'conflict': False, 'verdict': verdict,
+                'primary_goals': None, 'line': None, 'side': ''}
+    if not math.isfinite(line) or line <= 0:
+        return {'available': False, 'conflict': False, 'verdict': verdict,
+                'primary_goals': None, 'line': line, 'side': ''}
+    seq = scores if isinstance(scores, (list, tuple)) else [scores]
+    goals = None
+    for score in seq:
+        parsed = _parse_score_goals(score)
+        if parsed is not None:
+            goals = parsed
+            break
+    if goals is None:
+        return {'available': False, 'conflict': False, 'verdict': verdict,
+                'primary_goals': None, 'line': line, 'side': ''}
+    side = '大' if goals > line else ('小' if goals < line else '平')
+    conflict = (
+        (verdict == '大' and side == '小')
+        or (verdict == '小' and side == '大')
+    )
+    return {'available': True, 'conflict': conflict, 'verdict': verdict,
+            'primary_goals': goals, 'line': line, 'side': side}
+
+
+def _parse_score_goals(score: Any) -> int | None:
+    """比分 → 总进球；`1-0` / `1:0` / `胜其它`（按 7 球，见 `tg_goal_table`）都收。"""
+    text = str(score or '').replace('：', '-').replace(':', '-').strip()
+    if not text:
+        return None
+    if '其它' in text or '其他' in text:
+        return 7
+    m = re.match(r'^\s*(\d+)\s*-\s*(\d+)\s*$', text)
+    if not m:
+        return None
+    return int(m.group(1)) + int(m.group(2))
+
+
+def format_score_ou_conflict_note(conflict: Any) -> str:
+    """把交叉校验结果写成读者看得懂的一句；无冲突时返回空串。
+
+    措辞必须点明**两个来源不同**（否则读者会以为是我们算错了），并给出两个
+    数字：大小球判据来自 λ 泊松概率，首选比分来自五阶绞杀池。
+    """
+    c = conflict if isinstance(conflict, dict) else {}
+    if not c.get('conflict'):
+        return ''
+    verdict = str(c.get('verdict') or '')
+    goals = c.get('primary_goals')
+    line = c.get('line')
+    side = str(c.get('side') or '')
+    try:
+        line_text = f'{float(line):g}'
+    except (TypeError, ValueError):
+        line_text = '盘口'
+    return (
+        f'与首选比分反向（{verdict}球 vs 首选总进球 {goals} '
+        f'{">" if side == "大" else "<"} {line_text}；'
+        f'大小球=λ泊松概率面，比分=五阶绞杀池，来源不同）'
+    )
+
 
 def _fj_clean(value: Any) -> str:
     return str(value or '').replace('：', '-').replace(':', '-').strip()
@@ -2819,6 +2965,15 @@ def build_final_judgement(critical_matrix: Any, arbitration_result: Any, ou_line
             else:
                 detail['ou'] = _why or '大小球未给出结论'
 
+    # ---- ⑤ 交叉校验：大小球结论 vs 首选比分 -------------------------------
+    # 两者来自两条独立计算（λ 泊松概率面 / 五阶绞杀池），没有任何共享量。
+    # 003 的「判大球、首选 0-0」就是这样并排印出来的。引擎改不得（用户逐字
+    # 给定），所以这里只**把差异说出来**：写进 `ou_conflict`（机器读）与
+    # `conflict_note`（人读），渲染时挂在大小球那一行。
+    _conflict = score_ou_conflict(judgement['ou'], [primary, secondary], _line)
+    judgement['ou_conflict'] = _conflict
+    judgement['conflict_note'] = format_score_ou_conflict_note(_conflict)
+
     # ---- 汇总 ------------------------------------------------------------
     judgement['missing'] = [f for f in FINAL_JUDGEMENT_FIELDS if not judgement.get(f)]
     judgement['available'] = not judgement['missing']
@@ -2869,6 +3024,11 @@ def _fj_field_line(judgement: Any, field: str, label: str, ou_line: Any = None) 
         value = f'{value}（由首选比分反推）'
     if field == 'ou':
         value = _fj_ou_text(value, ou_line)
+        # 交叉校验结论挂在大小球这一行：两条独立计算打架时，读者必须在这里
+        # 看到差异，而不是自己去比两个数字。
+        note = str(j.get('conflict_note') or '').strip()
+        if note:
+            value = f'{value}｜{note}'
     return f' {_fj_label_cell(label)}: {value}'
 
 
@@ -2948,6 +3108,20 @@ class DeepSeekAnalyzer:
     @staticmethod
     def _is_tg_section_suppressed(line: Any) -> bool:
         return False
+
+    @staticmethod
+    def build_wdl_pct_from_pack(pack: Any) -> dict[str, Any]:
+        """汇总卡「概率面」的唯一生产者，口径见模块级 `build_wdl_pct_from_pack`。"""
+        return build_wdl_pct_from_pack(pack)
+
+    @staticmethod
+    def score_ou_conflict(ou_verdict: Any, scores: Any, ou_line: Any) -> dict[str, Any]:
+        """大小球结论与首选比分的交叉校验，口径见模块级 `score_ou_conflict`。"""
+        return score_ou_conflict(ou_verdict, scores, ou_line)
+
+    @staticmethod
+    def format_score_ou_conflict_note(conflict: Any) -> str:
+        return format_score_ou_conflict_note(conflict)
 
     @staticmethod
     def format_tg_match_header(match: Any, kickoff: Any = '', match_no: Any = '') -> str:
