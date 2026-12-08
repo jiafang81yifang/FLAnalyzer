@@ -173,6 +173,44 @@ def test_all_missing_sources_prints_the_bottom_line_note() -> None:
     assert '底稿无可用 31 项赔率差' in text, text
 
 
+def test_boundary_odds_alone_does_not_claim_the_whole_table_is_missing() -> None:
+    """**整表在、只是该比分缺价**时，不许打「底稿无可用 31 项赔率差」。
+
+    反证：条件写成「全部场次都有缺源码」时，本条红 —— 004 那种场次有 31 表，
+    只是 `6-1` 不在竞彩 31 项里（`missing_boundary_odds`），把它说成
+    「底稿无 31 项赔率差」是假话。两种原因码必须分开。
+    """
+    matches = [{
+        'match': 'B', 'actual_score': '6-1',
+        'predicted_score': '0-0', 'second_score': '0-1',
+        'theo_mkt_31_pack': GOLDEN.golden_matches()[3]['theo_mkt_31_pack'],
+    }]
+    out = _diagnosis(matches)
+    entry = out['critical_causes'][0]
+    assert entry['missing_source'] == ml.MISSING_BOUNDARY_ODDS, entry
+    text = '\n'.join(out['lines'])
+    assert '底稿无可用 31 项赔率差' not in text, text
+    assert 'missing_boundary_odds' in text, text
+
+
+def test_mixed_missing_reasons_are_named_separately() -> None:
+    """一半场次没整表、一半场次只是比分缺价：两类原因分开点名，不合并成一句。"""
+    matches = [
+        {'match': 'A 无表', 'actual_score': '2-1',
+         'predicted_score': '0-0', 'second_score': '1-0'},
+        {'match': 'B 有表缺价', 'actual_score': '6-1', 'predicted_score': '0-0',
+         'second_score': '0-1',
+         'theo_mkt_31_pack': GOLDEN.golden_matches()[3]['theo_mkt_31_pack']},
+    ]
+    out = _diagnosis(matches)
+    codes = {e['missing_source'] for e in out['critical_causes']}
+    assert codes == {ml.MISSING_NO_PACK, ml.MISSING_BOUNDARY_ODDS}, codes
+    text = '\n'.join(out['lines'])
+    # 混合场景不许用「底稿无可用 31 项赔率差」把两类混成一句（那是 no_31_pack 专有）。
+    assert '底稿无可用 31 项赔率差' not in text, text
+    assert ml.MISSING_NO_PACK in text and ml.MISSING_BOUNDARY_ODDS in text, text
+
+
 def test_boundary_score_is_named_as_missing_not_ranked() -> None:
     """边界/缺赔场次（004 的 6-1）不许给名次，只许写缺源。"""
     out = _diagnosis()

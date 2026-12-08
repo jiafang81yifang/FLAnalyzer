@@ -1121,10 +1121,24 @@ def build_learning_diagnosis(matches: Any) -> dict[str, Any]:
     for idx, cause in enumerate(main_causes, 1):
         lines.append(f'主因{_cn_ordinal(idx)}：{cause["title"]}。{cause["detail"]}')
     lines.append('【1b】实际比分批判性成因解析')
-    if critical and all(entry.get('missing_source') for entry in critical):
+    # 这句只许在**整张 31 表都没取到**时说。
+    #
+    # 判据必须是「全部场次的缺源码都是 no_31_pack」，不能写成「全部场次都有缺源码」：
+    # `missing_boundary_odds`（表在、只是该比分缺价）与 `no_31_pack`（整表没取到）
+    # 是两个原因，混成一个会让「本场有 31 表、只是 6-1 不在 31 项里」的场次
+    # 被打上「底稿无可用 31 项赔率差」——那句话对它是假的（实测复现过）。
+    missing_codes = {str(entry.get('missing_source') or '') for entry in critical}
+    if critical and missing_codes == {MISSING_NO_PACK}:
         lines.append(
             '底稿无可用 31 项赔率差，无法给出每场「差多少、第几位」；'
             '缺的是 31 项赔率差与组内排序源。'
+        )
+    elif MISSING_NO_PACK in missing_codes and len(missing_codes) > 1:
+        # 混合场景：有的场次整表没取到、有的只是该比分缺价。分开说，不合并。
+        lines.append(
+            f'部分场次缺 31 全表（{MISSING_NO_PACK}），另一些场次的比分缺赔'
+            f'（{"、".join(sorted(c for c in missing_codes if c and c != MISSING_NO_PACK))}）；'
+            '两类都不给组内位次与差值，且互不替代。'
         )
     for entry in critical:
         hit_text = '命中' if entry.get('hit') else '未命中'
