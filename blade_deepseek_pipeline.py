@@ -21,20 +21,44 @@ _RUNTIME: dict[str, Any] = {}
 
 
 def _market_pool_labels() -> dict[str, str]:
-    """池标签四个取值的**唯一出处**：`blade_ml_engine` 的 `POOL_*`（#124 已定义）。
+    """池标签四个取值的**唯一出处**：`blade_ml_engine` 的 `POOL_*`。
 
-    本模块不另立一套同义常量：`POOL_TAG_*` 都是从这里取的，而这里直接从
+    本模块不另立一套同义常量：`POOL_TAG_*` 都从这里取，而这里直接从
     `blade_ml_engine` 读 `POOL_HOT` / `POOL_SHORT` / `POOL_OUT` / `POOL_MISSING`。
+    用户 2026-12-08 明确要求「直接复用，不要另立一套同名或等价物」。
 
-    惰性导入而不是顶层 import：单文件版按 `build_single_file.MODULES` 的顺序注册
-    内嵌模块，`blade_ml_engine` 排在 `blade_deepseek_pipeline` **之后**，顶层
-    `from blade_ml_engine import ...` 在单文件运行时必然 ImportError。
+    为什么必须惰性导入而不是顶层 import：本函数在**类体**里被调用，而类体在模块
+    执行时求值。单文件版按 `build_single_file.MODULES` 的顺序逐个 `exec` 注册，
+    `blade_ml_engine` 已被排到本模块**之前**（见那里的注释与
+    `tests/test_embedded_module_order.py`）。此处保留函数内 import，是为了让
+    「依赖谁」在这一个函数里可见，而不是散落在 6700 行的模块顶部。
+
+    ## 缺 `POOL_*` 时抛出**能自解释**的错误，不静默降级
+
+    若 `blade_ml_engine` 是旧版本（没有 `POOL_*`，即 PR #124 之前的树），直接
+    `_ml.POOL_HOT` 会抛 `AttributeError: module 'blade_ml_engine' has no attribute
+    'POOL_HOT'` —— 报错点在类体、离原因很远，看起来像 pipeline 自己的 bug。
+    实测这种「我的 pipeline + 旧 ml_engine」的混合树会让整棵测试树崩在收集期。
+
+    这里改成一句点明两边的错误：缺哪个常量、需要什么版本的 `blade_ml_engine`。
+    **仍然抛出**（不兜底字面量）—— 兜底等于悄悄保留第二份口径，那正是用户禁止的。
     """
     cached = _RUNTIME.get('pool_labels')
     if isinstance(cached, dict):
         return cached
     import blade_ml_engine as _ml
 
+    required = ('POOL_HOT', 'POOL_SHORT', 'POOL_OUT', 'POOL_MISSING')
+    missing = [name for name in required if not hasattr(_ml, name)]
+    if missing:
+        raise RuntimeError(
+            'blade_deepseek_pipeline 需要 blade_ml_engine 提供 '
+            f'{"、".join(required)}（池标签唯一出处，PR #124 起才有），'
+            f'但当前 blade_ml_engine（{getattr(_ml, "__file__", "?")}）缺 '
+            f'{"、".join(missing)}。这通常是「新 pipeline + 旧 ml_engine」的混合树：'
+            '把 blade_ml_engine.py 同步到含 POOL_* 的版本，或把本分支 rebase/checkout '
+            '到含 PR #124 的 master 之上。不要在本模块另写一份字面量来绕过。'
+        )
     labels = {
         'hot': _ml.POOL_HOT,
         'short': _ml.POOL_SHORT,

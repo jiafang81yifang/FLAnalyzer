@@ -36,7 +36,7 @@ for extra in (str(ROOT), str(SCRIPTS)):
     if extra not in sys.path:
         sys.path.insert(0, extra)
 
-import build_single_file  # noqa: E402
+import build_single_file
 
 ML = 'blade_ml_engine'
 PIPE = 'blade_deepseek_pipeline'
@@ -61,6 +61,55 @@ def test_ml_engine_is_registered_before_the_pipeline() -> None:
         f'{PIPE}=#{modules.index(PIPE)}）。顺序反了单文件版会在类体求值时 '
         "ModuleNotFoundError。别把这个顺序「整理」回去。"
     )
+
+
+def test_missing_pool_constants_raise_a_self_explaining_error(tmp_path: Path) -> None:
+    """旧版 `blade_ml_engine`（无 `POOL_*`）必须给出**点明两边**的错误，而不是裸 AttributeError。
+
+    实测过的坑：拿本分支的 `blade_deepseek_pipeline.py` 配 PR #124 之前的
+    `blade_ml_engine.py`，整棵测试树崩在收集期，报
+    `AttributeError: module 'blade_ml_engine' has no attribute 'POOL_HOT'` ——
+    报错点在类体，读者看不出是「两个文件版本不配套」。
+
+    这里在子进程里复刻那个混合树，断言错误信息同时提到缺的常量名与 ml_engine。
+    也断言**不静默降级**（不返回字面量兜底）：兜底等于留第二份口径。
+    """
+    lone = tmp_path / 'old_ml'
+    lone.mkdir()
+    shutil.copy2(ROOT / f'{PIPE}.py', lone / f'{PIPE}.py')
+    # 一个「有 module 但没有 POOL_*」的旧 ml_engine。
+    (lone / f'{ML}.py').write_text(
+        '"""Old blade_ml_engine without POOL_* (pre-#124)."""\n'
+        'SKLEARN_OK = False\n',
+        encoding='utf-8',
+    )
+    probe = lone / 'probe.py'
+    probe.write_text(
+        'import sys\n'
+        f'sys.path.insert(0, {str(lone)!r})\n'
+        f'import {PIPE}\n'
+        'print("UNEXPECTEDLY_OK")\n',
+        encoding='utf-8',
+    )
+    env = {
+        key: value for key, value in __import__('os').environ.items()
+        if key not in ('PYTHONPATH', 'BLADE_PREFER_SIBLING_MODULES')
+    } | {'PYTHONIOENCODING': 'utf-8'}
+    proc = subprocess.run(
+        [sys.executable, str(probe)],
+        cwd=str(lone), capture_output=True, text=True, timeout=300, check=False, env=env,
+    )
+    assert proc.returncode != 0, (
+        '旧 ml_engine 居然能让管道模块导入 —— 说明池标签被静默兜底了：\n'
+        + (proc.stdout or '') + (proc.stderr or '')
+    )
+    text = (proc.stdout or '') + (proc.stderr or '')
+    assert 'RuntimeError' in text, text
+    assert 'POOL_HOT' in text, text
+    assert ML in text, text
+    # 明确禁止绕过的提示要在（防止下一个人改成「兜底字面量」）。
+    assert '不要在本模块另写一份字面量' in text, text
+    assert 'UNEXPECTEDLY_OK' not in text, text
 
 
 def test_the_order_is_documented_next_to_the_list() -> None:
