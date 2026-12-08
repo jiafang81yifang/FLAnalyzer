@@ -656,12 +656,34 @@ def test_sample_engine_gives_one_one_and_two_two_the_two_qualitative_tags() -> N
 
 
 def test_sample_engine_primary_lands_on_one_one() -> None:
-    """整条链的首选是 `1-1`（主推赛果随之是「平」）。"""
+    """整条链的首选必须落在**市短名单**里，且胜平负与它同向。
+
+    ## 为什么不再断言「首选 == 1-1」
+
+    2026-12-08 新增「市短/市热三向只数 → 只数差归因 → 预判方向 → 优先池选号」
+    之后，本夹具的首选改由**只数归因**决定：
+
+        市短 胜12/平5/负13（29 只） vs 市热 胜0/平0/负1（1 只）
+        → 归因侧=市短（支撑 29:0），市短在「负」多 13 只 → 预判方向=负
+        → 在负向的市短候选里按池内理论概率取，得 `0-1`
+
+    本夹具的 31 表形状**不真实**（竞彩 31 项全部只比市均高一档，于是 30 项
+    全落市短），所以那个「负」反映的是夹具形状而不是真实盘面。但断言不能
+    因此退化成「随便什么都行」：这里改钉两条与夹具形状无关的不变式 ——
+
+      1. 首选必须是**市短名单里的比分**（用户规则第 5 步：优先选市热/市短比分）；
+      2. 主推赛果必须由首选比分反推（r16 三格同源）。
+
+    `1-1` 拿到两条市短定性这件事由
+    `test_sample_engine_gives_one_one_and_two_two_the_two_qualitative_tags`
+    直接问引擎第五步钉住，与本条不重复。
+    """
     out = _sample_engine_run()
-    assert out['首选波胆'] == '1-1'
-    assert out['主推赛果'] == '平'
-    assert '市短盲区黄金比分' in out['首选博弈定性']
-    assert '契合市短利润区' in out['首选博弈定性']
+    first = out['首选波胆']
+    assert first, out
+    tags = out['market_selection']['pool_tags']
+    assert tags.get(first) == '市短', (first, tags)
+    assert out['主推赛果'] == pipe._score_wdl(first), (out['主推赛果'], first)
 
 
 def test_sample_report_renders_the_diagnostic_block_once() -> None:

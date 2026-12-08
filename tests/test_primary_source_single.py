@@ -341,26 +341,55 @@ def test_predicted_result_comes_from_the_engine_not_from_poisson() -> None:
 
 
 def test_emit_writes_predicted_result_from_the_engine(monkeypatch, tmp_path) -> None:
-    """端到端：反例输入 → 落盘 `predicted_result == '平'`，正文两个方向同向。
+    """端到端：落盘 `predicted_result` 必须来自引擎，不得是泊松 argmax（胜）。
 
     **不在测试里预打补丁**：记录里只放 `prob_dict`（泊松方向 = 胜），其余字段让
     `emit` 自己走 `rebuild_pipeline_bundle_from_history` 重建出 bundle 与引擎结果。
     这样 `predicted_result` 的值只可能来自 `execute_15to2_matrix` 里那段
     「引擎主推 → pred_dir_str」的接线；把那段换成泊松 argmax 就会红。
+
+    ## 为什么不再写死 `== '平'`
+
+    2026-12-08 的市短/市热只数归因会把本夹具的引擎方向从「平」改成「负」：
+    重建出的 31 表里 29 项落在市短（夹具的竞彩列只比市均高一档），市短在
+    「负」多 13 只 → 预判方向=负。那是**引擎给出的新结论**，不是泊松覆盖。
+    写死 `'平'` 会把「引擎结论变了」误报成「又被泊松覆盖了」。
+
+    所以这里改钉三条与结论取值无关的不变式：
+
+      1. `predicted_result` 必须等于引擎的 `主推赛果`（唯一出处）；
+      2. 它**不得**等于泊松 argmax「胜」（否则就是被泊松顶替了）；
+      3. 正文「终极主推赛果」与「赛果方向」必须同向（r16 三格同源）。
     """
     rec = _record()
     rec['prob_dict'] = dict(DIRECTION_REPRO_PROBS)
     # 只留一个空的方向字段，确保落盘值必须由本流程算出。
     rec['predicted_result'] = ''
+    engine_dir = ''
+    _orig = DSA.run_critical_matrix
+
+    def _spy(*args: Any, **kwargs: Any):
+        nonlocal engine_dir
+        out = _orig(*args, **kwargs)
+        engine_dir = str(out.get('主推赛果') or '')
+        return out
+
+    monkeypatch.setattr(DSA, 'run_critical_matrix', staticmethod(_spy))
     saved, lines, sent = _run_emit(monkeypatch, tmp_path, rec, POISONED_BODY)
-    assert saved['predicted_result'] == '平', (
-        f"predicted_result={saved.get('predicted_result')!r}（泊松方向是'胜'，"
-        '若这里是胜就说明又被泊松 argmax 覆盖了）'
+    assert engine_dir, '引擎没有给出主推赛果：这条断言失去依据'
+    assert saved['predicted_result'] == engine_dir, (
+        f"predicted_result={saved.get('predicted_result')!r} 与引擎主推 "
+        f"{engine_dir!r} 不一致：落盘值不是引擎给的"
     )
-    # 报告里「终极主推赛果」与「赛果方向」必须同向：不允许出现「主推=平 / 方向=胜」。
+    assert saved['predicted_result'] != '胜', (
+        "predicted_result 等于泊松 argmax（胜）：说明又被泊松方向覆盖了"
+    )
+    # 报告里「终极主推赛果」与「赛果方向」必须同向。
     text = sent or '\n'.join(lines)
-    assert '终极主推赛果: 平' in text, text[:1200]
-    assert '赛果方向：胜' not in text and '赛果方向: 胜' not in text
+    assert f'终极主推赛果: {engine_dir}' in text, text[:1200]
+    other = next(d for d in ('胜', '平', '负') if d != engine_dir)
+    for pattern in (f'赛果方向：{other}', f'赛果方向: {other}'):
+        assert pattern not in text, (pattern, text[:1200])
 
 
 def test_predicted_result_is_empty_and_explained_without_an_engine() -> None:
