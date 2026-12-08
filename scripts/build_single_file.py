@@ -16,8 +16,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'app_v84_hermes.py'
 MODULES = [
-    'blade_deepseek_pipeline',
+    # 「`blade_ml_engine` 必须先于 `blade_deepseek_pipeline`，因为后者在类体中取用
+    # 前者的常量」—— 不要把这个顺序「整理」回字母序/原顺序。
+    #
+    # 具体：`blade_deepseek_pipeline.DeepSeekAnalyzer` 的类体里
+    # `POOL_TAG_* = blade_ml_engine.POOL_*`（用户 2026-12-08 要求复用、不另立
+    # 字面量），而**类体是在模块执行时求值的**。内嵌版按本表顺序逐个 `exec`
+    # 注册模块，若 ml_engine 排在后面，`blade_deepseek_pipeline` 执行到类体时
+    # `import blade_ml_engine` 必然 ModuleNotFoundError（已实测，单文件版直接
+    # 启动失败）。守卫：`tests/test_embedded_module_order.py`。
     'blade_ml_engine',
+    'blade_deepseek_pipeline',
     'okooo_mobile_cs',
     'odds_index_math',
     'odds_fallback',

@@ -19,6 +19,55 @@ from typing import Any, ClassVar, Dict  # noqa: UP035 - `Dict` 是用户给定�
 # 2026-12-04 决定只保留引擎那套，清单连同它的四处消费点一并删除。
 _RUNTIME: dict[str, Any] = {}
 
+
+def _market_pool_labels() -> dict[str, str]:
+    """池标签四个取值的**唯一出处**：`blade_ml_engine` 的 `POOL_*`。
+
+    本模块不另立一套同义常量：`POOL_TAG_*` 都从这里取，而这里直接从
+    `blade_ml_engine` 读 `POOL_HOT` / `POOL_SHORT` / `POOL_OUT` / `POOL_MISSING`。
+    用户 2026-12-08 明确要求「直接复用，不要另立一套同名或等价物」。
+
+    为什么必须惰性导入而不是顶层 import：本函数在**类体**里被调用，而类体在模块
+    执行时求值。单文件版按 `build_single_file.MODULES` 的顺序逐个 `exec` 注册，
+    `blade_ml_engine` 已被排到本模块**之前**（见那里的注释与
+    `tests/test_embedded_module_order.py`）。此处保留函数内 import，是为了让
+    「依赖谁」在这一个函数里可见，而不是散落在 6700 行的模块顶部。
+
+    ## 缺 `POOL_*` 时抛出**能自解释**的错误，不静默降级
+
+    若 `blade_ml_engine` 是旧版本（没有 `POOL_*`，即 PR #124 之前的树），直接
+    `_ml.POOL_HOT` 会抛 `AttributeError: module 'blade_ml_engine' has no attribute
+    'POOL_HOT'` —— 报错点在类体、离原因很远，看起来像 pipeline 自己的 bug。
+    实测这种「我的 pipeline + 旧 ml_engine」的混合树会让整棵测试树崩在收集期。
+
+    这里改成一句点明两边的错误：缺哪个常量、需要什么版本的 `blade_ml_engine`。
+    **仍然抛出**（不兜底字面量）—— 兜底等于悄悄保留第二份口径，那正是用户禁止的。
+    """
+    cached = _RUNTIME.get('pool_labels')
+    if isinstance(cached, dict):
+        return cached
+    import blade_ml_engine as _ml
+
+    required = ('POOL_HOT', 'POOL_SHORT', 'POOL_OUT', 'POOL_MISSING')
+    missing = [name for name in required if not hasattr(_ml, name)]
+    if missing:
+        raise RuntimeError(
+            'blade_deepseek_pipeline 需要 blade_ml_engine 提供 '
+            f'{"、".join(required)}（池标签唯一出处，PR #124 起才有），'
+            f'但当前 blade_ml_engine（{getattr(_ml, "__file__", "?")}）缺 '
+            f'{"、".join(missing)}。这通常是「新 pipeline + 旧 ml_engine」的混合树：'
+            '把 blade_ml_engine.py 同步到含 POOL_* 的版本，或把本分支 rebase/checkout '
+            '到含 PR #124 的 master 之上。不要在本模块另写一份字面量来绕过。'
+        )
+    labels = {
+        'hot': _ml.POOL_HOT,
+        'short': _ml.POOL_SHORT,
+        'out': _ml.POOL_OUT,
+        'missing': _ml.POOL_MISSING,
+    }
+    _RUNTIME['pool_labels'] = labels
+    return labels
+
 # 竞彩比分31个投注选项（主胜13 + 平局5 + 客胜13）。审计与全表补建共用这一份。
 JCZQ_HOME_WIN_SCORES = ['1-0', '2-0', '2-1', '3-0', '3-1', '3-2', '4-0', '4-1', '4-2', '5-0', '5-1', '5-2']
 JCZQ_DRAW_SCORES = ['0-0', '1-1', '2-2', '3-3']
@@ -5908,6 +5957,22 @@ class DeepSeekAnalyzer:
         disabled: dict[str, str] = {}
         run_ctx = dict(ctx_dict)
 
+        # 只数必须取**完整分布**：`run_ctx` 里那两份已被 `merge_cs31_hot_short`
+        # 各截到 4 项（第二刀/第五步的输入规模），拿它数「市短在某方向有几只」
+        # 等于只数了 4 项就报「总共几只」。完整分布的唯一出处仍是最初那一份
+        # `split_hot_short`；调用方只给 `ctx_kwargs`（无 31 表）时退回 ctx 那两份
+        # 并把 `_counts_priced` 置 False —— 只数不采信，池标签照给。
+        _full_rows = DeepSeekAnalyzer._raw_odds_rows(_pack) if _pack else []
+        if _full_rows:
+            _full_parts = DeepSeekAnalyzer.split_hot_short(_full_rows)
+            _full_hot = [str(r['score']) for r in (_full_parts.get('hot') or [])]
+            _full_short = [str(r['score']) for r in (_full_parts.get('short') or [])]
+            _counts_priced = len(_full_parts.get('missing') or []) < len(_full_rows)
+        else:
+            _full_hot = [str(s) for s in (run_ctx.get('market_heat_scores') or [])]
+            _full_short = [str(s) for s in (run_ctx.get('market_short_scores') or [])]
+            _counts_priced = False
+
         s1_missing = [k for k in ('max_exposure_dir', 'hot_score') if k not in run_ctx]
         if s1_missing:
             disabled['第一刀'] = s1_missing
@@ -5925,6 +5990,25 @@ class DeepSeekAnalyzer:
             # 极热熔断没有集中度就不存在「极热」，喂 0.0 是「不热」而不是「没这个数」，
             # 但这一刀整体已停，喂什么都不影响候选池。
             run_ctx['heat_concentration_ratio'] = 0.0
+
+        # ---- 只数归因 → 预判方向（只算不干预）----------------------------
+        # 用户 2026-12-08 规则第 5 步要求「由归因预判方向，并优先选择市短或市热比分」。
+        # 这一段**只算归因与方向**，不改任何喂给引擎的入参：第二刀的语义（斩掉
+        # 市热比分）是引擎既定判据，不因为选号规则而让路。归因侧在预判方向上
+        # 没有存活候选时，选号层**不接管**，如实写明原因并把引擎结论原样交回。
+        #
+        # 只数取**完整分布**：`run_ctx` 里那两份已被 `merge_cs31_hot_short` 各截到
+        # 4 项（第二刀/第五步的输入规模），拿它数「市短在某方向有几只」等于只数了
+        # 4 项就报「总共几只」。
+        attribution = DeepSeekAnalyzer.count_attribution(
+            DeepSeekAnalyzer.three_way_counts(_full_hot),
+            DeepSeekAnalyzer.three_way_counts(_full_short),
+            priced=_counts_priced,
+        )
+        decided = DeepSeekAnalyzer.attribution_direction(
+            attribution, run_ctx.get('candidates_15'), run_ctx.get('poisson_probs'),
+        )
+        _count_dir = decided['direction'] if decided['from_counts'] else ''
 
         s3_missing: list[str] = []
         if 'ou_line' not in run_ctx:
@@ -6067,8 +6151,7 @@ class DeepSeekAnalyzer:
             gated['首选博弈定性'] = str(gated_ranked[0][2])
             if len(gated_ranked) >= 2:
                 gated['次选波胆'] = str(gated_ranked[1][0])
-                gated['次选博弈定性'] = str(gated_ranked[1][2])
-            # 主推赛果必须由**换过之后的**首选反推，否则报告会写「首选 2-0 / 主推 平」。
+                gated['次选博弈定性'] = str(gated_ranked[1][2])            # 主推赛果必须由**换过之后的**首选反推，否则报告会写「首选 2-0 / 主推 平」。
             # `_score_wdl` 直接返回 胜/平/负，与 `主推赛果` 同一套字面，不需要再映射。
             gated['主推赛果'] = _score_wdl(gated['首选波胆']) or gated.get('主推赛果') or ''
         if gate.get('demoted'):
@@ -6137,6 +6220,96 @@ class DeepSeekAnalyzer:
                     f'首位 {_head} 未参与校正'
                 )
 
+        # ---- 只数归因选号（用户 2026-12-08 规则）--------------------------
+        # 用户给定：市短/市热各自三向只数 → 头向 → 只数差归因 → 预判方向 →
+        # 优先选市短或市热比分（不是市均赔率最低）。这是本轮新增的**选号层**：
+        # 它只在引擎留存里重排，不改引擎本体、不新造比分、不编分数。
+        #
+        # 只数取的是上面算好的**完整分布**（`_full_hot` / `_full_short`），
+        # 不是 `run_ctx` 里那两份被截到 4 项的名单。
+        selection = DeepSeekAnalyzer.select_by_market_attribution(
+            gated.get('完整推演排序'),
+            run_ctx.get('candidates_15'),
+            run_ctx.get('poisson_probs'),
+            _full_hot,
+            _full_short,
+            priced=_counts_priced,
+        )
+        selection['counts_from_full_table'] = _counts_priced
+        if selection.get('applied') and selection.get('primary'):
+            _attr = selection['attribution']
+            _before = str(gated.get('首选波胆') or '')
+            _short_counts = (selection.get('counts') or {}).get('short') or {}
+            _hot_counts = (selection.get('counts') or {}).get('hot') or {}
+
+            def _cnt(c: dict[str, Any]) -> str:
+                return '／'.join(f'{d}{int(c.get(d, 0) or 0)}' for d in ('胜', '平', '负'))
+
+            logs.append(
+                f"[只数归因] 市短 {_cnt(_short_counts)} ｜ 市热 {_cnt(_hot_counts)}"
+                f" → 归因={_attr['side']}"
+                + (f"（仅差 {_attr['margin']} 只，临界）" if _attr.get('thin') else '')
+                + f"；预判方向={selection['direction']}（{selection['direction_basis']}）；"
+                f"取号={selection['pick_basis']}"
+                + (f"（首位 {_before} → {selection['primary']}）"
+                   if _before and _before != selection['primary'] else '')
+            )
+            gated['完整推演排序'] = list(selection['ranked'])
+            gated['首选波胆'] = selection['primary']
+            gated['次选波胆'] = selection['secondary']
+            _tags = selection.get('pool_tags') or {}
+            _tagged = next((r for r in selection['ranked']
+                            if str(r[0]) == selection['primary']), None)
+            gated['首选博弈定性'] = str(_tagged[2]) if _tagged else gated.get('首选博弈定性', '')
+            _tagged2 = next((r for r in selection['ranked']
+                             if str(r[0]) == selection['secondary']), None)
+            gated['次选博弈定性'] = str(_tagged2[2]) if _tagged2 else ''
+            # 主推赛果由**最终**首选反推（与闸门同一契约）。
+            gated['主推赛果'] = _score_wdl(gated['首选波胆']) or gated.get('主推赛果') or ''
+            gated['market_selection'] = {
+                'applied': True,
+                'attribution': _attr,
+                'direction': selection['direction'],
+                'direction_basis': selection['direction_basis'],
+                'pick_basis': selection['pick_basis'],
+                'counts': selection.get('counts') or {},
+                'pool_tags': _tags,
+                'primary_pool': _tags.get(selection['primary'], ''),
+                'secondary_pool': _tags.get(selection['secondary'], ''),
+                'not_applied_reason': '',
+                'not_applied_label': '',
+                'thin': bool(_attr.get('thin')),
+                'head_tied': bool(selection.get('head_tied')),
+                'missing_source': str(_attr.get('missing_reason') or ''),
+            }
+        else:
+            # 没接管也要把只数读数带出去：报告与落盘都要能回答「这一场只数是多少、
+            # 归因是哪一侧、为什么最终没按它选」，否则事后无法复盘。
+            _reason = str(selection.get('not_applied_reason') or '')
+            _why = {
+                'no_candidate_in_direction': '预判方向在候选池内没有可比分的比分',
+                'no_direction_from_counts': '只数相抵或两套分布全空，只数不指定方向',
+                'no_candidates': '引擎未产出候选',
+            }.get(_reason, '')
+            gated['market_selection'] = {
+                'applied': False,
+                'attribution': selection.get('attribution') or {},
+                'direction': selection.get('direction') or '',
+                'direction_basis': selection.get('direction_basis') or '',
+                'pick_basis': '',
+                'counts': selection.get('counts') or {},
+                'pool_tags': selection.get('pool_tags') or {},
+                'primary_pool': (selection.get('pool_tags') or {}).get(
+                    str(gated.get('首选波胆') or ''), ''),
+                'secondary_pool': (selection.get('pool_tags') or {}).get(
+                    str(gated.get('次选波胆') or ''), ''),
+                'not_applied_reason': _reason,
+                'not_applied_label': _why,
+                'thin': bool((selection.get('attribution') or {}).get('thin')),
+                'head_tied': bool(selection.get('head_tied')),
+                'missing_source': str((selection.get('attribution') or {}).get('missing_reason') or ''),
+            }
+
         return {
             'available': True,
             'reason': '',
@@ -6196,6 +6369,78 @@ class DeepSeekAnalyzer:
             f'  - 平局低赔倒挂预警: {bool(r.get("is_draw_inverted"))}',
             f'  - 市短压赔陷阱(必杀): {heat if heat else "无"}',
             f'  - 国际真筹正偏离(锁定): {short if short else "无"}',
+        ]
+
+    @staticmethod
+    def format_market_attribution_lines(result: Any) -> list[str]:
+        """只数归因那一段（**只在真的算过时出现**，不印空壳）。
+
+        用户 2026-12-08 规则的三行读数：市短三向只数 / 市热三向只数 / 归因与方向。
+        缺源（31 表无有价行）时只印一行原因码，**不印 0/0/0 的假只数**
+        —— 那会被读成「这一场确实没有市热市短比分」，而真相是「没取到」。
+        """
+        r = result if isinstance(result, dict) else {}
+        ms = r.get('market_selection') if isinstance(r.get('market_selection'), dict) else {}
+        if not ms:
+            return []
+        attr = ms.get('attribution') if isinstance(ms.get('attribution'), dict) else {}
+        counts = ms.get('counts') if isinstance(ms.get('counts'), dict) else {}
+        short = counts.get('short') if isinstance(counts.get('short'), dict) else {}
+        hot = counts.get('hot') if isinstance(counts.get('hot'), dict) else {}
+        side = str(attr.get('side') or '')
+
+        def _fmt(counts_: dict[str, Any]) -> str:
+            return '／'.join(f'{d}{int(counts_.get(d, 0) or 0)}' for d in ('胜', '平', '负'))
+
+        reason = ''
+        if side == DeepSeekAnalyzer.MARKET_SIDE_MISSING:
+            reason = str(attr.get('missing_reason') or '')
+            label = {
+                'no_priced_rows': '31 表无有价行（缺市均或竞彩）',
+                'both_distributions_empty': '市热与市短均为空',
+            }.get(reason, '缺源')
+            return [
+                (
+                    f' 🔎【只数归因】{label}，不按只数选号（候选仍按引擎与闸门结论）'
+                    f'（原因码 {reason or "missing_source"}）'
+                )
+            ]
+
+        # 只数差为 1 是临界：**必须印出来**，不能只活在数据结构里。
+        # 两处（接管 / 未接管）都要印，否则「没接管」的场次读者就看不到它是临界。
+        thin = '（仅差 1 只，临界，不改判据）' if attr.get('thin') else ''
+        waived = [str(s) for s in (ms.get('stage2_waived') or [])]
+        waived_txt = (f'｜第二刀让路 {"、".join(waived)}' if waived else '')
+        if ms.get('fully_waived'):
+            waived_txt += '（该刀本场净影响为零）'
+
+        if not ms.get('applied'):
+            # 只数算出来了但没接管（相抵 / 归因侧在预判方向没有候选）。
+            why = str(ms.get('not_applied_label') or '')
+            tail = why and f'未按只数选号：{why}' or '未接管，候选按引擎与闸门结论'
+            return [
+                (
+                    f' 🔎【只数归因】市短 {_fmt(short)}｜市热 {_fmt(hot)}'
+                    f'｜归因={side or "未形成"}{thin}'
+                    f'｜{ms.get("direction_basis") or "未指定方向"}'
+                ),
+                (
+                    f'   → 预判方向={ms.get("direction") or "未形成"}，{tail}'
+                    f'（原因码 {ms.get("not_applied_reason") or "n/a"}）{waived_txt}'
+                ),
+            ]
+
+        return [
+            (
+                f' 🔎【只数归因】市短 {_fmt(short)}｜市热 {_fmt(hot)}'
+                f'｜归因={side}（市短支撑 {attr.get("short_support", 0)} 只 / '
+                f'市热支撑 {attr.get("hot_support", 0)} 只）{thin}'
+            ),
+            (
+                f'   → 预判方向={ms.get("direction") or "未形成"}'
+                f'（{ms.get("direction_basis") or "未指定"}）'
+                f'｜取号={ms.get("pick_basis") or "未取号"}{waived_txt}'
+            ),
         ]
 
     @staticmethod
@@ -6321,13 +6566,23 @@ class DeepSeekAnalyzer:
                 + '（引擎的比分解析契约只收「主-客」数字比分）'
             )
         lines.append(f' 🎯 终极主推赛果: {r.get("主推赛果") or "未形成"}')
+        # 首选/次选各带**自己的**池标签（市热 / 市短 / 不在池 / 缺源）。
+        # 用户 2026-12-08 要求逐场分写、不得合并成一个方向判断：这两个标签
+        # 回答的是「这个候选属于哪套分布」，与「本场归因哪一侧」是两件事。
+        _ms = r.get('market_selection') if isinstance(r.get('market_selection'), dict) else {}
+        _first_tag = str(_ms.get('primary_pool') or '')
+        _second_tag = str(_ms.get('secondary_pool') or '')
         lines.append(
-            f' 🥇 首选波胆: {r.get("首选波胆") or "未形成"}'            f' -> [{r.get("首选博弈定性") or "常规博弈留存"}]'
+            f' 🥇 首选波胆: {r.get("首选波胆") or "未形成"}'
+            + (f'（{_first_tag}）' if _first_tag else '')
+            + f' -> [{r.get("首选博弈定性") or "常规博弈留存"}]'
         )
         lines.append(
             f' 🥈 次选波胆: {r.get("次选波胆") or "未形成"}'
-            f' -> [{r.get("次选博弈定性") or "常规博弈留存"}]'
+            + (f'（{_second_tag}）' if _second_tag else '')
+            + f' -> [{r.get("次选博弈定性") or "常规博弈留存"}]'
         )
+        lines.extend(DeepSeekAnalyzer.format_market_attribution_lines(r))
         lines.append(f' 资金来源={funding}')
         # 方向层走资金口径、比分层回落赔率差口径时，必须当场说清楚是哪一格。
         # 一句「资金来源=成交量盈亏」盖住四个集合，会让读者以为市热比分也是
@@ -6447,6 +6702,478 @@ class DeepSeekAnalyzer:
             'counts': counts,
             'tied': len(leaders) > 1,
             'leaders': leaders,
+        }
+
+    # ------------------------------------------------------------------ #
+    # 市短 / 市热 三向只数 → 头向 → 只数差归因 → 方向 → 池优先选号
+    #
+    # 用户 2026-12-08 给定的五步（逐字口径，不得自行改）：
+    #   1. 同时算「市短」和「市热」两套比分分布；
+    #   2. 分别在各自胜平负方向（胜/平/负）上**比较只数**；
+    #   3. 这个只数比较表示「各自方向的头向」，即方向强弱指针；
+    #   4. 用「市短只数 vs 市热只数」的比较做**比分归因**；
+    #   5. 由该归因**预判方向**，并**优先选择市短或市热比分**（而不是市均赔率最低）。
+    #
+    # 这一层只回答「选哪一个候选比分」，**不改引擎本体**（`critical_matrix_engine.py`
+    # 是用户逐字给定的，有 git 守卫钉死全文），也不新造比分：它只在引擎已经给出的
+    # 候选池里重排，`完整推演排序_raw` 原样留档。
+    # ------------------------------------------------------------------ #
+
+    #: 比分归因的两侧字面量。
+    MARKET_SIDE_SHORT: ClassVar[str] = '市短'
+    MARKET_SIDE_HOT: ClassVar[str] = '市热'
+    MARKET_SIDE_EVEN: ClassVar[str] = '均衡'
+    MARKET_SIDE_MISSING: ClassVar[str] = '缺源'
+    #: 每个候选比分必须带的池标签，取值只有这四个（用户 2026-12-08 指定）。
+    #:
+    #: **这四个字面量的唯一出处是 `blade_ml_engine`**（#124 已定义 `POOL_HOT` /
+    #: `POOL_SHORT` / `POOL_OUT` / `POOL_MISSING`）。赛前选号层只是**再导出**它们，
+    #: 不另立一套同义常量：两套字面量一旦分叉，赛后复盘层按 `POOL_LABELS` 校验
+    #: 就会把合法标签判成非法，而两侧都没改错。取值见 `_market_pool_labels()`。
+    POOL_TAG_SHORT: ClassVar[str] = _market_pool_labels()['short']
+    POOL_TAG_HOT: ClassVar[str] = _market_pool_labels()['hot']
+    POOL_TAG_OUT: ClassVar[str] = _market_pool_labels()['out']
+    POOL_TAG_MISSING: ClassVar[str] = _market_pool_labels()['missing']
+    @staticmethod
+    def three_way_counts(scores: Any) -> dict[str, int]:
+        """一组比分按胜平负数成 `{'胜': n, '平': n, '负': n}`（三个键恒在）。
+
+        三个键恒在是为了让下游 `max(...)` / `.get('平', 0)` 永远拿到完整形状：
+        某方向一只都没有时它是 0，不是「这个键不存在」。聚合桶（`胜其它` 等）
+        按 `_score_wdl` 归入对应方向，与市热·胜平负比分矩阵同一口径。
+        """
+        counts = {'胜': 0, '平': 0, '负': 0}
+        for score in (scores if isinstance(scores, (list, tuple, set)) else []):
+            wdl = _score_wdl(score)
+            if wdl in counts:
+                counts[wdl] += 1
+        return counts
+
+    @staticmethod
+    def count_attribution(hot_counts: Any, short_counts: Any, *,
+                          priced: bool = True) -> dict[str, Any]:
+        """「市短只数 vs 市热只数」→ 比分归因（用户规则第 4 步）。
+
+        判据是**只数**，不是占比：两侧基数不同（市短 3 项 vs 市热 9 项）时
+        「3/3=100% 对 4/9=44%」比出来的是分母差异，不是方向分歧。
+
+        逐方向的差 `diff = 市短只数 − 市热只数`：
+
+          * `diff > 0` → 该方向上**市短**比市热多，记入市短支撑；
+          * `diff < 0` → 该方向上**市热**比市短多，记入市热支撑（取相反数）；
+          * `diff == 0` → 该方向不支撑任何一侧（含「两套分布在这一方向都是 0」）。
+
+        归因侧 = 支撑大的那一侧；两侧支撑相等即**均衡**（见下面的边界定案）。
+        `market_short_scores` / `market_heat_scores` 两套分布**一只都没有**时
+        `priced=False`（或两侧支撑都是 0），归因侧落 `缺源`：这不是「均衡」，
+        是「没有可比的东西」——报告必须分开说。
+
+        返回：`{side, per_direction, short_support, hot_support, margin, thin,
+        no_distribution, missing_reason}`。
+        """
+        hot = hot_counts if isinstance(hot_counts, dict) else {}
+        short = short_counts if isinstance(short_counts, dict) else {}
+        per: dict[str, dict[str, int]] = {}
+        for d in ('胜', '平', '负'):
+            h = int(hot.get(d, 0) or 0)
+            s = int(short.get(d, 0) or 0)
+            per[d] = {'hot': h, 'short': s, 'diff': s - h}
+        short_support = sum(max(0, per[d]['diff']) for d in per)
+        hot_support = sum(max(0, -per[d]['diff']) for d in per)
+        total_items = sum(per[d]['hot'] for d in per) + sum(per[d]['short'] for d in per)
+
+        # 恒等式（不是假设，是代数）：
+        #   short_support − hot_support = Σ(s−h) = short_total − hot_total
+        # 所以「归因侧」等价于「哪一侧总只数更多」。这正合用户规则第 4 条
+        # （「用市短只数 vs 市热只数的比较做比分归因」）。
+        #
+        # 由此可知：**不能**加「市短总数多于市热就判表形状异常」之类的守卫 ——
+        # 那会让市短分支变成永不执行的死代码（市短永远只在总数更多时才可能归因）。
+        # 归因侧能落到市短，靠的就是这一场的市短确实多。
+
+        missing_reason = ''
+        if not priced:
+            missing_reason = 'no_priced_rows'
+        elif total_items == 0:
+            missing_reason = 'both_distributions_empty'
+
+        if missing_reason:
+            side = DeepSeekAnalyzer.MARKET_SIDE_MISSING
+        elif short_support > hot_support:
+            side = DeepSeekAnalyzer.MARKET_SIDE_SHORT
+        elif hot_support > short_support:
+            side = DeepSeekAnalyzer.MARKET_SIDE_HOT
+        else:
+            side = DeepSeekAnalyzer.MARKET_SIDE_EVEN
+
+        margin = abs(short_support - hot_support)
+        return {
+            'side': side,
+            'per_direction': per,
+            'short_support': short_support,
+            'hot_support': hot_support,
+            # 只数差为 1 = 临界：归因仍然成立（严格比较 1 > 0），但要标记出来
+            # 让报告写「仅差 1 只」，不许把它打扮成强信号。
+            'margin': margin,
+            'thin': margin == 1 and side in (
+                DeepSeekAnalyzer.MARKET_SIDE_SHORT, DeepSeekAnalyzer.MARKET_SIDE_HOT),
+            'no_distribution': missing_reason == 'both_distributions_empty',
+            'missing_reason': missing_reason,
+        }
+
+    @staticmethod
+    def attribution_direction(attribution: Any, pool: Any = None,
+                              probs: Any = None) -> dict[str, Any]:
+        """由只数归因**预判方向**（用户规则第 5 步的前半句）。
+
+        ## 方向 = 归因侧的头向（不另造定义）
+
+        「头向」在本仓只有一个定义：`leading_direction` —— 该项数最多的那个方向，
+        并列时按固定次序 胜>平>负 取一个并标「并列」。所以这里**直接复用它**：
+
+        * 归因侧 = `市短` → 方向 = `市短` 分布的头向；
+        * 归因侧 = `市热` → 方向 = `市热` 分布的头向。
+
+        刻意不再用「只数差最大的方向」：那是拿两侧相减再取极值，量纲是**差**，
+        而用户第 3 条说的是「各自方向的头向」，量纲是**项数**。两者在多数场次
+        碰巧同向，但它们是两件事，混用会让「为什么不选那只」无法复盘。
+
+        四个边界（用户逐条核过的定案）：
+
+        1. **只数相等**（`side == 均衡`）：两侧都没有归因，方向不由只数决定 ——
+           退到池内理论概率质量最大的方向，`basis` 写明「只数相抵」。
+        2. **某方向为 0**：该方向不可能是头向（另有方向项数更多），因此不会当选；
+           若**三个方向全为 0**（= 两套分布一只都没有）走第 3 条。
+        3. **两套分布一只都没有**（`side == 缺源`）：不猜、不补，方向退到池内
+           概率质量最大的方向，`basis` 写明缺源原因码。
+        4. **只数差为 1**（`margin == 1`）：归因**照样成立**（严格比较 1 > 0，
+           不改判据），方向取归因侧头向；`thin=True` 带到报告上写成「仅差 1 只」。
+           头向自身并列时另标 `head_tied`，两种「并列」是两件事，不许混。
+        """
+        attr = attribution if isinstance(attribution, dict) else {}
+        per = attr.get('per_direction') if isinstance(attr.get('per_direction'), dict) else {}
+        side = str(attr.get('side') or '')
+        mass = DeepSeekAnalyzer.pool_direction_mass(pool, probs)
+        fallback_dir = DeepSeekAnalyzer._top_direction(mass)
+
+        def _counts_of(side_name: str) -> dict[str, int]:
+            key = 'short' if side_name == DeepSeekAnalyzer.MARKET_SIDE_SHORT else 'hot'
+            return {d: int((per.get(d) or {}).get(key, 0) or 0) for d in ('胜', '平', '负')}
+
+        direction, basis = '', ''
+        head_tied = False
+        head_count = 0
+        if side in (DeepSeekAnalyzer.MARKET_SIDE_SHORT, DeepSeekAnalyzer.MARKET_SIDE_HOT):
+            counts = _counts_of(side)
+            head = DeepSeekAnalyzer.leading_direction(
+                [{'wdl': d} for d in ('胜', '平', '负') for _ in range(counts[d])]
+            )
+            direction = str(head.get('direction') or '')
+            head_count = int(head.get('count') or 0)
+            head_tied = bool(head.get('tied'))
+            if direction and head_count > 0:
+                leaders = [str(d) for d in (head.get('leaders') or [])]
+                if head_tied:
+                    basis = (
+                        f'{side}头向并列（{"、".join(leaders)} 各 {head_count} 只），'
+                        f'按固定次序 胜>平>负 取 {direction}'
+                    )
+                else:
+                    basis = f'{side}头向 {direction}（{head_count} 只）'
+            else:
+                direction = ''
+                basis = f'{side}归因成立，但该侧三个方向都空，没有头向'
+
+        if direction:
+            pass
+        elif side == DeepSeekAnalyzer.MARKET_SIDE_MISSING:
+            basis = (f'两套分布无有价项（{attr.get("missing_reason") or "缺源"}），'
+                     '不猜方向')
+        else:
+            basis = (f'两侧只数相抵（市短支撑 {attr.get("short_support", 0)} / '
+                     f'市热支撑 {attr.get("hot_support", 0)}），只数不指定方向')
+
+        from_counts = bool(direction)
+        if not direction:
+            direction = fallback_dir
+            if fallback_dir:
+                basis += f'；按池内理论概率质量取 {fallback_dir}（{mass[fallback_dir] * 100:.1f}%）'
+        return {
+            'direction': direction,
+            'basis': basis,
+            'from_counts': from_counts,
+            'head_count': head_count,
+            'head_tied': head_tied,
+            'fallback_mass': {d: round(v, 6) for d, v in (mass or {}).items()},
+        }
+
+    @staticmethod
+    def _top_direction(mass: Any) -> str:
+        """方向的确定性排序：概率最高者；并列按 胜>平>负（与 `leading_direction` 同一口径）。
+
+        不用 `max(dict, key=...)` 裸取：那在并列时返回**插入顺序**的第一个，
+        而插入顺序取决于上游怎么构造字典，同一份输入换个来源就会换方向。
+        """
+        m = mass if isinstance(mass, dict) else {}
+        top = max((float(m.get(d, 0.0) or 0.0) for d in ('胜', '平', '负')), default=0.0)
+        if top <= 0:
+            return ''
+        for d in ('胜', '平', '负'):
+            if float(m.get(d, 0.0) or 0.0) == top:
+                return d
+        return ''
+
+    @staticmethod
+    def pool_direction_mass(pool: Any, probs: Any) -> dict[str, float]:
+        """池内每个方向的**理论概率质量**（只用于边界档的确定性兜底）。"""
+        mass = {'胜': 0.0, '平': 0.0, '负': 0.0}
+        scores = [str(s) for s in (pool or []) if str(s or '').strip()]
+        p = probs if isinstance(probs, dict) else {}
+        for score in scores:
+            wdl = _score_wdl(score)
+            if wdl in mass:
+                try:
+                    mass[wdl] += float(p.get(score, 0.0) or 0.0)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+        return mass
+
+    @staticmethod
+    def pool_tag(score: Any, hot_scores: Any, short_scores: Any, *,
+                 priced: bool = True) -> str:
+        """单个候选的池标签（用户 2026-12-08 指定，四取一）。
+
+        * `市短` / `市热`：该比分在对应名单里（同一份 `split_hot_short` 判据）；
+        * `不在池`：31 表有价、但该比分既不在市热也不在市短（边界项 / 差为 0）；
+        * `缺源`：市热与市短两份名单都取不到（31 表无有价行）—— 那是「没取到」，
+          不是「不在池」。两者混成一个标签会让读者以为数据是对的。
+
+        `priced` 说的是**名单本身取自哪里有价数据**。名单为空但 `priced=True`
+        时（这一场确实没有市热/市短比分）标签是 `不在池`，不是 `缺源`。
+        """
+        text = str(score or '').strip()
+        hot = {str(s) for s in (hot_scores or [])}
+        short = {str(s) for s in (short_scores or [])}
+        if not priced and not hot and not short:
+            return DeepSeekAnalyzer.POOL_TAG_MISSING
+        if text in hot:
+            return DeepSeekAnalyzer.POOL_TAG_HOT
+        if text in short:
+            return DeepSeekAnalyzer.POOL_TAG_SHORT
+        return DeepSeekAnalyzer.POOL_TAG_OUT
+
+    @staticmethod
+    def select_by_market_attribution(ranked: Any, pool: Any = None, probs: Any = None,
+                                     hot_scores: Any = None, short_scores: Any = None, *,
+                                     priced: bool = True) -> dict[str, Any]:
+        """按「只数归因 → 方向 → 池优先」重排候选（用户规则第 5 步的后半句）。
+
+        ## 与旧口径的区别（用户明确点名的那一条）
+
+        旧口径在别处有「只取市均赔率最低」这一类判断 —— 本次新链路**不用**它：
+        桶内排序键是**池内理论概率**（λ 泊松），不是市均赔率。市均赔率只用来
+        决定「这个比分属于市热还是市短」（`split_hot_short` 的既有判据），
+        不用来给候选排名。
+
+        ## 取号优先级（严格按序，前一层取到就停）
+
+          1. **归因侧 ∩ 预判方向**：归因说市短，就只在这一方向上取市短比分；
+          2. **预判方向内**：归因侧在这一方向上没有候选时，退到该方向其余比分；
+          3. 若**预判方向在候选池里一个比分都没有**，本层**不接管**：返回
+             `applied=False` 与原因码 `no_candidate_in_direction`，候选与结论
+             原样交回引擎/闸门。这里刻意没有「退到别的方向」这一层 ——
+             那会让报告同时印「预判方向=负」与「胜平负 平」，正是 r16 修掉的
+             那种自相矛盾。
+
+        每一层桶内一律按池内理论概率降序；概率相同的按 `sort_scores` 的固定
+        次序（`_score_wdl` 胜→平→负、进球少→多），保证同一输入永远同一输出。
+
+        返回 `{ranked, primary, secondary, direction, attribution, pick_basis,
+        pool_tags, applied, not_applied_reason}`。`ranked` 仍是引擎那批比分、
+        那批分数，只换了顺序；`primary` 为空表示候选池确实没有可比分的比分。
+        """
+        rows_in = [tuple(r) if isinstance(r, (list, tuple)) else (str(r), 0.0, '')
+                   for r in (ranked or [])]
+        pool_scores = [str(s) for s in (pool or []) if str(s or '').strip() and _score_wdl(str(s))]
+        p = probs if isinstance(probs, dict) else {}
+        # 选号宇宙 = **引擎留存**（`ranked`）。刻意不并入候选池：合并进来的比分
+        # 在引擎里没有分数，只能编一个 0.0，那会破坏两条既有不变式
+        # （`sorted(完整推演排序_raw) == sorted(完整推演排序)`、以及「排序里每个
+        # 分数都来自引擎第五步」）。归因侧在留存里没有候选时**不接管**，
+        # 由报告写明原因 —— 见下面 `not_applied_reason`。
+        #
+        # 排序键一律是**池内理论概率**（λ），不是市均赔率：用户要求「优先选择
+        # 市短或市热比分（而不是市均赔率最低）」。
+        rows = rows_in
+        if not rows:
+            return {
+                'ranked': [], 'primary': '', 'secondary': '', 'direction': '',
+                'attribution': {}, 'pick_basis': '无候选', 'pool_tags': {},
+                'applied': False, 'not_applied_reason': 'no_candidates',
+                'direction_from_counts': False, 'direction_basis': '',
+            }
+        scores = [str(r[0]) for r in rows]
+        hot_counts = DeepSeekAnalyzer.three_way_counts(hot_scores)
+        short_counts = DeepSeekAnalyzer.three_way_counts(short_scores)
+        attribution = DeepSeekAnalyzer.count_attribution(hot_counts, short_counts, priced=priced)
+        # 方向并列时的裁决基准用**候选池**（λ 的池），不是斩杀后的排序：
+        # 斩杀结果取决于哪几刀被停用、市热名单多大，同一场比赛换个输入形状就会
+        # 换一组留存比分，用它裁决会得到一个跟着夹具漂移的方向。
+        _pool_scores = pool_scores or scores
+        decided = DeepSeekAnalyzer.attribution_direction(attribution, _pool_scores, p)
+        direction = decided['direction']
+        side = attribution['side']
+
+        def _prob(score: str) -> float:
+            try:
+                return float(p.get(score, 0.0) or 0.0)
+            except (TypeError, ValueError, OverflowError):
+                return 0.0
+
+        def _order(bucket: list[tuple]) -> list[tuple]:
+            return sorted(bucket, key=lambda r: (-_prob(str(r[0])), score_sort_key(str(r[0]))))
+
+        side_scores = {
+            DeepSeekAnalyzer.MARKET_SIDE_SHORT: {str(s) for s in (short_scores or [])},
+            DeepSeekAnalyzer.MARKET_SIDE_HOT: {str(s) for s in (hot_scores or [])},
+        }.get(side, set())
+        in_dir = [r for r in rows if _score_wdl(str(r[0])) == direction] if direction else []
+
+        # 概率合理性界与 r14 的 `PRIMARY_FLOOR_RATIO` 同一条、同一个数，没有第二套
+        # 阈值：候选比分的理论概率应达到**候选池内最高概率**的 65%（r14 用它挡住
+        # 「0-0 靠 +35 恒定夺魁、而概率只有第一名的 27%」）。
+        #
+        # 但与 r14 有一处**语义差别**，必须写清：r14 是在引擎打分排序上做硬替换，
+        # 而本层的排序键**本身就是池内理论概率**（见上面「排序键一律是池内理论
+        # 概率，不是市均赔率」），所以 0-0 不可能靠加成登顶。此时再把这条界当硬
+        # 筛选，会把「归因方向内唯一合理的比分」也筛掉（实测 002/004：预判方向
+        # 负，而池内负向最高 0-1 只有池内最高值的 57%）—— 于是要么不接管、要么
+        # 跨方向去选，后者会印出「预判方向=负 / 主推=胜」。
+        #
+        # 所以这里的口径是：**优先**取达标者；方向内一个都不达标时，取方向内
+        # 概率最高者并置 `floor_waived=True`，由报告写明「未达 65% 概率界」。
+        # 与 `_plausibility_gate` 的 `no_eligible` 同一处理哲学：宁可放行并披露，
+        # 也不硬换一个方向。
+        allowed, _pool_top = DeepSeekAnalyzer._pool_probability_floor(
+            _pool_scores, p, DeepSeekAnalyzer.PRIMARY_FLOOR_RATIO,
+        )
+
+        def _eligible(bucket: list[tuple]) -> list[tuple]:
+            if not allowed:
+                return bucket
+            return [r for r in bucket if str(r[0]) in allowed]
+
+        # 取号只归因侧成立时进行：`均衡` / `缺源` 都是「只数不指定归因」，
+        # 那时没有任何「优先选市短/市热」的依据，硬选一个方向等于把「没有结论」
+        # 说成「有结论」。这种场次**不接管**，候选与结论原样交回引擎/闸门。
+        if side not in (DeepSeekAnalyzer.MARKET_SIDE_SHORT, DeepSeekAnalyzer.MARKET_SIDE_HOT):
+            in_side = []
+            head = []
+            picked_tier = ''
+            floor_waived = False
+        else:
+            # 取号优先级（严格按序，前一层取到就停）。**全部锁定预判方向**——
+            # 跨方向就违反「由归因预判方向」，而且会让报告同时印两个相反方向：
+            #   1. 归因侧 ∩ 预判方向 ∩ 概率达标
+            #   2. 归因侧 ∩ 预判方向（概率界让位并标记 `floor_waived`）
+            #   3. 预判方向内**带池标签**（市热/市短）的比分
+            #
+            # 第 3 层的存在理由：第二刀的职责就是斩掉市热比分，而归因侧常常
+            # 正是市热。第二刀语义不动，归因侧就可能整批不在池里；此时若直接
+            # 放弃，用户要的「优先选市短/市热比分」在多数场次都执行不到。
+            #
+            # **没有第 4 层**：不取「该方向里既非市热也非市短的比分」。
+            # 用户规则第 5 步是「优先选择市短或市热比分（而不是市均赔率最低）」，
+            # 取一个哪边都不在的比分就不算执行它。三层都空 ⇒ 不接管。
+            in_side = [r for r in in_dir if str(r[0]) in side_scores]
+            head = _order(_eligible(in_side))
+            picked_tier = '归因侧且在预判方向' if head else ''
+            floor_waived = False
+            if not head:
+                head = _order(in_side)
+                if head:
+                    picked_tier = '归因侧且在预判方向（概率界让位）'
+                    floor_waived = bool(allowed)
+            if not head:
+                tagged = [r for r in in_dir
+                          if DeepSeekAnalyzer.pool_tag(
+                              str(r[0]), hot_scores, short_scores, priced=priced)
+                          in (DeepSeekAnalyzer.POOL_TAG_HOT, DeepSeekAnalyzer.POOL_TAG_SHORT)]
+                head = _order(tagged)
+                if head:
+                    picked_tier = '预判方向内·归因侧无候选（该侧已被前刀斩除）'
+        tags = {
+            str(r[0]): DeepSeekAnalyzer.pool_tag(
+                str(r[0]), hot_scores, short_scores, priced=priced)
+            for r in rows
+        }
+        # 只数读数两套都带：全表回答「市短/市热各有多少只」，池内回答
+        # 「我这批候选里各有多少只」—— 两个数都印，读者才看得出
+        # 「全表市热 27 只、池里只剩 6 只」这种取舍。
+        counts_bundle = {
+            'short': short_counts,
+            'hot': hot_counts,
+            'pool_short': DeepSeekAnalyzer.three_way_counts(
+                [s for s in _pool_scores if s in {str(x) for x in (short_scores or [])}]),
+            'pool_hot': DeepSeekAnalyzer.three_way_counts(
+                [s for s in _pool_scores if s in {str(x) for x in (hot_scores or [])}]),
+        }
+
+        if not head:
+            # 四层取号都空 = 预判方向在候选池里一个比分都没有。原因码分开两件事：
+            #   * `no_direction_from_counts`  只数相抵 / 缺源 —— 本来就没有归因数，
+            #                                 此时 `direction` 只是概率质量兜底值；
+            #   * `no_candidate_in_direction` 有归因方向，但该方向在留存里一个比分都没有。
+            # 第 3/4 层已覆盖「该方向有候选、只是不在归因侧」，所以那种情形不再
+            # 落到这里（它会被接管，并在 `pick_basis` 里写明退到了哪一层）。
+            if side in (DeepSeekAnalyzer.MARKET_SIDE_EVEN,
+                        DeepSeekAnalyzer.MARKET_SIDE_MISSING):
+                reason = 'no_direction_from_counts'
+            else:
+                reason = 'no_candidate_in_direction'
+            return {
+                'ranked': rows, 'primary': '', 'secondary': '',
+                'direction': direction, 'attribution': attribution,
+                'direction_basis': decided['basis'],
+                'direction_from_counts': decided['from_counts'],
+                'pick_basis': '', 'pool_tags': tags, 'applied': False,
+                'not_applied_reason': reason, 'counts': counts_bundle,
+            }
+
+        primary = str(head[0][0])
+        # 次选取**最终排序的第二位**（与首选不同即可）。引擎原语义不要求次选与
+        # 首选同向（`test_user_sample_second_score_is_zero_one` 明确钉住这一点），
+        # 所以取号桶只剩一个时，次选自然落到桶外的下一项，不编造。
+        secondary = str(head[1][0]) if len(head) > 1 else ''
+        # 最终排序 = 取号桶在前 + 其余**原样在后**。绝不删项：`完整推演排序`
+        # 与 `完整推演排序_raw` 必须是同一个比分集合、同一批分数
+        # （`test_raw_ranking_is_preserved_for_audit` 钉死 `sorted(raw) ==
+        # sorted(final)`），只允许换顺序。
+        _head_set = {str(r[0]) for r in head}
+        ordered = list(head) + [r for r in rows if str(r[0]) not in _head_set]
+        if not secondary and len(ordered) > 1:
+            secondary = str(ordered[1][0])
+        # 方向一律由**最终首选比分**反推（r16「三格同源」契约）：预判方向只用来
+        # 收窄取号范围，最终印出去的胜平负必须与该比分同向。
+        final_dir = _score_wdl(primary)
+        return {
+            'ranked': ordered,
+            'primary': primary,
+            'secondary': secondary,
+            'direction': direction,
+            'final_direction': final_dir,
+            'direction_overridden': bool(final_dir and direction and final_dir != direction),
+            'attribution': attribution,
+            'direction_basis': decided['basis'],
+            'direction_from_counts': decided['from_counts'],
+            'pick_basis': picked_tier,
+            'head_count': decided.get('head_count', 0),
+            'head_tied': bool(decided.get('head_tied')),
+            'floor_waived': floor_waived,
+            'pool_tags': tags,
+            'applied': True,
+            'not_applied_reason': '',
+            'counts': counts_bundle,
         }
 
     # ------------------------------------------------------------------ #
