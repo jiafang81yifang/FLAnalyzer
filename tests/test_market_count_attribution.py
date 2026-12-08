@@ -41,6 +41,7 @@ if str(ROOT) not in sys.path:
 _boot = io.StringIO()
 with contextlib.redirect_stdout(_boot), contextlib.redirect_stderr(_boot):
     pipe = importlib.import_module('blade_deepseek_pipeline')
+    ml = importlib.import_module('blade_ml_engine')
 
 DSA = pipe.DeepSeekAnalyzer
 PICK = DSA.select_by_market_attribution
@@ -66,11 +67,42 @@ PROBS = {
 # A 池标签四取一（复盘层接口，不许改名）
 # --------------------------------------------------------------------------- #
 def test_pool_tags_are_exactly_four_values() -> None:
-    """标签取值只有这四个，任何一个改名都会让赛后复盘层读不到。"""
-    assert DSA.POOL_TAG_HOT == '市热'
-    assert DSA.POOL_TAG_SHORT == '市短'
-    assert DSA.POOL_TAG_OUT == '不在池'
-    assert DSA.POOL_TAG_MISSING == '缺源'
+    """池标签四个取值必须**逐一等于** `blade_ml_engine` 的 `POOL_*`（唯一出处）。
+
+    不写成「`POOL_TAG_HOT == '市热'`」：那样两边各写一份字面量、靠巧合同值也能
+    变绿，任一侧单独改名就分叉了，而赛后复盘层按 `POOL_LABELS` 校验时会把合法
+    标签判成非法。这里直接与 `blade_ml_engine` 的常量比，任一侧改名都会红。
+    """
+    assert DSA.POOL_TAG_HOT == ml.POOL_HOT, (DSA.POOL_TAG_HOT, ml.POOL_HOT)
+    assert DSA.POOL_TAG_SHORT == ml.POOL_SHORT, (DSA.POOL_TAG_SHORT, ml.POOL_SHORT)
+    assert DSA.POOL_TAG_OUT == ml.POOL_OUT, (DSA.POOL_TAG_OUT, ml.POOL_OUT)
+    assert DSA.POOL_TAG_MISSING == ml.POOL_MISSING, (DSA.POOL_TAG_MISSING, ml.POOL_MISSING)
+    # 四个都在复盘层的取值域里（`POOL_LABELS` 是它校验的唯一名单）。
+    for label in (DSA.POOL_TAG_HOT, DSA.POOL_TAG_SHORT,
+                  DSA.POOL_TAG_OUT, DSA.POOL_TAG_MISSING):
+        assert label in ml.POOL_LABELS, (label, ml.POOL_LABELS)
+    # 反证：四项互不相同（改名成同一值会让复盘层分不清两侧）。
+    assert len({DSA.POOL_TAG_HOT, DSA.POOL_TAG_SHORT,
+                DSA.POOL_TAG_OUT, DSA.POOL_TAG_MISSING}) == 4
+
+
+def test_pool_tags_are_read_from_ml_engine_not_a_second_copy() -> None:
+    """取值**真的**从 `blade_ml_engine` 读，不是本模块另写一份字面量。
+
+    上一条断言的是「逐值相等」；即便相等，也可能是两边各写一份靠碰巧同值。
+    这一条查取数出处：`_market_pool_labels()` 成功后 `_RUNTIME` 里记的是
+    `blade_ml_engine`。任一侧把常量挪走/改名，这条和上一条会同时红。
+    """
+    pipe._RUNTIME.pop('pool_labels', None)
+    pipe._RUNTIME.pop('pool_labels_source', None)
+    labels = pipe._market_pool_labels()
+    assert pipe._RUNTIME.get('pool_labels_source') == 'blade_ml_engine', (
+        f'池标签没从 blade_ml_engine 取，走的是 {pipe._RUNTIME.get("pool_labels_source")!r} 兜底'
+    )
+    assert labels == {
+        'hot': ml.POOL_HOT, 'short': ml.POOL_SHORT,
+        'out': ml.POOL_OUT, 'missing': ml.POOL_MISSING,
+    }, labels
 
 
 def test_every_candidate_carries_a_pool_tag() -> None:

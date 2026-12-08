@@ -19,6 +19,44 @@ from typing import Any, ClassVar, Dict  # noqa: UP035 - `Dict` 是用户给定�
 # 2026-12-04 决定只保留引擎那套，清单连同它的四处消费点一并删除。
 _RUNTIME: dict[str, Any] = {}
 
+
+def _market_pool_labels() -> dict[str, str]:
+    """池标签四个取值的**唯一出处**：`blade_ml_engine` 的 `POOL_*`（#124 已定义）。
+
+    惰性导入而不是顶层 import：单文件版按 `build_single_file.MODULES` 的顺序注册
+    内嵌模块，`blade_ml_engine` 排在 `blade_deepseek_pipeline` **之后**，顶层
+    `from blade_ml_engine import ...` 在单文件运行时必然 ImportError。
+
+    拿不到时返回本模块兜底字面量（与 `POOL_*` 逐字相同，`test_pool_tags_reuse
+    _ml_engine_constants` 钉住两者相等）—— 兜底存在只是为了「ml_engine 没装」
+    这个降级场景，不是第二套口径。
+    """
+    cached = _RUNTIME.get('pool_labels')
+    if isinstance(cached, dict):
+        return cached
+    labels = {
+        'hot': '市热', 'short': '市短', 'out': '不在池', 'missing': '缺源',
+    }
+    source = 'fallback'
+    try:
+        # 惰性导入：单文件按 `build_single_file.MODULES` 顺序注册内嵌模块，
+        # `blade_ml_engine` 排在 `blade_deepseek_pipeline` 之后，顶层导入必炸。
+        import blade_ml_engine as _ml
+
+        labels = {
+            'hot': _ml.POOL_HOT,
+            'short': _ml.POOL_SHORT,
+            'out': _ml.POOL_OUT,
+            'missing': _ml.POOL_MISSING,
+        }
+        source = 'blade_ml_engine'
+    except Exception as exc:  # noqa: BLE001 - 内嵌顺序/缺模块时落到兜底字面量
+        source = f'fallback:{type(exc).__name__}'
+    _RUNTIME['pool_labels'] = labels
+    # 出处也记下来：守卫据此证明「真的从 ml_engine 取」，而不是两边字面量碰巧相等。
+    _RUNTIME['pool_labels_source'] = source
+    return labels
+
 # 竞彩比分31个投注选项（主胜13 + 平局5 + 客胜13）。审计与全表补建共用这一份。
 JCZQ_HOME_WIN_SCORES = ['1-0', '2-0', '2-1', '3-0', '3-1', '3-2', '4-0', '4-1', '4-2', '5-0', '5-1', '5-2']
 JCZQ_DRAW_SCORES = ['0-0', '1-1', '2-2', '3-3']
@@ -6676,11 +6714,15 @@ class DeepSeekAnalyzer:
     MARKET_SIDE_EVEN: ClassVar[str] = '均衡'
     MARKET_SIDE_MISSING: ClassVar[str] = '缺源'
     #: 每个候选比分必须带的池标签，取值只有这四个（用户 2026-12-08 指定）。
-    POOL_TAG_SHORT: ClassVar[str] = '市短'
-    POOL_TAG_HOT: ClassVar[str] = '市热'
-    POOL_TAG_OUT: ClassVar[str] = '不在池'
-    POOL_TAG_MISSING: ClassVar[str] = '缺源'
-
+    #:
+    #: **这四个字面量的唯一出处是 `blade_ml_engine`**（#124 已定义 `POOL_HOT` /
+    #: `POOL_SHORT` / `POOL_OUT` / `POOL_MISSING`）。赛前选号层只是**再导出**它们，
+    #: 不另立一套同义常量：两套字面量一旦分叉，赛后复盘层按 `POOL_LABELS` 校验
+    #: 就会把合法标签判成非法，而两侧都没改错。取值见 `_market_pool_labels()`。
+    POOL_TAG_SHORT: ClassVar[str] = _market_pool_labels()['short']
+    POOL_TAG_HOT: ClassVar[str] = _market_pool_labels()['hot']
+    POOL_TAG_OUT: ClassVar[str] = _market_pool_labels()['out']
+    POOL_TAG_MISSING: ClassVar[str] = _market_pool_labels()['missing']
     @staticmethod
     def three_way_counts(scores: Any) -> dict[str, int]:
         """一组比分按胜平负数成 `{'胜': n, '平': n, '负': n}`（三个键恒在）。
