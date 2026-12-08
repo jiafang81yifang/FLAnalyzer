@@ -814,3 +814,358 @@ def train_daily_poisson(force: bool = True) -> tuple[bool, str, int, int]:
 
 def deepseek_flash_ml_brief(*args: Any, **kwargs: Any) -> str:
     return 'deepseek-flash ML 摘要需用户配置 DeepSeek 服务；本地泊松在 λ 已形成时可用。'
+
+
+# --------------------------------------------------------------------------- #
+# 【1】命中/未命中主因 ·【1b】逐场批判性成因解析
+# 【2】机器学习与研判对照 ·【4】下周操作建议
+#
+# 这四块是研判原文里 A–D（双口径分栏 / 缺源不补造 / 逐场分写）**之外**的部分。
+# 它们只**读** `build_learning_judgement` 的读数：不重算任何口径、不改判据、
+# 不改落盘。分母仍是那两个，组仍由 `split_hot_short` 切，缺源仍只记不计入。
+#
+# 一条硬规则贯穿全块：**没有对照记录就说「0 场对照记录」，绝不补造。**
+# 研判原文【2】逐条都是「底稿未给出可对照结果，不能补造比分（0场对照记录）」，
+# 把缺数写成一个数就是把「没取到」打扮成「取到了」。
+# --------------------------------------------------------------------------- #
+
+#: 主因最多几条（研判原文【1】的标题写死「3条内」）。
+LEARNING_MAX_MAIN_CAUSES = 3
+#: 主因少于这个条数时**不硬凑**：有几条写几条。
+#: 留这个常量是为了让「不硬凑」这件事在代码里有名字，而不是散在注释里。
+LEARNING_MIN_MAIN_CAUSES = 1
+
+#: 【4】的条数下限/上限（用户要求 2–4 条）。
+LEARNING_NEXT_ACTIONS_MIN = 2
+LEARNING_NEXT_ACTIONS_MAX = 4
+
+_CN_ORDINAL = {1: '一', 2: '二', 3: '三', 4: '四'}
+
+
+def _cn_ordinal(n: int) -> str:
+    """1/2/3 → 一/二/三（研判原文写「主因一 / 主因二」）。"""
+    return _CN_ORDINAL.get(int(n), str(n))
+
+
+def _score_rank_detail(actual: str, pack: dict[str, Any]) -> dict[str, Any]:
+    """实际比分的**组内位次与差值**——只走 `classify_score_pool`。
+
+    `classify_score_pool` 内部问 `attribute_actual_score`（再走 `split_hot_short`），
+    是全仓唯一的归因入口。这里**不自己算差、不排第二份名次**：两处各算一次，
+    迟早在某个取整口径上分叉。
+
+    无 31 表时 `classify_score_pool` 给 `pool=缺源` + `missing_source=no_31_pack`，
+    这里就把 `rank` / `diff` 留空 —— **绝不补造名次与差值**。
+    """
+    out = classify_score_pool(actual, pack=pack)
+    missing = str(out.get('missing_source') or '')
+    rank = out.get('rank')
+    diff = out.get('diff')
+    if missing or out.get('pool') == POOL_MISSING:
+        return {'pool': POOL_MISSING, 'missing_source': missing or MISSING_NO_PACK,
+                'rank': None, 'diff': None, 'quote': ''}
+    if rank is None:
+        return {
+            'pool': str(out.get('pool') or ''),
+            'missing_source': '',
+            'rank': None,
+            'diff': diff,
+            'quote': f'实际 {actual} 落在{out.get("pool")}（组内位次未取到）',
+        }
+    diff_text = f'{float(diff):+.2f}' if isinstance(diff, (int, float)) else '未取到'
+    return {
+        'pool': str(out.get('pool') or ''),
+        'missing_source': '',
+        'rank': rank,
+        'diff': diff,
+        'quote': f'实际 {actual} 落在{out.get("pool")}第 {rank} 位（差 {diff_text}）',
+    }
+
+
+def _ml_pick_of(rec: dict[str, Any]) -> str:
+    """本场是否落过机器学习首选。没有就是空串——**不拿研判比分顶替**。"""
+    ml = rec.get('ml_prediction')
+    if not isinstance(ml, dict):
+        return ''
+    return str(ml.get('preferred_score') or '').strip()
+
+
+def build_learning_diagnosis(matches: Any) -> dict[str, Any]:
+    """【1】【1b】【2】【4】四块读数。纯函数，additive，只读不产。
+
+    入参与 `build_learning_judgement` 同一份（记录列表）。四块的数字**全部**取自
+    `build_learning_judgement(matches)` 的返回值，不新造第二份口径。
+
+    返回固定键：
+
+      * `main_causes`     ：主因（≤3 条），每条 `{title, detail, numbers}`；
+      * `critical_causes` ：逐场成因解析（位次/差值/缺源，缺源不补造）；
+      * `ml_comparison`   ：ML 与研判的对照，逐项写明「有几场对照记录」；
+      * `next_actions`    ：下周操作建议（2–4 条），由缺源计数与分母规模导出；
+      * `lines`           ：上述四块的正文行。
+    """
+    judgement = build_learning_judgement(matches)
+    items = list(matches or []) if not isinstance(matches, dict) else list(matches.values())
+    rows = list(judgement.get('rows') or [])
+    column = judgement.get('market_heat_column_hit') or {}
+    score_hit = judgement.get('score_attribution_hit') or {}
+    hot_part = score_hit.get('hot') or {}
+    short_part = score_hit.get('short') or {}
+    missing_counts: dict[str, int] = dict(judgement.get('missing_source_counts') or {})
+    boundary_or_missing = int(judgement.get('boundary_or_missing') or 0)
+    out_of_pool = int(judgement.get('out_of_pool') or 0)
+    total = int(judgement.get('total') or 0)
+
+    column_text = str(column.get('text') or ratio_text(0, 0))
+    column_n = int(column.get('denominator') or 0)
+    hot_text = str(hot_part.get('text') or ratio_text(0, 0))
+    hot_n = int(hot_part.get('denominator') or 0)
+    short_text = str(short_part.get('text') or ratio_text(0, 0))
+    short_n = int(short_part.get('denominator') or 0)
+
+    # ---- 【1b】逐场成因：位次与差值只在实际比分那一侧给 ---------------------
+    critical: list[dict[str, Any]] = []
+    for rec, row in zip(items, rows):
+        if not isinstance(rec, dict):
+            continue
+        actual = str(row.get('actual') or '')
+        detail = _score_rank_detail(actual, _match_pack(rec)) if actual else {
+            'pool': POOL_MISSING, 'missing_source': MISSING_NO_SCORE,
+            'rank': None, 'diff': None, 'quote': '',
+        }
+        picks = list(row.get('pick') or [])
+        first = picks[0] if picks else {}
+        second = picks[1] if len(picks) > 1 else {}
+        if actual and not detail['quote']:
+            reason = detail['missing_source'] or MISSING_NO_PACK
+            detail['quote'] = f'实际 {actual} 缺源（{reason}）：不给组内位次与差值'
+        critical.append({
+            'match': str(row.get('match') or ''),
+            'actual': actual,
+            'bucket': str(row.get('bucket') or ''),
+            'missing_source': str(row.get('missing_source') or '') or detail['missing_source'],
+            'rank': detail['rank'],
+            'diff': detail['diff'],
+            'rank_quote': detail['quote'],
+            'first_score': str(first.get('score') or ''),
+            'first_pool': str(first.get('pool') or ''),
+            'second_score': str(second.get('score') or ''),
+            'second_pool': str(second.get('pool') or ''),
+            'hit': bool(row.get('hit')),
+        })
+
+    # ---- 【1】主因（≤3 条；有几条写几条，不硬凑）-------------------------
+    main_causes: list[dict[str, Any]] = []
+    if column_n:
+        main_causes.append({
+            'title': '方向组别可见，但精确比分兑现弱',
+            'detail': (
+                f'全列口径 {column_text} 说明赛果确实落在市热组，'
+                f'但比分归因口径只有 市热 {hot_text}、市短 {short_text}；'
+                '两个候选覆盖到实际比分的场次极少。'
+            ),
+            'numbers': {
+                'market_heat_column_hit': column_text,
+                'score_attribution_hot': hot_text,
+                'score_attribution_short': short_text,
+            },
+        })
+    if hot_n or short_n:
+        sparse: list[str] = []
+        if hot_n <= 3:
+            sparse.append(f'市热比分分母仅 {hot_n}')
+        if short_n <= 1:
+            sparse.append(f'市短比分分母仅 {short_n}')
+        main_causes.append({
+            'title': '细分组可计入样本少，全列命中率不能当比分命中率',
+            'detail': (
+                f'市热比分分母 {hot_n}、市短比分分母 {short_n}'
+                + (f"（{'；'.join(sparse)}）" if sparse else '')
+                + f'；全列 {column_text} 与比分归因 {hot_text}、{short_text} 分母不同，'
+                '不得互相替代。'
+            ),
+            'numbers': {
+                'hot_denominator': hot_n,
+                'short_denominator': short_n,
+                'column_denominator': column_n,
+            },
+        })
+    if len(main_causes) < LEARNING_MAX_MAIN_CAUSES and (boundary_or_missing or out_of_pool):
+        main_causes.append({
+            'title': '缺赔/边界与不在池场次必须单列，逐场采纳/丢弃步骤需展开',
+            'detail': (
+                f'缺源不计入 {boundary_or_missing} 场、不在池 {out_of_pool} 场，'
+                '这些场次不进任何分母；逐场采纳/丢弃已按候选分写，'
+                '但缺 31 项赔率差的场次给不出组内位次。'
+            ),
+            'numbers': {
+                'boundary_or_missing': boundary_or_missing,
+                'out_of_pool': out_of_pool,
+                'missing_source_counts': dict(missing_counts),
+            },
+        })
+    main_causes = main_causes[:LEARNING_MAX_MAIN_CAUSES]
+    no_cause_reason = ''
+    if not main_causes:
+        # 不硬凑：一场可用读数都没有时，明说推不出来。
+        no_cause_reason = '本批无可用对照场次，主因无法从数据推出，不补造'
+
+    # ---- 【2】ML 与研判对照：有几场对照记录就说几场 -----------------------
+    bundle = load_bundle()
+    if bundle:
+        trained = bool(bundle.get('trained'))
+        sample_count = int(bundle.get('rows') or bundle.get('sample_count') or 0)
+        feature_count = int(bundle.get('feature_count') or 0)
+        bundle_missing = ''
+    else:
+        trained = False
+        sample_count = 0
+        feature_count = 0
+        bundle_missing = 'no_bundle'
+
+    compared = ml_hit = judge_hit = divergent = ml_closer = judge_closer = 0
+    for rec, entry in zip(items, critical):
+        if not isinstance(rec, dict) or not entry.get('actual'):
+            continue
+        ml_score = _ml_pick_of(rec)
+        if not ml_score:
+            continue
+        compared += 1
+        judge_first = str(entry.get('first_score') or '')
+        if ml_score != judge_first:
+            divergent += 1
+        ml_ok = ml_score == entry['actual']
+        judge_ok = judge_first == entry['actual']
+        ml_hit += 1 if ml_ok else 0
+        judge_hit += 1 if judge_ok else 0
+        if ml_ok and not judge_ok:
+            ml_closer += 1
+        elif judge_ok and not ml_ok:
+            judge_closer += 1
+
+    if not bundle:
+        train_text = f'未训练（{bundle_missing}）；样本 0 条；特征 0 个'
+    else:
+        train_text = (
+            f'训练成功；样本 {sample_count} 条；特征 {feature_count} 个'
+            if trained else
+            f'训练未成功；样本 {sample_count} 条；特征 {feature_count} 个'
+        )
+
+    if compared == 0:
+        conclusion = (
+            '本批 0 场对照记录：没有任何场次落过机器学习的第一候选，'
+            '不给「机器学习命中」结论，也不补造比分。'
+        )
+    elif divergent == 0:
+        conclusion = (
+            f'{compared} 场对照中机器学习与研判的第一候选完全一致，'
+            '无分歧场次可判谁更接近实际（0 场分歧记录）。'
+        )
+    else:
+        conclusion = (
+            f'{compared} 场对照中 {divergent} 场分歧；'
+            f'机器学习更接近 {ml_closer} 场、研判更接近 {judge_closer} 场。'
+        )
+
+    ml_comparison = {
+        'trained': trained,
+        'sample_count': sample_count,
+        'feature_count': feature_count,
+        'bundle_missing_reason': bundle_missing,
+        'train_text': train_text,
+        'compared_matches': compared,
+        'ml_hit': ml_hit,
+        'judgement_hit': judge_hit,
+        'divergent_matches': divergent,
+        'ml_closer': ml_closer,
+        'judgement_closer': judge_closer,
+        'conclusion': conclusion,
+    }
+
+    # ---- 【4】下周操作建议：由缺源计数与分母规模导出（2–4 条）-------------
+    next_actions: list[str] = []
+    if missing_counts:
+        codes = '、'.join(f'{code} {n} 场' for code, n in sorted(missing_counts.items()))
+        next_actions.append(
+            f'先补齐 31 项赔率差与组内排序源：本批缺源为 {codes}；'
+            '补齐之前这些场次只记「缺源不计入」，不并入命中率。'
+        )
+    else:
+        next_actions.append(
+            '本批全部场次都有 31 项赔率差，可继续按组内位次与差值量化提前程度。'
+        )
+    if hot_n <= 3 or short_n <= 1:
+        next_actions.append(
+            f'继续累积可分栏样本：市热比分分母 {hot_n}、市短比分分母 {short_n}，'
+            '样本未过 5 场前不对外发布比分命中率。'
+        )
+    next_actions.append(
+        '逐场强制记录第一/第二候选各自的市热或市短归属与采纳/丢弃步号，'
+        '赛后只补归属与步号，不补造比分。'
+    )
+    if compared == 0:
+        next_actions.append(
+            '机器学习对照需先让赛前流程落盘 ml_prediction.preferred_score；'
+            '未落盘前对照恒为 0 场，不拿研判比分顶替。'
+        )
+    next_actions = next_actions[:LEARNING_NEXT_ACTIONS_MAX]
+    while len(next_actions) < LEARNING_NEXT_ACTIONS_MIN:
+        next_actions.append('继续按双口径分栏复算，两个分母不得互相替代。')
+
+    # ---- 正文行 ---------------------------------------------------------
+    lines: list[str] = ['【1】命中/未命中主因（3条内）']
+    if no_cause_reason:
+        lines.append(no_cause_reason)
+    for idx, cause in enumerate(main_causes, 1):
+        lines.append(f'主因{_cn_ordinal(idx)}：{cause["title"]}。{cause["detail"]}')
+    lines.append('【1b】实际比分批判性成因解析')
+    # 这句只许在**整张 31 表都没取到**时说。
+    #
+    # 判据必须是「全部场次的缺源码都是 no_31_pack」，不能写成「全部场次都有缺源码」：
+    # `missing_boundary_odds`（表在、只是该比分缺价）与 `no_31_pack`（整表没取到）
+    # 是两个原因，混成一个会让「本场有 31 表、只是 6-1 不在 31 项里」的场次
+    # 被打上「底稿无可用 31 项赔率差」——那句话对它是假的（实测复现过）。
+    missing_codes = {str(entry.get('missing_source') or '') for entry in critical}
+    if critical and missing_codes == {MISSING_NO_PACK}:
+        lines.append(
+            '底稿无可用 31 项赔率差，无法给出每场「差多少、第几位」；'
+            '缺的是 31 项赔率差与组内排序源。'
+        )
+    elif MISSING_NO_PACK in missing_codes and len(missing_codes) > 1:
+        # 混合场景：有的场次整表没取到、有的只是该比分缺价。分开说，不合并。
+        lines.append(
+            f'部分场次缺 31 全表（{MISSING_NO_PACK}），另一些场次的比分缺赔'
+            f'（{"、".join(sorted(c for c in missing_codes if c and c != MISSING_NO_PACK))}）；'
+            '两类都不给组内位次与差值，且互不替代。'
+        )
+    for entry in critical:
+        hit_text = '命中' if entry.get('hit') else '未命中'
+        lines.append(
+            f"{entry.get('match') or '未命名'}｜{entry.get('rank_quote') or entry.get('bucket')}｜"
+            f"第一候选 {entry.get('first_score') or '未形成'} 属{entry.get('first_pool')}"
+            f"｜第二候选 {entry.get('second_score') or '未形成'} 属{entry.get('second_pool')}"
+            f'｜{hit_text}'
+        )
+    lines.append('【2】机器学习与研判对照')
+    lines.append(f'{train_text}；对照 {compared} 场。')
+    lines.append(conclusion)
+    lines.append('【4】下周操作建议')
+    for action in next_actions:
+        lines.append(f'- {action}')
+
+    return {
+        'total': total,
+        'main_causes': main_causes,
+        'main_cause_gap_reason': no_cause_reason,
+        'critical_causes': critical,
+        'ml_comparison': ml_comparison,
+        'next_actions': next_actions,
+        'lines': lines,
+    }
+
+
+def format_learning_diagnosis_lines(matches: Any, indent: str = '  ') -> list[str]:
+    """【1】【1b】【2】【4】四块的报告出口（供复盘/学习报告渲染）。"""
+    diagnosis = build_learning_diagnosis(matches)
+    return [f'{indent}{line}' for line in diagnosis['lines']]
