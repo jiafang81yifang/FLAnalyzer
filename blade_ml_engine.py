@@ -1011,7 +1011,6 @@ def build_learning_diagnosis(matches: Any) -> dict[str, Any]:
         no_cause_reason = '本批无可用对照场次，主因无法从数据推出，不补造'
 
     # ---- 【2】ML 与研判对照：有几场对照记录就说几场 -----------------------
-    ml_rows = [r for r in items if isinstance(r, dict) and _ml_pick_of(r)]
     bundle = load_bundle()
     if bundle:
         trained = bool(bundle.get('trained'))

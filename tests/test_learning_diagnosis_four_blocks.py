@@ -22,8 +22,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -297,7 +295,7 @@ def test_next_actions_derived_from_missing_counts() -> None:
     out = _diagnosis()
     counts = ml.build_learning_judgement(_golden())['missing_source_counts']
     assert counts, '金标应当有缺源码（004 的边界）'
-    code, n = sorted(counts.items())[0]
+    code, n = min(counts.items())
     joined = '\n'.join(out['next_actions'])
     assert code in joined, joined
     assert f'{code} {n} 场' in joined, joined
