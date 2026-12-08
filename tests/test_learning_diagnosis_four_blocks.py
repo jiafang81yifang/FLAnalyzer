@@ -244,7 +244,7 @@ def test_zero_compared_matches_never_claims_a_ml_hit() -> None:
     comp = out['ml_comparison']
     assert comp['compared_matches'] == 0, comp
     assert '0 场对照记录' in comp['conclusion'], comp
-    assert '不给「机器学习首选命中」结论' in comp['conclusion'], comp
+    assert '不给「机器学习命中」结论' in comp['conclusion'], comp
     assert '也不补造比分' in comp['conclusion'], comp
     text = '\n'.join(out['lines'])
     assert '对照 0 场' in text, text

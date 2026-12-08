@@ -1054,12 +1054,12 @@ def build_learning_diagnosis(matches: Any) -> dict[str, Any]:
 
     if compared == 0:
         conclusion = (
-            '本批 0 场对照记录：没有任何场次落过机器学习首选，'
-            '不给「机器学习首选命中」结论，也不补造比分。'
+            '本批 0 场对照记录：没有任何场次落过机器学习的第一候选，'
+            '不给「机器学习命中」结论，也不补造比分。'
         )
     elif divergent == 0:
         conclusion = (
-            f'{compared} 场对照中机器学习与研判首选完全一致，'
+            f'{compared} 场对照中机器学习与研判的第一候选完全一致，'
             '无分歧场次可判谁更接近实际（0 场分歧记录）。'
         )
     else:
