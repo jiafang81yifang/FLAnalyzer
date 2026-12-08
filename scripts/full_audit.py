@@ -602,6 +602,119 @@ def audit_ml(audit: Audit, root: Path, workdir: Path) -> None:
     # 铁律 2：缺失/非数必须报缺失（None），不得回落 0.0 假装「数值是 0」。
     audit.check('ml:safe-float-none', lambda: engine._safe_float(None), lambda v: v is None)
     audit.check('ml:safe-float-garbage', lambda: engine._safe_float('abc'), lambda v: v is None)
+    _audit_learning_judgement(audit, engine, root)
+
+
+def _learning_golden_matches(engine: Any, pipe: Any) -> list[dict[str, Any]]:
+    """用户研判原文【1b】5 场的金标夹具（与 `tests/test_ml_learning_judgement.py` 同形）。"""
+    market = {
+        '1-0': 14.55, '2-0': 18.30, '2-1': 10.11, '3-0': 27.18, '3-1': 16.45,
+        '4-0': 54.23, '4-1': 32.46, '4-2': 33.36, '胜其它': 47.10,
+        '0-0': 18.05, '3-3': 21.58, '平其它': 72.49, '0-1': 12.84, '2-4': 26.95,
+        '3-2': 16.82, '1-1': 8.05, '2-2': 9.79, '0-2': 14.62, '0-3': 21.06,
+        '1-2': 9.10, '1-3': 13.30, '0-4': 37.63, '1-4': 24.29, '2-3': 14.86,
+        '负其它': 41.07,
+        '5-0': 80.0, '5-1': 70.0, '5-2': 88.0, '0-5': 60.0, '1-5': 44.0, '2-5': 52.0,
+    }
+    dsa = pipe.DeepSeekAnalyzer
+
+    def pack(hot: list[str], short: list[str]) -> dict[str, Any]:
+        jc = dict(market)
+        for index, score in enumerate(hot):
+            jc[score] = round(market[score] - 0.5 * (index + 1), 2)
+        for index, score in enumerate(short):
+            jc[score] = round(market[score] + 0.5 * (index + 1), 2)
+        return dsa.build_theo_mkt_31_pack(
+            [], jc_score_odds=jc, extra_market_odds=market,
+            lam_home=1.45, lam_away=1.10,
+            market_provenance={k: 'desktop_cs' for k in market},
+        )
+
+    return [
+        {'match': '周一001', 'actual_score': '2-1', 'predicted_score': '0-0',
+         'second_score': '1-0',
+         'theo_mkt_31_pack': pack(['2-1', '0-0', '1-0', '1-1', '2-2'],
+                                  ['3-1', '3-0', '0-1', '1-2'])},
+        {'match': '周一002', 'actual_score': '3-1', 'predicted_score': '1-1',
+         'second_score': '0-0',
+         'theo_mkt_31_pack': pack(['3-1', '1-1', '2-1'], ['0-0', '1-0', '0-1'])},
+        {'match': '周一003', 'actual_score': '0-1', 'predicted_score': '0-0',
+         'second_score': '0-1',
+         'theo_mkt_31_pack': pack(['0-1', '1-1', '2-1'], ['0-0', '1-0', '2-0'])},
+        {'match': '周一004', 'actual_score': '6-1', 'predicted_score': '0-0',
+         'second_score': '0-1',
+         'theo_mkt_31_pack': pack(['0-0', '1-1'], ['0-1', '1-0'])},
+        {'match': '周一005', 'actual_score': '4-2', 'predicted_score': '0-0',
+         'second_score': '0-2',
+         'theo_mkt_31_pack': pack(['1-1', '2-2'], ['4-2', '0-0', '0-2', '1-0'])},
+    ]
+
+
+def _audit_learning_judgement(audit: Audit, engine: Any, root: Path) -> None:
+    """学习研判三条铁律的读数必须与研判原文【1b】逐项一致。"""
+    try:
+        pipe = importlib.import_module('blade_deepseek_pipeline')
+    except Exception as exc:  # noqa: BLE001 - audit records failures
+        audit.record('ml:learning-import', False, f'{type(exc).__name__}: {exc}')
+        return
+    matches = _learning_golden_matches(engine, pipe)
+    report = engine.build_learning_judgement(matches)
+    column = report['market_heat_column_hit']
+    hot = report['score_attribution_hit']['hot']
+    short = report['score_attribution_hit']['short']
+    audit.check('ml:learning-column-3-of-4', lambda: (column['hit'], column['denominator']),
+                lambda v: tuple(v) == (3, 4))
+    audit.check('ml:learning-hot-1-of-3', lambda: (hot['hit'], hot['denominator']),
+                lambda v: tuple(v) == (1, 3))
+    audit.check('ml:learning-short-0-of-1', lambda: (short['hit'], short['denominator']),
+                lambda v: tuple(v) == (0, 1))
+    audit.check('ml:learning-boundary-count', lambda: report['boundary_or_missing'],
+                lambda v: v == 1)
+    audit.check('ml:learning-pools', lambda: [
+        (row['pick'][0]['pool'], row['pick'][1]['pool']) for row in report['rows']],
+        lambda v: v == [('市热', '市热'), ('市热', '市短'), ('市短', '市热'),
+                        ('市热', '市短'), ('市短', '市短')])
+    # 铁律 1：两条口径同时出现、各自带自己的 (分子/分母=百分比)。
+    text = '\n'.join(report['lines'])
+    audit.record('ml:learning-column-ratio', '3/4=75.00%' in text, text[:160])
+    audit.record('ml:learning-score-ratio',
+                 '市热 1/3=33.33%' in text and '市短 0/1=0.00%' in text)
+    # 分母为 0 印 `0/0=—`，不许印 `0.00%`。
+    empty = engine.build_learning_judgement([])
+    audit.record('ml:learning-zero-denominator',
+                 '0.00%' not in '\n'.join(empty['lines'])
+                 and empty['market_heat_column_hit']['text'] == '0/0=—')
+    # 铁律 2：缺源落原因码，不落方向。
+    missing = engine.classify_score_pool('2-1')
+    audit.record('ml:learning-missing-source',
+                 missing['pool'] == '缺源' and missing['missing_source'] == 'no_31_pack')
+    # 铁律 3：候选自带 pool 标签时以标签为准（交接口径）。
+    labelled = dict(matches[0])
+    labelled['pick'] = [{'pool': '市短'}, {'pool': '不在池'}]
+    labelled_report = engine.build_learning_judgement([labelled])
+    audit.check('ml:learning-candidate-label', lambda: [
+        p['pool'] for p in labelled_report['rows'][0]['pick']],
+        lambda v: v == ['市短', '不在池'])
+    # 空两队分布：缺源不计入，不落进某个方向。
+    flat = pipe.DeepSeekAnalyzer.build_theo_mkt_31_pack(
+        [], jc_score_odds={k: v for k, v in {
+            '0-0': 18.05, '1-0': 14.55, '1-1': 8.05,
+        }.items()}, extra_market_odds={'0-0': 18.05, '1-0': 14.55, '1-1': 8.05},
+        lam_home=1.45, lam_away=1.10,
+    )
+    flat_out = engine.classify_score_pool('0-0', pack=flat)
+    audit.record('ml:learning-empty-pools',
+                 flat_out['pool'] == '缺源' and flat_out['missing_source'] == 'empty_both_pools',
+                 f"{flat_out['pool']}/{flat_out['missing_source']}")
+    # 纯函数：不写预测字段。
+    before = [(rec.get('predicted_score'), rec.get('second_score')) for rec in matches]
+    engine.format_learning_judgement_lines(matches)
+    after = [(rec.get('predicted_score'), rec.get('second_score')) for rec in matches]
+    audit.record('ml:learning-pure', before == after)
+    # 禁令：归属判据里没有「只取市均赔率最低」这类排序。
+    source = (root / 'blade_ml_engine.py').read_text(encoding='utf-8')
+    body = source[source.index('def classify_score_pool('):]
+    audit.record('ml:learning-no-cheapest-rule', '市均赔率最低' not in body)
 
 
 def audit_score_attribution(audit: Audit, root: Path) -> None:

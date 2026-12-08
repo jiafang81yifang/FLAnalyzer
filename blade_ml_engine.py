@@ -342,6 +342,453 @@ def predict_match_ml(match_info: Any = None, *args: Any, **kwargs: Any) -> dict[
     }
 
 
+# --------------------------------------------------------------------------- #
+# 「学习研判」口径：两个分母永久分栏 + 缺源不补造 + 首选/次选逐场分写
+#
+# 这一段是**纯函数**：不抓取、不落盘、不写预测。它把用户 2026-12-08 研判原文的
+# 三条铁律做成可断言的读数：
+#
+#   1. `market_heat_column_hit`（全列口径）与 `score_attribution_hit`（比分归因
+#      口径，市热/市短各一对分子/分母）**永远同时出现**，各带 `(分子/分母=百分比)`；
+#      两者字段名不同、分母不同，谁也不能顶替谁。分母为 0 印 `0/0=—`。
+#   2. 31 项赔率差不可用时落显式 `missing_source` 原因码，该场只记「缺源不计入」：
+#      不出组内第几位、不出差值、不出命中结论，也不拿 0 / 默认值 / 插值补齐。
+#   3. `pick[0].pool` 与 `pick[1].pool` 是两个独立字段（市热 / 市短 / 不在池 /
+#      缺源），并给每个候选落「步号 + 步名 + 原因」。
+#
+# 归属判据不在这里重写：分类只问 `blade_deepseek_pipeline.DeepSeekAnalyzer`
+# 的唯一归因入口（它自己走 `split_hot_short`）。候选自带 `pool` 标签时以标签为准
+# （另一路 worker 正在做「只数比较 → 归因 → 定方向」），缺失才自行分类。
+# --------------------------------------------------------------------------- #
+POOL_HOT = '市热'
+POOL_SHORT = '市短'
+POOL_OUT = '不在池'
+POOL_MISSING = '缺源'
+#: `pick[N].pool` 的取值域。**没有**「本场方向」这种合并值。
+POOL_LABELS: tuple[str, ...] = (POOL_HOT, POOL_SHORT, POOL_OUT, POOL_MISSING)
+
+#: `missing_source` 原因码。每一种都指明**缺的是哪一份源**，不许合成一个「缺数据」。
+MISSING_NO_PACK = 'no_31_pack'             # 无 31 全表
+MISSING_BOUNDARY_ODDS = 'missing_boundary_odds'  # 该比分缺赔（含不在 31 项里）
+MISSING_JINGCAI = 'missing_jingcai'        # 竞彩一侧缺赔
+MISSING_EMPTY_POOLS = 'empty_both_pools'   # 31 表在，但市热/市短两组全空
+MISSING_NO_SCORE = 'no_actual_score'       # 没有可判定的赛果
+MISSING_REASON_TEXT: dict[str, str] = {
+    MISSING_NO_PACK: '无 31 全表',
+    MISSING_BOUNDARY_ODDS: '缺赔边界（该比分没有市均报价）',
+    MISSING_JINGCAI: '竞彩缺失（该比分没有竞彩报价）',
+    MISSING_EMPTY_POOLS: '市热与市短两组全空（两套分布都没有项）',
+    MISSING_NO_SCORE: '无可用赛果',
+}
+
+
+def _pipeline_analyzer() -> Any:
+    """惰性取唯一归因入口；模块顶层不 import，避免内嵌顺序与循环依赖。"""
+    from blade_deepseek_pipeline import DeepSeekAnalyzer
+
+    return DeepSeekAnalyzer
+
+
+def ratio_text(hit: Any, denominator: Any) -> str:
+    """`(分子/分母=百分比)` 的唯一渲染口。分母为 0 印 `0/0=—`，**不印 0.00%**。"""
+    try:
+        n = max(int(hit or 0), 0)
+        d = int(denominator or 0)
+    except (TypeError, ValueError):
+        return '0/0=—'
+    if d <= 0:
+        return '0/0=—'
+    return f'{n}/{d}={n / d * 100:.2f}%'
+
+
+def _side_pool(verdict: str, *, market_odds: Any, jc_odds: Any, both_empty: bool) -> tuple[str, str]:
+    """判据结论 → (`pick[N].pool` 取值, `missing_source` 原因码)。
+
+    只做映射，不重算差：结论来自 `attribute_actual_score`（全仓唯一判据）。
+    """
+    if verdict == 'hot_only':
+        return POOL_HOT, ''
+    if verdict == 'short_only':
+        return POOL_SHORT, ''
+    if verdict == 'no_pack':
+        return POOL_MISSING, MISSING_NO_PACK
+    if verdict == 'no_odds':
+        if market_odds is None and jc_odds is not None:
+            return POOL_MISSING, MISSING_BOUNDARY_ODDS
+        if jc_odds is None and market_odds is not None:
+            return POOL_MISSING, MISSING_JINGCAI
+        return POOL_MISSING, MISSING_BOUNDARY_ODDS
+    if verdict == 'unknown':
+        return POOL_MISSING, MISSING_NO_SCORE
+    if both_empty:
+        # 两组全空不等于「不在池」：没有任何一项进过市热或市短，这一场缺的是
+        # 可比较的分布本身，按铁律只记缺源，不许落进任一方向。
+        return POOL_MISSING, MISSING_EMPTY_POOLS
+    # boundary（同价）/ neither（组外）/ both（两组口径冲突）：都「不在池」，
+    # 谁也不能靠同值或只数去认领它。
+    return POOL_OUT, ''
+
+
+def classify_score_pool(score: Any, *, pool: Any = None, pack: Any = None) -> dict[str, Any]:
+    """比分 → 市热 / 市短 / 不在池 / 缺源。纯函数，additive，不改任何既有调用。
+
+    优先级（用户点名的交接口径）：
+
+      1. 候选自带 `pool` 标签且落在 `POOL_LABELS` 里 → 直接采信（`basis='candidate'`）；
+      2. 没有标签但有 31 全表 → 问 `attribute_actual_score`（`basis='split_hot_short'`）；
+      3. 两者都没有 → `缺源`（`basis='missing'`），带 `missing_source` 原因码。
+    """
+    out: dict[str, Any] = {
+        'score': str(score or '').strip(),
+        'pool': POOL_MISSING,
+        'missing_source': MISSING_NO_SCORE,
+        'basis': 'missing',
+        'verdict': 'unknown',
+        'boundary': False,
+        'note': '',
+    }
+    label = str(pool or '').strip()
+    if label in POOL_LABELS:
+        out['pool'] = label
+        out['basis'] = 'candidate'
+        out['missing_source'] = '' if label != POOL_MISSING else MISSING_NO_PACK
+        return out
+    token = str(score or '').strip()
+    if not token:
+        out['note'] = '未形成'
+        return out
+    p = pack if isinstance(pack, dict) else {}
+    if not p.get('rows'):
+        out['missing_source'] = MISSING_NO_PACK
+        return out
+    analyzer = _pipeline_analyzer()
+    att = analyzer.attribute_actual_score(p, token)
+    groups = analyzer._attribution_groups(p)
+    both_empty = not groups['hot_order'] and not groups['short_order']
+    verdict = str(att.get('verdict') or 'unknown')
+    side, missing = _side_pool(
+        verdict,
+        market_odds=att.get('market_odds'),
+        jc_odds=att.get('jc_odds'),
+        both_empty=both_empty,
+    )
+    out['verdict'] = verdict
+    out['pool'] = side
+    out['missing_source'] = missing
+    out['basis'] = 'split_hot_short'
+    out['boundary'] = verdict == 'boundary'
+    out['rank'] = att.get('hot_rank') if side == POOL_HOT else (
+        att.get('short_rank') if side == POOL_SHORT else None)
+    out['diff'] = att.get('diff')
+    out['market_odds'] = att.get('market_odds')
+    out['jc_odds'] = att.get('jc_odds')
+    return out
+
+
+def _match_pack(rec: dict[str, Any]) -> dict[str, Any]:
+    """一条记录里的 31 全表：直接给的那份优先，其次由管线按落盘位置取。"""
+    pack = rec.get('theo_mkt_31_pack')
+    if isinstance(pack, dict) and pack.get('rows'):
+        return pack
+    analyzer = _pipeline_analyzer()
+    return analyzer.record_31_pack(rec)
+
+
+def _first_score(rec: dict[str, Any]) -> str:
+    return str(rec.get('predicted_score') or rec.get('first_score') or '').strip()
+
+
+def _second_score(rec: dict[str, Any]) -> str:
+    return str(rec.get('second_score') or '').strip()
+
+
+def _candidate_label(rec: dict[str, Any], index: int, key_prefix: str) -> Any:
+    """候选自带的 `pool` 标签：先读 `pick[N].pool`，再读 `<prefix>_pool`。"""
+    picks = rec.get('pick')
+    if isinstance(picks, (list, tuple)) and len(picks) > index and isinstance(picks[index], dict):
+        label = picks[index].get('pool')
+        if label:
+            return label
+    return rec.get(f'{key_prefix}_pool')
+
+
+def _candidate_trace(rec: dict[str, Any], index: int) -> dict[str, Any]:
+    """候选自带的步骤记录：`pick[N]` 上的 `step_no`/`step_name`，其次 `pick_trace[N]`。"""
+    picks = rec.get('pick')
+    if isinstance(picks, (list, tuple)) and len(picks) > index and isinstance(picks[index], dict):
+        pick = picks[index]
+        if pick.get('step_no') not in (None, '') or pick.get('step_name'):
+            return pick
+    trace = rec.get('pick_trace')
+    if isinstance(trace, (list, tuple)) and len(trace) > index and isinstance(trace[index], dict):
+        return trace[index]
+    return {}
+
+
+def _candidate_steps(
+    pool: dict[str, Any], index: int, actual: str, score: str,
+    trace: Any = None,
+) -> dict[str, Any]:
+    """一个候选的「步号 + 步名 + 原因」。
+
+    `trace` 是候选自带的步骤记录（`pick[N]` 上的 `step_no` / `step_name`，或
+    `pick_trace[N]`）；缺失时用矩阵排序第一/第二作步名（这两个步名不含
+    「首选/次选」——报告出口禁那对词）。缺源或未形成时不写采纳也不写丢弃——
+    那是「不知道」，不是「放弃」。
+    """
+    step_no = index + 1
+    step_name = '矩阵排序第二' if index else '矩阵排序第一'
+    origin = trace if isinstance(trace, dict) else {}
+    if origin.get('step_no') not in (None, ''):
+        try:
+            step_no = int(origin['step_no'])
+        except (TypeError, ValueError):
+            pass
+    if str(origin.get('step_name') or '').strip():
+        step_name = str(origin['step_name']).strip()
+    if not score:
+        return {'step_no': step_no, 'step_name': step_name, 'action': '未形成',
+                'reason': '本场没有落盘该候选'}
+    if pool.get('missing_source'):
+        return {
+            'step_no': step_no, 'step_name': step_name, 'action': '缺源不计入',
+            'reason': f"{pool['missing_source']}（{MISSING_REASON_TEXT.get(pool['missing_source'], '')}）",
+        }
+    if actual and score == actual:
+        return {'step_no': step_no, 'step_name': step_name, 'action': '采纳',
+                'reason': f'与实际比分 {actual} 一致（{pool["pool"]}）'}
+    if actual:
+        same_dir = bool(_score_direction(score) and _score_direction(score) == _score_direction(actual))
+        reason = (
+            f'方向对但位置错（{pool["pool"]}，实际 {actual}）' if same_dir
+            else f'方向错（{_score_direction(score) or "未形成"}，实际 {actual}）'
+        )
+        return {'step_no': step_no, 'step_name': step_name, 'action': '丢弃', 'reason': reason}
+    return {'step_no': step_no, 'step_name': step_name, 'action': '丢弃',
+            'reason': '无可用赛果，不能判定采纳/丢弃'}
+
+
+def _score_direction(score: Any) -> str:
+    """比分的胜平负方向。复用管线唯一实现 `_score_wdl`，缺就是空串。"""
+    token = str(score or '').strip()
+    if not token:
+        return ''
+    from blade_deepseek_pipeline import _score_wdl
+
+    return str(_score_wdl(token) or '')
+
+
+def _column_verdict(actual: str, pack: dict[str, Any]) -> dict[str, Any]:
+    """全列口径：赛果是否落在该场市热组（市均−竞彩>0）。判据只问既有唯一实现。"""
+    if not actual or not isinstance(pack, dict) or not pack.get('rows'):
+        return {'eligible': False, 'hit': False, 'missing_source': MISSING_NO_PACK
+                if not (isinstance(pack, dict) and pack.get('rows')) else MISSING_NO_SCORE}
+    analyzer = _pipeline_analyzer()
+    out = analyzer.evaluate_result_in_hot_top8({'theo_mkt_31_pack': pack}, actual)
+    if not out.get('available'):
+        reason = str(out.get('reason') or '')
+        code = MISSING_BOUNDARY_ODDS if '赔率' in reason else (
+            MISSING_NO_SCORE if '赛果' in reason else MISSING_NO_PACK)
+        return {'eligible': False, 'hit': False, 'missing_source': code}
+    return {'eligible': True, 'hit': bool(out.get('in_hot8')), 'missing_source': '',
+            'rank': out.get('rank'), 'diff': out.get('diff')}
+
+
+def build_learning_judgement(matches: Any) -> dict[str, Any]:
+    """5 场（或任意场）→ 三条铁律的读数。纯函数，不改落盘、不改预测。
+
+    返回固定键（名字即口径，不许合并）：
+
+      * `market_heat_column_hit`：`{hit, denominator, pct, text}`——全列口径；
+      * `score_attribution_hit`：`{'hot': {...}, 'short': {...}}`——比分归因口径，
+        两组各一对分子/分母；
+      * `missing_source_counts`：各原因码的场数；
+      * `boundary_or_missing` / `out_of_pool`：不进任何分母的两类场数；
+      * `rows`：逐场 `pick[0].pool` / `pick[1].pool` 与采纳/丢弃步骤；
+      * `lines`：两条口径**同时**出现的正文行。
+    """
+    items = list(matches or []) if not isinstance(matches, dict) else list(matches.values())
+    column_hit = column_n = 0
+    hot_hit = hot_n = short_hit = short_n = 0
+    boundary_or_missing = out_of_pool = 0
+    missing_counts: dict[str, int] = {}
+    rows: list[dict[str, Any]] = []
+
+    for rec in items:
+        if not isinstance(rec, dict):
+            continue
+        actual = str(rec.get('actual_score') or '').replace(' (进行中)', '').replace(':', '-').strip()
+        if not actual or actual in ('➖', '⟖', '?', '无'):
+            continue
+        pack = _match_pack(rec)
+        first = _first_score(rec)
+        second = _second_score(rec)
+        first_rec = classify_score_pool(
+            first, pool=_candidate_label(rec, 0, 'first'), pack=pack)
+        second_rec = classify_score_pool(
+            second, pool=_candidate_label(rec, 1, 'second'), pack=pack)
+        actual_rec = classify_score_pool(actual, pack=pack)
+        column = _column_verdict(actual, pack)
+
+        for code in {actual_rec.get('missing_source'), column.get('missing_source')}:
+            if code:
+                missing_counts[code] = missing_counts.get(code, 0) + 1
+
+        if column.get('eligible'):
+            column_n += 1
+            column_hit += 1 if column.get('hit') else 0
+
+        hit = bool(actual) and actual in {first, second}
+        pool = actual_rec.get('pool')
+        if pool == POOL_HOT:
+            hot_n += 1
+            hot_hit += 1 if hit else 0
+            bucket = '市热'
+        elif pool == POOL_SHORT:
+            short_n += 1
+            short_hit += 1 if hit else 0
+            bucket = '市短'
+        elif pool == POOL_OUT:
+            out_of_pool += 1
+            bucket = '不在池'
+        else:
+            boundary_or_missing += 1
+            bucket = '缺源不计入'
+
+        rows.append({
+            'match': str(rec.get('match') or ''),
+            'actual': actual,
+            'bucket': bucket,
+            'missing_source': actual_rec.get('missing_source') or column.get('missing_source') or '',
+            'pick': [
+                {'pool': first_rec['pool'], 'score': first,
+                 'missing_source': first_rec.get('missing_source') or ''},
+                {'pool': second_rec['pool'], 'score': second,
+                 'missing_source': second_rec.get('missing_source') or ''},
+            ],
+            'steps': [
+                _candidate_steps(first_rec, 0, actual, first, trace=_candidate_trace(rec, 0)),
+                _candidate_steps(second_rec, 1, actual, second, trace=_candidate_trace(rec, 1)),
+            ],
+            'hit': hit,
+            'column_hit': bool(column.get('hit')) if column.get('eligible') else None,
+            'verdict': actual_rec.get('verdict') or '',
+        })
+
+    column_pct = (column_hit / column_n * 100.0) if column_n else None
+    hot_pct = (hot_hit / hot_n * 100.0) if hot_n else None
+    short_pct = (short_hit / short_n * 100.0) if short_n else None
+    column_text = ratio_text(column_hit, column_n)
+    hot_text = ratio_text(hot_hit, hot_n)
+    short_text = ratio_text(short_hit, short_n)
+
+    lines = [
+        (
+            f'市热全列命中率（market_heat_column_hit）: {column_text}'
+            '（全列口径：赛果是否落在该场市热组·市均−竞彩>0；无31全表或该比分缺赔的场次不计入）'
+        ),
+        (
+            f'比分归因命中率（score_attribution_hit）: 市热 {hot_text}｜市短 {short_text}'
+            '（比分归因口径：市热、市短各一对分子/分母；边界与缺赔场次不计入）'
+        ),
+        f'缺源不计入: {boundary_or_missing} 场｜不在池: {out_of_pool} 场',
+    ]
+    if missing_counts:
+        detail = '；'.join(
+            f'{code} {missing_counts[code]} 场（{MISSING_REASON_TEXT.get(code, code)}）'
+            for code in sorted(missing_counts)
+        )
+        lines.append(f'缺源原因码（missing_source）: {detail}')
+
+    return {
+        'total': len(rows),
+        'market_heat_column_hit': {
+            'hit': column_hit, 'denominator': column_n, 'pct': column_pct,
+            'text': column_text, 'label': '全列口径',
+        },
+        'score_attribution_hit': {
+            'hot': {'hit': hot_hit, 'denominator': hot_n, 'pct': hot_pct, 'text': hot_text},
+            'short': {'hit': short_hit, 'denominator': short_n, 'pct': short_pct, 'text': short_text},
+        },
+        'missing_source_counts': missing_counts,
+        'boundary_or_missing': boundary_or_missing,
+        'out_of_pool': out_of_pool,
+        'rows': rows,
+        'lines': lines,
+    }
+
+
+def dual_caliber_line(matches: Any) -> str:
+    """两条口径压成**一行**但仍是两个独立读数：各自带自己的 `(分子/分母=百分比)`。
+
+    任何报表/日志/推文都能用这一行保证「全列口径」与「比分归因口径」同时出现，
+    又不会因为其中一条被省略而让读者把 75.00% 误读成比分命中率。字段名放在
+    中文名后的括号里（`市热全列命中率（market_heat_column_hit）`），读者读中文、
+    排障认字段，两者都不丢。
+    """
+    report = build_learning_judgement(matches)
+    column = report['market_heat_column_hit']
+    score = report['score_attribution_hit']
+    return (
+        f'市热全列命中率（market_heat_column_hit）: {column["text"]}｜'
+        f'比分归因命中率（score_attribution_hit）: '
+        f'市热 {score["hot"]["text"]}｜市短 {score["short"]["text"]}'
+    )
+
+
+def pick_pool_line(match: Any, indent: str = '  ') -> str:
+    """一场比赛的 `pick[0].pool` / `pick[1].pool` 分写一行（两个独立字段）。"""
+    report = build_learning_judgement([match])
+    if not report['rows']:
+        return f'{indent}pick[0].pool=缺源｜pick[1].pool=缺源（无完场比分）'
+    row = report['rows'][0]
+    first = row['pick'][0]
+    second = row['pick'][1]
+    return (
+        f"{indent}{row['match'] or '未命名'}｜实际 {row['actual']} → {row['bucket']}｜"
+        f"pick[0].pool={first['pool']}（{first['score'] or '未形成'}）｜"
+        f"pick[1].pool={second['pool']}（{second['score'] or '未形成'}）"
+    )
+
+
+def format_learning_judgement_lines(matches: Any, indent: str = '  ') -> list[str]:
+    """报告出口：两条口径**同时**出现，逐场 `pick[0].pool` / `pick[1].pool` 分写。
+
+    缺源的场次不印组内第几位、不印差值、不印命中结论——只印原因码与「缺源不计入」。
+    """
+    report = build_learning_judgement(matches)
+    out = [f'{indent}【学习研判·双口径】']
+    for line in report['lines']:
+        out.append(f'{indent}{line}')
+    if not report['rows']:
+        out.append(
+            f'{indent}逐场归属（第一候选／第二候选分列，字段 pick[0].pool／pick[1].pool）: '
+            '无可归因场次（无完场比分）')
+        return out
+    out.append(f'{indent}逐场归属（第一候选／第二候选分列，字段 pick[0].pool／pick[1].pool）:')
+    for row in report['rows']:
+        first = row['pick'][0]
+        second = row['pick'][1]
+        bits = [
+            f"{row['match'] or '未命名'}｜实际 {row['actual']} → {row['bucket']}",
+            f"第一候选 {first['score'] or '未形成'} 属{first['pool']}（pick[0].pool）",
+            f"第二候选 {second['score'] or '未形成'} 属{second['pool']}（pick[1].pool）",
+        ]
+        if row.get('missing_source'):
+            # 铁律 2：缺源场次只记原因码，不出名次/差值/命中结论。
+            bits.append(
+                f"缺源不计入（{row['missing_source']} {MISSING_REASON_TEXT.get(row['missing_source'], '')}）")
+        else:
+            bits.append('命中实际比分' if row['hit'] else '未中实际比分')
+        out.append(f'{indent}  ' + '｜'.join(bits))
+        for step in row['steps']:
+            out.append(
+                f"{indent}    第{step['step_no']}步 {step['step_name']}："
+                f"{step['action']}｜{step['reason']}"
+            )
+    return out
+
+
 def learn_match_after_result(info: Any) -> dict[str, Any]:
     return {
         'ok': True,
