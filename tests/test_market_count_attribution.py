@@ -89,20 +89,28 @@ def test_pool_tags_are_exactly_four_values() -> None:
 def test_pool_tags_are_read_from_ml_engine_not_a_second_copy() -> None:
     """取值**真的**从 `blade_ml_engine` 读，不是本模块另写一份字面量。
 
-    上一条断言的是「逐值相等」；即便相等，也可能是两边各写一份靠碰巧同值。
-    这一条查取数出处：`_market_pool_labels()` 成功后 `_RUNTIME` 里记的是
-    `blade_ml_engine`。任一侧把常量挪走/改名，这条和上一条会同时红。
+    上一条断言「逐值相等」；即便如此，也可能是两边各写一份靠碰巧同值。
+    这一条把 `blade_ml_engine` 的常量临时改成一个哨兵值，清掉缓存后再取：
+    只要本模块是从 `blade_ml_engine` 读的，哨兵就会传出来；若它另写了一份
+    字面量，拿到的仍是「市热」之类，立刻红。
     """
     pipe._RUNTIME.pop('pool_labels', None)
-    pipe._RUNTIME.pop('pool_labels_source', None)
-    labels = pipe._market_pool_labels()
-    assert pipe._RUNTIME.get('pool_labels_source') == 'blade_ml_engine', (
-        f'池标签没从 blade_ml_engine 取，走的是 {pipe._RUNTIME.get("pool_labels_source")!r} 兜底'
-    )
-    assert labels == {
+    sentinel = '__sentinel_pool_hot__'
+    original = ml.POOL_HOT
+    try:
+        ml.POOL_HOT = sentinel
+        labels = pipe._market_pool_labels()
+        assert labels['hot'] == sentinel, (
+            f'池标签没跟着 blade_ml_engine 走（拿到 {labels["hot"]!r}），说明它另写了一份'
+        )
+    finally:
+        ml.POOL_HOT = original
+        pipe._RUNTIME.pop('pool_labels', None)
+    # 恢复后与 ml_engine 的四个常量完全一致。
+    assert pipe._market_pool_labels() == {
         'hot': ml.POOL_HOT, 'short': ml.POOL_SHORT,
         'out': ml.POOL_OUT, 'missing': ml.POOL_MISSING,
-    }, labels
+    }
 
 
 def test_every_candidate_carries_a_pool_tag() -> None:
@@ -235,6 +243,46 @@ def test_boundary_both_empty_reason_code_differs_from_no_priced_rows() -> None:
     assert empty['missing_reason'] == 'both_distributions_empty'
     assert unpriced['missing_reason'] == 'no_priced_rows'
     assert empty['missing_reason'] != unpriced['missing_reason']
+
+
+def test_attribution_side_equals_the_side_with_more_items() -> None:
+    """归因侧 ≡ **只数更多的那一侧** —— 这不是实现巧合，是代数恒等式。
+
+        short_support − hot_support = Σ_d (short_d − hot_d)
+                                   = Σ_d short_d − Σ_d hot_d
+                                   = short_total − hot_total
+
+    所以「按只数差归因」与「按只数多少归因」是同一件事。用户规则第 4 条
+    （「用市短只数 vs 市热只数的比较做比分归因」）要的就是这个比较。
+
+    这条守卫同时钉住一条**反证**：不许加「市短总数多于市热就判异常」这类守卫。
+    那会让市短分支变成永不执行的死代码 —— 市短只在总数更多时才可能归因。
+    """
+    for hot, short in (
+        ({'胜': 8, '平': 3, '负': 7}, {'胜': 1, '平': 1, '负': 0}),   # 市热 18 : 市短 2
+        ({'胜': 1, '平': 1, '负': 0}, {'胜': 4, '平': 2, '负': 3}),   # 市热 2  : 市短 9
+        ({'胜': 5, '平': 5, '负': 5}, {'胜': 5, '平': 5, '负': 5}),   # 相等
+    ):
+        out = ATTR(hot, short)
+        hot_total = sum(hot.values())
+        short_total = sum(short.values())
+        assert out['short_support'] - out['hot_support'] == short_total - hot_total, out
+        if hot_total == short_total:
+            assert out['side'] == '均衡', out
+        elif short_total > hot_total:
+            assert out['side'] == '市短', out
+        else:
+            assert out['side'] == '市热', out
+
+
+def test_short_side_is_reachable_and_takes_over() -> None:
+    """市短归因**可达**且照常接管 —— 挡住「市短是死代码」这类误改。"""
+    probs = {'1-1': 0.10, '0-0': 0.09, '1-0': 0.08, '2-2': 0.05}
+    picked = PICK(_ranked('1-1', '0-0', '1-0'), list(probs), probs,
+                  hot_scores=['1-0'], short_scores=['1-1', '0-0', '2-2'])
+    assert picked['attribution']['side'] == '市短', picked['attribution']
+    assert picked['applied'] is True, picked
+    assert picked['primary'] in ('1-1', '2-2'), picked
 
 
 def test_boundary_missing_source_prints_reason_code_not_fake_counts() -> None:

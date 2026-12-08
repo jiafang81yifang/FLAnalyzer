@@ -23,38 +23,25 @@ _RUNTIME: dict[str, Any] = {}
 def _market_pool_labels() -> dict[str, str]:
     """池标签四个取值的**唯一出处**：`blade_ml_engine` 的 `POOL_*`（#124 已定义）。
 
+    本模块不另立一套同义常量：`POOL_TAG_*` 都是从这里取的，而这里直接从
+    `blade_ml_engine` 读 `POOL_HOT` / `POOL_SHORT` / `POOL_OUT` / `POOL_MISSING`。
+
     惰性导入而不是顶层 import：单文件版按 `build_single_file.MODULES` 的顺序注册
     内嵌模块，`blade_ml_engine` 排在 `blade_deepseek_pipeline` **之后**，顶层
     `from blade_ml_engine import ...` 在单文件运行时必然 ImportError。
-
-    拿不到时返回本模块兜底字面量（与 `POOL_*` 逐字相同，`test_pool_tags_reuse
-    _ml_engine_constants` 钉住两者相等）—— 兜底存在只是为了「ml_engine 没装」
-    这个降级场景，不是第二套口径。
     """
     cached = _RUNTIME.get('pool_labels')
     if isinstance(cached, dict):
         return cached
-    labels = {
-        'hot': '市热', 'short': '市短', 'out': '不在池', 'missing': '缺源',
-    }
-    source = 'fallback'
-    try:
-        # 惰性导入：单文件按 `build_single_file.MODULES` 顺序注册内嵌模块，
-        # `blade_ml_engine` 排在 `blade_deepseek_pipeline` 之后，顶层导入必炸。
-        import blade_ml_engine as _ml
+    import blade_ml_engine as _ml
 
-        labels = {
-            'hot': _ml.POOL_HOT,
-            'short': _ml.POOL_SHORT,
-            'out': _ml.POOL_OUT,
-            'missing': _ml.POOL_MISSING,
-        }
-        source = 'blade_ml_engine'
-    except Exception as exc:  # noqa: BLE001 - 内嵌顺序/缺模块时落到兜底字面量
-        source = f'fallback:{type(exc).__name__}'
+    labels = {
+        'hot': _ml.POOL_HOT,
+        'short': _ml.POOL_SHORT,
+        'out': _ml.POOL_OUT,
+        'missing': _ml.POOL_MISSING,
+    }
     _RUNTIME['pool_labels'] = labels
-    # 出处也记下来：守卫据此证明「真的从 ml_engine 取」，而不是两边字面量碰巧相等。
-    _RUNTIME['pool_labels_source'] = source
     return labels
 
 # 竞彩比分31个投注选项（主胜13 + 平局5 + 客胜13）。审计与全表补建共用这一份。
@@ -6770,6 +6757,15 @@ class DeepSeekAnalyzer:
         short_support = sum(max(0, per[d]['diff']) for d in per)
         hot_support = sum(max(0, -per[d]['diff']) for d in per)
         total_items = sum(per[d]['hot'] for d in per) + sum(per[d]['short'] for d in per)
+
+        # 恒等式（不是假设，是代数）：
+        #   short_support − hot_support = Σ(s−h) = short_total − hot_total
+        # 所以「归因侧」等价于「哪一侧总只数更多」。这正合用户规则第 4 条
+        # （「用市短只数 vs 市热只数的比较做比分归因」）。
+        #
+        # 由此可知：**不能**加「市短总数多于市热就判表形状异常」之类的守卫 ——
+        # 那会让市短分支变成永不执行的死代码（市短永远只在总数更多时才可能归因）。
+        # 归因侧能落到市短，靠的就是这一场的市短确实多。
 
         missing_reason = ''
         if not priced:
