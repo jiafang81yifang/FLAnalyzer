@@ -322,7 +322,8 @@ def poisson_top2_scores(pool_scores: Any, probs: Any) -> list[str]:
     rows: list[tuple[str, float]] = []
     for score in (pool_scores or []):
         text = str(score or '').strip()
-        if not text:
+        # 只认具体比分：聚合桶没有 int-int 形状，进了候选池会让引擎抛 ValueError。
+        if not re.fullmatch(r'\d+-\d+', text):
             continue
         try:
             value = float(p.get(text, 0.0) or 0.0)
@@ -7665,6 +7666,10 @@ class DeepSeekAnalyzer:
         for row in (rows or []):
             item = tuple(row) if isinstance(row, (list, tuple)) else (str(row), 0.0, '')
             score = str(item[0])
+            # 只认具体比分：`胜其它 / 平其它 / 负其它` 没有 int-int 形状，
+            # 引擎的 `_parse_score` 会直接抛 ValueError（实测 69 条测试红的根因）。
+            if not re.fullmatch(r'\d+-\d+', score):
+                continue
             if predicate is not None and not predicate(score):
                 continue
             if prefer is not None and not prefer(score):
@@ -7854,6 +7859,12 @@ class DeepSeekAnalyzer:
             if not isinstance(row, dict):
                 continue
             score = str(row.get('score') or '').strip()
+            # 只收**具体比分**（`int-int`）。引擎的 `_parse_score` 契约是
+            # `int-int`（逐字实现，改不得），而 `胜其它 / 平其它 / 负其它` 三个
+            # 聚合桶没有可比分的比分串，交进去直接 `ValueError`。
+            # 它们也不是「某一比分」这个维度上的候选，所以按契约排除。
+            if not re.fullmatch(r'\d+-\d+', score):
+                continue
             if not _score_wdl(score):
                 continue
             diff = row.get('diff')
