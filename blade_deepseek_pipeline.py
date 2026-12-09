@@ -6613,6 +6613,10 @@ class DeepSeekAnalyzer:
                 short_scores=[str(s) for s in (ctx_dict.get('market_short_scores') or [])],
                 lam_home=kwargs.get('lam_home'),
                 lam_away=kwargs.get('lam_away'),
+                # 方向锁是硬约束：补池不许把锁外比分会塞回来。上面刚按锁收窄过
+                # `candidates_15`，这里再补进锁外比分就等于把锁撤销（实测
+                # 60/1000 组因「引擎主推 负 违反已生效的方向锁 胜」红）。
+                lock_direction=_lock_applied,
             )
             if _aug.get('added'):
                 ctx_dict['candidates_15'] = list(_aug['pool'])
@@ -6926,6 +6930,7 @@ class DeepSeekAnalyzer:
                 str(r['score']): r.get('ibi')
                 for r in _full_rows if r.get('score') and r.get('ibi') is not None
             } if _full_rows else None,
+            lock_direction=_lock_applied,
         )
         selection['counts_from_full_table'] = _counts_priced
         if selection.get('applied') and selection.get('primary'):
@@ -7836,7 +7841,8 @@ class DeepSeekAnalyzer:
     def augment_pool_with_high_total(candidates: Any, *, rows: Any = None,
                                      short_scores: Any = None,
                                      lam_home: Any = None,
-                                     lam_away: Any = None) -> dict[str, Any]:
+                                     lam_away: Any = None,
+                                     lock_direction: Any = '') -> dict[str, Any]:
         """把「高总进球候选」提前补进候选池（用户 2026-12-09 第 5 条）。
 
         两条独立触发，都只**补池**、不改方向、不改分数：
@@ -7877,6 +7883,17 @@ class DeepSeekAnalyzer:
         if not usable:
             out['triggers']['reason'] = 'no_priced_rows'
             return out
+
+        # 方向锁是硬约束：补池只许补锁内比分。
+        _lock = str(lock_direction or '').strip()
+        if '未收窄' in _lock:
+            _lock = _lock.split('(', 1)[0].strip()
+        if _lock in ('胜', '平', '负'):
+            usable = [u for u in usable if _score_wdl(u['score']) == _lock]
+            out['triggers']['lock_direction'] = _lock
+            if not usable:
+                out['triggers']['reason'] = 'no_priced_rows_in_lock'
+                return out
 
         try:
             lh = float(lam_home) if lam_home is not None and not isinstance(lam_home, bool) else None
@@ -8049,7 +8066,8 @@ class DeepSeekAnalyzer:
                                      lam_a: Any = None,
                                      ou_line: Any = None,
                                      diffs: Any = None,
-                                     ibi: Any = None) -> dict[str, Any]:
+                                     ibi: Any = None,
+                                     lock_direction: Any = '') -> dict[str, Any]:
         """按「只数归因 → 方向 → 池优先」重排候选（用户规则第 5 步的后半句）。
 
         ## 与旧口径的区别（用户明确点名的那一条）
@@ -8203,12 +8221,29 @@ class DeepSeekAnalyzer:
                 [s for s in _pool_scores if s in {str(x) for x in (hot_scores or [])}]),
         }
 
+        # ---- 方向锁是**硬约束**：席位与正差规则都不得选出锁外比分 ----------
+        # 用户 2026-12-06 / 2026-12-09 反复要求「方向锁只收窄、不被改写」。
+        # A6 守卫（`sweep_1000_regression`）逐组检查「引擎主推是否违反已生效的锁」；
+        # 席位与正差规则若绕过锁，就会把锁外比分顶成主推，实测 60/1000 组红。
+        # 这里把**新规则可用的比分集合**收窄到锁内；收窄后为空（锁内没有留存比分）
+        # 时退回全集——那时锁本来就没收窄，改由既有路径交代。
+        _lock_ok = str(lock_direction or '').strip()
+        if '未收窄' in _lock_ok:
+            _lock_ok = _lock_ok.split('(', 1)[0].strip()
+        _lock_ok = _lock_ok if _lock_ok in ('胜', '平', '负') else ''
+        _locked_rows = (
+            [r for r in rows if _score_wdl(str(r[0])) == _lock_ok] if _lock_ok else list(rows)
+        )
+        if not _locked_rows:
+            _locked_rows = list(rows)
+            _lock_ok = ''
+
         # 三条保底席位（A 主队进球上沿 / B 客胜 / C 总进球上沿）各自独立判定，
         # 各自在排序里占一个位置。**先算席位再判「取号是否成功」**：只数归因相抵
         # 的场次取号层不接管，但席位仍须独立生效（08 女王巡游正是这种场次：
         # 只数相抵、方向由池内概率质量为负，B 路径必须留下客胜候选）。
         seats = DeepSeekAnalyzer.market_heat_premium_seats(
-            rows, probs=p, hot_scores=hot_scores, short_scores=short_scores,
+            _locked_rows, probs=p, hot_scores=hot_scores, short_scores=short_scores,
             attribution=attribution, direction=direction,
             exposure_dir=exposure_dir, profit_bias=profit_bias,
             dti=dti, dti_is_group_max=bool(dti_is_group_max),
@@ -8242,7 +8277,7 @@ class DeepSeekAnalyzer:
             _sec = seat_scores[0] if seat_scores else ''
             _sec_source = CANDIDATE_SOURCE_SEAT if _sec else ''
             if not _sec:
-                for _score in poisson_top2_scores(_pool_scores, p):
+                for _score in poisson_top2_scores([str(r[0]) for r in _locked_rows], p):
                     if _score:
                         _sec = _score
                         _sec_source = CANDIDATE_SOURCE_POISSON_TOP2
@@ -8264,6 +8299,9 @@ class DeepSeekAnalyzer:
             }
 
         primary = str(head[0][0])
+        # ---- 方向锁是**硬约束**：席位与正差规则都不得选出锁外比分 ----------
+        # 用户 2026-12-06 / 2026-12-09 反复要求「方向锁只收窄、不被改写」。
+        # A6 守卫（`sweep_1000_regression`）逐组检查「引擎主推是否违反已生效的锁」；
         # ---- 市热正差直接进第一候选（用户 2026-12-09 深审 002 §3 ①）--------
         # 8 场回代：市热 1/4 → 3/4，市短 3/4 全保留、零回退。
         # **取法写死**：候选里均差 ≥ `POSITIVE_DIFF_PRIMARY_MIN` 的，按差值降序取最大，
@@ -8289,7 +8327,7 @@ class DeepSeekAnalyzer:
                     return 0.0
 
             qualifiers = [
-                r for r in rows
+                r for r in _locked_rows
                 if (_diff_of(str(r[0])) is not None
                     and float(_diff_of(str(r[0]))) >= POSITIVE_DIFF_PRIMARY_MIN)
             ]
@@ -8326,7 +8364,7 @@ class DeepSeekAnalyzer:
         # 合并策略见 `MERGE_POLICY`：第一位永远由绞杀池 + 方向校验产出（不许用
         # λ argmax 定方向），top2 只补**第二候选位**、且只在席位没占位时补。
         # 只取尚未出现过的比分，不重复占位、不新造比分。
-        top2 = poisson_top2_scores(_pool_scores, p)
+        top2 = poisson_top2_scores([str(r[0]) for r in _locked_rows], p)
         top2_used = ''
         if not secondary:
             for score in top2:
