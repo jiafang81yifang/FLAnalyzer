@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import re
 import statistics
+from dataclasses import dataclass, field
 from html import escape
 from typing import Any, ClassVar, Dict  # noqa: UP035 - `Dict` 是用户给定函数签名的原文写法
 
@@ -236,6 +237,536 @@ def score_sort_key(score: Any) -> tuple[int, int, int]:
 def sort_scores(scores: Any) -> list[str]:
     """把一组比分按 `score_sort_key` 排好。稳定排序，空输入给空 list。"""
     return sorted((str(s) for s in (scores or ())), key=score_sort_key)
+
+
+#: 保底席位 A（主队进球上沿）的最低主队进球数。
+SEAT_ATTACK_MIN_HOME_GOALS = 2
+
+#: 保底席位 C（总进球上沿）的最低总进球数。
+SEAT_HIGH_TOTAL_GOALS = 3
+
+#: 席位 C 的 DTI 触发阈值：市短组内 DTI 达到这个数即视为「高离散」。
+#: 依据用户 2026-12-09 给的 06 场（DTI 0.11、3-3、总 6 球）；同一批里
+#: 05 是 0.10 而实际 1-1，所以阈值取 0.11 只把「严格更高」的那一档拉进来。
+DTI_HIGH_THRESHOLD = 0.11
+
+#: 均衡区：λ 比值（主/客）落在这个闭区间时视为「势均力敌」。
+#: 用户 2026-12-09 指定 0.9–1.1；06 的 0.97 正是这一档，实际 3-3。
+BALANCED_LAMBDA_RATIO_MIN = 0.9
+BALANCED_LAMBDA_RATIO_MAX = 1.1
+
+#: λ 比值低于此值 → 客胜记为**并列候选**（只记录、不进权重）。
+#: 05 的 0.59 落平，证明这条不能进决策（用户 2026-12-09 审核 §2.2）。
+RATIO_HOME_LEAN_MAX = 0.85
+
+#: λ 比值高于此值 **且** DTI 低于 `DTI_LOW_MAX` → 胜侧记为并列候选。
+#: 07 的 1.53 落平，同样证明不能进决策，只能并列记录。
+RATIO_HOME_STRONG_MIN = 1.50
+DTI_LOW_MAX = 0.10
+
+#: 市短「|Δ| 够大且总进球够多」提前入池的门槛（用户 2026-12-09 第 4.6 条）。
+SHORT_BIG_DIFF_ABS = 3.0
+SHORT_BIG_DIFF_MIN_GOALS = 5
+
+#: |均差| 分档票权（用户 2026-12-09 第 4.3 条，有 08 的 +0.01 做反例支撑）。
+#: 低于 `DIFF_VOTE_NONE` 不计票；`DIFF_VOTE_HALF` 以下半票；以上满票。
+DIFF_VOTE_NONE = 0.05
+DIFF_VOTE_HALF = 1.0
+
+#: 市热正差「直接进第一候选」的门槛（用户 2026-12-09 深审 002 §3 ①）。
+#:
+#: **去掉「市热排名 ≤4」的附加门槛**：8 场回代显示排名上限是把阈值精确拟合到
+#: 01 的第 4 位，03 的差 +1.91 更大却因排第 5 被误杀。回代结果：市热 1/4 → 3/4，
+#: 市短 3/4 全保留、零回退。
+#:
+#: **取法（已写死）**：候选中均差 ≥ 本阈值的那些，按**差值降序**取最大；同差按
+#: **IBI 降序**；IBI 也相同按 `score_sort_key` 固定次序。
+#: **未经验证的限制**：用户手上每场只有 3 个比分的均差，全 31 项里有几个满足
+#: 本阈值、以及「差降序＋IBI 降序」是否在全表上仍最优，本批数据无法验证。
+POSITIVE_DIFF_PRIMARY_MIN = 1.0
+
+
+def diff_vote_weight(diff: Any) -> float:
+    """|均差| → 票权：`<0.05` 记 0 票、`0.05~1.0` 记半票、`≥1.0` 记满票。
+
+    08 的 `+0.01` 正是被这条判成「不计票」，才没有被当成一票去压市短的两票。
+    缺值（`None` / 非数）同样记 0 票 —— 没有均差就没有票，不拿 0 冒充满票。
+    """
+    try:
+        value = float(diff)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    if not math.isfinite(value):
+        return 0.0
+    magnitude = abs(value)
+    if magnitude < DIFF_VOTE_NONE:
+        return 0.0
+    if magnitude < DIFF_VOTE_HALF:
+        return 0.5
+    return 1.0
+
+
+# --------------------------------------------------------------------------- #
+# 赛前 / 赛后两个**结构分离**的输入：后视泄漏的结构性防线
+#
+# 测试机器人 2026-12-09 给的 `DirectionInputs` 把赛前字段和赛后字段混在一个
+# dataclass 里，而它的 `side_vote()` / `score_rank_adjust()` 全靠
+# `actual_market_diff` / `market_heat_rank` / `actual_direction` 驱动。赛前根本
+# 不知道哪个比分是「实际」，所以那套结构一旦接进赛前选号就是标准后视泄漏：
+# 回测虚高、实盘复现 0/4。
+#
+# 这里拆成两个结构、两条路径：
+#   * `SelectInputs`  赛前：只有赛前可得的字段，**类型层面不许出现 `actual_` 前缀**；
+#   * `ReviewInputs`  赛后：允许全部字段，只用于命中率统计与误差反哺。
+# 守卫：`tests/test_select_inputs_no_lookahead.py`（AST 扫赛前读访问）。
+# --------------------------------------------------------------------------- #
+#: 赛前可得的字段名（`SelectInputs` 的全部字段）。顺序即报告打印顺序。
+SELECT_FIELD_NAMES: tuple[str, ...] = (
+    'lambda_home', 'lambda_away', 'lambda_ratio', 'dti', 'game_signal_count',
+    'handicap', 'pick0_market_diff', 'pick1_market_diff',
+    'ibi', 'delta', 'theory_share', 'market_value', 'lock_direction',
+)
+
+
+@dataclass
+class SelectInputs:
+    """赛前选号可读的输入。**只有赛前就知道的量**，不得含任何 `actual_*` 字段。
+
+    λ 比值由 `lambda_home / lambda_away` 现算（`lambda_ratio` 字段留作显式覆盖，
+    缺省时按 λ 现算）。`lock_direction` 只**回显**，任何建议函数都不许改写它。
+    """
+
+    lambda_home: float | None = None
+    lambda_away: float | None = None
+    lambda_ratio: float | None = None
+    dti: float | None = None
+    game_signal_count: int | None = None
+    handicap: float | None = None
+    pick0_market_diff: float | None = None
+    pick1_market_diff: float | None = None
+    ibi: float | None = None
+    delta: float | None = None
+    theory_share: float | None = None
+    market_value: float | None = None
+    lock_direction: str = ''
+
+    def ratio(self) -> float | None:
+        """λ 比值（主/客）。显式给了 `lambda_ratio` 就用它，否则由 λ 现算。"""
+        if self.lambda_ratio is not None:
+            try:
+                return float(self.lambda_ratio)
+            except (TypeError, ValueError, OverflowError):
+                return None
+        try:
+            lh = float(self.lambda_home) if self.lambda_home is not None else None
+            la = float(self.lambda_away) if self.lambda_away is not None else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if lh is None or la is None or la <= 0:
+            return None
+        return lh / la
+
+    def as_dict(self) -> dict[str, Any]:
+        return {name: getattr(self, name) for name in SELECT_FIELD_NAMES}
+
+
+@dataclass
+class ReviewInputs:
+    """赛后复盘可读的输入：允许全部字段（含 `actual_*`），只用于统计与反哺。
+
+    这个结构**不得**被赛前选号路径引用（守卫见
+    `tests/test_select_inputs_no_lookahead.py`）。`actual_*` 只在这里出现，
+    所以「用答案调顺位」这类后视泄漏在类型层面就写不出来。
+    """
+
+    # ---- 赛前字段（与 SelectInputs 同源）----
+    lambda_home: float | None = None
+    lambda_away: float | None = None
+    dti: float | None = None
+    game_signal_count: int | None = None
+    handicap: float | None = None
+    pick0_market_diff: float | None = None
+    pick1_market_diff: float | None = None
+    ibi: float | None = None
+    delta: float | None = None
+    theory_share: float | None = None
+    market_value: float | None = None
+    lock_direction: str = ''
+    # ---- 赛后才有 ----
+    actual_score: str = ''
+    actual_direction: str = ''
+    actual_market_diff: float | None = None
+    market_heat_rank: int | None = None
+    market_short_rank: int | None = None
+    total_goals_actual: int | None = None
+    check_result: str = ''
+    # ---- 概率面留痕（#126 口径：`None` = 未落盘，不补 0）----
+    prob_share_state: Any = None
+    prob_drop_state: Any = None
+
+    def diff_tier(self) -> float:
+        """实际比分均差 → 票权。**赛后路径专用**（消费 `actual_market_diff`）。"""
+        return diff_vote_weight(self.actual_market_diff)
+
+
+@dataclass
+class SelectAdvice:
+    """赛前只读建议的返回结构。
+
+    刻意**不含** `final_score` / `verdict` 一类键：这份建议不改方向锁、不写终裁
+    比分，只回答「还该看哪些候选」。守卫
+    `tests/test_select_inputs_no_lookahead.py::test_advice_never_carries_a_verdict`。
+    """
+
+    lock_direction_unchanged: str = ''
+    note: str = '只读建议，不改方向锁，不写终裁比分'
+    balance_no_weight: bool = False
+    votes: dict[str, float] = field(default_factory=dict)
+    parallel_candidates: list[str] = field(default_factory=list)
+    diagnostics: dict[str, Any] = field(default_factory=dict)
+    high_total_draw_seat: str = ''
+    reasons: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            'lock_direction_unchanged': self.lock_direction_unchanged,
+            'note': self.note,
+            'balance_no_weight': self.balance_no_weight,
+            'votes': dict(self.votes),
+            'parallel_candidates': list(self.parallel_candidates),
+            'diagnostics': dict(self.diagnostics),
+            'high_total_draw_seat': self.high_total_draw_seat,
+            'reasons': list(self.reasons),
+        }
+
+
+#: 赛前建议函数返回字典里**禁止出现**的键（终裁比分 / 结论）。
+ADVICE_FORBIDDEN_KEYS: tuple[str, ...] = (
+    'final_score', 'verdict', 'primary', 'secondary', 'predicted_score',
+)
+
+
+def build_select_advice(inputs: SelectInputs | None = None, *,
+                        high_total_draw: str = '') -> SelectAdvice:
+    """赛前**只读**建议：票权、均衡区、并列候选、诊断字段。**不改任何顺位**。
+
+    用户 2026-12-09 逐条审核后的采纳范围（`2026-12-09-bot-strategy-function-review.md`）：
+
+    采纳
+      * `diff_tier`（缺失不计票 / `<0.05` 记 0 / `<1.0` 记 0.5 / `≥1.0` 记 1.0）；
+      * 均衡区 `0.90 ≤ ratio ≤ 1.10` 不加权，并（配合）强制补一个高总球平局候选；
+      * `lock_direction_unchanged` 只读回显 —— 本函数**从不**改写方向锁。
+
+    拒绝（都被 8 场账本证伪，这里刻意不实现，且有守卫测试钉死）：
+      * `swap_pick_by_abs_diff`（`abs(pick1) > abs(pick0) + 0.5` → 交换顺位）：
+        02 该换、05 不该换，门限 0.50 救不了（5.52 vs 5.06 同档）；
+      * `ratio <= 0.85 → away`：05 的 0.59 落平 —— 只记并列候选；
+      * `abs(delta) >= 2.00 → include_not_first`：02 命中、08 漏，方向相反 —— 只读诊断；
+      * IBI `>=1.50 keep` / `<0.85 down_rank`：各只有一个样本，08 的 0.78 正是
+        「市热第 8 位 +0.01 被两票压过」那场，降顺位只会加深漏判 —— 只落字段。
+
+    返回值刻意不含 `final_score` / `verdict`：这份建议不写终裁比分。
+    """
+    i = inputs if isinstance(inputs, SelectInputs) else SelectInputs()
+    advice = SelectAdvice(lock_direction_unchanged=str(i.lock_direction or ''))
+    ratio = i.ratio()
+    advice.diagnostics['lambda_ratio'] = round(ratio, 4) if ratio is not None else None
+
+    # 1. |均差| 分档票权：只对**候选自带**的均差计票（赛前可得），且只用于显示。
+    #    `actual_market_diff` 属于赛后字段，这里读不到（`SelectInputs` 没有这个字段）。
+    votes: dict[str, float] = {}
+    for name, value in (('pick[0]', i.pick0_market_diff), ('pick[1]', i.pick1_market_diff)):
+        votes[name] = diff_vote_weight(value)
+    advice.votes = votes
+    advice.reasons.append(
+        f'票权按 |均差| 分档：pick[0]={votes["pick[0]"]:.1f} 票、pick[1]={votes["pick[1]"]:.1f} 票'
+        '（缺失不计票；仅展示，不改顺位）'
+    )
+
+    # 2. 均衡区不加权（06 的 0.97 支持；06 实际 3-3 由高总球平局席位救）。
+    if ratio is not None and BALANCED_LAMBDA_RATIO_MIN <= ratio <= BALANCED_LAMBDA_RATIO_MAX:
+        advice.balance_no_weight = True
+        advice.reasons.append(
+            f'λ 比值 {ratio:.2f} 落在均衡区 '
+            f'{BALANCED_LAMBDA_RATIO_MIN:.2f}–{BALANCED_LAMBDA_RATIO_MAX:.2f}，不加权'
+        )
+        if high_total_draw:
+            advice.high_total_draw_seat = str(high_total_draw)
+            advice.reasons.append(f'均衡场补入高总球平局候选 {high_total_draw}')
+
+    # 3. 并列候选：只记录，**不进权重、不改锁**。
+    if ratio is not None and ratio <= RATIO_HOME_LEAN_MAX:
+        advice.parallel_candidates.append('负')
+        advice.reasons.append(
+            f'λ 比值 {ratio:.2f} ≤ {RATIO_HOME_LEAN_MAX:.2f}：客胜记为并列候选项（不进权重）'
+        )
+    if (ratio is not None and ratio >= RATIO_HOME_STRONG_MIN
+            and i.dti is not None and float(i.dti) <= DTI_LOW_MAX):
+        advice.parallel_candidates.append('胜')
+        advice.reasons.append(
+            f'λ 比值 {ratio:.2f} ≥ {RATIO_HOME_STRONG_MIN:.2f} 且 DTI {float(i.dti):.2f} '
+            f'≤ {DTI_LOW_MAX:.2f}：胜侧记为并列候选项（不进决策，07 已证伪）'
+        )
+
+    # 4. 只读诊断：Δ 与 IBI 只打印，不产生任何动作（样本量不足，见审核文件 §2.3/§3）。
+    advice.diagnostics.update({
+        'delta': i.delta,
+        'delta_note': '只读诊断：|Δ| 不判别命中（02 命中、08 漏），不进顺位',
+        'ibi': i.ibi,
+        'ibi_note': '只落字段：IBI 各档样本 <3，不产生动作（08 的 0.78 降顺位会加深漏判）',
+        'game_signal_count': i.game_signal_count,
+        'handicap': i.handicap,
+        'theory_share': i.theory_share,
+        'market_value': i.market_value,
+        'dti': i.dti,
+    })
+    return advice
+
+
+#: 概率面落盘状态码 —— 与 #126 的 `missing_source` 共用**同一套**缺源码。
+#: 「未落盘」不再用字符串比较（拼错一个字就静默失效），改为 `None` + 枚举。
+#: 字面量的**唯一出处**是 `blade_ml_engine.MISSING_*`（本模块不另立一套）。
+def _missing_codes() -> dict[str, str]:
+    """惰性取 #126 的缺源码（与 `_market_pool_labels` 同一套惰性导入理由）。"""
+    import blade_ml_engine as _ml
+
+    return {
+        'no_pack': str(_ml.MISSING_NO_PACK),
+        'boundary_odds': str(_ml.MISSING_BOUNDARY_ODDS),
+        'jingcai': str(_ml.MISSING_JINGCAI),
+        'empty_pools': str(_ml.MISSING_EMPTY_POOLS),
+        'no_score': str(_ml.MISSING_NO_SCORE),
+    }
+
+
+def prob_face_state(share: Any, drop: Any) -> dict[str, Any]:
+    """概率面份额 / 降幅的落盘状态。`None` 即「未落盘」，给原因码，**不补 0**。
+
+    用户 2026-12-09：8/8 未落盘时唯一正确的动作是「没落盘就不投票」。这里只回答
+    「落没落盘、缺的是哪一份源」，不猜数值。原因码直接复用 #126 的五码，
+    不另立字面量（两套码会让赛后按 `POOL_LABELS` 校验时把合法码判成非法）。
+    """
+    codes = _missing_codes()
+    share_missing = share is None or (isinstance(share, str) and not share.strip())
+    drop_missing = drop is None or (isinstance(drop, str) and not drop.strip())
+    if not share_missing and not drop_missing:
+        return {'state': '', 'reason': '', 'has_share': True, 'has_drop': True,
+                'no_weight': False}
+    reason = codes['no_pack'] if (share_missing and drop_missing) else codes['no_score']
+    return {'state': reason, 'reason': reason,
+            'has_share': not share_missing, 'has_drop': not drop_missing,
+            'no_weight': True}
+
+
+def total_goal_bounds(handicap: Any) -> dict[str, Any]:
+    """总进球区间 `[mn, mx]`（盘口最小值向下取整 / 最大值向上取整）。
+
+    ## 比较口径唯一（用户 2026-12-09 审核 §3）
+
+    `max_x2`（最大值乘 2 再向下取整）**只作上沿参考单独印一行，不参与任何比较**。
+    机器人原叙述在 8 场里 7 场用 `[mn, mx]` 当靶子、唯独 06 用 `max_x2`，
+    同一场「大」的距离数字含义不同（1 球 vs 3 球），会污染「靠近哪一侧」的统计。
+    这里把口径钉死为 `[mn, mx]`：`distance_to_mn` / `distance_to_mx` / `near_side`
+    全部只由 `mn` / `mx` 算出。
+
+    ## 整数盘口退化（审核 §3.1）
+
+    `handicap=3.0` 时 `mn == mx == 3`，「向哪一侧靠近」无意义。此时输出
+    `degenerate_bounds=True` 且 `near_side=''`，**不静默判小**。
+    """
+    try:
+        line = float(handicap) if handicap is not None and not isinstance(handicap, bool) else None
+    except (TypeError, ValueError, OverflowError):
+        line = None
+    if line is None or not math.isfinite(line):
+        return {
+            'available': False, 'reason': 'handicap_not_formed', 'handicap': None,
+            'mn': None, 'mx': None, 'max_x2': None,
+            'degenerate_bounds': False, 'near_side': '',
+            'distance_to_mn': None, 'distance_to_mx': None,
+        }
+    mn = int(math.floor(line))
+    mx = int(math.ceil(line))
+    # 「最大值乘 2 后向下取整」：这里的「最大值」是 `mx`（上取整后的最大进球档），
+    # 不是盘口线本身。按盘口线算 3.75×2=7.5→7，与 06 的 3×2=6 不同源、也对不上
+    # 审核表里 3.75→8 的读数；按 `mx` 算 4×2=8、3×2=6，八场逐场一致。
+    max_x2 = int(math.floor(mx * 2))
+    degenerate = mn == mx
+    return {
+        'available': True,
+        'reason': '',
+        'handicap': line,
+        'mn': mn,
+        'mx': mx,
+        # 仅上沿参考：单独打印，**不参与**距离 / 靠近侧的判定。
+        'max_x2': max_x2,
+        'max_x2_role': '上沿参考，不参与比较',
+        'degenerate_bounds': degenerate,
+        'near_side': '' if degenerate else None,
+        'distance_to_mn': None,
+        'distance_to_mx': None,
+    }
+
+
+def goal_bounds_compare(bounds: dict[str, Any], total_goals: Any) -> dict[str, Any]:
+    """把总进球与 `[mn, mx]` 比一次：距离只由 `mn` / `mx` 算，`max_x2` 不参与。
+
+    退化边界（`mn == mx`）时不给「靠近哪一侧」，只给「是否越界」。
+    """
+    b = bounds if isinstance(bounds, dict) else {}
+    if not b.get('available'):
+        return {'available': False, 'reason': b.get('reason') or 'bounds_not_formed',
+                'near_side': '', 'distance_to_mn': None, 'distance_to_mx': None,
+                'above_mx': None, 'below_mn': None}
+    try:
+        goals = int(total_goals)
+    except (TypeError, ValueError, OverflowError):
+        return {'available': False, 'reason': 'total_goals_not_formed',
+                'near_side': '', 'distance_to_mn': None, 'distance_to_mx': None,
+                'above_mx': None, 'below_mn': None}
+    mn, mx = int(b['mn']), int(b['mx'])
+    d_mn = abs(goals - mn)
+    d_mx = abs(goals - mx)
+    if b.get('degenerate_bounds') or mn == mx:
+        near = ''
+    else:
+        near = 'mn' if d_mn <= d_mx else 'mx'
+    return {
+        'available': True, 'reason': '',
+        'near_side': near,
+        'distance_to_mn': d_mn,
+        'distance_to_mx': d_mx,
+        'above_mx': goals > mx,
+        'below_mn': goals < mn,
+        'degenerate_bounds': bool(b.get('degenerate_bounds')),
+    }
+
+
+def run_readonly_pipeline(inputs: SelectInputs | None = None, *,
+                          candidates: Any = None) -> dict[str, Any]:
+    """赛前只读管线：方向建议 / 总进球区间 / 保底席位提示。**不含任何赛后字段**。
+
+    用户 2026-12-09 审核 §2：机器人的 `run_readonly_pipeline` 把 `actual_total`
+    塞进了同一个返回体，等于候选展示带着答案。这里返回体**没有** `actual_total`、
+    没有 `actual_*`、没有终裁比分；赛后比对走 `run_review_pipeline`，两者返回
+    结构**不共享**。
+    """
+    i = inputs if isinstance(inputs, SelectInputs) else SelectInputs()
+    pool = [str(s) for s in (candidates or []) if str(s or '').strip()]
+    advice = build_select_advice(i)
+    bounds = total_goal_bounds(i.handicap)
+    prob = prob_face_state(None, None)  # 赛前没有概率面份额：只打状态码
+    # 信号数 ≥9 → 博弈面降一档，**仅提示**。`check_result` 是答案，赛前没有。
+    signals = i.game_signal_count
+    downweight_hint = bool(signals is not None and int(signals) >= GAME_SIGNAL_DOWNWEIGHT_MIN)
+    return {
+        'lock_direction_unchanged': advice.lock_direction_unchanged,
+        'note': advice.note,
+        'lambda_ratio': advice.diagnostics.get('lambda_ratio'),
+        'balance_no_weight': advice.balance_no_weight,
+        'high_total_draw_seat': advice.high_total_draw_seat,
+        'votes': dict(advice.votes),
+        'parallel_candidates': list(advice.parallel_candidates),
+        'diagnostics': dict(advice.diagnostics),
+        'reasons': list(advice.reasons),
+        'goal_bounds': bounds,
+        'candidates': pool,
+        'prob_face_state': prob['state'],
+        'prob_face_reason': prob['reason'],
+        'prob_face_no_weight': prob['no_weight'],
+        'game_face_downweight_hint': downweight_hint,
+        'game_face_hint_note': (
+            f'信号数 {int(signals)} ≥ {GAME_SIGNAL_DOWNWEIGHT_MIN}：博弈面降一档，'
+            '仅提示、不改锁（信号数单独不判别方向：02 信号 10 方向仍对）'
+            if downweight_hint else ''
+        ),
+    }
+
+
+def run_review_pipeline(inputs: ReviewInputs | None = None, *,
+                        candidates: Any = None) -> dict[str, Any]:
+    """赛后复盘管线：允许 `actual_*`，只做统计与误差反哺。**不共享**赛前返回结构。
+
+    产出「信号数分档 vs 方向准确率」与「总进球靠界统计」这类**表**，不产出 action。
+    `check_result` 只在这里出现（它是答案，赛前不许读）。
+    """
+    i = inputs if isinstance(inputs, ReviewInputs) else ReviewInputs()
+    vote = review_side_vote(i, candidates)
+    bounds = total_goal_bounds(i.handicap)
+    cmp_ = goal_bounds_compare(bounds, i.total_goals_actual)
+    prob = prob_face_state(i.prob_share_state, i.prob_drop_state)
+    signals = i.game_signal_count
+    actual_dir = str(i.actual_direction or '')
+    # 方向准确率：只有「实际方向」与「第一候选方向」都在时才计一次。
+    picked_dir = ''
+    pool = [str(s) for s in (candidates or []) if str(s or '').strip()]
+    if pool:
+        picked_dir = str(_score_wdl(pool[0]) or '')
+    accuracy = (picked_dir == actual_dir) if (picked_dir and actual_dir) else None
+    return {
+        'votes': vote['votes'],
+        'actual_tier': vote['actual_tier'],
+        'pool_covered_actual': vote['pool_covered_actual'],
+        'actual_candidate_rank': vote['actual_candidate_rank'],
+        'actual_market_rank': vote['actual_market_rank'],
+        'note': '赛后统计：不改方向锁、不写终裁比分',
+        'goal_bounds': bounds,
+        'goal_bounds_compare': cmp_,
+        'goal_bounds_distance_basis': 'mn/mx 唯一口径（max_x2 不参与比较）',
+        # `check_result` 只有在赛后才有意义：它进的是**统计表**，不是赛前 action。
+        'check_result': str(i.check_result or ''),
+        'signal_count': signals,
+        'signal_bucket': (
+            'ge9' if signals is not None and int(signals) >= GAME_SIGNAL_DOWNWEIGHT_MIN
+            else ('lt9' if signals is not None else 'missing')
+        ),
+        'first_candidate_direction': picked_dir,
+        'actual_direction': actual_dir,
+        'direction_accuracy_sample': accuracy,
+        'prob_face_state': prob['state'],
+        'prob_face_no_weight': prob['no_weight'],
+    }
+
+
+#: 信号数达到这个数即提示「博弈面降一档」（仅提示，不改锁）。
+GAME_SIGNAL_DOWNWEIGHT_MIN = 9
+
+
+def review_side_vote(inputs: ReviewInputs | None = None,
+                     candidates: Any = None) -> dict[str, Any]:
+    """赛后票权统计（`ReviewInputs` 路径）：实际比分均差分档，用于误差反哺。
+
+    只在赛后调用。返回 `{votes, actual_tier, note, pool_covered_actual,
+    actual_candidate_rank}`；**不含**任何交换顺位的动作 ——
+    `swap_pick_by_abs_diff` 已被 8 场账本证伪（02 该换、05 不该换）。
+
+    `pool_covered_actual` 与 `actual_candidate_rank` 是替代交换规则的两个**独立
+    留痕字段**：02 与 05 都记覆盖=是，顺位分别 2 / 1，命中率不再被排序规则污染。
+    """
+    i = inputs if isinstance(inputs, ReviewInputs) else ReviewInputs()
+    tier = diff_vote_weight(i.actual_market_diff)
+    pool = [str(s) for s in (candidates or []) if str(s or '').strip()]
+    actual = str(i.actual_score or '').strip()
+    covered: bool | None
+    rank: int | None
+    if not actual:
+        covered, rank = None, None
+    else:
+        covered = actual in pool if pool else None
+        rank = (pool.index(actual) + 1) if actual in pool else None
+    return {
+        'votes': {
+            'pick[0]': diff_vote_weight(i.pick0_market_diff),
+            'pick[1]': diff_vote_weight(i.pick1_market_diff),
+            'actual': tier,
+        },
+        'actual_tier': tier,
+        'note': '赛后票权只用于命中率统计与误差反哺，不交换顺位',
+        'pool_covered_actual': covered,
+        'actual_candidate_rank': rank,
+        'actual_market_rank': (
+            i.market_heat_rank if i.market_heat_rank is not None else i.market_short_rank),
+    }
 
 
 def _cell_fit(text: Any, width: int, align: str) -> str:
@@ -2031,7 +2562,41 @@ def apply_game_surface_policy(payload: Any, *args: Any, **kwargs: Any) -> dict[s
 
 
 def batch_ledger_integrity_gate(*args: Any, **kwargs: Any) -> dict[str, Any]:
-    return {'ok': True, 'issues': []}
+    """台账完整性闸门：逐条记录判「可进权重学习 / 缺口阻断」。
+
+    这是**纯聚合**：只回答「哪些记录字段齐全」，不补造字段、不改方向锁、
+    不判对错。赛果缺失的场次属于「赛后才知道」，在赛前台账里本来就不该有，
+    因此缺 `actual_score` **不**算阻断（它只影响复盘，不影响权重学习）。
+
+    返回的每个计数都是**确定的整数**：`total_records` / `blocked_count` /
+    `usable_records` / `blocked_records` 永远存在，读不到记录时是 0 与空列表，
+    不再是 `None`（`None` 被格式化进报告会印成「共None场」）。
+    """
+    records = args[0] if args else kwargs.get('records')
+    rows = [r for r in (records or []) if isinstance(r, dict)]
+    #: 权重学习必需的字段：方向锁方向 + 两列 λ。缺任一项就无法把这一场
+    #: 归到某个方向上做加权，只能阻断。
+    required = ('lock_side', 'lambda_home', 'lambda_away')
+    usable: list[str] = []
+    blocked: list[str] = []
+    missing_by_record: dict[str, list[str]] = {}
+    for index, row in enumerate(rows, 1):
+        rid = str(row.get('record_id') or f'台账{index:02d}')
+        missing = [name for name in required if row.get(name) in (None, '')]
+        if missing:
+            blocked.append(rid)
+            missing_by_record[rid] = missing
+        else:
+            usable.append(rid)
+    return {
+        'ok': True,
+        'total_records': len(rows),
+        'usable_records': usable,
+        'blocked_records': blocked,
+        'blocked_count': len(blocked),
+        'missing_fields': missing_by_record,
+        'required_fields': list(required),
+    }
 
 
 def build_v1631_clearing_view(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -2043,7 +2608,43 @@ def count_log_mismatches(*args: Any, **kwargs: Any) -> int:
 
 
 def detect_sparse_game_signals(*args: Any, **kwargs: Any) -> dict[str, Any]:
-    return {'available': True, 'signals': []}
+    """博弈信号稀疏检测：数「有信号数的场次」「零信号场次」与占比。
+
+    `count` 是**有信号数字段**的场次数（不是信号总量），`zero_count` 是其中
+    信号数为 0 的场次。两者都是确定整数；没有记录时都是 0，不是 `None`。
+
+    动作只给「降权博弈面」提示，不改方向锁、不写终裁比分。
+    """
+    records = args[0] if args else kwargs.get('records')
+    rows = [r for r in (records or []) if isinstance(r, dict)]
+    present = 0
+    zero = 0
+    detail: dict[str, int] = {}
+    for index, row in enumerate(rows, 1):
+        rid = str(row.get('record_id') or f'台账{index:02d}')
+        value = row.get('signal_count')
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            number = int(value)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        present += 1
+        detail[rid] = number
+        if number <= 0:
+            zero += 1
+    ratio = (zero / present) if present else None
+    return {
+        'available': True,
+        'signals': list(detail.values()),
+        'count': present,
+        'zero_count': zero,
+        'zero_ratio': ratio,
+        # 稀疏（过半场次零信号）才提示降权；提示不改锁。
+        'suggested_action': (
+            'downweight_game_surface' if present and zero / present >= 0.5 else 'keep'),
+        'detail': detail,
+    }
 
 
 def per_match_review_gaps(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -5945,6 +6546,29 @@ class DeepSeekAnalyzer:
         _strategy = resonance_bundle['strategy']
         if _strategy.get('applied') and _strategy.get('pool'):
             ctx_dict['candidates_15'] = list(_strategy['pool'])
+        # ---- 高总进球候选提前入池（用户 2026-12-09 第 5 条）----------------
+        # 两条都只**补池**、不改方向、不改任何分数：
+        #   * 均衡场（λ 比值 0.9–1.1）强制补入一个高总球平局候选 —— 06 的 3-3
+        #     在「低比分平局模板」下永远进不了前 15；
+        #   * 市短 |Δ| ≥ 3.0 且总进球 ≥ 5 的比分提前入池 —— 同一条 3-3（-3.52、
+        #     总 6 球）正是这条要救的。
+        # 入池的比分必须是**31 表里真实有价**的那些（`_raw_odds_rows`），
+        # 取不到就不补 —— 池外比分并进来只能编分数，那会破坏
+        # `sorted(raw) == sorted(final)`。
+        if _pack:
+            _aug = DeepSeekAnalyzer.augment_pool_with_high_total(
+                ctx_dict.get('candidates_15'),
+                rows=DeepSeekAnalyzer._raw_odds_rows(_pack),
+                short_scores=[str(s) for s in (ctx_dict.get('market_short_scores') or [])],
+                lam_home=kwargs.get('lam_home'),
+                lam_away=kwargs.get('lam_away'),
+            )
+            if _aug.get('added'):
+                ctx_dict['candidates_15'] = list(_aug['pool'])
+                print(
+                    f"   ⬆️ [高总球入池] 补入 {'、'.join(_aug['added'])}"
+                    f"（{'；'.join(_aug['reasons'])}）"
+                )
         if three_counts.get('trigger_review_alert'):
             # 只在**触发了复核提示**时留一行日志：没触发就不该在推演日志里多一条
             # 与结论无关的行（用户样例的日志是四行）。这里只复述用户函数的原句，
@@ -6963,9 +7587,391 @@ class DeepSeekAnalyzer:
         return DeepSeekAnalyzer.POOL_TAG_OUT
 
     @staticmethod
+    def premium_seat_candidates(rows: Any, *, predicate: Any = None,
+                                prefer: Any = None) -> list[tuple]:
+        """按「池内理论概率 → 固定次序」挑出满足谓词的候选（保底席位共用）。
+
+        席位是**从引擎留存里挑**，不新造比分、不编分数。池外比分并进来只能给它
+        编一个 0.0 分，会破坏 `sorted(raw) == sorted(final)`。
+        """
+        out = []
+        for row in (rows or []):
+            item = tuple(row) if isinstance(row, (list, tuple)) else (str(row), 0.0, '')
+            score = str(item[0])
+            if predicate is not None and not predicate(score):
+                continue
+            if prefer is not None and not prefer(score):
+                continue
+            out.append(item)
+        return out
+
+    @staticmethod
+    def market_heat_premium_seats(rows: Any, *, probs: Any = None,
+                                  hot_scores: Any = None, short_scores: Any = None,
+                                  attribution: Any = None, direction: Any = '',
+                                  exposure_dir: Any = '',
+                                  profit_bias: Any = '',
+                                  dti: Any = None,
+                                  dti_is_group_max: bool = False,
+                                  taken: Any = None) -> dict[str, Any]:
+        """三条**互不替代**的保底席位：A 主队进球上沿 / B 客胜 / C 总进球上沿。
+
+        来历（用户 2026-12-09 口述 8 场实盘漏判）：一条保底不够。市热场次
+        只守 `1-1` / `0-0` 会把主队打出 2 球的路径整池挤掉；融合强度高也不等于
+        方向对（女王巡游强度 13.50% 仍漏客胜）；市短高 DTI 要打开总进球上沿
+        （雅典 AEK `3-3`）。
+
+        三条路径各自判定、各自留位，同一场可以同时命中多条；席位之间**不互相
+        顶替**，也不许用「市均赔率最低」来判断（排序键一律是池内理论概率）。
+
+        缺信号就不触发：`exposure_dir` / `profit_bias` 不是 `neutral` 或缺失时，
+        A 路径**不**触发（不拿默认值冒充「敞口中性」）。
+        """
+        p = probs if isinstance(probs, dict) else {}
+        hot = {str(s) for s in (hot_scores or [])}
+        short = {str(s) for s in (short_scores or [])}
+        attr = attribution if isinstance(attribution, dict) else {}
+        side = str(attr.get('side') or '')
+        per = attr.get('per_direction') if isinstance(attr.get('per_direction'), dict) else {}
+        used = {str(s) for s in (taken or [])}
+
+        def _prob(score: str) -> float:
+            try:
+                return float(p.get(score, 0.0) or 0.0)
+            except (TypeError, ValueError, OverflowError):
+                return 0.0
+
+        def _order(items: list[tuple]) -> list[tuple]:
+            return sorted(items, key=lambda r: (-_prob(str(r[0])), score_sort_key(str(r[0]))))
+
+        def _goals(score: str) -> int:
+            value = _parse_score_goals(score)
+            return -1 if value is None else value
+
+        def _home_goals(score: str) -> int:
+            text = _norm_score(score)
+            m = re.match(r'^\s*(\d+)\s*-\s*(\d+)\s*$', text)
+            return int(m.group(1)) if m else -1
+
+        active: list[dict[str, Any]] = []
+        evaluated: dict[str, dict[str, Any]] = {}
+
+        # ---- A 主队进球上沿：市热归因成立 且 敞口/盈亏均为 neutral --------
+        exp = str(exposure_dir or '').strip().lower()
+        bias = str(profit_bias or '').strip().lower()
+        a_trigger = side == DeepSeekAnalyzer.MARKET_SIDE_HOT and exp == 'neutral' and bias == 'neutral'
+        a_pool = DeepSeekAnalyzer.premium_seat_candidates(
+            rows,
+            predicate=lambda s: _score_wdl(s) == '胜' and _home_goals(s) >= SEAT_ATTACK_MIN_HOME_GOALS,
+        )
+        a_pick = _order([r for r in a_pool if str(r[0]) in hot]) or _order(a_pool)
+        a_pick = [r for r in a_pick if str(r[0]) not in used]
+        evaluated['A'] = {
+            'triggered': bool(a_trigger),
+            'reason': (
+                f'市热归因成立且敞口={exp or "缺源"}、盈亏={bias or "缺源"}均为 neutral，'
+                f'保留主队≥{SEAT_ATTACK_MIN_HOME_GOALS} 球席位'
+                if a_trigger else
+                f'未触发：归因侧={side or "未形成"}、敞口={exp or "缺源"}、盈亏={bias or "缺源"}'
+            ),
+            'candidates': [str(r[0]) for r in a_pick],
+        }
+        if a_trigger and a_pick:
+            chosen = a_pick[0]
+            active.append({
+                'path': 'A', 'label': '主队进球上沿', 'score': str(chosen[0]),
+                'tag': DeepSeekAnalyzer.pool_tag(
+                    str(chosen[0]), hot_scores, short_scores,
+                    priced=bool(hot or short)),
+                'reason': evaluated['A']['reason'],
+            })
+            used.add(str(chosen[0]))
+
+        # ---- B 客胜路径：方向校验判客胜，或市热三向只数里客胜非零且领先 ----
+        hot_neg = int((per.get('负') or {}).get('hot', 0) or 0)
+        hot_win = int((per.get('胜') or {}).get('hot', 0) or 0)
+        hot_draw = int((per.get('平') or {}).get('hot', 0) or 0)
+        hot_neg_leads = hot_neg > 0 and hot_neg >= max(hot_win, hot_draw)
+        b_trigger = str(direction or '') == '负' or hot_neg_leads
+        b_pool = DeepSeekAnalyzer.premium_seat_candidates(
+            rows, predicate=lambda s: _score_wdl(s) == '负')
+        b_pick = _order([r for r in b_pool if str(r[0]) in hot]) or _order(b_pool)
+        b_pick = [r for r in b_pick if str(r[0]) not in used]
+        evaluated['B'] = {
+            'triggered': bool(b_trigger),
+            'reason': (
+                f'方向校验={direction or "未形成"}' if str(direction or '') == '负'
+                else f'市热三向只数客胜 {hot_neg} 只居首（胜 {hot_win}／平 {hot_draw}）'
+                if hot_neg_leads else
+                f'未触发：方向校验={direction or "未形成"}，市热客胜 {hot_neg} 只未领先'
+            ),
+            'candidates': [str(r[0]) for r in b_pick],
+        }
+        if b_trigger and b_pick:
+            chosen = b_pick[0]
+            active.append({
+                'path': 'B', 'label': '客胜路径', 'score': str(chosen[0]),
+                'tag': DeepSeekAnalyzer.pool_tag(
+                    str(chosen[0]), hot_scores, short_scores,
+                    priced=bool(hot or short)),
+                'reason': evaluated['B']['reason'],
+            })
+            used.add(str(chosen[0]))
+
+        # ---- C 总进球上沿：市短组内 DTI 为该组最高或过阈值 ----------------
+        try:
+            dti_val = float(dti) if dti is not None and not isinstance(dti, bool) else None
+        except (TypeError, ValueError, OverflowError):
+            dti_val = None
+        c_trigger = side == DeepSeekAnalyzer.MARKET_SIDE_SHORT and (
+            bool(dti_is_group_max) or (dti_val is not None and dti_val >= DTI_HIGH_THRESHOLD))
+        c_pool = DeepSeekAnalyzer.premium_seat_candidates(
+            rows, predicate=lambda s: _goals(s) >= SEAT_HIGH_TOTAL_GOALS)
+        # C 路径的目的是「打开总进球上沿」，所以桶内先按**总进球降序**，同进球再按
+        # 池内概率降序：只按概率排会把 2-2（总 4 球）排在 3-3（总 6 球）前面，
+        # 等于席位没打开上沿。3-3 正是 06 要救的那一格。
+        def _c_order(items: list[tuple]) -> list[tuple]:
+            return sorted(items, key=lambda r: (-_goals(str(r[0])), -_prob(str(r[0])),
+                                                score_sort_key(str(r[0]))))
+        c_pick = _c_order([r for r in c_pool if str(r[0]) in short]) or _c_order(c_pool)
+        c_pick = [r for r in c_pick if str(r[0]) not in used]
+        evaluated['C'] = {
+            'triggered': bool(c_trigger),
+            'reason': (
+                f'市短组内 DTI={dti_val if dti_val is not None else "缺源"}'
+                f'{"（组内最高）" if dti_is_group_max else ""}，'
+                f'保留总进球≥{SEAT_HIGH_TOTAL_GOALS} 球席位'
+                if c_trigger else
+                f'未触发：归因侧={side or "未形成"}、DTI={dti_val if dti_val is not None else "缺源"}'
+                f'{"（组内最高）" if dti_is_group_max else ""}'
+            ),
+            'candidates': [str(r[0]) for r in c_pick],
+        }
+        if c_trigger and c_pick:
+            chosen = c_pick[0]
+            active.append({
+                'path': 'C', 'label': '总进球上沿', 'score': str(chosen[0]),
+                'tag': DeepSeekAnalyzer.pool_tag(
+                    str(chosen[0]), hot_scores, short_scores,
+                    priced=bool(hot or short)),
+                'reason': evaluated['C']['reason'],
+            })
+            used.add(str(chosen[0]))
+
+        return {'active': active, 'evaluated': evaluated}
+
+    @staticmethod
+    def augment_pool_with_high_total(candidates: Any, *, rows: Any = None,
+                                     short_scores: Any = None,
+                                     lam_home: Any = None,
+                                     lam_away: Any = None) -> dict[str, Any]:
+        """把「高总进球候选」提前补进候选池（用户 2026-12-09 第 5 条）。
+
+        两条独立触发，都只**补池**、不改方向、不改分数：
+
+          1. **均衡场**（λ 比值 0.9–1.1）：补一个高总进球**平局**候选。
+             06（λ 1.356/1.394，比值 0.97）实际 `3-3` 总 6 球，低比分平局模板下
+             永远进不了前 15。
+          2. **市短 |Δ| ≥ 3.0 且总进球 ≥ 5**：该比分提前入池。
+             06 的 `3-3` 是 −3.52 / 总 6 球，正好落在这一档。
+
+        只从 `rows`（31 表真实有价行）里取，不新造比分：池外比分并进来只能给它
+        编一个分数，会破坏 `sorted(raw) == sorted(final)`。`rows` 为空则一律不补。
+        """
+        pool = [str(s) for s in (candidates or []) if str(s or '').strip()]
+        pool_set = set(pool)
+        out = {'pool': list(pool), 'added': [], 'reasons': [], 'triggers': {}}
+
+        usable: list[dict[str, Any]] = []
+        for row in (rows or []):
+            if not isinstance(row, dict):
+                continue
+            score = str(row.get('score') or '').strip()
+            if not _score_wdl(score):
+                continue
+            diff = row.get('diff')
+            try:
+                diff_val = float(diff) if diff is not None and not isinstance(diff, bool) else None
+            except (TypeError, ValueError, OverflowError):
+                diff_val = None
+            usable.append({'score': score, 'diff': diff_val,
+                           'goals': _parse_score_goals(score)})
+        if not usable:
+            out['triggers']['reason'] = 'no_priced_rows'
+            return out
+
+        try:
+            lh = float(lam_home) if lam_home is not None and not isinstance(lam_home, bool) else None
+            la = float(lam_away) if lam_away is not None and not isinstance(lam_away, bool) else None
+        except (TypeError, ValueError, OverflowError):
+            lh = la = None
+        ratio = (lh / la) if (lh and la and la > 0) else None
+        balanced = bool(ratio is not None
+                        and BALANCED_LAMBDA_RATIO_MIN <= ratio <= BALANCED_LAMBDA_RATIO_MAX)
+        out['triggers']['lambda_ratio'] = round(ratio, 4) if ratio is not None else None
+        out['triggers']['balanced'] = balanced
+
+        def _add(score: str, reason: str) -> None:
+            if score in pool_set:
+                return
+            if score not in out['pool']:
+                out['pool'].append(score)
+                out['added'].append(score)
+                out['reasons'].append(reason)
+            pool_set.add(score)
+
+        # 1. 均衡场：补一个高总球平局（优先总进球最大的那个，其次按固定次序）。
+        if balanced:
+            draws = [u for u in usable
+                     if _score_wdl(u['score']) == '平'
+                     and (u['goals'] or 0) >= SEAT_HIGH_TOTAL_GOALS]
+            draws.sort(key=lambda u: (-(u['goals'] or 0), score_sort_key(u['score'])))
+            if draws:
+                _add(draws[0]['score'],
+                     f'均衡场 λ比值 {ratio:.2f}，补入高总球平局 {draws[0]["score"]}')
+
+        # 2. 市短 |Δ| ≥ 3.0 且总进球 ≥ 5：该比分提前入池。
+        short_set = {str(s) for s in (short_scores or [])}
+        big = [u for u in usable
+               if u['diff'] is not None and u['diff'] <= -SHORT_BIG_DIFF_ABS
+               and (u['goals'] or 0) >= SHORT_BIG_DIFF_MIN_GOALS]
+        big_sorted = sorted(big, key=lambda u: (u['diff'], -(u['goals'] or 0)))
+        for item in big_sorted[:2]:
+            in_short = item['score'] in short_set
+            _add(
+                item['score'],
+                f'市短大差 {item["diff"]:+.2f}／总 {item["goals"]} 球'
+                + ('（市短名单内）' if in_short else '（市短名单未含，按 Δ 门槛补入）'),
+            )
+        out['triggers']['short_big_diff'] = [u['score'] for u in big_sorted[:2]]
+        return out
+
+    @staticmethod
+    def verify_direction(attribution: Any, pool: Any = None, probs: Any = None, *,
+                         strength_top_score: Any = '',
+                         strength_value: Any = None,
+                         fallback_direction: Any = '') -> dict[str, Any]:
+        """方向由**独立校验**产出；融合强度与 DTI 只进「强度/离散」字段。
+
+        来历（用户 2026-12-09）：女王巡游融合强度 13.50% 却漏了客胜。强度高只说明
+        模型自信，不构成主客方向证据，所以强度**不参与**方向判定，只在与方向校验
+        相反时被显式印成冲突（不许静默选强度侧）。
+
+        校验来源按序取，且把选中的来源写进 `source`（报告要照抄）：
+          1. `市热/市短三向只数`（归因侧头向，`from_counts=True`）；
+          2. `池内理论概率质量`（只数相抵或缺源时的确定性兜底）；
+          3. `第一候选比分方向`（前两者都取不到时才用，来源如实写明）。
+        """
+        decided = DeepSeekAnalyzer.attribution_direction(attribution, pool, probs)
+        direction = str(decided.get('direction') or '')
+        if decided.get('from_counts'):
+            source = '市热/市短三向只数（归因侧头向）'
+        elif direction:
+            source = '池内理论概率质量'
+        else:
+            direction = str(fallback_direction or '')
+            source = '第一候选比分方向（只数与概率均未形成）' if direction else '未形成'
+
+        strength_dir = _score_wdl(str(strength_top_score or '')) if strength_top_score else ''
+        conflict = bool(strength_dir and direction and strength_dir != direction)
+        return {
+            'direction': direction,
+            'source': source,
+            'from_counts': bool(decided.get('from_counts')),
+            'strength': {
+                'top_score': str(strength_top_score or ''),
+                'value': strength_value,
+                'direction': strength_dir,
+                'used_for_direction': False,
+            },
+            'conflict': conflict,
+        }
+
+    @staticmethod
+    def total_goals_coverage(candidates: Any, lam_h: Any = None, lam_a: Any = None,
+                             ou_line: Any = None) -> dict[str, Any]:
+        """总进球视角独立校验一次：池内是否覆盖 λ 分布的**上沿**（≥3 球高概率格）。
+
+        来历（用户 2026-12-09）：雅典 AEK 实际 `3-3`，低比分模板下永远出不来。
+        这条**只补覆盖、不改方向**：它回答「池里有没有高总进球格」，不重排候选、
+        不改任何结论。λ 缺失时不推断，返回 `available=False`。
+        """
+        try:
+            lh = float(lam_h) if lam_h is not None and not isinstance(lam_h, bool) else None
+            la = float(lam_a) if lam_a is not None and not isinstance(lam_a, bool) else None
+        except (TypeError, ValueError, OverflowError):
+            lh = la = None
+        if lh is None or la is None or lh <= 0 or la <= 0:
+            return {'available': False, 'reason': 'lambda_not_formed',
+                    'top_region_min_goals': SEAT_HIGH_TOTAL_GOALS,
+                    'covered': False, 'candidates_in_top_region': []}
+
+        # 独立泊松（两串乘积）：这里只需要「每档总进球占多少」，不需要相关性修正。
+        def _poisson(lam: float, k: int) -> float:
+            return math.exp(-lam) * (lam ** k) / math.factorial(k)
+
+        dist: dict[int, float] = {}
+        for h in range(0, 9):
+            for a in range(0, 9):
+                dist[h + a] = dist.get(h + a, 0.0) + _poisson(lh, h) * _poisson(la, a)
+        total = sum(dist.values()) or 1.0
+        dist = {k: v / total for k, v in dist.items()}
+        top_region = {k: v for k, v in dist.items() if k >= SEAT_HIGH_TOTAL_GOALS}
+        top_mass = sum(top_region.values())
+        top_goals = max(top_region, key=top_region.get) if top_region else None
+
+        in_region: list[str] = []
+        for score in (candidates or []):
+            goals = _parse_score_goals(str(score))
+            if goals is not None and goals >= SEAT_HIGH_TOTAL_GOALS:
+                in_region.append(str(score))
+        return {
+            'available': True,
+            'reason': '',
+            'top_region_min_goals': SEAT_HIGH_TOTAL_GOALS,
+            'top_region_mass': round(top_mass, 6),
+            'top_goals': top_goals,
+            'top_goals_prob': round(dist.get(top_goals, 0.0), 6) if top_goals is not None else None,
+            'ou_line': ou_line,
+            'covered': bool(in_region),
+            'candidates_in_top_region': in_region,
+        }
+
+    @staticmethod
+    def group_conflict_flag(first_tag: Any, second_tag: Any) -> dict[str, Any]:
+        """分歧场特征：第一候选市热 / 第二候选市短，或反向。
+
+        用户 2026-12-09 指定的标准样本：006（实际 `2-1` 属市热）与 009（实际
+        `3-3` 属市短）。该标记只回答「两个候选是不是分属市热与市短两侧」，
+        不判断谁更接近实际——那是复盘的 `按比分接近 / 按归属接近` 两组统计。
+        """
+        a = str(first_tag or '')
+        b = str(second_tag or '')
+        hot = DeepSeekAnalyzer.POOL_TAG_HOT
+        short = DeepSeekAnalyzer.POOL_TAG_SHORT
+        conflict = (a == hot and b == short) or (a == short and b == hot)
+        return {
+            'group_conflict_flag': bool(conflict),
+            'first_tag': a,
+            'second_tag': b,
+            'conflict_kind': f'{a}对{b}' if conflict else '',
+        }
+
+    @staticmethod
     def select_by_market_attribution(ranked: Any, pool: Any = None, probs: Any = None,
                                      hot_scores: Any = None, short_scores: Any = None, *,
-                                     priced: bool = True) -> dict[str, Any]:
+                                     priced: bool = True,
+                                     exposure_dir: Any = '',
+                                     profit_bias: Any = '',
+                                     dti: Any = None,
+                                     dti_is_group_max: bool = False,
+                                     strength_top_score: Any = '',
+                                     strength_value: Any = None,
+                                     lam_h: Any = None,
+                                     lam_a: Any = None,
+                                     ou_line: Any = None,
+                                     diffs: Any = None,
+                                     ibi: Any = None) -> dict[str, Any]:
         """按「只数归因 → 方向 → 池优先」重排候选（用户规则第 5 步的后半句）。
 
         ## 与旧口径的区别（用户明确点名的那一条）
@@ -7119,6 +8125,24 @@ class DeepSeekAnalyzer:
                 [s for s in _pool_scores if s in {str(x) for x in (hot_scores or [])}]),
         }
 
+        # 三条保底席位（A 主队进球上沿 / B 客胜 / C 总进球上沿）各自独立判定，
+        # 各自在排序里占一个位置。**先算席位再判「取号是否成功」**：只数归因相抵
+        # 的场次取号层不接管，但席位仍须独立生效（08 女王巡游正是这种场次：
+        # 只数相抵、方向由池内概率质量为负，B 路径必须留下客胜候选）。
+        seats = DeepSeekAnalyzer.market_heat_premium_seats(
+            rows, probs=p, hot_scores=hot_scores, short_scores=short_scores,
+            attribution=attribution, direction=direction,
+            exposure_dir=exposure_dir, profit_bias=profit_bias,
+            dti=dti, dti_is_group_max=bool(dti_is_group_max),
+            taken=[],
+        )
+        seat_scores = [str(seat['score']) for seat in seats['active']]
+        _seat_rows: list[tuple] = []
+        for score in seat_scores:
+            match = next((r for r in rows if str(r[0]) == score), None)
+            if match is not None:
+                _seat_rows.append(match)
+
         if not head:
             # 四层取号都空 = 预判方向在候选池里一个比分都没有。原因码分开两件事：
             #   * `no_direction_from_counts`  只数相抵 / 缺源 —— 本来就没有归因数，
@@ -7131,31 +8155,106 @@ class DeepSeekAnalyzer:
                 reason = 'no_direction_from_counts'
             else:
                 reason = 'no_candidate_in_direction'
+            # 席位不因「取号层不接管」而失效：把它们排在前面并作为第二候选，
+            # 但仍然 `applied=False`、`primary` 留空 —— 第一候选必须由方向校验
+            # 产出，席位只保证「不被整池挤掉」。
+            _front = list(_seat_rows)
+            _front_set = {str(r[0]) for r in _front}
+            _ordered = _front + [r for r in rows if str(r[0]) not in _front_set]
             return {
-                'ranked': rows, 'primary': '', 'secondary': '',
+                'ranked': _ordered, 'primary': '', 'secondary': seat_scores[0] if seat_scores else '',
                 'direction': direction, 'attribution': attribution,
                 'direction_basis': decided['basis'],
                 'direction_from_counts': decided['from_counts'],
                 'pick_basis': '', 'pool_tags': tags, 'applied': False,
                 'not_applied_reason': reason, 'counts': counts_bundle,
+                'seats': seats,
             }
 
         primary = str(head[0][0])
-        # 次选取**最终排序的第二位**（与首选不同即可）。引擎原语义不要求次选与
-        # 首选同向（`test_user_sample_second_score_is_zero_one` 明确钉住这一点），
-        # 所以取号桶只剩一个时，次选自然落到桶外的下一项，不编造。
-        secondary = str(head[1][0]) if len(head) > 1 else ''
-        # 最终排序 = 取号桶在前 + 其余**原样在后**。绝不删项：`完整推演排序`
-        # 与 `完整推演排序_raw` 必须是同一个比分集合、同一批分数
+        # ---- 市热正差直接进第一候选（用户 2026-12-09 深审 002 §3 ①）--------
+        # 8 场回代：市热 1/4 → 3/4，市短 3/4 全保留、零回退。
+        # **取法写死**：候选里均差 ≥ `POSITIVE_DIFF_PRIMARY_MIN` 的，按差值降序取最大，
+        # 同差按 IBI 降序，再同按固定次序。这条只改「谁是第一候选」，不改分数、
+        # 不新造比分、不动方向锁。
+        # **未经验证的限制**：每场只有 3 个比分的均差可用，全 31 项里有几个满足
+        # 阈值、以及该取法在全表上是否最优，本批数据无法验证 —— 记在
+        # `positive_diff_rule_unvalidated=True` 里带出去。
+        positive_diff_primary = ''
+        if isinstance(diffs, dict) and diffs:
+            def _diff_of(score: str) -> float | None:
+                try:
+                    value = diffs.get(score)
+                    return float(value) if value is not None and not isinstance(value, bool) else None
+                except (TypeError, ValueError, OverflowError):
+                    return None
+
+            def _ibi_of(score: str) -> float:
+                try:
+                    value = (ibi or {}).get(score) if isinstance(ibi, dict) else None
+                    return float(value) if value is not None and not isinstance(value, bool) else 0.0
+                except (TypeError, ValueError, OverflowError):
+                    return 0.0
+
+            qualifiers = [
+                r for r in rows
+                if (_diff_of(str(r[0])) is not None
+                    and float(_diff_of(str(r[0]))) >= POSITIVE_DIFF_PRIMARY_MIN)
+            ]
+            if qualifiers:
+                best = sorted(
+                    qualifiers,
+                    key=lambda r: (-float(_diff_of(str(r[0]))), -_ibi_of(str(r[0])),
+                                   score_sort_key(str(r[0]))),
+                )[0]
+                positive_diff_primary = str(best[0])
+                if positive_diff_primary != primary:
+                    _head_set0 = {str(r[0]) for r in head}
+                    head = [best] + [r for r in head if str(r[0]) != positive_diff_primary]
+                    primary = positive_diff_primary
+                    picked_tier = (
+                        f'市热正差 ≥{POSITIVE_DIFF_PRIMARY_MIN:+.2f} 直接进第一候选'
+                        f'（差 {float(_diff_of(primary)):+.2f}）'
+                    )
+        _picked = [r for r in head if str(r[0]) == primary]
+        if not _picked:
+            _picked = [head[0]]
+        # 席位是在不知道第一候选的情况下先算的（这样只数相抵的场次也能留位），
+        # 所以这里必须把与第一候选重合的那条剔掉——否则第二候选会印成第一候选
+        # 本身，读者看到「候选A 2-1｜候选B 2-1」。
+        seat_scores = [s for s in seat_scores if s != primary]
+        _seat_rows = [r for r in _seat_rows if str(r[0]) != primary]
+        # 次选取**保底席位**（第一条生效的），没有席位才退回原语义（取号桶第二位）。
+        # 引擎原语义不要求次选与第一候选同向（`test_user_sample_second_score_is_zero_one`
+        # 明确钉住这一点），所以席位即便换向也不改第一位的方向。
+        secondary = seat_scores[0] if seat_scores else ''
+        if not secondary and len(head) > 1:
+            secondary = str(head[1][0])
+        # 最终排序 = 第一位 + 保底席位 + 取号桶其余 + 其余**原样在后**。绝不删项：
+        # `完整推演排序` 与 `完整推演排序_raw` 必须是同一个比分集合、同一批分数
         # （`test_raw_ranking_is_preserved_for_audit` 钉死 `sorted(raw) ==
         # sorted(final)`），只允许换顺序。
         _head_set = {str(r[0]) for r in head}
-        ordered = list(head) + [r for r in rows if str(r[0]) not in _head_set]
+        _front = _picked + [r for r in _seat_rows if str(r[0]) != primary]
+        _front_set = {str(r[0]) for r in _front}
+        ordered = _front + [r for r in head if str(r[0]) not in _front_set] + [
+            r for r in rows if str(r[0]) not in _head_set and str(r[0]) not in _front_set]
         if not secondary and len(ordered) > 1:
             secondary = str(ordered[1][0])
         # 方向一律由**最终首选比分**反推（r16「三格同源」契约）：预判方向只用来
         # 收窄取号范围，最终印出去的胜平负必须与该比分同向。
         final_dir = _score_wdl(primary)
+        # 方向校验与融合强度/DTI **分开**：强度只进「强度/离散」字段，方向由独立
+        # 校验产出并写明来源。强度最高的比分与校验方向相反时显式标冲突。
+        verified = DeepSeekAnalyzer.verify_direction(
+            attribution, _pool_scores, p,
+            strength_top_score=strength_top_score,
+            strength_value=strength_value,
+            fallback_direction=final_dir,
+        )
+        coverage = DeepSeekAnalyzer.total_goals_coverage(
+            [str(r[0]) for r in ordered], lam_h, lam_a, ou_line,
+        )
         return {
             'ranked': ordered,
             'primary': primary,
@@ -7167,6 +8266,9 @@ class DeepSeekAnalyzer:
             'direction_basis': decided['basis'],
             'direction_from_counts': decided['from_counts'],
             'pick_basis': picked_tier,
+            'positive_diff_primary': positive_diff_primary,
+            # 这条规则的取法**未经全表验证**（每场只有 3 个比分的均差可用）。
+            'positive_diff_rule_unvalidated': bool(positive_diff_primary),
             'head_count': decided.get('head_count', 0),
             'head_tied': bool(decided.get('head_tied')),
             'floor_waived': floor_waived,
@@ -7174,6 +8276,12 @@ class DeepSeekAnalyzer:
             'applied': True,
             'not_applied_reason': '',
             'counts': counts_bundle,
+            'seats': seats,
+            'verified_direction': verified['direction'],
+            'direction_source': verified['source'],
+            'strength': verified['strength'],
+            'strength_conflict': verified['conflict'],
+            'total_goals_coverage': coverage,
         }
 
     # ------------------------------------------------------------------ #
