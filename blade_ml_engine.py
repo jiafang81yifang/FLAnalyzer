@@ -760,7 +760,7 @@ def build_learning_judgement(matches: Any) -> dict[str, Any]:
             '（比分归因口径：市热、市短各一对分子/分母；边界与缺赔场次不计入）'
         ),
         (
-            f'市热组内位次（market_heat_rank）: '
+            '市热组内位次（market_heat_rank）: '
             + (f'均值 {rank_avg} 位 / {len(hot_rank_rows)} 场' if hot_rank_rows else '0/0（无可用场次）')
             + '｜差值（market_heat_diff）: '
             + (f'均值 {diff_avg:+.2f} / {len(hot_diff_rows)} 场' if hot_diff_rows else '0/0（无可用场次）')
@@ -1252,6 +1252,345 @@ def build_learning_diagnosis(matches: Any) -> dict[str, Any]:
         'critical_causes': critical,
         'ml_comparison': ml_comparison,
         'next_actions': next_actions,
+        'lines': lines,
+    }
+
+
+#: 三层召回的口径名 —— 名字本身就是口径，不许互相解释、不许合并。
+#:
+#: 2026-12-09 查清的事实（004 深审 §8 定案）：报告里说的「系统顺位前 8」是
+#: `build_probability_rankings` 的**纯泊松概率排序**（落盘为 `top15_scores`），
+#: 而第一/第二候选来自**五阶绞杀池**（`完整推演排序`）。**这是两个不同的名单**：
+#: 004 的 0-0 不在泊松 top8 却在绞杀池里并成为第二候选；002 的 3-2 在泊松第 7
+#: 却没能进候选。所以三层必须分开记，任何一层都不能用来说明另一层。
+RECALL_L1_NAME = 'poisson_top8_recall'        # L1 泊松 top8 召回
+RECALL_L2_NAME = 'candidate_pool_recall'      # L2 候选池（五阶绞杀池）召回
+RECALL_L3_NAME = 'hit'                        # L3 命中（第一/第二候选命中实际）
+
+RECALL_L1_LABEL = 'L1 泊松 top8 召回'
+RECALL_L2_LABEL = 'L2 候选池召回'
+RECALL_L3_LABEL = 'L3 命中'
+
+#: 候选池排名在历史记录里的键名（五阶绞杀池的顺序，按优先次序尝试）。
+KNOCKOUT_RANKING_KEYS: tuple[str, ...] = (
+    '完整推演排序', 'knockout_ranking', 'engine_ranking',
+)
+
+
+def _top8_scores(rec: dict[str, Any]) -> list[str]:
+    """泊松 top8（L1 的分子来源）：`top15_scores` 前 8 项。
+
+    这个列表是 `build_probability_rankings` 的产物（纯泊松概率降序），
+    **不是**五阶绞杀池的顺序，两者不可互换。
+    """
+    out: list[str] = []
+    for item in list(rec.get('top15_scores') or [])[:8]:
+        token = item[0] if isinstance(item, (list, tuple)) and item else item
+        text = str(token or '').replace(':', '-').strip()
+        if text:
+            out.append(text)
+    return out
+
+
+def _knockout_pool(rec: dict[str, Any]) -> list[str]:
+    """五阶绞杀池的顺序（L2 的分子来源）。取不到时返回空 list。
+
+    **取不到就是取不到**：调用方必须据此把 L2 记成 `not_available`，不许拿
+    L1（泊松 top8）或 L3（两个候选）顶替 —— 那正是「两个名单被混成一个」的病根。
+
+    查找顺序：记录顶层 → `anomaly_payload.critical_matrix`（引擎结果的真实落点）。
+    两处都没有就是「本场没落盘绞杀池顺序」，不是「池里没有这个比分」。
+    """
+    containers: list[dict[str, Any]] = [rec]
+    payload = rec.get('anomaly_payload')
+    if isinstance(payload, dict):
+        cm = payload.get('critical_matrix') if isinstance(payload.get('critical_matrix'), dict) else payload
+        if isinstance(cm, dict):
+            containers.append(cm)
+    for container in containers:
+        for key in KNOCKOUT_RANKING_KEYS:
+            value = container.get(key)
+            if not isinstance(value, (list, tuple)) or not value:
+                continue
+            out: list[str] = []
+            for item in value:
+                token = item[0] if isinstance(item, (list, tuple)) and item else item
+                if isinstance(token, dict):
+                    token = token.get('score')
+                text = str(token or '').replace(':', '-').strip()
+                if text:
+                    out.append(text)
+            if out:
+                return out
+    return []
+
+
+@dataclass
+class RecallLayers:
+    """一场比赛的三层召回读数。每层各自 `hit/denominator/text`，互不替代。"""
+
+    match: str = ''
+    actual: str = ''
+    #: L1 泊松 top8 召回
+    poisson_top8_hit: bool | None = None
+    poisson_top8_rank: int | None = None
+    #: L2 候选池（五阶绞杀池）召回
+    candidate_pool_hit: bool | None = None
+    candidate_pool_rank: int | None = None
+    candidate_pool_missing_reason: str = ''
+    #: L3 命中（第一/第二候选是否等于实际比分）
+    hit: bool | None = None
+    hit_candidate: str = ''
+
+
+def build_recall_layers(matches: Any) -> dict[str, Any]:
+    """三层召回统计：L1 泊松 top8 / L2 候选池 / L3 命中，**各带自己的分母**。
+
+    这三层的分母相同（都是「有实际比分的场次数」），但**分子来源不同**，
+    所以任何一层都不能用来说明另一层：
+
+      * L1 问的是「泊松排序前 8 有没有它」；
+      * L2 问的是「五阶绞杀池有没有它」；
+      * L3 问的是「第一/第二候选有没有它」。
+
+    002（维京 3-2）：L1 有（第 7）、L2 有、L3 无 —— 「池里有，没选」。
+    004（罗马 0-0）：L1 无、L2 有、L3 有 —— 「泊松没有，绞杀池有，选上了」。
+    两场合起来正是两种相反的失效，只看 L3 会把它们混成一类。
+    """
+    items = list(matches or []) if not isinstance(matches, dict) else list(matches.values())
+    layers: list[RecallLayers] = []
+    l1_hit = l2_hit = l3_hit = 0
+    l1_n = l2_n = l3_n = 0
+    l2_unavailable = 0
+    for rec in items:
+        if not isinstance(rec, dict):
+            continue
+        actual = str(rec.get('actual_score') or '').replace(' (进行中)', '').replace(':', '-').strip()
+        if not actual or actual in ('➖', '⟖', '?', '无'):
+            continue
+        first = _first_score(rec)
+        second = _second_score(rec)
+        top8 = _top8_scores(rec)
+        pool = _knockout_pool(rec)
+
+        entry = RecallLayers(match=str(rec.get('match') or ''), actual=actual)
+        # L1
+        if top8:
+            l1_n += 1
+            entry.poisson_top8_hit = actual in top8
+            entry.poisson_top8_rank = (top8.index(actual) + 1) if actual in top8 else None
+            l1_hit += 1 if entry.poisson_top8_hit else 0
+        else:
+            entry.poisson_top8_hit = None
+        # L2
+        if pool:
+            l2_n += 1
+            entry.candidate_pool_hit = actual in pool
+            entry.candidate_pool_rank = (pool.index(actual) + 1) if actual in pool else None
+            l2_hit += 1 if entry.candidate_pool_hit else 0
+        else:
+            entry.candidate_pool_hit = None
+            entry.candidate_pool_missing_reason = 'knockout_ranking_not_persisted'
+            l2_unavailable += 1
+        # L3
+        if actual in {first, second} and actual:
+            l3_n += 1
+            entry.hit = True
+            entry.hit_candidate = '第一候选' if actual == first else '第二候选'
+            l3_hit += 1
+        elif first or second:
+            l3_n += 1
+            entry.hit = False
+        else:
+            entry.hit = None
+        layers.append(entry)
+
+    def _blk(hit: int, n: int, name: str) -> dict[str, Any]:
+        return {'name': name, 'hit': hit, 'denominator': n, 'text': ratio_text(hit, n)}
+
+    l2_text = (
+        ratio_text(l2_hit, l2_n) if l2_n
+        else f'0/0=—（{l2_unavailable} 场未落盘五阶绞杀池顺序，不拿 L1/L3 顶替）')
+    lines = [
+        (
+            f'{RECALL_L1_LABEL}（{RECALL_L1_NAME}）: {ratio_text(l1_hit, l1_n)}'
+            '（实际比分是否出现在泊松概率排序前 8；来源 top15_scores）'
+        ),
+        (
+            f'{RECALL_L2_LABEL}（{RECALL_L2_NAME}）: {l2_text}'
+            '（实际比分是否出现在五阶绞杀池；与 L1 是两个不同名单，不可互换）'
+        ),
+        (
+            f'{RECALL_L3_LABEL}（{RECALL_L3_NAME}）: {ratio_text(l3_hit, l3_n)}'
+            '（实际比分是否等于第一或第二候选）'
+        ),
+    ]
+    return {
+        'l1_poisson_top8': _blk(l1_hit, l1_n, RECALL_L1_NAME),
+        'l2_candidate_pool': {'name': RECALL_L2_NAME, 'hit': l2_hit, 'denominator': l2_n,
+                              'text': l2_text, 'unavailable': l2_unavailable},
+        'l3_hit': _blk(l3_hit, l3_n, RECALL_L3_NAME),
+        'rows': [
+            {
+                'match': e.match, 'actual': e.actual,
+                'poisson_top8_hit': e.poisson_top8_hit,
+                'poisson_top8_rank': e.poisson_top8_rank,
+                'candidate_pool_hit': e.candidate_pool_hit,
+                'candidate_pool_rank': e.candidate_pool_rank,
+                'candidate_pool_missing_reason': e.candidate_pool_missing_reason,
+                'hit': e.hit, 'hit_candidate': e.hit_candidate,
+            }
+            for e in layers
+        ],
+        'lines': lines,
+    }
+
+
+#: 大小球口径 —— 两种算法**并列印出**，绝不只印一个。
+#:
+#: 官方基线写 4/8=50.00%，但按八份报告原文逐场核出 2/8=25.00%。差异来源未定，
+#: 所以这里同时算两种口径，报告里两数并列 + 标注「口径待确认」：
+#:   * `predicted_direction`：记录里落盘的预测方向（大/小）vs 实际总球相对盘口；
+#:   * `first_candidate_score`：第一候选比分总球 vs 盘口线（r16 三格同源口径）。
+OU_CALIBER_PREDICTED = 'predicted_direction'
+OU_CALIBER_FIRST_SCORE = 'first_candidate_score'
+
+#: 大球偏好的保护条件：预测为「大」时，若盘口线偏低且总进球分布上沿不占优，
+#: 必须回落到「小」。`OU_SMALL_PROTECT_MAX_LINE` 是保护线，不靠 λ 抬权重。
+OU_SMALL_PROTECT_MAX_LINE = 2.5
+OU_OVER_BIAS_WARN_RATIO = 0.75
+
+
+def _goals_of(score: Any) -> int | None:
+    """比分 → 总进球。复用管线唯一实现 `_parse_score_goals`，缺就是 None。"""
+    token = str(score or '').strip()
+    if not token:
+        return None
+    from blade_deepseek_pipeline import _parse_score_goals as _impl
+
+    return _impl(token)
+
+
+def ou_verdict_guarded(over_prob: Any = None, line: Any = None,
+                       top_region_mass: Any = None) -> dict[str, Any]:
+    """由**盘口线 + 总进球分布**推大/小，禁止无条件默认大球（用户 2026-12-09 §5）。
+
+    规则（可审计，逐条有判据）：
+      1. 盘口线与分布都缺 → `available=False` + 原因码，**不给默认值**；
+      2. `P(over) >= 0.5` 才判大；
+      3. **保护条件**：盘口线 ≤ `OU_SMALL_PROTECT_MAX_LINE` 且上沿质量不占优
+         （`top_region_mass <= 0.5`）时，即便 `P(over) >= 0.5` 也判小 ——
+         这正是本批七场全押大的病根所在（0/1/1/2/2 的实际总球分布明显偏小）；
+      4. 其余情况判小。
+
+    返回 `{available, verdict, reason, over_prob, line, top_region_mass, protected}`。
+    """
+    try:
+        prob = float(over_prob) if over_prob is not None and not isinstance(over_prob, bool) else None
+    except (TypeError, ValueError, OverflowError):
+        prob = None
+    try:
+        ln = float(line) if line is not None and not isinstance(line, bool) else None
+    except (TypeError, ValueError, OverflowError):
+        ln = None
+    try:
+        mass = float(top_region_mass) if top_region_mass is not None else None
+    except (TypeError, ValueError, OverflowError):
+        mass = None
+    if prob is None:
+        return {'available': False, 'verdict': '', 'reason': 'over_prob_missing',
+                'over_prob': None, 'line': ln, 'top_region_mass': mass, 'protected': False}
+    if ln is None:
+        return {'available': False, 'verdict': '', 'reason': 'ou_line_missing',
+                'over_prob': prob, 'line': None, 'top_region_mass': mass, 'protected': False}
+    protected = bool(ln <= OU_SMALL_PROTECT_MAX_LINE and (mass is None or mass <= 0.5))
+    if prob >= 0.5 and not protected:
+        return {'available': True, 'verdict': '大', 'reason': '',
+                'over_prob': prob, 'line': ln, 'top_region_mass': mass, 'protected': False}
+    return {'available': True, 'verdict': '小',
+            'reason': 'small_protection' if protected else 'over_prob_below_half',
+            'over_prob': prob, 'line': ln, 'top_region_mass': mass, 'protected': protected}
+
+
+def build_ou_audit(matches: Any) -> dict[str, Any]:
+    """大小球逐场可审计明细 + 两种口径的合计（4/8 与 2/8 并列，不只印一个）。
+
+    用户 2026-09 §5：官方基线 4/8 与逐场核出的 2/8 不一致，差异来源未定。
+    在查清之前，两个数**并列印出**并注明「口径待确认」，不许只印一个；
+    同时统计「预测为大」的场次数，用来暴露系统性大球偏好。
+    """
+    items = list(matches or []) if not isinstance(matches, dict) else list(matches.values())
+    rows: list[dict[str, Any]] = []
+    pred_hit = pred_n = score_hit = score_n = 0
+    over_predicted = 0
+    for rec in items:
+        if not isinstance(rec, dict):
+            continue
+        actual = str(rec.get('actual_score') or '').replace(' (进行中)', '').replace(':', '-').strip()
+        if not actual:
+            continue
+        goals = _goals_of(actual)
+        if goals is None:
+            continue
+        line = rec.get('ou_line')
+        try:
+            ln = float(line) if line is not None and not isinstance(line, bool) else None
+        except (TypeError, ValueError, OverflowError):
+            ln = None
+        pred = str(rec.get('big_small') or rec.get('predicted_ou') or '').strip()
+        if '大' in pred:
+            pred = '大'
+            over_predicted += 1
+        elif '小' in pred:
+            pred = '小'
+        else:
+            pred = ''
+        # 口径 A：预测方向 vs 实际（相对盘口）
+        pred_verdict = ''
+        if ln is not None and pred:
+            pred_verdict = '大' if goals > ln else ('小' if goals < ln else '走')
+        a_ok = bool(pred and pred_verdict and pred == pred_verdict)
+        if pred and pred_verdict:
+            pred_n += 1
+            pred_hit += 1 if a_ok else 0
+        # 口径 B：第一候选比分总球 vs 盘口（r16 三格同源）
+        first = _first_score(rec)
+        first_goals = _goals_of(first) if first else None
+        b_ok = bool(first_goals is not None and ln is not None
+                    and (('大' if first_goals > ln else ('小' if first_goals < ln else '走')) == pred))
+        if first_goals is not None and ln is not None and pred:
+            score_n += 1
+            score_hit += 1 if b_ok else 0
+        rows.append({
+            'match': str(rec.get('match') or ''), 'actual': actual, 'total_goals': goals,
+            'line': ln, 'predicted': pred, 'actual_vs_line': pred_verdict,
+            'hit_predicted_direction': a_ok if (pred and pred_verdict) else None,
+            'first_candidate': first, 'hit_first_candidate_score': b_ok if (first_goals is not None and ln is not None and pred) else None,
+        })
+    total = len(rows)
+    over_ratio = (over_predicted / total) if total else 0.0
+    lines = [
+        f'大小球命中（口径 A 预测方向 vs 实际，{OU_CALIBER_PREDICTED}）: {ratio_text(pred_hit, pred_n)}',
+        f'大小球命中（口径 B 第一候选比分总球 vs 盘口，{OU_CALIBER_FIRST_SCORE}）: {ratio_text(score_hit, score_n)}',
+        (f'两口径不一致：官方基线记 4/8=50.00%，逐场核出 {pred_hit}/{pred_n}'
+         f'（{ratio_text(pred_hit, pred_n)}）—— **口径待确认**，两数并列，不擅自选一个'),
+        (f'大球偏好检查：本批预测「大」{over_predicted}/{total} 场'
+         f'（{over_ratio*100:.2f}%），'
+         + ('存在系统性大球偏好，须由盘口线与总进球分布推出、禁止默认大球'
+            if over_ratio >= OU_OVER_BIAS_WARN_RATIO else '未触发大球偏好告警')),
+    ]
+    return {
+        'total': total,
+        'predicted_direction': {'hit': pred_hit, 'denominator': pred_n,
+                                'text': ratio_text(pred_hit, pred_n),
+                                'name': OU_CALIBER_PREDICTED},
+        'first_candidate_score': {'hit': score_hit, 'denominator': score_n,
+                                  'text': ratio_text(score_hit, score_n),
+                                  'name': OU_CALIBER_FIRST_SCORE},
+        'over_predicted': over_predicted,
+        'over_ratio': over_ratio,
+        'caliber_unconfirmed': pred_hit != score_hit,
+        'rows': rows,
         'lines': lines,
     }
 

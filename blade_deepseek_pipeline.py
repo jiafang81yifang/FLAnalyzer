@@ -285,6 +285,56 @@ DIFF_VOTE_HALF = 1.0
 #: 本阈值、以及「差降序＋IBI 降序」是否在全表上仍最优，本批数据无法验证。
 POSITIVE_DIFF_PRIMARY_MIN = 1.0
 
+#: 泊松 top2 与五阶绞杀候选的**合并策略**（用户 2026-12-09 要求写死并说明理由）。
+#:
+#: 本批数据只能证明「top2 ∪ 绞杀候选 ∪ 两条席位」的并集覆盖 8/8，
+#: **证明不了只印两个候选时哪种合并顺序最优**。所以这里选定一种并写明理由：
+#:
+#:   `knockout_first_slot + (seat | poisson_top2) fill second`
+#:
+#: 1. **第一位仍由绞杀池 + 方向校验产出**。r16「三格同源」契约要求胜平负由第一候选
+#:    比分推出；若让泊松 top2 的第一位直接占位，等于用 λ argmax 定方向——而本批
+#:    λ 已被证伪（004 理论份额最高的 2-1 排第 1、实际却是理论最低的 0-0；006 均衡
+#:    场打出 6 球）。用 top2 顶掉第一候选 = 把「无判别力的量」提升为方向来源。
+#: 2. **第二候选位按「保底席位优先、top2 补位」填**。第二候选位本来就是对冲位，
+#:    既有语义允许与第一位不同向。席位是针对性修的（002/009 各缺一格），top2 是
+#:    通用补位（市热侧 3/4 靠它拿）；先席位后 top2 = 先补已知缺口，再用通用来源兜底。
+#: 3. **top2 只取「尚未出现过的比分」**，不重复占位、不新造比分。
+MERGE_POLICY = 'knockout_first_slot + (seat | poisson_top2) fill second'
+
+#: 候选来源标签 —— 与「命中率」分开记，任何来源都不能代表整体命中率。
+CANDIDATE_SOURCE_KNOCKOUT = 'knockout_pool'
+CANDIDATE_SOURCE_SEAT = 'floor_seat'
+CANDIDATE_SOURCE_POISSON_TOP2 = 'poisson_top2'
+
+
+def poisson_top2_scores(pool_scores: Any, probs: Any) -> list[str]:
+    """泊松 top2：给定池内比分按**理论概率降序**取前二。
+
+    这正是 `build_probability_rankings(theory)` 的排序口径（本批八场 top8 顺序与
+    理论份额降序逐一吻合），所以它就是报告里说的「系统顺位前 2」。
+    概率全缺时返回空 list —— 没有概率就没有 top2，不拿别的名单顶替。
+
+    **不许用它的 5/8 宣称「命中率提升到 62.5%」**：那是候选位只有两个时的替换
+    实验，不是最终系统命中率（本层只贡献第二候选位的补位来源）。
+    """
+    p = probs if isinstance(probs, dict) else {}
+    rows: list[tuple[str, float]] = []
+    for score in (pool_scores or []):
+        text = str(score or '').strip()
+        if not text:
+            continue
+        try:
+            value = float(p.get(text, 0.0) or 0.0)
+        except (TypeError, ValueError, OverflowError):
+            value = 0.0
+        if value > 0:
+            rows.append((text, value))
+    if not rows:
+        return []
+    rows.sort(key=lambda kv: (-kv[1], score_sort_key(kv[0])))
+    return [score for score, _ in rows[:2]]
+
 
 def diff_vote_weight(diff: Any) -> float:
     """|均差| → 票权：`<0.05` 记 0 票、`0.05~1.0` 记半票、`≥1.0` 记满票。
@@ -585,12 +635,12 @@ def total_goal_bounds(handicap: Any) -> dict[str, Any]:
             'degenerate_bounds': False, 'near_side': '',
             'distance_to_mn': None, 'distance_to_mx': None,
         }
-    mn = int(math.floor(line))
-    mx = int(math.ceil(line))
+    mn = math.floor(line)
+    mx = math.ceil(line)
     # 「最大值乘 2 后向下取整」：这里的「最大值」是 `mx`（上取整后的最大进球档），
     # 不是盘口线本身。按盘口线算 3.75×2=7.5→7，与 06 的 3×2=6 不同源、也对不上
     # 审核表里 3.75→8 的读数；按 `mx` 算 4×2=8、3×2=6，八场逐场一致。
-    max_x2 = int(math.floor(mx * 2))
+    max_x2 = math.floor(mx * 2)
     degenerate = mn == mx
     return {
         'available': True,
@@ -6858,6 +6908,23 @@ class DeepSeekAnalyzer:
             _full_hot,
             _full_short,
             priced=_counts_priced,
+            exposure_dir=run_ctx.get('max_exposure_dir'),
+            profit_bias=kwargs.get('profit_bias'),
+            dti=kwargs.get('dti'),
+            dti_is_group_max=bool(kwargs.get('dti_is_group_max')),
+            lam_h=kwargs.get('lam_home'),
+            lam_a=kwargs.get('lam_away'),
+            ou_line=kwargs.get('ou_line'),
+            # 均差与 IBI 取自 31 全表的**判据值**（`_row_diff` 优先未取整），
+            # 用于「均差 ≥ +1.00 直接进第一候选」这一条；缺表时为空，规则自然不触发。
+            diffs={
+                str(r['score']): DeepSeekAnalyzer._row_diff(r)
+                for r in _full_rows if r.get('score')
+            } if _full_rows else None,
+            ibi={
+                str(r['score']): r.get('ibi')
+                for r in _full_rows if r.get('score') and r.get('ibi') is not None
+            } if _full_rows else None,
         )
         selection['counts_from_full_table'] = _counts_priced
         if selection.get('applied') and selection.get('primary'):
@@ -7911,8 +7978,8 @@ class DeepSeekAnalyzer:
             return math.exp(-lam) * (lam ** k) / math.factorial(k)
 
         dist: dict[int, float] = {}
-        for h in range(0, 9):
-            for a in range(0, 9):
+        for h in range(9):
+            for a in range(9):
                 dist[h + a] = dist.get(h + a, 0.0) + _poisson(lh, h) * _poisson(la, a)
         total = sum(dist.values()) or 1.0
         dist = {k: v / total for k, v in dist.items()}
@@ -8160,15 +8227,29 @@ class DeepSeekAnalyzer:
             # 产出，席位只保证「不被整池挤掉」。
             _front = list(_seat_rows)
             _front_set = {str(r[0]) for r in _front}
+            # 同一套第二候选位策略：席位优先，top2 补位（与接管分支一致）。
+            _sec = seat_scores[0] if seat_scores else ''
+            _sec_source = CANDIDATE_SOURCE_SEAT if _sec else ''
+            if not _sec:
+                for _score in poisson_top2_scores(_pool_scores, p):
+                    if _score:
+                        _sec = _score
+                        _sec_source = CANDIDATE_SOURCE_POISSON_TOP2
+                        _row = next((r for r in rows if str(r[0]) == _score), None)
+                        if _row is not None and _row not in _front:
+                            _front.insert(0, _row)
+                            _front_set.add(_score)
+                        break
             _ordered = _front + [r for r in rows if str(r[0]) not in _front_set]
             return {
-                'ranked': _ordered, 'primary': '', 'secondary': seat_scores[0] if seat_scores else '',
+                'ranked': _ordered, 'primary': '', 'secondary': _sec,
                 'direction': direction, 'attribution': attribution,
                 'direction_basis': decided['basis'],
                 'direction_from_counts': decided['from_counts'],
                 'pick_basis': '', 'pool_tags': tags, 'applied': False,
                 'not_applied_reason': reason, 'counts': counts_bundle,
-                'seats': seats,
+                'seats': seats, 'secondary_source': _sec_source,
+                'merge_policy': MERGE_POLICY,
             }
 
         primary = str(head[0][0])
@@ -8202,11 +8283,12 @@ class DeepSeekAnalyzer:
                     and float(_diff_of(str(r[0]))) >= POSITIVE_DIFF_PRIMARY_MIN)
             ]
             if qualifiers:
-                best = sorted(
+                # 取「差值最大」：`min` 配取负的键 = 最大的差在前；同差按 IBI 降序。
+                best = min(
                     qualifiers,
                     key=lambda r: (-float(_diff_of(str(r[0]))), -_ibi_of(str(r[0])),
                                    score_sort_key(str(r[0]))),
-                )[0]
+                )
                 positive_diff_primary = str(best[0])
                 if positive_diff_primary != primary:
                     _head_set0 = {str(r[0]) for r in head}
@@ -8228,14 +8310,35 @@ class DeepSeekAnalyzer:
         # 引擎原语义不要求次选与第一候选同向（`test_user_sample_second_score_is_zero_one`
         # 明确钉住这一点），所以席位即便换向也不改第一位的方向。
         secondary = seat_scores[0] if seat_scores else ''
+        secondary_source = CANDIDATE_SOURCE_SEAT if secondary else ''
+        # ---- 泊松 top2 补第二候选位（用户 2026-12-09 第四条来源）------------
+        # 合并策略见 `MERGE_POLICY`：第一位永远由绞杀池 + 方向校验产出（不许用
+        # λ argmax 定方向），top2 只补**第二候选位**、且只在席位没占位时补。
+        # 只取尚未出现过的比分，不重复占位、不新造比分。
+        top2 = poisson_top2_scores(_pool_scores, p)
+        top2_used = ''
+        if not secondary:
+            for score in top2:
+                if score and score != primary:
+                    secondary = score
+                    secondary_source = CANDIDATE_SOURCE_POISSON_TOP2
+                    top2_used = score
+                    break
         if not secondary and len(head) > 1:
             secondary = str(head[1][0])
+            secondary_source = CANDIDATE_SOURCE_KNOCKOUT
         # 最终排序 = 第一位 + 保底席位 + 取号桶其余 + 其余**原样在后**。绝不删项：
         # `完整推演排序` 与 `完整推演排序_raw` 必须是同一个比分集合、同一批分数
         # （`test_raw_ranking_is_preserved_for_audit` 钉死 `sorted(raw) ==
         # sorted(final)`），只允许换顺序。
         _head_set = {str(r[0]) for r in head}
         _front = _picked + [r for r in _seat_rows if str(r[0]) != primary]
+        # top2 补位得来的第二候选也要进排头，否则它会落进「其余原样在后」，
+        # 排在一个已经落选的候选之后，读者看不到它是第二候选。
+        if secondary_source == CANDIDATE_SOURCE_POISSON_TOP2 and secondary:
+            _top2_row = next((r for r in rows if str(r[0]) == secondary), None)
+            if _top2_row is not None and _top2_row not in _front:
+                _front.append(_top2_row)
         _front_set = {str(r[0]) for r in _front}
         ordered = _front + [r for r in head if str(r[0]) not in _front_set] + [
             r for r in rows if str(r[0]) not in _head_set and str(r[0]) not in _front_set]
@@ -8269,6 +8372,12 @@ class DeepSeekAnalyzer:
             'positive_diff_primary': positive_diff_primary,
             # 这条规则的取法**未经全表验证**（每场只有 3 个比分的均差可用）。
             'positive_diff_rule_unvalidated': bool(positive_diff_primary),
+            # 候选来源分开记：任何单一来源的命中数都不能代表整体命中率。
+            'primary_source': CANDIDATE_SOURCE_KNOCKOUT,
+            'secondary_source': secondary_source,
+            'poisson_top2': top2,
+            'poisson_top2_used': top2_used,
+            'merge_policy': MERGE_POLICY,
             'head_count': decided.get('head_count', 0),
             'head_tied': bool(decided.get('head_tied')),
             'floor_waived': floor_waived,
