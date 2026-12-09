@@ -318,7 +318,7 @@ def _gradient_missing_features(bundle: dict[str, Any], info: dict[str, Any]) -> 
     return [name for name, value in lines if value is None]
 
 
-def _ml_unavailable(reason: str, missing: list[str], lam_h: Any, lam_a: Any, source: str) -> dict[str, Any]:
+def _ml_unavailable(reason: str, missing: list[str], lam_h: Any, lam_a: Any) -> dict[str, Any]:
     return {
         'enabled': True,
         'used': False,
@@ -329,12 +329,14 @@ def _ml_unavailable(reason: str, missing: list[str], lam_h: Any, lam_a: Any, sou
         'top_scores': [],
         'poisson_lambda': {'home': lam_h, 'away': lam_a},
         'expected_total_goals': None,
-        'source': source,
     }
 
 
 def predict_match_ml(match_info: Any = None, *args: Any, **kwargs: Any) -> dict[str, Any]:
-    """ML 预测。λ 取不到时如实报 unavailable，绝不按 1.2/0.9 造一个矩阵。
+    """ML 参考读数。λ 取不到时如实报 unavailable，绝不按 1.2/0.9 造一个矩阵。
+
+    本版本它只出参考读数，不产出概率矩阵、也不参与概率矩阵（PAR-79）：
+    概率矩阵始终是冻结 λ 的 Dixon-Coles。
 
     原因码各管一件事：
       - `lambda_not_formed`：本场 λ 真的没有（训练包均值不是本场 λ，不顶替）；
@@ -345,20 +347,19 @@ def predict_match_ml(match_info: Any = None, *args: Any, **kwargs: Any) -> dict[
     record_h = _safe_float(_line_or_none(info.get('lam_h'), info.get('lambda_home')))
     record_a = _safe_float(_line_or_none(info.get('lam_a'), info.get('lambda_away')))
     bundle = load_bundle()
-    source = 'trained_bundle' if bundle else 'record_lambda'
     lambda_missing = [name for name, value in (('lam_h', record_h), ('lam_a', record_a)) if value is None]
     if lambda_missing:
-        return _ml_unavailable('lambda_not_formed', lambda_missing, record_h, record_a, source)
+        return _ml_unavailable('lambda_not_formed', lambda_missing, record_h, record_a)
     if bundle:
         feature_missing = _gradient_missing_features(bundle, info)
         if feature_missing:
-            return _ml_unavailable('ml_feature_incomplete', feature_missing, None, None, source)
+            return _ml_unavailable('ml_feature_incomplete', feature_missing, None, None)
         lam_h, lam_a = _predict_lambdas_from_bundle(bundle, info)
     else:
         lam_h, lam_a = record_h, record_a
     matrix = calc_bivariate_poisson_matrix(lam_h, lam_a, max_goals=7)
     if lam_h is None or lam_a is None or not matrix:
-        return _ml_unavailable('poisson_matrix_empty', [], lam_h, lam_a, source)
+        return _ml_unavailable('poisson_matrix_empty', [], lam_h, lam_a)
     preferred = max(matrix, key=lambda score: matrix[score])
     sorted_scores = sorted(matrix.items(), key=lambda kv: kv[1], reverse=True)[:8]
     return {
@@ -370,7 +371,6 @@ def predict_match_ml(match_info: Any = None, *args: Any, **kwargs: Any) -> dict[
         'top_scores': sorted_scores,
         'poisson_lambda': {'home': lam_h, 'away': lam_a},
         'expected_total_goals': round(lam_h + lam_a, 4),
-        'source': source,
     }
 
 
@@ -900,10 +900,6 @@ def train_daily_poisson(force: bool = True) -> tuple[bool, str, int, int]:
             history = {}
     bundle = train_from_history(history, save=True)
     return bool(bundle.get('trained')), str(bundle.get('model_type') or 'poisson_mean'), int(bundle.get('rows') or 0), 4
-
-
-def deepseek_flash_ml_brief(*args: Any, **kwargs: Any) -> str:
-    return 'deepseek-flash ML 摘要需用户配置 DeepSeek 服务；本地泊松在 λ 已形成时可用。'
 
 
 # --------------------------------------------------------------------------- #
