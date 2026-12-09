@@ -1320,57 +1320,6 @@ def localize_english_heading(line: Any) -> str:
     return raw
 
 
-#: 英文正文被拒后写在模型段里的说明。英文原文不进 TG 正文（用户要求正文全中文），
-#: 但必须**明说发生了什么**，读者不会以为模型没说话。
-ENGLISH_REJECTED_NOTICE = (
-    '模型本次使用了英文正文，不符合「正文全部中文」的要求，'
-    '该段已改用下方确定性中文正文（方向、比分、盘口均为真实计算值）；'
-    '英文原文已保存在研判记录里供排障。'
-)
-
-
-def localize_english_sentences(text: Any) -> str:
-    """把已经产出的正文里残留的英文**小标题**换成中文；英文句子整行拒绝。
-
-    为什么这样分工：
-
-      * **英文小标题**是格式问题，有确定的对应中文（`Score prediction` →
-        「比分预判」），就地转换即可，信息一个字不丢；
-      * **整行英文句子**无法在不丢信息的前提下变成中文（我们没有翻译器，
-        也不能编造内容）。所以处理方式是**不在正文里发布它**：整行替换成
-        `ENGLISH_REJECTED_NOTICE`，并在研判记录里留下英文原文。
-
-    为什么不是「用正则把英文删掉」：这里不是按字符删，而是按行——一行的
-    拉丁比例超过 `ENGLISH_SENTENCE_RATIO` 且不含中文，才是「英文句子」；
-    `1-0 6.50 7.0`、`Δ+0.25pp`、`DeepSeek 数据分析研判报告` 都不会命中，
-    所以数据行与中英混排的中文行一律原样保留。
-
-    正常路径不走这里：`analyze_match_judgment` 在拿到英文回包时先**重试一次**
-    并明确要求中文（成本一次调用、给模型改正机会）；只有重试后仍是英文，
-    emit 才会把模型段判为失败并改用确定性中文正文。本函数是最后一道防线，
-    给其他调用方（内嵌环境、测试夹具）兜底。
-    """
-    raw = str(text if text is not None else '')
-    if not raw.strip():
-        return raw
-    out: list[str] = []
-    rejected = False
-    for line in raw.split('\n'):
-        body = line.strip()
-        if not body or not is_english_text(body) or len(body) <= 2:
-            out.append(line)
-            continue
-        heading = localize_english_heading(line)
-        if heading != line:
-            out.append(heading)
-            continue
-        indent = line[: len(line) - len(line.lstrip())]
-        out.append(f'{indent}{ENGLISH_REJECTED_NOTICE}')
-        rejected = True
-    if rejected and ENGLISH_REJECTED_NOTICE not in out:
-        out.append(ENGLISH_REJECTED_NOTICE)
-    return '\n'.join(out)
-
 #: 中文句子里可以原样出现的英文专名。它们是产品名/接口名，翻成中文反而认不出。
 #: 判定「整段有没有英文句子」时先把这些词抠掉，剩下的才算语言。
 PROTECTED_LATIN_TOKENS: tuple[str, ...] = (
