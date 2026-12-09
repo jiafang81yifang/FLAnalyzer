@@ -37,6 +37,9 @@ MODULES = [
     'unified_odds_evaluator',
     'tg_goal_table',
     'score_matrices',
+    # 31 项固定目录归属（市短矩阵 12 / 市热矩阵 10 / 缺赔 9）。无依赖、纯函数，
+    # 位置只需保证不在本模块 import 的任何模块之前被需要。
+    'score_matrix_attribution',
     'market_guardrails',
     'okooo_analysis_tabs',
     'live500_board',

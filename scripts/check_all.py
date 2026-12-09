@@ -25,6 +25,7 @@ PYTHON_FILES = [
     'unified_odds_evaluator.py',
     'tg_goal_table.py',
     'score_matrices.py',
+    'score_matrix_attribution.py',
     'score_books.py',
     'number_text.py',
     'market_guardrails.py',
