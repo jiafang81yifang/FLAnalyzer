@@ -422,7 +422,8 @@ def test_engine_payload_carries_the_five_resonance_fields() -> None:
 
 def test_resonance_never_rewrites_the_direction_lock() -> None:
     """锁给什么方向，`direction_lock_applied` 就是什么方向，共振不回写。"""
-    lock = {'direction_lock': {'locked': True, 'direction': '胜', 'scores': ['2-1', '1-0']}}
+    lock = {'direction_lock': {'locked': True, 'direction': '胜', 'scores': ['2-1', '1-0'],
+                               'source': 'operator'}}
     out = _engine(direction_lock=lock)
     assert out['direction_lock_applied'] == '胜', out['direction_lock_applied']
     # 池内候选一律同向（锁仍然生效）。
@@ -452,7 +453,8 @@ def test_engine_without_lambda_reports_blocked_resonance() -> None:
     out = _engine(
         lam_home=None, lam_away=None,
         direction_lock={'direction_lock': {'locked': True, 'direction': '胜',
-                                           'scores': ['1-0', '2-0']}},
+                                           'scores': ['1-0', '2-0'],
+                                           'source': 'operator'}},
     )
     assert out['available'] is True, out.get('reason')
     assert out['three_counts_resonance']['resonance_level'] == 'BLOCKED'

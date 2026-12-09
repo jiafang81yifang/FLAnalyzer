@@ -374,8 +374,13 @@ def test_funding_source_is_stated_and_never_mixed() -> None:
 
 
 def test_direction_lock_narrows_the_pool_instead_of_rewriting_the_result() -> None:
-    """方向锁只作为入参收窄候选池；引擎产出什么，报告就是什么。"""
-    lock = {'direction_lock': {'locked': True, 'direction': '负'}}
+    """**人工锁**只作为入参收窄候选池；引擎产出什么，报告就是什么。
+
+    2026-12-09 起锁降级为「显式覆盖」：只有 `source == 'operator'` 的锁才压过
+    只数归因。这里的锁必须带 `source`，否则它属于「来源不明」的锁，按新口径
+    不参与方向（那条红线在 `tests/test_attribution_first_direction.py` 里钉）。
+    """
+    lock = {'direction_lock': {'locked': True, 'direction': '负', 'source': 'operator'}}
     out = _adapter(direction_lock=lock)
     assert out['direction_lock_applied'] == '负'
     assert all(pipe._score_wdl(sc) == '负' for sc in out['ctx']['candidates_15'])

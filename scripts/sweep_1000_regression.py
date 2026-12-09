@@ -452,6 +452,11 @@ def _record(case: Case) -> dict[str, Any]:
             'locked': True,
             'direction': case.lock_direction,
             'scores': list(case.lock_scores),
+            # 2026-12-09 起锁降级为「显式覆盖」：只有操作员 `/方向` 写下的锁
+            # （`source == 'operator'`）才压过只数归因。本网格的 `lock_direction`
+            # 一直代表「操作员钉了这个方向」，所以这里必须标成 operator ——
+            # 不标的话它属于「来源不明」，按新口径不参与方向，A6 就没有可测对象。
+            'source': 'operator',
         }
     return rec
 
