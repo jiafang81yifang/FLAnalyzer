@@ -13942,14 +13942,38 @@ def calibrate_lambda_with_market_line(lambda_home, lambda_away, market_ou_line):
 
 
 def apply_lambda_offset_compensation(lambda_val, offset, lo=0.1, hi=6.0):
-    """偏移补偿：必须作用于融合后的 final λ，禁止只补偿 history。
+    """系统性偏差补偿：只作用于**进入融合前**的市场隐含 λ，不得再叠加到融合后的 final。
 
-    final = clamp(fused_lambda + offset)
+    implied_adj = clamp(implied_lambda − offset)
+
+    offset 与融合权重 alpha 是两件事，不能共用同一个 Δ×比例：
+      * offset 修的是「市场隐含 λ 这个估计量自身的系统性偏差」（防守价、
+        浅盘压缩等），是对估计量的修正，只做一次、在融合之前；
+      * alpha 修的是「修过的市场估计」与历史先验之间的信任分配。
+    若用同一个 Δ、同一个比例在融合后再加一遍（α·I + (1−α)·H + (1−α)(I−H)），
+    代数上恒等于 I，历史先验被精确抵消（PAR-73）。守卫：
+    `tests/test_lambda_fusion_offset.py`。
     """
     try:
-        return max(float(lo), min(float(hi), float(lambda_val) + float(offset or 0.0)))
+        return max(float(lo), min(float(hi), float(lambda_val) - float(offset or 0.0)))
     except (TypeError, ValueError, OverflowError):
         return lambda_val
+
+
+def fuse_lambda_with_prior(implied, history, alpha_market, offset=0.0, lo=0.1, hi=6.0):
+    """把「修过系统性偏差的市场估计」与历史先验融合。
+
+    implied_adj = clamp(implied − offset)
+    fused       = implied_adj × α_market + history × (1 − α_market)
+
+    offset 只作用在 implied 上一次（融合前），α 只分配信任，两者互不顶掉：
+    α=0 退化为纯历史先验，α=1 退化为修过偏差的市场估计，offset=0 退化为纯加权。
+    若把 offset 改成「融合后再加一次」，且 offset_frac == 1−α，则结果恒等于
+    implied，历史先验被抵消（PAR-73）。
+    """
+    implied_adj = apply_lambda_offset_compensation(implied, offset, lo=lo, hi=hi)
+    alpha = max(0.0, min(1.0, float(alpha_market)))
+    return implied_adj * alpha + float(history) * (1.0 - alpha)
 
 
 def calibrate_lambdas_by_market(historical_lambda_h, historical_lambda_a, full_market_data,
@@ -13962,8 +13986,18 @@ def calibrate_lambdas_by_market(historical_lambda_h, historical_lambda_a, full_m
 
     正确顺序（写死）:
       1) market_λ 由 AH/OU 解出
-      2) fused = market×α + history×(1-α)
-      3) final = apply_compensation(fused, offset)   ← 补偿只作用于融合后的 λ
+      2) implied_adj = clamp(implied − offset)   ← offset 只修**市场估计量自身**的系统性偏差
+      3) final = implied_adj×α + history×(1−α)   ← α 分配「修过的市场估计」与历史先验的信任
+
+    offset 与 α 是两件事，权重不得互相顶掉：offset 修正的是隐含 λ 这个估计量
+    （防守价、浅盘压缩等带来的系统性偏差），只做一次、发生在融合之前；α 是在
+    修正后的估计与历史先验之间分配信任。
+    旧实现把同一个 Δ、同一个比例（offset_frac=0.3 == alpha_history=0.3）在融合后
+    再叠加一遍：α·I+(1−α)·H+(1−α)(I−H) ≡ I，历史先验被精确抵消，注释里的
+    「70% 市场 + 30% 历史」在 |Δ|∈(0.4, 1.17] 上完全不生效（PAR-73）。
+    现在 offset 只做一次、在融合之前：未触顶时 final = I·α(1−frac) + H·[1−α(1−frac)]，
+    市场项与历史项的系数都随 α 变化，融合权重在两条路径上都真实参与。
+    守卫：`tests/test_lambda_fusion_offset.py`。
 
     参数:
         historical_lambda_h, historical_lambda_a : float
@@ -14118,11 +14152,38 @@ def calibrate_lambdas_by_market(historical_lambda_h, historical_lambda_a, full_m
 
     alpha_history = 1.0 - alpha_market
 
-    # —— 步骤2：先融合 market×α + history×(1-α) ——
-    # 【禁止】先对 history 做偏移补偿再融合，或把补偿结果当成 final（错把 history 传进补偿）。
+    # —— 步骤2：市场隐含 λ 的系统性偏差 offset（只作用于 implied，不进 final）——
+    # offset 是「对估计量本身的修正」：超阈的 |Δ| 里有一部分来自盘口反解的
+    # 系统性问题（庄家防守盘、四分之一盘取整），不是本场火力信息，故按 frac
+    # 回撤、并受 cap 约束。它必须**在融合之前**一次性作用在 implied 上，
+    # 再经 alpha 分配一次信任；绝不能在融合后再叠加一遍（PAR-73）。
+    _comp_offset_h = float(offset_h or 0.0)
+    _comp_offset_a = float(offset_a or 0.0)
     try:
-        fused_lambda_h = (implied_lambda_h * alpha_market) + (float(historical_lambda_h) * alpha_history)
-        fused_lambda_a = (implied_lambda_a * alpha_market) + (float(historical_lambda_a) * alpha_history)
+        if auto_offset and abs(_comp_offset_h) < 1e-12 and abs(_comp_offset_a) < 1e-12:
+            _delta_h = float(implied_lambda_h) - float(historical_lambda_h)
+            _delta_a = float(implied_lambda_a) - float(historical_lambda_a)
+            _thr = float(offset_threshold)
+            _frac = float(offset_frac)
+            _cap = float(offset_cap)
+            if abs(_delta_h) > _thr:
+                _comp_offset_h = max(-_cap, min(_cap, _delta_h * _frac))
+            if abs(_delta_a) > _thr:
+                _comp_offset_a = max(-_cap, min(_cap, _delta_a * _frac))
+    except Exception as _auto_off_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
+        print(f"   ⚠️ [λ偏移自动生成] 异常已跳过: {_auto_off_err}")
+
+    implied_adj_h = apply_lambda_offset_compensation(implied_lambda_h, _comp_offset_h)
+    implied_adj_a = apply_lambda_offset_compensation(implied_lambda_a, _comp_offset_a)
+
+    # —— 步骤3：融合「修过偏差的市场估计」与历史先验 ——
+    # 【禁止】把 offset 再加到融合结果上：那等于 (1−frac) 个单位的权重被二次
+    # 施加，历史先验在 frac == alpha_history 时被精确抵消。
+    try:
+        fused_lambda_h = fuse_lambda_with_prior(implied_lambda_h, historical_lambda_h,
+                                                alpha_market, _comp_offset_h)
+        fused_lambda_a = fuse_lambda_with_prior(implied_lambda_a, historical_lambda_a,
+                                                alpha_market, _comp_offset_a)
     except Exception:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
         return historical_lambda_h, historical_lambda_a
 
@@ -14143,29 +14204,16 @@ def calibrate_lambdas_by_market(historical_lambda_h, historical_lambda_a, full_m
     except Exception as _silent_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
         print(f"   ⚠️ [异常已捕获·pass降级 L7123] {_silent_err}")
 
-    # —— 步骤3：偏移补偿只作用于融合后的 fused λ ——
-    _comp_offset_h = float(offset_h or 0.0)
-    _comp_offset_a = float(offset_a or 0.0)
-    try:
-        if auto_offset and abs(_comp_offset_h) < 1e-12 and abs(_comp_offset_a) < 1e-12:
-            _delta_h = float(implied_lambda_h) - float(historical_lambda_h)
-            _delta_a = float(implied_lambda_a) - float(historical_lambda_a)
-            _thr = float(offset_threshold)
-            _frac = float(offset_frac)
-            _cap = float(offset_cap)
-            if abs(_delta_h) > _thr:
-                _comp_offset_h = max(-_cap, min(_cap, _delta_h * _frac))
-            if abs(_delta_a) > _thr:
-                _comp_offset_a = max(-_cap, min(_cap, _delta_a * _frac))
-    except Exception as _auto_off_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
-        print(f"   ⚠️ [λ偏移自动生成] 异常已跳过: {_auto_off_err}")
-
-    final_lambda_h = apply_lambda_offset_compensation(fused_lambda_h, _comp_offset_h)
-    final_lambda_a = apply_lambda_offset_compensation(fused_lambda_a, _comp_offset_a)
+    final_lambda_h = fused_lambda_h
+    final_lambda_a = fused_lambda_a
     if abs(_comp_offset_h) > 1e-12 or abs(_comp_offset_a) > 1e-12:
+        # 有效权重：未触顶（offset=Δ×frac）时 final = I·α(1−frac) + H·[1−α(1−frac)]，
+        # 即把 offset_frac 从「融合后的二次权重」降为「融合前对市场项的折扣」。
         print(
-            f"   🎯 [λ偏移补偿·融合后] fused=({fused_lambda_h:.3f},{fused_lambda_a:.3f}) "
+            f"   🎯 [λ偏移补偿·融合前] implied=({implied_lambda_h:.3f},{implied_lambda_a:.3f}) "
             f"offset=({_comp_offset_h:+.3f},{_comp_offset_a:+.3f}) → "
+            f"implied_adj=({implied_adj_h:.3f},{implied_adj_a:.3f}) | "
+            f"α_market={alpha_market:.2f} α_history={alpha_history:.2f} → "
             f"final=({final_lambda_h:.3f},{final_lambda_a:.3f})"
         )
 
