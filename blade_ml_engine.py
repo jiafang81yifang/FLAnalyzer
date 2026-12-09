@@ -149,6 +149,11 @@ def _extract_training_rows(history: Any) -> list[dict[str, Any]]:
     return rows
 
 
+#: 训练契约的四列（λ 回归）。**顺序即 `feature_names`**，不许重排：重排会让
+#: 已落盘 bundle 的特征顺序与新代码不一致，而两边都不报错。
+TRAINING_FEATURE_NAMES: tuple[str, ...] = ('lam_h', 'lam_a', 'ou_line', 'ah_line')
+
+
 def train_from_history(history: Any, save: bool = True) -> dict[str, Any]:
     rows = _extract_training_rows(history)
     skipped = list(getattr(_extract_training_rows, 'last_skipped', []) or [])
@@ -158,6 +163,13 @@ def train_from_history(history: Any, save: bool = True) -> dict[str, Any]:
         'sklearn_ok': SKLEARN_OK,
         'model_type': 'poisson_mean',
         'created_from': 'history',
+        # ---- 训练口径留痕四字段（用户 2026-12-09 第 4 条）------------------
+        # 目的：消灭「底稿前后数字不一致」。日志与落盘用**同一份**读数，
+        # 不再一处打印样本数、另一处打印特征数而互相对不上。
+        'feature_count': len(TRAINING_FEATURE_NAMES),
+        'feature_names': list(TRAINING_FEATURE_NAMES),
+        'train_rows': len(rows),
+        'eval_matched_rows': 0,
     }
     if skipped:
         bundle['skipped_rows'] = skipped
@@ -178,11 +190,31 @@ def train_from_history(history: Any, save: bool = True) -> dict[str, Any]:
                 mh = GradientBoostingRegressor(random_state=42).fit(x_rows, yh)
                 ma = GradientBoostingRegressor(random_state=43).fit(x_rows, ya)
                 bundle.update({'model_type': 'gradient_boosting', 'home_model': mh, 'away_model': ma})
+                # 样本内回代：只作读数，**不是**样本外评估（n<30 一律不落盘）。
+                bundle['eval_matched_rows'] = len(x_rows)
             except (ImportError, AttributeError, TypeError, ValueError) as exc:
                 bundle['train_warning'] = f'{type(exc).__name__}: {str(exc)[:120]}'
     if save:
         save_bundle(bundle)
     return bundle
+
+
+def training_trace_line(bundle: Any) -> str:
+    """训练口径的一行读数：四个字段同时出现，供日志与报告共用。
+
+    同一份 `bundle` 渲染，避免「日志打印样本数、报告打印特征数」各说各话。
+    """
+    b = bundle if isinstance(bundle, dict) else {}
+    names = b.get('feature_names') or list(TRAINING_FEATURE_NAMES)
+    feature_count = b.get('feature_count')
+    if feature_count is None:
+        feature_count = len(names)
+    return (
+        f"feature_count={int(feature_count)}｜"
+        f"feature_names={','.join(str(n) for n in names)}｜"
+        f"train_rows={int(b.get('train_rows') or b.get('rows') or 0)}｜"
+        f"eval_matched_rows={int(b.get('eval_matched_rows') or 0)}"
+    )
 
 
 def save_bundle(bundle: dict[str, Any]) -> bool:
@@ -660,6 +692,14 @@ def build_learning_judgement(matches: Any) -> dict[str, Any]:
             'actual': actual,
             'bucket': bucket,
             'missing_source': actual_rec.get('missing_source') or column.get('missing_source') or '',
+            # ---- 五个独立字段：位次与差值各自成字段，不与命中率合并 ----------
+            # 组内位次 / 差值只来自 `classify_score_pool`（唯一归因入口），缺源时为 None。
+            'market_rank': actual_rec.get('rank') if pool in (POOL_HOT, POOL_SHORT) else None,
+            'market_diff': actual_rec.get('diff') if pool in (POOL_HOT, POOL_SHORT) else None,
+            # 「是否落在市热全列」是**另一个独立布尔**，与「实际比分归属」分开：
+            # #5–#7 那种「预测比分落在市短、但不在市热全列」的场次，两者取值本就不同，
+            # 合并成一个字段会把「未落在市热全列」误读成「预测未覆盖」。
+            'in_hot_column': bool(column.get('hit')) if column.get('eligible') else None,
             'pick': [
                 {'pool': first_rec['pool'], 'score': first,
                  'missing_source': first_rec.get('missing_source') or ''},
@@ -673,6 +713,11 @@ def build_learning_judgement(matches: Any) -> dict[str, Any]:
             'hit': hit,
             'column_hit': bool(column.get('hit')) if column.get('eligible') else None,
             'verdict': actual_rec.get('verdict') or '',
+            # 分歧场特征：第一候选市热 / 第二候选市短（或反向）。
+            'group_conflict': (
+                (first_rec['pool'] == POOL_HOT and second_rec['pool'] == POOL_SHORT)
+                or (first_rec['pool'] == POOL_SHORT and second_rec['pool'] == POOL_HOT)
+            ),
         })
 
     column_pct = (column_hit / column_n * 100.0) if column_n else None
@@ -682,6 +727,28 @@ def build_learning_judgement(matches: Any) -> dict[str, Any]:
     hot_text = ratio_text(hot_hit, hot_n)
     short_text = ratio_text(short_hit, short_n)
 
+    # ---- 五个独立字段之「市热组内位次」与「差值」--------------------------
+    # 这两项**只统计实际比分落在市热的场次**，各自独立成字段；不参与任何命中率
+    # 分母，也不与 4/8（全列）或 0/4（归因）互相替代。缺源的场次不进分母。
+    hot_rank_rows = [r for r in rows if r.get('bucket') == '市热' and r.get('market_rank') is not None]
+    hot_diff_rows = [r for r in rows if r.get('bucket') == '市热' and r.get('market_diff') is not None]
+    rank_avg = (
+        round(sum(float(r['market_rank']) for r in hot_rank_rows) / len(hot_rank_rows), 2)
+        if hot_rank_rows else None)
+    diff_avg = (
+        round(sum(float(r['market_diff']) for r in hot_diff_rows) / len(hot_diff_rows), 2)
+        if hot_diff_rows else None)
+
+    # ---- 分歧场统计：第一候选市热 / 第二候选市短（或反向）------------------
+    conflict_rows = [r for r in rows if r.get('group_conflict')]
+    # 两组口径分开数，**不许混**：
+    #   * 按比分接近 —— 实际比分是否被任一候选直接命中；
+    #   * 按归属接近 —— 实际比分所属池是否与第一候选同池（粗一档的判断）。
+    conflict_by_score = sum(1 for r in conflict_rows if r.get('hit'))
+    conflict_by_pool = sum(
+        1 for r in conflict_rows
+        if r.get('bucket') == (r.get('pick') or [{}])[0].get('pool'))
+
     lines = [
         (
             f'市热全列命中率（market_heat_column_hit）: {column_text}'
@@ -690,6 +757,13 @@ def build_learning_judgement(matches: Any) -> dict[str, Any]:
         (
             f'比分归因命中率（score_attribution_hit）: 市热 {hot_text}｜市短 {short_text}'
             '（比分归因口径：市热、市短各一对分子/分母；边界与缺赔场次不计入）'
+        ),
+        (
+            '市热组内位次（market_heat_rank）: '
+            + (f'均值 {rank_avg} 位 / {len(hot_rank_rows)} 场' if hot_rank_rows else '0/0（无可用场次）')
+            + '｜差值（market_heat_diff）: '
+            + (f'均值 {diff_avg:+.2f} / {len(hot_diff_rows)} 场' if hot_diff_rows else '0/0（无可用场次）')
+            + '（两项独立成字段，不进上面两个命中率的分母）'
         ),
         f'缺源不计入: {boundary_or_missing} 场｜不在池: {out_of_pool} 场',
     ]
@@ -709,6 +783,22 @@ def build_learning_judgement(matches: Any) -> dict[str, Any]:
         'score_attribution_hit': {
             'hot': {'hit': hot_hit, 'denominator': hot_n, 'pct': hot_pct, 'text': hot_text},
             'short': {'hit': short_hit, 'denominator': short_n, 'pct': short_pct, 'text': short_text},
+        },
+        # 五个独立字段之三/四：市热组内位次与差值（各自成字段，不进命中率分母）。
+        'market_heat_rank': {
+            'average': rank_avg, 'samples': len(hot_rank_rows),
+            'values': [r['market_rank'] for r in hot_rank_rows],
+        },
+        'market_heat_diff': {
+            'average': diff_avg, 'samples': len(hot_diff_rows),
+            'values': [r['market_diff'] for r in hot_diff_rows],
+        },
+        # 分歧场统计（第一候选市热 / 第二候选市短，或反向）：两种接近口径分开数。
+        'group_conflict': {
+            'matches': len(conflict_rows),
+            'by_score_near': conflict_by_score,
+            'by_pool_near': conflict_by_pool,
+            'labels': [str(r.get('match') or '') for r in conflict_rows],
         },
         'missing_source_counts': missing_counts,
         'boundary_or_missing': boundary_or_missing,
@@ -1165,7 +1255,737 @@ def build_learning_diagnosis(matches: Any) -> dict[str, Any]:
     }
 
 
+#: 三层召回的口径名 —— 名字本身就是口径，不许互相解释、不许合并。
+#:
+#: 2026-12-09 查清的事实（004 深审 §8 定案）：报告里说的「系统顺位前 8」是
+#: `build_probability_rankings` 的**纯泊松概率排序**（落盘为 `top15_scores`），
+#: 而第一/第二候选来自**五阶绞杀池**（`完整推演排序`）。**这是两个不同的名单**：
+#: 004 的 0-0 不在泊松 top8 却在绞杀池里并成为第二候选；002 的 3-2 在泊松第 7
+#: 却没能进候选。所以三层必须分开记，任何一层都不能用来说明另一层。
+RECALL_L1_NAME = 'poisson_top8_recall'        # L1 泊松 top8 召回
+RECALL_L2_NAME = 'candidate_pool_recall'      # L2 候选池（五阶绞杀池）召回
+RECALL_L3_NAME = 'hit'                        # L3 命中（第一/第二候选命中实际）
+
+RECALL_L1_LABEL = 'L1 泊松 top8 召回'
+RECALL_L2_LABEL = 'L2 候选池召回'
+RECALL_L3_LABEL = 'L3 命中'
+
+#: 候选池排名在历史记录里的键名（五阶绞杀池的顺序，按优先次序尝试）。
+KNOCKOUT_RANKING_KEYS: tuple[str, ...] = (
+    '完整推演排序', 'knockout_ranking', 'engine_ranking',
+)
+
+
+def _top8_scores(rec: dict[str, Any]) -> list[str]:
+    """泊松 top8（L1 的分子来源）：`top15_scores` 前 8 项。
+
+    这个列表是 `build_probability_rankings` 的产物（纯泊松概率降序），
+    **不是**五阶绞杀池的顺序，两者不可互换。
+    """
+    out: list[str] = []
+    for item in list(rec.get('top15_scores') or [])[:8]:
+        token = item[0] if isinstance(item, (list, tuple)) and item else item
+        text = str(token or '').replace(':', '-').strip()
+        if text:
+            out.append(text)
+    return out
+
+
+def _knockout_pool(rec: dict[str, Any]) -> list[str]:
+    """五阶绞杀池的顺序（L2 的分子来源）。取不到时返回空 list。
+
+    **取不到就是取不到**：调用方必须据此把 L2 记成 `not_available`，不许拿
+    L1（泊松 top8）或 L3（两个候选）顶替 —— 那正是「两个名单被混成一个」的病根。
+
+    查找顺序：记录顶层 → `anomaly_payload.critical_matrix`（引擎结果的真实落点）。
+    两处都没有就是「本场没落盘绞杀池顺序」，不是「池里没有这个比分」。
+    """
+    containers: list[dict[str, Any]] = [rec]
+    payload = rec.get('anomaly_payload')
+    if isinstance(payload, dict):
+        cm = payload.get('critical_matrix') if isinstance(payload.get('critical_matrix'), dict) else payload
+        if isinstance(cm, dict):
+            containers.append(cm)
+    for container in containers:
+        for key in KNOCKOUT_RANKING_KEYS:
+            value = container.get(key)
+            if not isinstance(value, (list, tuple)) or not value:
+                continue
+            out: list[str] = []
+            for item in value:
+                token = item[0] if isinstance(item, (list, tuple)) and item else item
+                if isinstance(token, dict):
+                    token = token.get('score')
+                text = str(token or '').replace(':', '-').strip()
+                if text:
+                    out.append(text)
+            if out:
+                return out
+    return []
+
+
+class RecallLayers:
+    """一场比赛的三层召回读数。每层各自 `hit/denominator/text`，互不替代。
+
+    不用 `@dataclass`（理由同 pipeline：反证测试把源码 `exec` 到未注册进
+    `sys.modules` 的模块对象里，dataclass 解析注解会 `AttributeError`）。
+    """
+
+    def __init__(self, *, match: Any = '', actual: Any = '') -> None:
+        self.match = str(match or '')
+        self.actual = str(actual or '')
+        self.poisson_top8_hit = None
+        self.poisson_top8_rank = None
+        self.candidate_pool_hit = None
+        self.candidate_pool_rank = None
+        self.candidate_pool_missing_reason = ''
+        self.hit = None
+        self.hit_candidate = ''
+
+
+def build_recall_layers(matches: Any) -> dict[str, Any]:
+    """三层召回统计：L1 泊松 top8 / L2 候选池 / L3 命中，**各带自己的分母**。
+
+    这三层的分母相同（都是「有实际比分的场次数」），但**分子来源不同**，
+    所以任何一层都不能用来说明另一层：
+
+      * L1 问的是「泊松排序前 8 有没有它」；
+      * L2 问的是「五阶绞杀池有没有它」；
+      * L3 问的是「第一/第二候选有没有它」。
+
+    002（维京 3-2）：L1 有（第 7）、L2 有、L3 无 —— 「池里有，没选」。
+    004（罗马 0-0）：L1 无、L2 有、L3 有 —— 「泊松没有，绞杀池有，选上了」。
+    两场合起来正是两种相反的失效，只看 L3 会把它们混成一类。
+    """
+    items = list(matches or []) if not isinstance(matches, dict) else list(matches.values())
+    layers: list[RecallLayers] = []
+    l1_hit = l2_hit = l3_hit = 0
+    l1_n = l2_n = l3_n = 0
+    l2_unavailable = 0
+    for rec in items:
+        if not isinstance(rec, dict):
+            continue
+        actual = str(rec.get('actual_score') or '').replace(' (进行中)', '').replace(':', '-').strip()
+        if not actual or actual in ('➖', '⟖', '?', '无'):
+            continue
+        first = _first_score(rec)
+        second = _second_score(rec)
+        top8 = _top8_scores(rec)
+        pool = _knockout_pool(rec)
+
+        entry = RecallLayers(match=str(rec.get('match') or ''), actual=actual)
+        # L1
+        if top8:
+            l1_n += 1
+            entry.poisson_top8_hit = actual in top8
+            entry.poisson_top8_rank = (top8.index(actual) + 1) if actual in top8 else None
+            l1_hit += 1 if entry.poisson_top8_hit else 0
+        else:
+            entry.poisson_top8_hit = None
+        # L2
+        if pool:
+            l2_n += 1
+            entry.candidate_pool_hit = actual in pool
+            entry.candidate_pool_rank = (pool.index(actual) + 1) if actual in pool else None
+            l2_hit += 1 if entry.candidate_pool_hit else 0
+        else:
+            entry.candidate_pool_hit = None
+            entry.candidate_pool_missing_reason = 'knockout_ranking_not_persisted'
+            l2_unavailable += 1
+        # L3
+        if actual in {first, second} and actual:
+            l3_n += 1
+            entry.hit = True
+            entry.hit_candidate = '第一候选' if actual == first else '第二候选'
+            l3_hit += 1
+        elif first or second:
+            l3_n += 1
+            entry.hit = False
+        else:
+            entry.hit = None
+        layers.append(entry)
+
+    def _blk(hit: int, n: int, name: str) -> dict[str, Any]:
+        return {'name': name, 'hit': hit, 'denominator': n, 'text': ratio_text(hit, n)}
+
+    l2_text = (
+        ratio_text(l2_hit, l2_n) if l2_n
+        else f'0/0=—（{l2_unavailable} 场未落盘五阶绞杀池顺序，不拿 L1/L3 顶替）')
+    lines = [
+        (
+            f'{RECALL_L1_LABEL}（{RECALL_L1_NAME}）: {ratio_text(l1_hit, l1_n)}'
+            '（实际比分是否出现在泊松概率排序前 8；来源 top15_scores）'
+        ),
+        (
+            f'{RECALL_L2_LABEL}（{RECALL_L2_NAME}）: {l2_text}'
+            '（实际比分是否出现在五阶绞杀池；与 L1 是两个不同名单，不可互换）'
+        ),
+        (
+            f'{RECALL_L3_LABEL}（{RECALL_L3_NAME}）: {ratio_text(l3_hit, l3_n)}'
+            '（实际比分是否等于第一或第二候选）'
+        ),
+    ]
+    return {
+        'l1_poisson_top8': _blk(l1_hit, l1_n, RECALL_L1_NAME),
+        'l2_candidate_pool': {'name': RECALL_L2_NAME, 'hit': l2_hit, 'denominator': l2_n,
+                              'text': l2_text, 'unavailable': l2_unavailable},
+        'l3_hit': _blk(l3_hit, l3_n, RECALL_L3_NAME),
+        'rows': [
+            {
+                'match': e.match, 'actual': e.actual,
+                'poisson_top8_hit': e.poisson_top8_hit,
+                'poisson_top8_rank': e.poisson_top8_rank,
+                'candidate_pool_hit': e.candidate_pool_hit,
+                'candidate_pool_rank': e.candidate_pool_rank,
+                'candidate_pool_missing_reason': e.candidate_pool_missing_reason,
+                'hit': e.hit, 'hit_candidate': e.hit_candidate,
+            }
+            for e in layers
+        ],
+        'lines': lines,
+    }
+
+
+#: 大小球口径 —— 两种算法**并列印出**，绝不只印一个。
+#:
+#: 官方基线写 4/8=50.00%，但按八份报告原文逐场核出 2/8=25.00%。差异来源未定，
+#: 所以这里同时算两种口径，报告里两数并列 + 标注「口径待确认」：
+#:   * `predicted_direction`：记录里落盘的预测方向（大/小）vs 实际总球相对盘口；
+#:   * `first_candidate_score`：第一候选比分总球 vs 盘口线（r16 三格同源口径）。
+OU_CALIBER_PREDICTED = 'predicted_direction'
+OU_CALIBER_FIRST_SCORE = 'first_candidate_score'
+
+#: 大球偏好的保护条件：预测为「大」时，若盘口线偏低且总进球分布上沿不占优，
+#: 必须回落到「小」。`OU_SMALL_PROTECT_MAX_LINE` 是保护线，不靠 λ 抬权重。
+OU_SMALL_PROTECT_MAX_LINE = 2.5
+OU_OVER_BIAS_WARN_RATIO = 0.75
+
+
+def _goals_of(score: Any) -> int | None:
+    """比分 → 总进球。复用管线唯一实现 `_parse_score_goals`，缺就是 None。"""
+    token = str(score or '').strip()
+    if not token:
+        return None
+    from blade_deepseek_pipeline import _parse_score_goals as _impl
+
+    return _impl(token)
+
+
+def ou_verdict_guarded(over_prob: Any = None, line: Any = None,
+                       top_region_mass: Any = None) -> dict[str, Any]:
+    """由**盘口线 + 总进球分布**推大/小，禁止无条件默认大球（用户 2026-12-09 §5）。
+
+    规则（可审计，逐条有判据）：
+      1. 盘口线与分布都缺 → `available=False` + 原因码，**不给默认值**；
+      2. `P(over) >= 0.5` 才判大；
+      3. **保护条件**：盘口线 ≤ `OU_SMALL_PROTECT_MAX_LINE` 且上沿质量不占优
+         （`top_region_mass <= 0.5`）时，即便 `P(over) >= 0.5` 也判小 ——
+         这正是本批七场全押大的病根所在（0/1/1/2/2 的实际总球分布明显偏小）；
+      4. 其余情况判小。
+
+    返回 `{available, verdict, reason, over_prob, line, top_region_mass, protected}`。
+    """
+    try:
+        prob = float(over_prob) if over_prob is not None and not isinstance(over_prob, bool) else None
+    except (TypeError, ValueError, OverflowError):
+        prob = None
+    try:
+        ln = float(line) if line is not None and not isinstance(line, bool) else None
+    except (TypeError, ValueError, OverflowError):
+        ln = None
+    try:
+        mass = float(top_region_mass) if top_region_mass is not None else None
+    except (TypeError, ValueError, OverflowError):
+        mass = None
+    if prob is None:
+        return {'available': False, 'verdict': '', 'reason': 'over_prob_missing',
+                'over_prob': None, 'line': ln, 'top_region_mass': mass, 'protected': False}
+    if ln is None:
+        return {'available': False, 'verdict': '', 'reason': 'ou_line_missing',
+                'over_prob': prob, 'line': None, 'top_region_mass': mass, 'protected': False}
+    protected = bool(ln <= OU_SMALL_PROTECT_MAX_LINE and (mass is None or mass <= 0.5))
+    if prob >= 0.5 and not protected:
+        return {'available': True, 'verdict': '大', 'reason': '',
+                'over_prob': prob, 'line': ln, 'top_region_mass': mass, 'protected': False}
+    return {'available': True, 'verdict': '小',
+            'reason': 'small_protection' if protected else 'over_prob_below_half',
+            'over_prob': prob, 'line': ln, 'top_region_mass': mass, 'protected': protected}
+
+
+def build_ou_audit(matches: Any) -> dict[str, Any]:
+    """大小球逐场可审计明细 + 两种口径的合计（4/8 与 2/8 并列，不只印一个）。
+
+    用户 2026-09 §5：官方基线 4/8 与逐场核出的 2/8 不一致，差异来源未定。
+    在查清之前，两个数**并列印出**并注明「口径待确认」，不许只印一个；
+    同时统计「预测为大」的场次数，用来暴露系统性大球偏好。
+    """
+    items = list(matches or []) if not isinstance(matches, dict) else list(matches.values())
+    rows: list[dict[str, Any]] = []
+    pred_hit = pred_n = score_hit = score_n = 0
+    over_predicted = 0
+    for rec in items:
+        if not isinstance(rec, dict):
+            continue
+        actual = str(rec.get('actual_score') or '').replace(' (进行中)', '').replace(':', '-').strip()
+        if not actual:
+            continue
+        goals = _goals_of(actual)
+        if goals is None:
+            continue
+        line = rec.get('ou_line')
+        try:
+            ln = float(line) if line is not None and not isinstance(line, bool) else None
+        except (TypeError, ValueError, OverflowError):
+            ln = None
+        pred = str(rec.get('big_small') or rec.get('predicted_ou') or '').strip()
+        if '大' in pred:
+            pred = '大'
+            over_predicted += 1
+        elif '小' in pred:
+            pred = '小'
+        else:
+            pred = ''
+        # 口径 A：预测方向 vs 实际（相对盘口）
+        pred_verdict = ''
+        if ln is not None and pred:
+            pred_verdict = '大' if goals > ln else ('小' if goals < ln else '走')
+        a_ok = bool(pred and pred_verdict and pred == pred_verdict)
+        if pred and pred_verdict:
+            pred_n += 1
+            pred_hit += 1 if a_ok else 0
+        # 口径 B：第一候选比分总球 vs 盘口（r16 三格同源）
+        first = _first_score(rec)
+        first_goals = _goals_of(first) if first else None
+        b_ok = bool(first_goals is not None and ln is not None
+                    and (('大' if first_goals > ln else ('小' if first_goals < ln else '走')) == pred))
+        if first_goals is not None and ln is not None and pred:
+            score_n += 1
+            score_hit += 1 if b_ok else 0
+        rows.append({
+            'match': str(rec.get('match') or ''), 'actual': actual, 'total_goals': goals,
+            'line': ln, 'predicted': pred, 'actual_vs_line': pred_verdict,
+            'hit_predicted_direction': a_ok if (pred and pred_verdict) else None,
+            'first_candidate': first, 'hit_first_candidate_score': b_ok if (first_goals is not None and ln is not None and pred) else None,
+        })
+    total = len(rows)
+    over_ratio = (over_predicted / total) if total else 0.0
+    lines = [
+        f'大小球命中（口径 A 预测方向 vs 实际，{OU_CALIBER_PREDICTED}）: {ratio_text(pred_hit, pred_n)}',
+        f'大小球命中（口径 B 第一候选比分总球 vs 盘口，{OU_CALIBER_FIRST_SCORE}）: {ratio_text(score_hit, score_n)}',
+        (f'两口径不一致：官方基线记 4/8=50.00%，逐场核出 {pred_hit}/{pred_n}'
+         f'（{ratio_text(pred_hit, pred_n)}）—— **口径待确认**，两数并列，不擅自选一个'),
+        (f'大球偏好检查：本批预测「大」{over_predicted}/{total} 场'
+         f'（{over_ratio*100:.2f}%），'
+         + ('存在系统性大球偏好，须由盘口线与总进球分布推出、禁止默认大球'
+            if over_ratio >= OU_OVER_BIAS_WARN_RATIO else '未触发大球偏好告警')),
+    ]
+    return {
+        'total': total,
+        'predicted_direction': {'hit': pred_hit, 'denominator': pred_n,
+                                'text': ratio_text(pred_hit, pred_n),
+                                'name': OU_CALIBER_PREDICTED},
+        'first_candidate_score': {'hit': score_hit, 'denominator': score_n,
+                                  'text': ratio_text(score_hit, score_n),
+                                  'name': OU_CALIBER_FIRST_SCORE},
+        'over_predicted': over_predicted,
+        'over_ratio': over_ratio,
+        'caliber_unconfirmed': pred_hit != score_hit,
+        'rows': rows,
+        'lines': lines,
+    }
+
+
 def format_learning_diagnosis_lines(matches: Any, indent: str = '  ') -> list[str]:
     """【1】【1b】【2】【4】四块的报告出口（供复盘/学习报告渲染）。"""
     diagnosis = build_learning_diagnosis(matches)
     return [f'{indent}{line}' for line in diagnosis['lines']]
+
+
+# --------------------------------------------------------------------------- #
+# 概率面留痕守卫（ProbSharePersistenceGuard）与自适应权重学习器
+#
+# 这一段属**赛后**路径（`ReviewInputs`）：用实际结果调权重不是后视泄漏，
+# 前提是「样本内拟合、样本外应用」。赛前选号路径不得引用本段任何符号。
+#
+# 2026-12-09 审核修掉的五个缺陷，逐个在代码里有对应常量与注释：
+#   1. `signal_hit["high_total"][3/3]` → KeyError（`3/3` 是浮点 1.0）；
+#   2. `prob_face` 零权重被 `min_w` 悄悄抬回 0.05（8/8 未落盘仍占 5.13%）；
+#   3. 市短分母 3/3 应为 3/4（台账 06 被摘出分母）；
+#   4. 市热 0/4 与市短 3/4 被选号偏差混杂，不能直接调市场面权重；
+#   5. `direction_face` 净零是两个单样本桶精确抵消，不是「没信号」。
+# --------------------------------------------------------------------------- #
+#: 落盘状态：份额与降幅**都**落盘才算「有概率面」。
+PROB_FACE_AVAILABLE = 'available'
+PROB_FACE_NOT_PERSISTED = 'not_persisted'
+
+#: `normalize_missing` 的缺失原因码。与 #126 的 `missing_source` 同一套命名风格，
+#: 目的就是不让「字符串拼错」静默失效。
+MISSING_PROB_SHARE = 'prob_share_missing'
+MISSING_PROB_DROP = 'prob_drop_missing'
+MISSING_BOTH = 'prob_share_and_drop_missing'
+
+#: **未实现**的字段：全仓只有读侧、没有任何写侧。
+#:
+#: 2026-12-09 核实：`rg -uu max_drop_wdl_matrix` 全仓只命中两处读
+#: （`app_v84_hermes.py:46323`、`:46555`），**零处赋值**。所以「降幅概率面 8/8
+#: 未落盘」不是「数据没抓到」，是这个键从来没被生产过。这与 `direction_lock` /
+#: `wdl_pct` 曾经「只有读侧没有写侧」是同一个病（第三次出现）。
+#:
+#: 把它从「未落盘」改标为「未实现」，是不让它继续伪装成数据缺失；补生产者是
+#: 另一件事（需要逐方向的降幅曲线，本批 8 场没有可验证输入）。
+FIELD_NOT_IMPLEMENTED = 'field_not_implemented'
+UNIMPLEMENTED_FIELDS: dict[str, str] = {
+    'prob_drop': 'max_drop_wdl_matrix（全仓零写侧）',
+}
+
+#: 概率面票权的分档界（与 `diff_tier` 对齐：`<0.05` 记 0 票，不是 0.5）。
+PROB_VOTE_MIN_ABS = 0.05
+
+#: 权重下限/上限。`min_w` **不保护「根本没有数据的面」** —— 那种面必须显式归零。
+#: 上限必须放得过初始值 `direction_face = 0.50`，否则 `_clip` 会把「没有更新」
+#: 也压低成 0.40，等于凭空改了一次权重。
+WEIGHT_MIN = 0.05
+WEIGHT_MAX = 0.85
+
+#: 市场面差值的缩放系数（审核 §3：`(short_rate - heat_rate) * 0.5`）。
+MARKET_DELTA_SCALE = 0.5
+
+#: 初始权重（用户 2026-12-09 给定）。`update()` 一律从这里出发，绝不原地累加。
+BASE_WEIGHTS: dict[str, float] = {
+    'direction_face': 0.50,
+    'market_side_face': 0.25,
+    'prob_face': 0.10,
+    'game_face': 0.10,
+    'score_pool_face': 0.05,
+}
+
+#: 样本外评估门槛：不足这个场次只出统计表，**权重不得写回任何落盘配置**。
+MIN_SAMPLES_FOR_APPLY = 30
+
+#: 分桶更新的最小桶样本量。`total < 5` 的桶不参与更新（只进 `bucket_stat`）。
+MIN_BUCKET_SAMPLES = 5
+
+#: `game_face` 的更新幅度系数。依据 8 场账本：高信号组 1/4、低信号组 3/4，
+#: `0.10 + (0.25 - 0.75) * 0.10 = 0.05`，与审核 §9 的修正表一致。
+GAME_FACE_SCALE = 0.10
+
+#: 市场面本轮冻结值（选号偏差混杂，见审核 §4）。
+MARKET_FACE_FROZEN_VALUE = 0.25
+MARKET_FACE_FROZEN_REASON = 'confounded_by_selection_bias'
+
+
+def normalize_missing(value: Any) -> dict[str, Any]:
+    """把「未落盘」的各种写法折叠成 `None`，并**同时**给出原因码枚举。
+
+    审核 §10：字符串折叠可以采纳，但必须配枚举输出 —— 否则又回到「拼错一个字
+    就静默失效」。返回值里的 `missing_reason` 是枚举（`None` 表示已落盘）。
+    """
+    if value is None:
+        return {'value': None, 'missing': True, 'missing_reason': None}
+    text = str(value).strip().lower()
+    if text in ('', '未落盘', '无', 'none', 'null', 'nan', '-'):
+        return {'value': None, 'missing': True, 'missing_reason': None}
+    try:
+        return {'value': float(value), 'missing': False, 'missing_reason': None}
+    except (TypeError, ValueError, OverflowError):
+        # 有值但不是数：那不是「未落盘」，是「数据坏了」。两者分开说。
+        return {'value': None, 'missing': True, 'missing_reason': 'not_numeric'}
+
+
+def audit_prob_face(row: Any) -> dict[str, Any]:
+    """一条概率面记录 → 落盘审计（份额、降幅各自独立）。
+
+    「两字段都落盘才计票」：只有一份落盘时**不算**有概率面，也不拿单边去凑。
+
+    缺**降幅**时的原因码是 `field_not_implemented`，不是「未落盘」：`max_drop_wdl_matrix`
+    全仓零写侧（见 `UNIMPLEMENTED_FIELDS`），把它记成「数据缺失」会掩盖真正的病根。
+    """
+    r = row if isinstance(row, dict) else {}
+    share = normalize_missing(r.get('prob_share'))
+    drop = normalize_missing(r.get('prob_drop'))
+    if not share['missing'] and not drop['missing']:
+        state, reason = PROB_FACE_AVAILABLE, ''
+    elif share['missing'] and drop['missing']:
+        state, reason = PROB_FACE_NOT_PERSISTED, MISSING_BOTH
+    elif share['missing']:
+        state, reason = PROB_FACE_NOT_PERSISTED, MISSING_PROB_SHARE
+    else:
+        # 份额有、降幅没有：降幅这一侧是**没实现**，不是没抓到。
+        state, reason = PROB_FACE_NOT_PERSISTED, FIELD_NOT_IMPLEMENTED
+    return {
+        'state': state,
+        'missing_reason': reason,
+        'prob_share': share['value'],
+        'prob_drop': drop['value'],
+        'counts_for_vote': state == PROB_FACE_AVAILABLE,
+        'unimplemented_field': UNIMPLEMENTED_FIELDS.get('prob_drop', '')
+        if reason == FIELD_NOT_IMPLEMENTED else '',
+    }
+
+
+def prob_face_vote(delta: Any) -> dict[str, Any]:
+    """概率面票权：`|Δ| < 0.05` 记 **0 票**（与 `diff_tier` 对齐，不是 0.5）。
+
+    审核 §11 明确：原实现 `<0.05 → 0.5` 与 `diff_tier` 的「`<0.05` 记 0」冲突，
+    同一条原则在两处不同实现，迟早在某个阈值上分叉。
+    """
+    try:
+        value = float(delta)
+    except (TypeError, ValueError, OverflowError):
+        return {'weight': 0.0, 'delta': None, 'reason': 'delta_missing'}
+    if not math.isfinite(value):
+        return {'weight': 0.0, 'delta': None, 'reason': 'delta_missing'}
+    magnitude = abs(value)
+    if magnitude < PROB_VOTE_MIN_ABS:
+        return {'weight': 0.0, 'delta': value, 'reason': 'below_min_abs'}
+    return {'weight': 1.0, 'delta': value, 'reason': ''}
+
+
+def build_guard_report(rows: Any) -> dict[str, Any]:
+    """概率面守卫汇总：可用场次、未落盘场次、逐条原因码分布、一行摘要。"""
+    items = list(rows or [])
+    audited = [audit_prob_face(r) for r in items]
+    available = sum(1 for a in audited if a['counts_for_vote'])
+    reasons: dict[str, int] = {}
+    for a in audited:
+        code = a.get('missing_reason') or ''
+        if code:
+            reasons[code] = reasons.get(code, 0) + 1
+    total = len(audited)
+    summary = (
+        f'概率面落盘 {available}/{total} 场'
+        + (f'，未落盘原因：{"；".join(f"{k} {v} 场" for k, v in sorted(reasons.items()))}'
+           if reasons else '')
+    )
+    return {
+        'total': total,
+        'available': available,
+        'not_persisted': total - available,
+        'missing_reason_counts': reasons,
+        'rows': audited,
+        'summary_line': summary,
+        'prob_ratio': (available / total) if total else 0.0,
+    }
+
+
+class LearningSample:
+    """一条赛后学习样本。`blocked` 的场次不参与任何权重更新。不用 `@dataclass`。"""
+
+    def __init__(self, *, lambda_ratio: Any = None, game_signal_count: Any = None,
+                 check_result: Any = '', actual_market_diff: Any = None,
+                 score_hit: Any = None, prob_share: Any = None,
+                 prob_drop: Any = None, ibi: Any = None,
+                 blocked: bool = False) -> None:
+        self.lambda_ratio = lambda_ratio
+        self.game_signal_count = game_signal_count
+        self.check_result = check_result
+        self.actual_market_diff = actual_market_diff
+        self.score_hit = score_hit
+        self.prob_share = prob_share
+        self.prob_drop = prob_drop
+        self.ibi = ibi
+        self.blocked = blocked
+
+    def prob_available(self) -> bool:
+        return bool(audit_prob_face(
+            {'prob_share': self.prob_share, 'prob_drop': self.prob_drop})['counts_for_vote'])
+
+
+def _lambda_bucket(ratio: Any) -> str:
+    """λ 比值 → 桶名。缺值单独一桶，不并进任何一侧。"""
+    try:
+        value = float(ratio) if ratio is not None and not isinstance(ratio, bool) else None
+    except (TypeError, ValueError, OverflowError):
+        value = None
+    if value is None or not math.isfinite(value):
+        return 'missing'
+    if value >= 1.50:
+        return 'high_home'
+    if value <= 0.85:
+        return 'high_away'
+    if 0.90 <= value <= 1.10:
+        return 'balanced'
+    return 'mild'
+
+
+class AdaptiveWeightLearner:
+    """赛后自适应权重学习器。**只出建议，不写回任何落盘配置**。不用 `@dataclass`。
+
+    三条结构性纪律（审核 §7、§8、§9）：
+
+      1. `update()` 从 `base_weights` 出发算，**不原地累加** —— 同一输入跑 100 次
+         与跑 1 次结果相同（幂等），不会漂到 `max_w` 顶格；
+      2. `self.weights` 只在显式 `commit()` 时更新，`reset()` 回到 `base_weights`；
+      3. `n_samples < MIN_SAMPLES_FOR_APPLY` 时返回 `insufficient_sample`，
+         权重可以打印但**不得写回**（返回体 `apply_allowed=False`）。
+    """
+
+    def __init__(self, base_weights: Any = None) -> None:
+        self.base_weights = dict(base_weights or BASE_WEIGHTS)
+        self.weights = dict(self.base_weights)
+
+    # ---- 幂等 / 复位 ---------------------------------------------------
+    def reset(self) -> dict[str, float]:
+        """回到初始权重。"""
+        self.weights = dict(self.base_weights)
+        return dict(self.weights)
+
+    def commit(self, new_weights: Any = None) -> dict[str, float]:
+        """显式提交一组权重。`update()` 自己不改 `self.weights`。"""
+        if isinstance(new_weights, dict) and new_weights:
+            self.weights = {k: float(v) for k, v in new_weights.items()}
+        else:
+            self.weights = dict(self.base_weights)
+        return dict(self.weights)
+
+    # ---- 工具 ---------------------------------------------------------
+    @staticmethod
+    def _clip(value: Any) -> float:
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return WEIGHT_MIN
+        if not math.isfinite(number):
+            return WEIGHT_MIN
+        return max(WEIGHT_MIN, min(WEIGHT_MAX, number))
+
+    def update(self, samples: Any) -> dict[str, Any]:
+        """由一批赛后样本算出**权重建议**。不改 `self.weights`（见 `commit()`）。"""
+        items = [s if isinstance(s, LearningSample) else LearningSample()
+                 for s in (samples or [])]
+        usable = [s for s in items if not s.blocked]
+        n = len(usable)
+
+        # ---- 分桶统计（方向面）----
+        buckets: dict[str, dict[str, int]] = {}
+        for s in usable:
+            name = _lambda_bucket(s.lambda_ratio)
+            slot = buckets.setdefault(name, {'consistent': 0, 'total': 0})
+            slot['total'] += 1
+            if str(s.check_result) == '一致':
+                slot['consistent'] += 1
+        bucket_stat = {
+            name: {
+                'consistent': slot['consistent'],
+                'total': slot['total'],
+                'rate': round(slot['consistent'] / slot['total'], 4) if slot['total'] else None,
+            }
+            for name, slot in buckets.items()
+        }
+        excluded = [name for name, slot in bucket_stat.items()
+                    if slot['total'] < MIN_BUCKET_SAMPLES]
+        qualified = {name: slot for name, slot in bucket_stat.items()
+                     if slot['total'] >= MIN_BUCKET_SAMPLES}
+
+        # ---- 方向面：只用合格桶重算（本批四桶 total≤4，全部排除 → 不更新）----
+        dir_delta = 0.0
+        if qualified and n:
+            dir_delta = sum(
+                (slot['rate'] - 0.5) * (slot['total'] / n)
+                for slot in qualified.values()
+            )
+
+        # ---- 市场面：冻结（选号偏差混杂）----
+        # 口径照审核 §4：这里的「命中」是**比分命中**（第一候选是否等于实际比分），
+        # 分母是「实际比分落在该池的场次」。0/4 与 3/4 测的是选号规则偏向，
+        # 不是市热信息量，所以只记录、不调权重。
+        heat_hit = heat_total = short_hit = short_total = 0
+        for s in usable:
+            diff = s.actual_market_diff
+            if diff is None:
+                continue
+            # 归属由 31 表分类产物给出：>0 市热、<0 市短、=0 不进任一分母。
+            # 分母一律由「落在该池的场次」决定，**不用命中场次反推**
+            # （那会把 06 从市短分母里摘掉，正是 3/3 vs 3/4 的成因）。
+            side = 'hot' if diff > 0 else ('short' if diff < 0 else '')
+            hit = bool(s.score_hit)
+            if side == 'hot':
+                heat_total += 1
+                heat_hit += 1 if hit else 0
+            elif side == 'short':
+                short_total += 1
+                short_hit += 1 if hit else 0
+        market_stat = {
+            'heat': {'hit': heat_hit, 'total': heat_total,
+                     'rate': round(heat_hit / heat_total, 4) if heat_total else None},
+            'short': {'hit': short_hit, 'total': short_total,
+                      'rate': round(short_hit / short_total, 4) if short_total else None},
+            'delta_raw': (
+                round(((short_hit / short_total) - (heat_hit / heat_total)) * MARKET_DELTA_SCALE, 4)
+                if (heat_total and short_total) else None),
+            'caliber': '比分命中（第一候选是否等于实际比分）',
+            'denominator': '实际比分落在该池的场次',
+        }
+
+        # ---- 概率面：ratio == 0 时**严格归零**，绕过 `_clip` 的 min_w ----
+        prob_guard = build_guard_report([
+            {'prob_share': s.prob_share, 'prob_drop': s.prob_drop} for s in usable])
+        prob_ratio = float(prob_guard.get('prob_ratio') or 0.0)
+        prob_zeroed_reason = ''
+        if prob_ratio <= 0:
+            prob_face_value = 0.0
+            prob_zeroed_reason = 'prob_share_missing_all'
+        else:
+            prob_face_value = self._clip(0.10 * prob_ratio + 0.01)
+
+        # ---- 信号面：高/低信号组一致率（分母是**组内场次数**）----
+        high_consistent = high_total = low_consistent = low_total = 0
+        for s in usable:
+            if s.game_signal_count is None or isinstance(s.game_signal_count, bool):
+                continue
+            try:
+                count = int(s.game_signal_count)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            hit = 1 if str(s.check_result) == '一致' else 0
+            if count >= 9:
+                high_total += 1
+                high_consistent += hit
+            else:
+                low_total += 1
+                low_consistent += hit
+        high_rate = (high_consistent / high_total) if high_total else None
+        low_rate = (low_consistent / low_total) if low_total else None
+        game_delta = (
+            (high_rate - low_rate) if (high_rate is not None and low_rate is not None) else 0.0)
+        game_face_value = self._clip(self.base_weights['game_face'] + game_delta * GAME_FACE_SCALE)
+
+        before = dict(self.weights)
+        suggestion = {
+            'direction_face': round(self._clip(self.base_weights['direction_face'] + dir_delta), 4),
+            'market_side_face': MARKET_FACE_FROZEN_VALUE,
+            'prob_face': round(prob_face_value, 4),
+            'game_face': round(game_face_value, 4),
+            'score_pool_face': round(self._clip(self.base_weights['score_pool_face']), 4),
+        }
+        # 归一化：零权重不参与分母（否则「归零」又会被平均掉）。
+        positive = {k: v for k, v in suggestion.items() if v > 0}
+        total_pos = sum(positive.values())
+        normalized = ({k: round(v / total_pos, 4) for k, v in positive.items()}
+                      if total_pos > 0 else {})
+
+        state = ('insufficient_sample' if n < MIN_SAMPLES_FOR_APPLY else 'ready')
+        return {
+            'n_samples': n,
+            'n_features_effective': 5,
+            'weights_before': before,
+            'weights_suggestion': dict(suggestion),
+            'weights_suggestion_normalized': normalized,
+            'weights_suggestion_state': state,
+            'apply_allowed': state == 'ready',
+            # `n < 30` 时权重**不得写回任何落盘配置**（审核 §8）。
+            'writeback_blocked_reason': (
+                '' if state == 'ready' else f'insufficient_sample(n={n}<{MIN_SAMPLES_FOR_APPLY})'),
+            'direction_delta': round(dir_delta, 4),
+            'bucket_stat': bucket_stat,
+            'buckets_excluded_for_size': excluded,
+            'market_stat': market_stat,
+            'market_face_frozen_reason': MARKET_FACE_FROZEN_REASON,
+            'prob_ratio': prob_ratio,
+            'prob_face_zeroed_reason': prob_zeroed_reason,
+            'prob_guard_summary': prob_guard['summary_line'],
+            'signal_stat': {
+                'high': {'consistent': high_consistent, 'total': high_total, 'rate': high_rate},
+                'low': {'consistent': low_consistent, 'total': low_total, 'rate': low_rate},
+            },
+        }
