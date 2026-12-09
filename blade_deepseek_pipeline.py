@@ -9,7 +9,6 @@ from __future__ import annotations
 import math
 import re
 import statistics
-from dataclasses import dataclass, field
 from html import escape
 from typing import Any, ClassVar, Dict  # noqa: UP035 - `Dict` 是用户给定函数签名的原文写法
 
@@ -379,27 +378,39 @@ SELECT_FIELD_NAMES: tuple[str, ...] = (
 )
 
 
-@dataclass
 class SelectInputs:
     """赛前选号可读的输入。**只有赛前就知道的量**，不得含任何 `actual_*` 字段。
 
     λ 比值由 `lambda_home / lambda_away` 现算（`lambda_ratio` 字段留作显式覆盖，
     缺省时按 λ 现算）。`lock_direction` 只**回显**，任何建议函数都不许改写它。
+
+    **刻意不用 `@dataclass`**：`tests/*_reverts.py` 把本模块源码 `exec` 到一个
+    未注册进 `sys.modules` 的模块对象里，`@dataclass` 解析字符串注解时会
+    `AttributeError`（实测 59 条反证测试因此变红）。普通类没有这个依赖。
     """
 
-    lambda_home: float | None = None
-    lambda_away: float | None = None
-    lambda_ratio: float | None = None
-    dti: float | None = None
-    game_signal_count: int | None = None
-    handicap: float | None = None
-    pick0_market_diff: float | None = None
-    pick1_market_diff: float | None = None
-    ibi: float | None = None
-    delta: float | None = None
-    theory_share: float | None = None
-    market_value: float | None = None
-    lock_direction: str = ''
+    #: 赛前字段名（顺序即报告打印顺序）；守卫按它检查「有没有 actual_ 字段」。
+    FIELDS: tuple[str, ...] = SELECT_FIELD_NAMES
+
+    def __init__(self, *, lambda_home: Any = None, lambda_away: Any = None,
+                 lambda_ratio: Any = None, dti: Any = None,
+                 game_signal_count: Any = None, handicap: Any = None,
+                 pick0_market_diff: Any = None, pick1_market_diff: Any = None,
+                 ibi: Any = None, delta: Any = None, theory_share: Any = None,
+                 market_value: Any = None, lock_direction: Any = '') -> None:
+        self.lambda_home = lambda_home
+        self.lambda_away = lambda_away
+        self.lambda_ratio = lambda_ratio
+        self.dti = dti
+        self.game_signal_count = game_signal_count
+        self.handicap = handicap
+        self.pick0_market_diff = pick0_market_diff
+        self.pick1_market_diff = pick1_market_diff
+        self.ibi = ibi
+        self.delta = delta
+        self.theory_share = theory_share
+        self.market_value = market_value
+        self.lock_direction = lock_direction
 
     def ratio(self) -> float | None:
         """λ 比值（主/客）。显式给了 `lambda_ratio` 就用它，否则由 λ 现算。"""
@@ -421,62 +432,75 @@ class SelectInputs:
         return {name: getattr(self, name) for name in SELECT_FIELD_NAMES}
 
 
-@dataclass
 class ReviewInputs:
     """赛后复盘可读的输入：允许全部字段（含 `actual_*`），只用于统计与反哺。
 
-    这个结构**不得**被赛前选号路径引用（守卫见
-    `tests/test_select_inputs_no_lookahead.py`）。`actual_*` 只在这里出现，
-    所以「用答案调顺位」这类后视泄漏在类型层面就写不出来。
+    这个结构**不得**被赛前选号路径引用。`actual_*` 只在这里出现，所以
+    「用答案调顺位」这类后视泄漏在类型层面就写不出来。同样不用 `@dataclass`。
     """
 
-    # ---- 赛前字段（与 SelectInputs 同源）----
-    lambda_home: float | None = None
-    lambda_away: float | None = None
-    dti: float | None = None
-    game_signal_count: int | None = None
-    handicap: float | None = None
-    pick0_market_diff: float | None = None
-    pick1_market_diff: float | None = None
-    ibi: float | None = None
-    delta: float | None = None
-    theory_share: float | None = None
-    market_value: float | None = None
-    lock_direction: str = ''
-    # ---- 赛后才有 ----
-    actual_score: str = ''
-    actual_direction: str = ''
-    actual_market_diff: float | None = None
-    market_heat_rank: int | None = None
-    market_short_rank: int | None = None
-    total_goals_actual: int | None = None
-    check_result: str = ''
-    # ---- 概率面留痕（#126 口径：`None` = 未落盘，不补 0）----
-    prob_share_state: Any = None
-    prob_drop_state: Any = None
+    FIELDS: tuple[str, ...] = (
+        'lambda_home', 'lambda_away', 'dti', 'game_signal_count', 'handicap',
+        'pick0_market_diff', 'pick1_market_diff', 'ibi', 'delta',
+        'theory_share', 'market_value', 'lock_direction',
+        'actual_score', 'actual_direction', 'actual_market_diff',
+        'market_heat_rank', 'market_short_rank', 'total_goals_actual',
+        'check_result', 'prob_share_state', 'prob_drop_state',
+    )
+
+    def __init__(self, *, lambda_home: Any = None, lambda_away: Any = None,
+                 dti: Any = None, game_signal_count: Any = None,
+                 handicap: Any = None, pick0_market_diff: Any = None,
+                 pick1_market_diff: Any = None, ibi: Any = None, delta: Any = None,
+                 theory_share: Any = None, market_value: Any = None,
+                 lock_direction: Any = '', actual_score: Any = '',
+                 actual_direction: Any = '', actual_market_diff: Any = None,
+                 market_heat_rank: Any = None, market_short_rank: Any = None,
+                 total_goals_actual: Any = None, check_result: Any = '',
+                 prob_share_state: Any = None, prob_drop_state: Any = None) -> None:
+        self.lambda_home = lambda_home
+        self.lambda_away = lambda_away
+        self.dti = dti
+        self.game_signal_count = game_signal_count
+        self.handicap = handicap
+        self.pick0_market_diff = pick0_market_diff
+        self.pick1_market_diff = pick1_market_diff
+        self.ibi = ibi
+        self.delta = delta
+        self.theory_share = theory_share
+        self.market_value = market_value
+        self.lock_direction = lock_direction
+        self.actual_score = actual_score
+        self.actual_direction = actual_direction
+        self.actual_market_diff = actual_market_diff
+        self.market_heat_rank = market_heat_rank
+        self.market_short_rank = market_short_rank
+        self.total_goals_actual = total_goals_actual
+        self.check_result = check_result
+        self.prob_share_state = prob_share_state
+        self.prob_drop_state = prob_drop_state
 
     def diff_tier(self) -> float:
         """实际比分均差 → 票权。**赛后路径专用**（消费 `actual_market_diff`）。"""
         return diff_vote_weight(self.actual_market_diff)
 
 
-@dataclass
 class SelectAdvice:
     """赛前只读建议的返回结构。
 
     刻意**不含** `final_score` / `verdict` 一类键：这份建议不改方向锁、不写终裁
-    比分，只回答「还该看哪些候选」。守卫
-    `tests/test_select_inputs_no_lookahead.py::test_advice_never_carries_a_verdict`。
+    比分，只回答「还该看哪些候选」。
     """
 
-    lock_direction_unchanged: str = ''
-    note: str = '只读建议，不改方向锁，不写终裁比分'
-    balance_no_weight: bool = False
-    votes: dict[str, float] = field(default_factory=dict)
-    parallel_candidates: list[str] = field(default_factory=list)
-    diagnostics: dict[str, Any] = field(default_factory=dict)
-    high_total_draw_seat: str = ''
-    reasons: list[str] = field(default_factory=list)
+    def __init__(self, *, lock_direction_unchanged: Any = '') -> None:
+        self.lock_direction_unchanged = str(lock_direction_unchanged or '')
+        self.note = '只读建议，不改方向锁，不写终裁比分'
+        self.balance_no_weight = False
+        self.votes: dict[str, float] = {}
+        self.parallel_candidates: list[str] = []
+        self.diagnostics: dict[str, Any] = {}
+        self.high_total_draw_seat = ''
+        self.reasons: list[str] = []
 
     def as_dict(self) -> dict[str, Any]:
         return {

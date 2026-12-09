@@ -84,9 +84,12 @@ def ledger_records() -> list[dict]:
 # --------------------------------------------------------------------------- #
 def test_select_inputs_has_no_actual_fields() -> None:
     """`SelectInputs` 是赛前结构：任何 `actual_` 前缀字段都是后视泄漏的入口。"""
-    fields = list(pipe.SelectInputs.__dataclass_fields__)
+    fields = list(pipe.SelectInputs.FIELDS)
     bad = [f for f in fields if f.startswith('actual_') or f in ('check_result', 'actual_total')]
     assert bad == [], f'SelectInputs 出现赛后字段: {bad}'
+    # 实际实例上也不许挂这些属性
+    inst = pipe.SelectInputs()
+    assert not [n for n in vars(inst) if n.startswith('actual_')], vars(inst)
     # 赛前字段必须真的覆盖用户点名的 10 项（少一项说明漏读输入）
     for required in ('lambda_home', 'lambda_away', 'dti', 'game_signal_count',
                      'handicap', 'pick0_market_diff', 'pick1_market_diff',
@@ -96,12 +99,11 @@ def test_select_inputs_has_no_actual_fields() -> None:
 
 def test_review_inputs_is_where_actual_fields_live() -> None:
     """赛后结构才允许 `actual_*` —— 两个结构的字段集必须真的不同。"""
-    review = set(pipe.ReviewInputs.__dataclass_fields__)
-    select = set(pipe.SelectInputs.__dataclass_fields__)
+    review = set(pipe.ReviewInputs.FIELDS)
+    select = set(pipe.SelectInputs.FIELDS)
     assert {'actual_score', 'actual_direction', 'actual_market_diff',
             'market_heat_rank', 'market_short_rank', 'total_goals_actual',
             'check_result'} <= review
-    assert not (review & select) - select or True  # 赛后是超集，允许重叠赛前字段
     assert review != select, '两个结构字段集相同 = 结构分离没做'
 
 

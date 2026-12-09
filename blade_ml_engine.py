@@ -11,7 +11,6 @@ import os
 
 # Trusted local model-cache compatibility; load paths are constrained before use.
 import pickle  # nosec B403
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -1325,22 +1324,23 @@ def _knockout_pool(rec: dict[str, Any]) -> list[str]:
     return []
 
 
-@dataclass
 class RecallLayers:
-    """一场比赛的三层召回读数。每层各自 `hit/denominator/text`，互不替代。"""
+    """一场比赛的三层召回读数。每层各自 `hit/denominator/text`，互不替代。
 
-    match: str = ''
-    actual: str = ''
-    #: L1 泊松 top8 召回
-    poisson_top8_hit: bool | None = None
-    poisson_top8_rank: int | None = None
-    #: L2 候选池（五阶绞杀池）召回
-    candidate_pool_hit: bool | None = None
-    candidate_pool_rank: int | None = None
-    candidate_pool_missing_reason: str = ''
-    #: L3 命中（第一/第二候选是否等于实际比分）
-    hit: bool | None = None
-    hit_candidate: str = ''
+    不用 `@dataclass`（理由同 pipeline：反证测试把源码 `exec` 到未注册进
+    `sys.modules` 的模块对象里，dataclass 解析注解会 `AttributeError`）。
+    """
+
+    def __init__(self, *, match: Any = '', actual: Any = '') -> None:
+        self.match = str(match or '')
+        self.actual = str(actual or '')
+        self.poisson_top8_hit = None
+        self.poisson_top8_rank = None
+        self.candidate_pool_hit = None
+        self.candidate_pool_rank = None
+        self.candidate_pool_missing_reason = ''
+        self.hit = None
+        self.hit_candidate = ''
 
 
 def build_recall_layers(matches: Any) -> dict[str, Any]:
@@ -1768,19 +1768,23 @@ def build_guard_report(rows: Any) -> dict[str, Any]:
     }
 
 
-@dataclass
 class LearningSample:
-    """一条赛后学习样本。`blocked` 的场次不参与任何权重更新。"""
+    """一条赛后学习样本。`blocked` 的场次不参与任何权重更新。不用 `@dataclass`。"""
 
-    lambda_ratio: float | None = None
-    game_signal_count: int | None = None
-    check_result: str = ''
-    actual_market_diff: float | None = None
-    score_hit: bool | None = None
-    prob_share: Any = None
-    prob_drop: Any = None
-    ibi: float | None = None
-    blocked: bool = False
+    def __init__(self, *, lambda_ratio: Any = None, game_signal_count: Any = None,
+                 check_result: Any = '', actual_market_diff: Any = None,
+                 score_hit: Any = None, prob_share: Any = None,
+                 prob_drop: Any = None, ibi: Any = None,
+                 blocked: bool = False) -> None:
+        self.lambda_ratio = lambda_ratio
+        self.game_signal_count = game_signal_count
+        self.check_result = check_result
+        self.actual_market_diff = actual_market_diff
+        self.score_hit = score_hit
+        self.prob_share = prob_share
+        self.prob_drop = prob_drop
+        self.ibi = ibi
+        self.blocked = blocked
 
     def prob_available(self) -> bool:
         return bool(audit_prob_face(
@@ -1804,11 +1808,10 @@ def _lambda_bucket(ratio: Any) -> str:
     return 'mild'
 
 
-@dataclass
 class AdaptiveWeightLearner:
-    """赛后自适应权重学习器。**只出建议，不写回任何落盘配置**。
+    """赛后自适应权重学习器。**只出建议，不写回任何落盘配置**。不用 `@dataclass`。
 
-        三条结构性纪律（审核 §7、§8、§9）：
+    三条结构性纪律（审核 §7、§8、§9）：
 
       1. `update()` 从 `base_weights` 出发算，**不原地累加** —— 同一输入跑 100 次
          与跑 1 次结果相同（幂等），不会漂到 `max_w` 顶格；
@@ -1817,8 +1820,9 @@ class AdaptiveWeightLearner:
          权重可以打印但**不得写回**（返回体 `apply_allowed=False`）。
     """
 
-    base_weights: dict[str, float] = field(default_factory=lambda: dict(BASE_WEIGHTS))
-    weights: dict[str, float] = field(default_factory=lambda: dict(BASE_WEIGHTS))
+    def __init__(self, base_weights: Any = None) -> None:
+        self.base_weights = dict(base_weights or BASE_WEIGHTS)
+        self.weights = dict(self.base_weights)
 
     # ---- 幂等 / 复位 ---------------------------------------------------
     def reset(self) -> dict[str, float]:
