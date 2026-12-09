@@ -79,45 +79,61 @@ def test_removed_short_matrix_wording_is_gone_from_source() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 新口径：市短 = 市均赔率 − 竞彩赔率为负
+# 判据：市短 = 去水概率口径下「市均概率低于竞彩」的比分
 # --------------------------------------------------------------------------- #
-#: 每条 `(比分, 市均赔率, 竞彩赔率)` 与它应当落在哪一组（`short` / `hot` / `edge` / `missing`）。
-SHORT_CASES: tuple[tuple[str, float | None, float | None, str], ...] = (
-    ('1-0', 6.00, 8.00, 'short'),    # 差 −2.00：市场赔率更低 ⇒ 市短
-    ('2-0', 9.00, 8.00, 'hot'),      # 差 +1.00：市场赔率更高 ⇒ 市热（不进市短）
-    ('2-1', 7.50, 7.50, 'edge'),     # 差恰为 0：两边都不算
-    ('3-0', None, 8.00, 'missing'),  # 缺市均 ⇒ 不进任何一组，只在「缺赔」行点名
-    ('3-1', 12.00, None, 'missing'),  # 缺竞彩 ⇒ 同上
-    ('0-0', 5.00, 6.00, 'short'),    # 差 −1.00
+#: 每条 `(比分, 市均赔率, 市短/市热/边界/缺赔)`。**竞彩列由 `devig_fixtures` 反解**：
+#: 去水判据要按整批有价行归一，逐项手写一对赔率凑不出干净的边界组。
+SHORT_CASES: tuple[tuple[str, float | None, str], ...] = (
+    ('1-0', 6.00, 'short'),    # 市均赔率低、竞彩抬高 ⇒ 市均概率低于竞彩 ⇒ 市短
+    ('2-0', 9.00, 'hot'),      # 市均赔率抬高、竞彩压低 ⇒ 市均概率高于竞彩 ⇒ 市热
+    ('2-1', 7.50, 'edge'),     # 两侧概率恰相等：两边都不算
+    ('3-0', None, 'missing'),  # 缺市均 ⇒ 不进任何一组，只在「缺赔」行点名
+    ('3-1', 12.00, 'missing'), # 缺竞彩 ⇒ 同上
+    ('0-0', 5.00, 'short'),    # 同上，市短
 )
 
 
 def _short_pack() -> dict:
-    """真实形状的 31 全表：原始赔率走 `market_odds_raw` / `jc_odds_raw`。
+    """31 全表：原始赔率走 `market_odds_raw` / `jc_odds_raw`，按目标归属构造。
 
-    其余 25 项给成「差为 0」（市均 = 竞彩），保证它们落在 boundary 组，
-    不会污染 short/hot 两组的计数——边界组因此必然包含 2-1 与那 25 项，
-    断言只查「2-1 在里面」，不假装边界组只有一项。
+    其余项一律给成**边界**（两侧去水概率逐位相等），保证它们不污染市短/市热
+    两组的计数。边界组因此必然包含 `2-1` 与其余未点名项，断言只查
+    「`2-1` 在里面」，不假装边界组只有一项。
     """
-    by_score = {score: (market, jc, group) for score, market, jc, group in SHORT_CASES}
-    rows = []
-    for option in JC_KEYS_HYPHEN:
-        market, jc, _group = by_score.get(option, (7.00, 7.00, 'edge'))
-        rows.append({
-            'score': option,
-            'market_odds_raw': market,
-            'jc_odds_raw': jc,
-            'market': None,
-            'jc_odds_pct': None,
-        })
-    return {'rows': rows, 'available': True}
+    import devig_fixtures  # 同目录夹具构造器
+
+    by_score = {score: (market, group) for score, market, group in SHORT_CASES}
+    priced = [o for o in JC_KEYS_HYPHEN if by_score.get(o, (None, 'edge'))[1] != 'missing']
+    market = {
+        o: (by_score[o][0] if o in by_score and by_score[o][0] is not None
+            else 7.0 + 0.13 * index)
+        for index, o in enumerate(priced)
+    }
+    hot = [o for o in priced if by_score.get(o, (None, 'edge'))[1] == 'hot']
+    short = [o for o in priced if by_score.get(o, (None, 'edge'))[1] == 'short']
+    edge = [o for o in priced if o not in set(hot) | set(short)]
+    pack = devig_fixtures.build(
+        bd.DeepSeekAnalyzer, priced, hot=hot, short=short, edge=edge, market=market)
+    # 缺赔项从竞彩列去掉：`_raw_odds_rows` 据此判 `missing`。
+    jc = {
+        str(r['score']): r['jc_odds_raw']
+        for r in (pack.get('rows') or [])
+        if r.get('score') and str(r['score']) not in {
+            o for o in JC_KEYS_HYPHEN if by_score.get(o, (None, 'edge'))[1] == 'missing'}
+    }
+    pack = bd.DeepSeekAnalyzer.build_theo_mkt_31_pack(
+        [], jc_score_odds=jc, extra_market_odds=market,
+        lam_home=1.45, lam_away=1.10,
+        market_provenance={k: 'desktop_cs' for k in market},
+    )
+    return {**pack, 'available': True}
 
 
-def test_short_score_matrix_uses_the_odds_diff_sign() -> None:
-    """判据真值表：差为负进表，差为正/为零/缺赔都不进，缺赔逐项点名。
+def test_short_score_matrix_uses_the_devig_probability_sign() -> None:
+    """判据真值表：市短进表，市热/边界/缺赔都不进，缺赔逐项点名。
 
-    反证：把 `split_hot_short` 的 `diff < 0` 改成 `diff != 0`（或把 `<= 0` 当市短）
-    → 本断言变红。
+    反证：把 `split_hot_short` 的 `_row_prob_diff` 换回原始赔率差 `_row_diff`
+    → 市短/市热两边**互换**，本断言变红。
     """
     pack = _short_pack()
     rows = bd.DeepSeekAnalyzer._raw_odds_rows(pack)
@@ -130,8 +146,8 @@ def test_short_score_matrix_uses_the_odds_diff_sign() -> None:
     assert set(parts['missing']) == {'3-0', '3-1'}
 
 
-def test_short_score_matrix_renders_only_negative_diffs() -> None:
-    """渲染层：表里只有差为负的比分；差为正的那个既不进球列也不进计数。"""
+def test_short_score_matrix_renders_only_short_group_scores() -> None:
+    """渲染层：表里只有市短组比分；市热那个既不进球列也不进计数。"""
     lines = bd.DeepSeekAnalyzer.format_short_score_matrix_tg_lines(
         _short_pack(), home='海登海姆', away='纽伦堡',
     )
@@ -144,8 +160,8 @@ def test_short_score_matrix_renders_only_negative_diffs() -> None:
     assert grid, lines
     grid_text = '\n'.join(grid)
     assert '1-0' in grid_text and '0-0' in grid_text
-    assert '2-0' not in grid_text, '差为 +1.00 的比分不得进市短表'
-    assert '2-1' not in grid_text, '差恰为 0 的比分不得进市短表'
+    assert '2-0' not in grid_text, '市热项不得进市短表'
+    assert '2-1' not in grid_text, '边界项不得进市短表'
 
     # 缺赔的比分不进表，但必须在「缺赔」行里点名。
     assert '缺赔' in text

@@ -46,47 +46,87 @@ DSA = pipe.DeepSeekAnalyzer
 
 
 # --------------------------------------------------------------------------- #
-# A. 判据不读展示值：+0.004 是市热，不是「两家同价」
+# A. 判据不读展示值：极小的去水概率差也要有方向，不许被取整成「同价」
 # --------------------------------------------------------------------------- #
 def _tiny_gap_pack() -> dict:
-    """两行：市均比竞彩高 0.004（展示为 0.00），另有一项真实的市短。"""
-    return {'rows': [
-        {'score': '1-0', 'market_odds_raw': 2.004, 'jc_odds_raw': 2.00},
-        {'score': '2-0', 'market_odds_raw': 3.604, 'jc_odds_raw': 3.60},
-        {'score': '1-1', 'market_odds_raw': 3.00, 'jc_odds_raw': 3.20},
-    ]}
+    """31 项里两项带明确方向，其中一项的差小到 2 位展示读不出。
+
+    `1-0` 的市均比竞彩低 0.004（市均隐含概率略高 ⇒ 市热）；`1-1` 的市均比竞彩
+    高 0.20（市短）。其余项同价。
+
+    **去水口径的一个固有性质**：两侧各自归一后，等价的项仍会分到一点补偿性
+    偏移（两个总量不再相等），所以这里**不断言「其余 29 项都是边界」**——
+    只钉「`1-0` 的差虽小、方向仍为市热」这一件事。
+    """
+    rows = []
+    for index, option in enumerate(pipe.JCZQ_ODDS_ORDER):
+        market = 10.0 + index * 0.5
+        jc = market
+        if option == '1-0':
+            market = round(market - 0.004, 3)
+        elif option == '1-1':
+            market = round(market + 0.20, 3)
+        rows.append({'score': option, 'market_odds_raw': market, 'jc_odds_raw': jc})
+    return {'rows': rows}
 
 
 def test_sub_cent_positive_gap_is_hot_not_edge() -> None:
-    """`+0.004` 有方向：必须进市热，不能因为 2 位取整变 0 就判成边界。"""
+    """差极小但仍大于 0：必须进市热，不能因为展示取整变 0.00 就判成边界。"""
     rows = DSA._raw_odds_rows(_tiny_gap_pack())
     by_score = {r['score']: r for r in rows}
-    # 展示值与判据值是两个字段，且都如实给
+    # 展示值（原始赔率差，2 位）与判据值（去水概率差）是两个字段
     assert by_score['1-0']['diff'] == 0.0
-    assert by_score['1-0']['diff_exact'] == pytest.approx(0.004)
+    assert by_score['1-0']['diff_exact'] == pytest.approx(-0.004, abs=1e-9)
+    assert by_score['1-0']['prob_diff'] is not None
+    assert by_score['1-0']['prob_diff'] > 0, by_score['1-0']['prob_diff']
     parts = DSA.split_hot_short(rows)
-    assert {r['score'] for r in parts['hot']} == {'1-0', '2-0'}
-    assert {r['score'] for r in parts['edge']} == set()
-    assert {r['score'] for r in parts['short']} == {'1-1'}
+    hot = {str(r['score']) for r in parts['hot']}
+    short = {str(r['score']) for r in parts['short']}
+    assert '1-0' in hot, sorted(hot)
+    assert '1-0' not in short
+    assert '1-1' in short, sorted(short)
+
+
+def test_equal_prices_across_the_whole_table_are_all_boundary() -> None:
+    """31 项两家完全同价 ⇒ 两侧归一后概率完全相等 ⇒ 31 项全是边界（不是市热）。"""
+    rows = [
+        {'score': option, 'market_odds_raw': 10.0 + index, 'jc_odds_raw': 10.0 + index}
+        for index, option in enumerate(pipe.JCZQ_ODDS_ORDER)
+    ]
+    parts = DSA.split_hot_short(rows)
+    assert len(parts['edge']) == len(rows)
+    assert parts['hot'] == [] and parts['short'] == []
 
 
 def test_diagnostic_and_split_agree_on_the_same_pack() -> None:
     """两个口径必须给同一个项数——它们读的是同一张表、同一份差。
 
-    修复前：`split_hot_short` 报 市热 0（读了取整后的 0.0），
-    `hot_short_diagnostic` 报 市热 2（读了未取整值）。同一张表两个答案。
+    `split_hot_short` 与 `hot_short_diagnostic` 的 `prob` 组读的都是**去水概率差**
+    （前者现算 `prob_diff`，后者读 31 表的 `market` / `jc_odds_pct` 两列），
+    同一张表上两处项数必须相等。这里用生产构建器造表，让两列都在。
     """
-    pack = _tiny_gap_pack()
+    market, jc = {}, {}
+    for index, option in enumerate(pipe.JCZQ_ODDS_ORDER):
+        base = 10.0 + index * 0.5
+        market[option] = base
+        jc[option] = round(base * 0.90, 2) if index % 3 else round(base * 1.08, 2)
+    pack = DSA.build_theo_mkt_31_pack(
+        [], jc_score_odds=jc, extra_market_odds=market,
+        lam_home=1.45, lam_away=1.10,
+        market_provenance={k: 'desktop_cs' for k in market},
+    )
     rows = DSA._raw_odds_rows(pack)
     parts = DSA.split_hot_short(rows)
     diag = DSA.hot_short_diagnostic(pack)
-    assert diag['raw']['hot'] == len(parts['hot']) == 2
-    assert diag['raw']['short'] == len(parts['short']) == 1
-    assert diag['raw']['edge'] == len(parts['edge']) == 0
+    assert diag['prob']['hot'] == len(parts['hot']) > 0
+    assert diag['prob']['short'] == len(parts['short']) > 0
+    assert diag['prob']['edge'] == len(parts['edge'])
+    # 原始赔率差那一组是**另一把尺子**（展示口径），项数与判据不同是正常的。
+    assert diag['raw']['hot'] + diag['raw']['short'] == 31
 
 
 def test_attribution_reads_the_exact_gap_too() -> None:
-    """归因的 `boundary` 判据同样读未取整值：+0.004 是 hot_only，不是 boundary。"""
+    """归因的分桶同样读未取整的判据值：极小正差是 hot_only，不是 boundary。"""
     out = DSA.attribute_actual_score(_tiny_gap_pack(), '1-0')
     assert out['in_hot'] is True
     assert out['on_boundary'] is False
@@ -117,32 +157,70 @@ def _pool(lh: float, la: float) -> dict[str, float]:
     return dict(sorted(probs.items(), key=lambda kv: -kv[1])[:15])
 
 
-def _all_hot_pack() -> dict:
-    """31 项市均全部高于竞彩：有价行齐全，但**市短名单必然为空**。
+def _all_edge_pack() -> dict:
+    """31 项两家完全同价：有价行齐全，但市热与市短**都算得出是空**。
 
-    这是「算出来是空」的构造：每一行都取到了市均与竞彩，`split_hot_short`
-    切出的 `short` 就是空列表——不是缺数据。
+    ## 去水口径下一个必须说清的结构性事实
+
+    去水概率差逐项求和恒为 **0**（两侧各自归一到 100 再相减）。所以「市短 0 项
+    而市热 31 项」在新口径下**不可能发生**——那正是旧口径的病根（竞彩整列
+    系统性偏低时 1/m − 1/j 恒正）。空名单只有一种来源：**整张表两家同价**，
+    此时两侧同时为空、31 项全落边界。
+
+    于是「市短算出来是空、市热非空」这种形状在新口径下不可达；
+    「本场无此类比分」的披露仍必须有，用这张全同价表构造。
     """
-    options = list(pipe.JCZQ_ODDS_ORDER)
-    rows = []
-    for index, option in enumerate(options):
-        base = 10.0 + index
-        rows.append({
-            'score': option,
-            'market_odds_raw': round(base + 0.3, 2),
-            'jc_odds_raw': base,
-            'market': 100.0 / len(options),
-            'jc_odds_pct': 100.0 / len(options),
-            'delta': 0.0,
-        })
-    return {'rows': rows}
+    return {'rows': [
+        {'score': option,
+         'market_odds_raw': round(10.0 + index * 0.5, 2),
+         'jc_odds_raw': round(10.0 + index * 0.5, 2),
+         'market': 100.0 / len(pipe.JCZQ_ODDS_ORDER),
+         'jc_odds_pct': 100.0 / len(pipe.JCZQ_ODDS_ORDER),
+         'delta': 0.0}
+        for index, option in enumerate(pipe.JCZQ_ODDS_ORDER)
+    ]}
+
+
+#: 旧口径的「31 项全热」构造，**保留但不再使用**：它在新口径下恒为空表
+#: （两侧归一后求和为 0，不可能全热）。留在文件里是为了让「为什么不这么做」
+#: 有据可查，由 `test_hot_with_empty_short_is_structurally_impossible` 钉住。
+def _all_hot_pack_raw_odds() -> dict:
+    return {'rows': [
+        {'score': option,
+         'market_odds_raw': round(10.0 + index + 0.3, 2),
+         'jc_odds_raw': 10.0 + index,
+         'market': 100.0 / 31, 'jc_odds_pct': 100.0 / 31, 'delta': 0.0}
+        for index, option in enumerate(pipe.JCZQ_ODDS_ORDER)
+    ]}
+
+
+def test_hot_with_empty_short_is_structurally_impossible() -> None:
+    """新口径下「市热非空而市短为空」不可能出现（差求和恒为 0）。
+
+    这条是本次口径切换最重要的结构性质：它从数学上消灭了「市短恒 0 ⇒ 归因永远
+    只能落市热」那个病根，而不是靠调阈值让市短偶尔出现几次。
+    """
+    for pack in (_all_hot_pack_raw_odds(), _all_edge_pack()):
+        rows = DSA._raw_odds_rows(pack)
+        parts = DSA.split_hot_short(rows)
+        priced = [r for r in rows if r.get('prob_diff') is not None]
+        diffs = [r['prob_diff'] for r in priced]
+        assert abs(sum(diffs)) < 1e-9, sum(diffs)
+        if parts['hot']:
+            assert parts['short'], '市热非空但市短为空 —— 去水口径被破坏'
+        if parts['short']:
+            assert parts['hot'], '市短非空但市热为空 —— 去水口径被破坏'
+    # 全同价那张：31 项全落边界，两侧都空。
+    parts = DSA.split_hot_short(DSA._raw_odds_rows(_all_edge_pack()))
+    assert parts['hot'] == [] and parts['short'] == []
+    assert len(parts['edge']) == 31
 
 
 def test_empty_short_list_does_not_disable_stage_five() -> None:
     """市短名单为空时第五步照常跑：`defense_focus` 不许被抹成 neutral。"""
     pool = _pool(1.4, 1.1)
     out = DSA.run_critical_matrix(
-        pack=_all_hot_pack(),
+        pack=_all_edge_pack(),
         candidates_15=list(pool),
         poisson_probs=dict(pool),
         max_exposure_dir='home', hot_score='1-0', defense_focus='draw',
@@ -160,7 +238,7 @@ def test_empty_groups_are_disclosed_to_the_reader() -> None:
     """报告必须写「本场无此类比分（已算过）」——读者不能把它读成取数失败。"""
     pool = _pool(1.4, 1.1)
     out = DSA.run_critical_matrix(
-        pack=_all_hot_pack(),
+        pack=_all_edge_pack(),
         candidates_15=list(pool), poisson_probs=dict(pool),
         max_exposure_dir='home', hot_score='1-0', defense_focus='draw',
         ou_line=2.5, over_odds=1.95,
@@ -355,10 +433,14 @@ def _sample_31_rows() -> tuple[dict, dict]:
 
 
 def test_market_short_count_returns_the_short_side_not_the_hot_side() -> None:
-    """3 项市短（市均 < 竞彩）+ 2 项市热 → 返回 **3**。
+    """数的是**市短**（市均隐含概率低于竞彩），不是市热。
 
-    这就是用户裁定要的那个验收读数：同一张表在旧实现（数 `市均−竞彩 > 0`）下
-    返回 2，改成语义为市短之后必须返回 3。
+    5 项：市均赔率 5/6/7/9/8，竞彩 6/7/8/8/7。市均赔率更低 ⇒ 市均隐含概率
+    更高 ⇒ 按去水口径是**市热**（1-0 / 2-0 / 0-0）；市均赔率更高 ⇒ 市短
+    （2-1 / 1-1）。所以本函数必须返回 **2**，返回 3 就是数了市热一侧。
+
+    （旧口径把「市均赔率低」叫市短，与新定义相反——那是本次口径切换前的
+    命名，见模块 docstring 的「术语反转」一节。）
     """
     app = _app()
     source = {
@@ -368,15 +450,18 @@ def test_market_short_count_returns_the_short_side_not_the_hot_side() -> None:
                                       '1-1': 8.0, '2-1': 7.0},
     }
     with contextlib.redirect_stdout(io.StringIO()):
-        assert app._market_short_count(source) == 3
+        assert app._market_short_count(source) == 2
 
 
 def test_market_short_count_equals_split_hot_short_on_the_real_sample() -> None:
-    """005 那份 31 行真实样例表：与 `split_hot_short(rows)['short']` 逐例相等（14 项）。
+    """005 那份 31 行真实样例表：与 `split_hot_short(rows)['short']` 逐例相等（8 项）。
 
-    这条钉住的是「不写第三份分桶」：现算路径走 `split_hot_short`，
-    行路径走它内部用的 `_diff_bucket`，两条都落在同一份判据上。
-    任何一处改回自己比大小，这条就会与 14 对不上。
+    这条钉住的是「不写第三份分桶」：市短计数只能来自 `split_hot_short`，
+    任何一处改回自己比大小，这条就会与 8 对不上。
+
+    读数是 **8**（旧口径下同一张表是 14）。差别不是数错了，而是判据换了：
+    旧口径把「市均赔率低于竞彩」叫市短，去水口径把同一件事叫**市热**。
+    两个数各自记录在案，互不替代（见 `test_devig_hot_short.py` 的口径表）。
     """
     app = _app()
     market, jc = _sample_31_rows()
@@ -391,13 +476,20 @@ def test_market_short_count_equals_split_hot_short_on_the_real_sample() -> None:
                      for s in market]}
     parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
     assert counted == len(parts['short'])
-    assert counted == 14, (counted, [r['score'] for r in parts['short']])
+    assert counted == 8, (counted, [r['score'] for r in parts['short']])
+    # 同一张表的市热项数：与市短互补（31 项全有价，无边界）。
+    assert len(parts['hot']) == 23, [r['score'] for r in parts['hot']]
 
 
-def test_market_short_count_row_path_agrees_with_the_diff_bucket() -> None:
-    """行数据路径（只有 `mkt_minus_jc`）也数市短，而不是市热。
+def test_market_short_count_ignores_rows_that_only_carry_the_raw_odds_gap() -> None:
+    """只有 `mkt_minus_jc` 的行**不可判**，不计入，也不按旧符号硬归一侧。
 
-    行的差是 `市均 − 竞彩`：负值才是市短。3 负 2 正 → 3。
+    去水概率差要按整批有价行归一后相减，单行原始赔率差反算不出来。更重要的
+    是**符号会反**：`市均 − 竞彩 < 0`（旧口径的市短）在去水口径下是**市热**。
+    所以这里必须返回 0（= 未取到），而不是把 3 条负差行数成市短。
+
+    ⚠️ 该用例已失去「数出 3 项」的判别力——它现在钉的是「不许按旧符号硬数」
+    这条新契约，而不是原判据的输出值。
     """
     app = _app()
     payload = {'ds_payload': {'jc_cross_rows': [
@@ -407,16 +499,49 @@ def test_market_short_count_row_path_agrees_with_the_diff_bucket() -> None:
         {'score': '1-1', 'mkt_minus_jc': 1.0},
         {'score': '2-1', 'mkt_minus_jc': 1.0},
     ]}}
-    with contextlib.redirect_stdout(io.StringIO()):
-        assert app._market_short_count(payload) == 3
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        assert app._market_short_count(payload) == 0
+    assert '去水口径无法逐行反算' in buf.getvalue()
 
 
 def test_market_short_count_dedupes_across_both_paths() -> None:
-    """两条路径命中同一个比分时只算一次（并集，不是相加）。"""
+    """同一比分两条路径都出现时只算一次（并集，不是相加）。
+
+    现算路径给的是市均 4.00 / 竞彩 5.00：市均赔率更低 ⇒ 市均隐含概率更高
+    ⇒ 按去水口径这两个比分是**市热**，所以市短数为 0；行数据路径那两条
+    负差（旧口径市短）不得把它们再数成市短——去重在这里退化成「不许叠加」。
+    """
     app = _app()
     source = {
         'correct_score_page_avg': {'1-0': 4.0, '2-0': 4.0},
         'correct_score_jc_official': {'1-0': 5.0, '2-0': 5.0},
+        'ds_payload': {'jc_cross_rows': [
+            {'score': '1-0', 'mkt_minus_jc': -1.0},
+            {'score': '2-0', 'mkt_minus_jc': -1.0},
+        ]},
+    }
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert app._market_short_count(source) == 0
+
+
+def test_market_short_count_dedupes_when_both_paths_name_a_real_short_score() -> None:
+    """两条路径都点名同一个**真市短**比分时只算一次（并集，不是相加）。
+
+    32 项里 `1-0` / `2-0` 的市均比竞彩高（市均赔率更高 ⇒ 市短），其余同价。
+    行数据路径再给同两条负差，读数必须是 2 而不是 4。
+
+    （只用两行不行：两项各自归一后互为镜像，差恰好相消成边界——去水口径下
+    「项数太少」本身就会让差回到 0，所以夹具必须给足整批有价行。）
+    """
+    app = _app()
+    market = {'1-0': 5.0, '2-0': 5.0}
+    jc = {'1-0': 4.0, '2-0': 4.0}
+    for index, option in enumerate(pipe.JCZQ_ODDS_ORDER):
+        market.setdefault(option, 12.0 + index)
+        jc.setdefault(option, 12.0 + index)
+    source = {
+        'correct_score_page_avg': market,
+        'correct_score_jc_official': jc,
         'ds_payload': {'jc_cross_rows': [
             {'score': '1-0', 'mkt_minus_jc': -1.0},
             {'score': '2-0', 'mkt_minus_jc': -1.0},

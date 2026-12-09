@@ -386,15 +386,66 @@ def test_void_recognition_leaves_downstream_untouched() -> None:
 # 5. 合并进市热·市短（§2 四条硬规则）
 # --------------------------------------------------------------------------- #
 def test_merge_puts_cs31_scores_first_with_order_kept() -> None:
-    """31 表识别结果排在前面，原有市热/市短在后，去重保序。"""
+    """31 表识别结果排在前面，原有市热/市短在后，去重保序。
+
+    映射（2026-12-09 交换后）：陷阱侧 `cs31_heat_scores` → **市短**，
+    真筹侧 `cs31_short_scores` → **市热**。样例表陷阱 = 2-1/3-1/1-2、
+    真筹 = 3-2/1-1/2-2。
+
+    `0-0` 不在市短里：判据侧（`split_hot_short`）把样例表的 `0-0` 判为市热
+    （市均占比 2.88% 高于竞彩 2.45%），按「判据侧优先」它不进市短保护区。
+    这条正是那条优先级守卫的行为面证据。
+    """
     base = {
-        'market_heat_scores': ['5-2', '3-1'],          # 3-1 与 31 表重复
-        'market_short_scores': ['0-0', '3-2'],         # 3-2 与 31 表重复
+        'market_heat_scores': ['5-2', '3-1'],          # 3-1 与样本陷阱侧重复（现属市短）
+        'market_short_scores': ['0-0', '3-2'],         # 3-2 与样本真筹重复（现属市热）
         'market_short_dirs': ['away'],
     }
     merged = merge(recognize(sample_rows()), base)
-    assert merged['market_heat_scores'] == ['2-1', '3-1', '1-2', '5-2']
-    assert merged['market_short_scores'] == ['3-2', '1-1', '2-2', '0-0']
+    # 市热 = 真筹 3-2/1-1/2-2 + 原有 5-2/3-1 去重后截 4
+    assert merged['market_heat_scores'] == ['3-2', '1-1', '2-2', '5-2']
+    # 市短 = 陷阱 2-1/3-1/1-2 + 原有 0-0/3-2，剔除判据市热（3-2、0-0）后截 4
+    assert merged['market_short_scores'] == ['2-1', '1-2', '0-0']
+
+
+def test_merge_keeps_a_criterion_hot_score_out_of_the_short_list() -> None:
+    """**判据侧优先**：`criterion_hot_scores` 里的比分不许出现在市短名单。
+
+    用户 2026-12-09 裁决：读方向的是判据侧（`split_hot_short`），cs31 是旧分类器，
+    冲突时以判据侧为准。这里 `0-0` 同时被调用方放进市短、又被判据说成市热，
+    结果必须留在市热侧（市短里没有它）。
+    """
+    merged = merge(
+        {'cs31_heat_scores': ['2-1'], 'cs31_short_scores': []},
+        {'market_heat_scores': ['0-0'], 'market_short_scores': ['0-0', '3-3'],
+         'market_short_dirs': []},
+        criterion_hot_scores=['0-0'],
+    )
+    assert '0-0' in merged['market_heat_scores']
+    assert '0-0' not in merged['market_short_scores']
+    assert merged['market_short_scores'] == ['2-1', '3-3']
+
+
+def test_merge_partition_is_exhaustive_before_truncation() -> None:
+    """分区不变量：截断前每个有价比分恰好落在市热或市短之一，不会两边都不在。
+
+    这条防的是「先清洗再截断」那个缺陷：被判据市热、又排在合并市热第 5 位的
+    比分既被截出市热、又被从市短摘掉，两边同时消失（实测过 3-1）。
+    """
+    merged = merge(
+        {'cs31_heat_scores': ['2-1'], 'cs31_short_scores': ['3-2']},
+        {'market_heat_scores': ['5-2', '3-1'], 'market_short_scores': ['0-0', '3-2'],
+         'market_short_dirs': []},
+        criterion_hot_scores=['3-2', '0-0', '5-2', '3-1', '1-1'],
+    )
+    full_heat = set(merged['market_heat_scores_full'])
+    full_short = set(merged['market_short_scores_full'])
+    assert not (full_heat & full_short), sorted(full_heat & full_short)
+    # 截断前后的并集必须一致：截断只丢项，不改变归属。
+    assert set(merged['market_heat_scores']) <= full_heat
+    assert set(merged['market_short_scores']) <= full_short
+    # 判据侧市热一律不落市短（`0-0` / `3-1` 都在那里）。
+    assert not ({'0-0', '3-1'} & full_short)
 
 
 def test_merge_truncates_each_list_to_four() -> None:
@@ -408,47 +459,63 @@ def test_merge_truncates_each_list_to_four() -> None:
 
 
 def test_merge_heat_wins_and_purges_the_short_list() -> None:
-    """互斥：同一比分同时落两名单时只留在**市热**，市短里必须没有。"""
+    """互斥：同一比分同时落两名单时只留在**市热**，市短里必须没有。
+
+    交换映射后「陷阱侧进市短、真筹侧进市热」，但**互斥规则的方向不变**：
+    市热优先，市短里与市热重叠的项一律剔除。
+    """
     merged = merge(
         {'is_draw_inverted': False, 'cs31_heat_scores': ['2-1'],
          'cs31_short_scores': ['2-1', '1-1']},
         {'market_heat_scores': ['2-1', '3-1'],
          'market_short_scores': ['2-1'], 'market_short_dirs': []},
     )
-    assert merged['market_heat_scores'] == ['2-1', '3-1']
-    assert '2-1' not in merged['market_short_scores']
-    assert merged['market_short_scores'] == ['1-1']
+    # 市热 = 真筹 2-1/1-1 + 原有 2-1/3-1（去重）
+    assert merged['market_heat_scores'] == ['2-1', '1-1', '3-1']
+    # 市短 = 陷阱 2-1 + 原有 2-1，两者都进市热 → 全部剔除
+    assert merged['market_short_scores'] == []
 
 
 def test_merge_is_one_way_heat_never_loses_to_short() -> None:
-    """单向清洗：市短名单里的项不会被反向塞回市热。"""
+    """单向清洗：市短名单里的项不会被反向塞回市热；重叠项一律归市热。
+
+    交换映射后 `cs31_short_scores`（真筹）进**市热**，所以它带来的 1-1
+    会把调用方市短里的 1-1 摘掉——这是同一条单向规则，不是新规则。
+    """
     merged = merge(
         {'is_draw_inverted': False, 'cs31_heat_scores': [],
          'cs31_short_scores': ['1-1']},
         {'market_heat_scores': ['2-0'],
          'market_short_scores': ['1-1', '0-0'], 'market_short_dirs': []},
     )
-    assert merged['market_heat_scores'] == ['2-0']
-    assert merged['market_short_scores'] == ['1-1', '0-0']
+    assert merged['market_heat_scores'] == ['1-1', '2-0']
+    assert merged['market_short_scores'] == ['0-0']
 
 
-def test_merge_inserts_draw_at_front_on_inversion() -> None:
+def test_merge_inserts_draw_at_front_of_heat_dirs_on_inversion() -> None:
+    """平局倒挂 → `draw` 插到**市热**方向最前（交换映射后由市短改到市热）。
+
+    倒挂 = `1-1` 的市均赔率同时低于 `1-0` 与 `2-0`，即市均概率最高的那一侧，
+    按去水口径属市热；插在市短一侧与定义相反。
+    """
     merged = merge(recognize(sample_rows()), {
-        'market_heat_scores': [], 'market_short_scores': [],
-        'market_short_dirs': ['away', 'under'],
+        'market_heat_scores': [], 'market_heat_dirs': ['away', 'under'],
+        'market_short_scores': [], 'market_short_dirs': ['away', 'under'],
     })
-    assert merged['market_short_dirs'][0] == 'draw'
-    assert merged['market_short_dirs'] == ['draw', 'away', 'under']
+    assert merged['market_heat_dirs'][0] == 'draw'
+    assert merged['market_heat_dirs'] == ['draw', 'away', 'under']
+    # 市短方向不被倒挂改写。
+    assert merged['market_short_dirs'] == ['away', 'under']
 
 
 def test_merge_does_not_duplicate_draw() -> None:
-    """`draw` 已在市短方向里时不再重复插一条。"""
+    """`draw` 已在市热方向里时不再重复插一条。"""
     merged = merge(recognize(sample_rows()), {
-        'market_heat_scores': [], 'market_short_scores': [],
-        'market_short_dirs': ['draw', 'away'],
+        'market_heat_scores': [], 'market_heat_dirs': ['draw', 'away'],
+        'market_short_scores': [], 'market_short_dirs': ['away'],
     })
-    assert merged['market_short_dirs'].count('draw') == 1
-    assert merged['market_short_dirs'] == ['draw', 'away']
+    assert merged['market_heat_dirs'].count('draw') == 1
+    assert merged['market_heat_dirs'] == ['draw', 'away']
 
 
 def test_merge_leaves_dirs_alone_without_inversion() -> None:
@@ -543,40 +610,50 @@ def test_engine_ctx_candidates_come_from_market_share() -> None:
     assert all('其它' not in c for c in candidates)
 
 
-def test_engine_ctx_sets_draw_first_in_short_dirs() -> None:
+def test_engine_ctx_sets_draw_first_in_heat_dirs() -> None:
+    """平局低赔倒挂 → `draw` 插到**市热**方向最前（交换映射后由市短改到市热）。
+
+    倒挂 = `1-1` 的市均赔率同时低于 `1-0` 与 `2-0`：市均把平局定得最贵，
+    即市均概率最高，按去水口径属市热。交换前这条插在市短一侧。
+    """
     built = _engine_ctx(sample_rows(), market_short_dirs=['away'])
-    assert built['ctx']['market_short_dirs'][0] == 'draw'
+    assert built['ctx']['market_heat_dirs'][0] == 'draw'
+    assert 'draw' not in built['ctx']['market_short_dirs']
 
 
 def test_engine_ctx_merges_scores_into_heat_and_short() -> None:
+    """陷阱 → 市短、真筹 → 市热（交换映射后的期望值）。
+
+    `0-0` 不进市短：判据侧把样例表的 `0-0` 判为市热，按「判据侧优先」被摘掉。
+    """
     built = _engine_ctx(
         sample_rows(),
         market_heat_scores=['5-2'], market_short_scores=['0-0'],
         market_heat_dirs=['home'], market_short_dirs=['away'],
     )
-    assert built['ctx']['market_heat_scores'] == ['2-1', '3-1', '1-2', '5-2']
-    assert built['ctx']['market_short_scores'] == ['3-2', '1-1', '2-2', '0-0']
+    assert built['ctx']['market_heat_scores'] == ['3-2', '1-1', '2-2', '5-2']
+    assert built['ctx']['market_short_scores'] == ['2-1', '3-1', '1-2']
 
 
-def test_engine_ctx_heat_still_purges_short_when_no_true_value() -> None:
-    """只命中陷阱侧、真筹侧空时，市短里与市热重叠的比分仍须剔除。
+def test_engine_ctx_heat_still_purges_short_when_true_value_hits() -> None:
+    """真筹侧命中时，市短里与**判据市热**重叠的比分仍须剔除（单向互斥）。
 
-    两张表的判据指向同一批比分（竞彩占比高于市均 ⇔ 市均赔率低于竞彩），
-    只合并一边会让同一个比分同时进第二刀斩杀和第五步 +60 加权。
-    这里不动调用方市短名单的**其余内容**：不重排、不截断，只摘重叠项。
+    交换映射后 `cs31_short_scores`（真筹）进**市热**。这里调用方还在市短里
+    放了 `3-2` / `0-0`，两者都被判据侧判为市热，所以市短必须清空。
     """
     rows = sample_rows()
     for row in rows:
-        # 把真筹侧的 Δ对理论全部压到门槛下，只留陷阱侧。
-        if row['delta'] >= 0:
-            row['delta'] = 0.0
-    built = _engine_ctx(rows, market_short_scores=['1-2', '0-0'],
+        # 把陷阱侧的 Δ占比压到门槛以上（陷阱判据是 ≤ −0.45），只留真筹侧。
+        if row['market'] < row['jc_odds_pct']:
+            row['market'] = row['jc_odds_pct']
+            row['delta'] = 1.0
+    built = _engine_ctx(rows, market_short_scores=['3-2', '0-0'],
                         market_heat_scores=[], market_short_dirs=['away'])
-    assert built['cs31_report']['cs31_heat_scores'] == ['2-1', '3-1', '1-2']
-    assert built['cs31_report']['cs31_short_scores'] == []
-    assert built['ctx']['market_heat_scores'] == ['2-1', '3-1', '1-2']
-    assert '1-2' not in built['ctx']['market_short_scores']
-    assert built['ctx']['market_short_scores'] == ['0-0']
+    assert built['cs31_report']['cs31_short_scores'] == ['3-2', '1-1', '2-2']
+    assert built['cs31_report']['cs31_heat_scores'] == []
+    assert built['ctx']['market_heat_scores'] == ['3-2', '1-1', '2-2']
+    assert '3-2' not in built['ctx']['market_short_scores']
+    assert built['ctx']['market_short_scores'] == []
 
 
 

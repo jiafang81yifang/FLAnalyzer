@@ -56,25 +56,31 @@ MARKET: dict[str, float] = {
 def _pack(hot: list[str], short: list[str], edge: list[str] | None = None,
           market: dict[str, float] | None = None,
           hot_step: float = 1.0, short_step: float = 1.0) -> dict:
-    """按「哪些项热 / 哪些项短」反算竞彩，走生产同一个 31 全表构建器。
+    """按「哪些项市热 / 哪些项市短」精确构造 31 全表。
 
-    `hot_step` 让同一组内的 Δ **不相等** —— 组内排序断言（降序）若所有差都一样
-    就没有区分力，实测踩过。不传 `edge` 时，市均里剩下的项一律按同价处理。
+    ## 方向与构造（2026-12-09 起去水口径）
+
+    市热 = 市均**去水概率**高于竞彩 ⟺ 市均赔率更低，所以市热项要把竞彩赔率
+    **抬高**、市短项**压低**（与旧口径按原始赔率差符号的写法相反）。
+
+    逐项乘系数在去水口径下**凑不出精确边界**：两侧各自按整批有价行归一，
+    「没点名」的那批会被归一因子推偏。所以这里走 `devig_fixtures`，在概率
+    空间里指定目标比，三组因此精确成立（推导见那个模块）。
+
+    `hot_step` / `short_step` 已不参与构造（组内差异由 `devig_fixtures` 的
+    零和扰动提供），保留参数只为不动既有调用签名。
     """
+    import devig_fixtures
+
     market = dict(market or MARKET)
     if edge is None:
         edge = [s for s in market if s not in set(hot) | set(short)]
     assert set(hot) | set(short) | set(edge) == set(market), '夹具必须覆盖全部 31 项'
     assert not (set(hot) & set(short)), '同一项不能既是市热又是市短'
-    jc = dict(market)
-    for i, s in enumerate(hot):
-        jc[s] = round(market[s] - hot_step * (i + 1), 2)
-    for i, s in enumerate(short):
-        jc[s] = round(market[s] + short_step * (i + 1), 2)
-    return DSA.build_theo_mkt_31_pack(
-        [], jc_score_odds=jc, extra_market_odds=market,
-        lam_home=1.45, lam_away=1.10,
-        market_provenance={k: 'desktop_cs' for k in market},
+    del hot_step, short_step
+    return devig_fixtures.build(
+        DSA, list(market), hot=list(hot), short=list(short),
+        edge=list(edge), market=market,
     )
 
 
@@ -183,16 +189,18 @@ def test_short_wdl_count_matches_split_hot_short() -> None:
 
 
 def test_heat_top15_is_ranked_by_delta_descending_not_cheapest_odds() -> None:
-    """「市热前15」按 Δ 降序取前 15 —— **不是**按市均赔率最低。
+    """「市热前15」按判据 Δ（去水概率差）降序取前 15 —— **不是**按市均赔率最低。
 
     反证：按市均赔率最低取前 15 会是另一批比分，本断言会红。
+    排序键必须与 `split_hot_short` 同一份判据（`_row_prob_diff`），
+    不是原始赔率差 `diff`——两者量纲不同，混用会让组内名次与归属分叉。
     """
     pack = _sample_pack()
     detail = DSA.build_s1_three_counts(pack)['detail']
     rows = {r['score']: r for r in DSA._raw_odds_rows(pack)}
     by_delta = sorted(
         (r['score'] for r in DSA.split_hot_short(DSA._raw_odds_rows(pack))['hot']),
-        key=lambda s: rows[s]['diff'], reverse=True,
+        key=lambda s: rows[s]['prob_diff'], reverse=True,
     )
     assert detail['heat_top_scores'] == by_delta[:15], detail['heat_top_scores']
 

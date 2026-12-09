@@ -611,7 +611,7 @@ def _score_direction(score: Any) -> str:
 
 
 def _column_verdict(actual: str, pack: dict[str, Any]) -> dict[str, Any]:
-    """全列口径：赛果是否落在该场市热组（市均−竞彩>0）。判据只问既有唯一实现。"""
+    """全列口径：赛果是否落在该场市热组（市均去水概率高于竞彩）。判据只问既有唯一实现。"""
     if not actual or not isinstance(pack, dict) or not pack.get('rows'):
         return {'eligible': False, 'hit': False, 'missing_source': MISSING_NO_PACK
                 if not (isinstance(pack, dict) and pack.get('rows')) else MISSING_NO_SCORE}
@@ -752,7 +752,7 @@ def build_learning_judgement(matches: Any) -> dict[str, Any]:
     lines = [
         (
             f'市热全列命中率（market_heat_column_hit）: {column_text}'
-            '（全列口径：赛果是否落在该场市热组·市均−竞彩>0；无31全表或该比分缺赔的场次不计入）'
+            '（全列口径：赛果是否落在该场市热组·市均去水概率高于竞彩；无31全表或该比分缺赔的场次不计入）'
         ),
         (
             f'比分归因命中率（score_attribution_hit）: 市热 {hot_text}｜市短 {short_text}'

@@ -50,24 +50,32 @@ MARKET: dict[str, float] = {
 
 
 def _pack(hot: Any = (), short: Any = (), *, market: Any = None) -> dict:
-    """按「哪些项热 / 哪些项短」反算竞彩，走生产同一个 31 全表构建器。
+    """按「哪些项市热 / 哪些项市短」精确构造 31 全表。
 
-    没点名进两组的项一律做成**同价**（差恰为 0，边界，两边都不算）——这与真实
-    盘口里「大部分项两家同价」的形状一致，也让夹具的组边界完全由参数决定。
+    ## 方向（2026-12-09 起去水口径）
+
+    市热 = 市均**去水概率**高于竞彩 ⟺ 市均赔率更低。所以市热项把竞彩赔率**抬高**、
+    市短项**压低**——与旧口径（按原始赔率差的正负）正好相反。
+
+    ## 为什么用 `devig_fixtures` 而不是逐项乘系数
+
+    去水判据两侧各自按整批有价行归一。逐项乘系数会让「没点名」的那批项在归一后
+    整体偏向一侧，凑不出干净的边界组。`devig_fixtures.build` 在概率空间里指定
+    目标比，`hot` / `short` / 其余（边界）三组因此精确成立。
+
+    金标数字（市热全列 3/4、市热归因 1/3、市短归因 0/1）是**用户研判原文的历史
+    记录，一个字不改**；这里只是把夹具按新口径重算，让那组数字在新判据下仍然复现。
     """
+    import devig_fixtures
+
     market = dict(market or MARKET)
     hot, short = list(hot), list(short)
     assert not (set(hot) & set(short)), '同一项不能既是市热又是市短'
-    jc = dict(market)
-    for i, score in enumerate(hot):
-        jc[score] = round(market[score] - 0.5 * (i + 1), 2)
-    for i, score in enumerate(short):
-        jc[score] = round(market[score] + 0.5 * (i + 1), 2)
-    return DSA.build_theo_mkt_31_pack(
-        [], jc_score_odds=jc, extra_market_odds=market,
-        lam_home=1.45, lam_away=1.10,
-        market_provenance={k: 'desktop_cs' for k in market},
-    )
+    options = list(market)
+    edge = [o for o in options if o not in set(hot) | set(short)]
+    built = devig_fixtures.build(
+        DSA, options, hot=hot, short=short, edge=edge, market=market)
+    return built
 
 
 # --------------------------------------------------------------------------- #
@@ -337,10 +345,16 @@ def test_equal_pool_sizes_keep_the_item_in_its_own_group() -> None:
     assert hot['rank'] is not None and short['rank'] is not None
 
 
-def test_one_direction_with_zero_items_still_classifies_by_diff() -> None:
-    """某方向只数为 0（只有市热）：市热项仍归市热，边界项落「不在池」。"""
-    pack = _pack(['1-1', '2-2'])
+def test_boundary_items_stay_out_of_both_pools() -> None:
+    """边界项仍落「不在池」：它既不在市热也不在市短。
+
+    原用例构造「只有市热、市短为空」。去水口径下**一侧为空时不可能有精确边界**
+    （见 `tests/devig_fixtures.py` 的推导：需要 α·P_市热 = β·P_市短），所以改成
+    两侧各给一项；断言对象（边界项落「不在池」）不变。
+    """
+    pack = _pack(['1-1', '2-2'], ['0-1'])
     assert ml.classify_score_pool('1-1', pack=pack)['pool'] == '市热'
+    assert ml.classify_score_pool('0-1', pack=pack)['pool'] == '市短'
     assert ml.classify_score_pool('0-0', pack=pack)['pool'] == '不在池'
 
 

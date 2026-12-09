@@ -46,17 +46,18 @@ MARKET: dict[str, float] = {
 
 
 def _pack(hot=(), short=()) -> dict:
+    """按「哪些项市热 / 哪些项市短」精确构造 31 全表（去水口径）。
+
+    市热 = 市均去水概率高于竞彩 ⟺ 市均赔率更低；其余项精确落边界。
+    逐项乘系数在去水口径下凑不出精确边界，故走 `devig_fixtures`（推导见那个模块）。
+    """
+    import devig_fixtures
+
     hot, short = list(hot), list(short)
-    jc = dict(MARKET)
-    for index, score in enumerate(hot):
-        jc[score] = round(MARKET[score] - 0.5 * (index + 1), 2)
-    for index, score in enumerate(short):
-        jc[score] = round(MARKET[score] + 0.5 * (index + 1), 2)
-    return DSA.build_theo_mkt_31_pack(
-        [], jc_score_odds=jc, extra_market_odds=MARKET,
-        lam_home=1.45, lam_away=1.10,
-        market_provenance={k: 'desktop_cs' for k in MARKET},
-    )
+    options = list(MARKET)
+    edge = [o for o in options if o not in set(hot) | set(short)]
+    return devig_fixtures.build(
+        DSA, options, hot=hot, short=short, edge=edge, market=MARKET)
 
 
 def _today() -> str:

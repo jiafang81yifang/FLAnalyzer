@@ -45,18 +45,21 @@ MARKET: dict[str, float] = {
 
 
 def _pack(*, drop: tuple[str, ...] = ()) -> dict:
+    """31 全表：HOT 项市热、SHORT 项市短、EDGE 恰好落边界（去水口径）。
+
+    市热 = 市均去水概率高于竞彩 ⟺ 市均赔率更低。逐项乘系数在去水口径下
+    凑不出精确边界，故走 `devig_fixtures`（推导见那个模块）。
+    `drop` 让指定项缺赔（市均与竞彩两侧都不给）。
+    """
+    import devig_fixtures
+
     market = {k: v for k, v in MARKET.items() if k not in drop}
-    jc = dict(MARKET)
-    for i, s in enumerate(HOT):
-        jc[s] = round(MARKET[s] - 0.5 * (i + 1), 2)
-    for i, s in enumerate(SHORT):
-        jc[s] = round(MARKET[s] + 0.5 * (i + 1), 2)
-    jc = {k: v for k, v in jc.items() if k not in drop}
-    return DSA.build_theo_mkt_31_pack(
-        [], jc_score_odds=jc, extra_market_odds=market,
-        lam_home=1.45, lam_away=1.10,
-        market_provenance={k: 'desktop_cs' for k in market},
-    )
+    hot = [s for s in HOT if s not in drop]
+    short = [s for s in SHORT if s not in drop]
+    options = list(market)
+    edge = [o for o in options if o not in set(hot) | set(short)]
+    return devig_fixtures.build(
+        DSA, options, hot=hot, short=short, edge=edge, market=market)
 
 
 def _review_body(history: dict) -> str:

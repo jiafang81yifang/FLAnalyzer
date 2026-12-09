@@ -195,11 +195,17 @@ def test_line_two_never_claims_first_vs_second_have_opposite_signs() -> None:
 
 
 def test_opposite_signs_are_attributed_to_first_versus_actual_score() -> None:
-    """符号相反的对象写清楚是「首选与实际比分」，不是「两者」。"""
+    """符号相反的对象写清楚是「首选与实际比分」，不是「两者」。
+
+    侧名随判据切换而变：`_pack` 让 `market = base + diff`，所以 `diff = −1.19`
+    的 0-0 市均赔率更低 ⇒ **市热**（去水口径）；`diff = +9.72` 的 1-2 市均赔率
+    更高 ⇒ **市短**。旧口径下这两侧正好相反。断言对象（「首选与实际比分」、
+    点名具体侧）不变，只是侧名跟着判据走。
+    """
     crit = _critical('\n'.join(_lines(_pack_005())))
     assert '符号相反' in crit, crit
     assert '与实际比分 1-2' in crit, crit
-    assert '把市短侧的首选当成了主证据' in crit, crit
+    assert '把市热侧的首选当成了主证据' in crit, crit
     # 旧的含糊说法必须消失。
     assert '两者差值符号相反' not in crit, crit
 
