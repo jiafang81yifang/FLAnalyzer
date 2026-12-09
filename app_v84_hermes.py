@@ -13976,12 +13976,28 @@ def fuse_lambda_with_prior(implied, history, alpha_market, offset=0.0, lo=0.1, h
     return implied_adj * alpha + float(history) * (1.0 - alpha)
 
 
+def format_lambda_weight_suffix(alpha_market, alpha_history):
+    """λ 报告里的权重尾巴：`[70%市场+30%历史]`，按本场实际权重生成。
+
+    返回空串表示「本场没有可展示的权重」（未校准 / 旧记录缺字段）。
+    禁止调用方写死 `70%市场+30%历史`：必发缺失时是 50/50，深盘是 85/15 等，
+    写死会让报告与落盘记录互相矛盾（PAR-73 同族的「把自己的文案写成断言」）。
+    """
+    if alpha_market is None or alpha_history is None:
+        return ''
+    try:
+        return (f" [{float(alpha_market) * 100:.0f}%市场+"
+                f"{float(alpha_history) * 100:.0f}%历史]")
+    except (TypeError, ValueError):
+        return ''
+
+
 def calibrate_lambdas_by_market(historical_lambda_h, historical_lambda_a, full_market_data,
                                 ref_ah_line=None, ref_ou_line=None,
                                 rtm_direction=None, betfair_missing=False,
                                 offset_h=0.0, offset_a=0.0,
                                 auto_offset=True, offset_threshold=0.4,
-                                offset_frac=0.3, offset_cap=0.35):
+                                offset_frac=0.3, offset_cap=0.35, _trace=None):
     """用亚盘/大小球盘口逆向求解并平滑修正底层进球期望 (Lambda)。
 
     正确顺序（写死）:
@@ -14013,6 +14029,11 @@ def calibrate_lambdas_by_market(historical_lambda_h, historical_lambda_a, full_m
             是否根据 implied vs history 自动生成偏移（默认开）。
         offset_threshold / offset_frac / offset_cap :
             自动偏移：|Δ|>threshold 时 offset=clip(Δ×frac, ±cap)。
+        _trace : dict | None
+            可选出参：调用方传入一个 dict，函数把本场实际生效的顺序与权重
+            （`compensation_order` / `alpha_market` / `alpha_history` /
+            `offset_h` / `offset_a`）写进去，供报告与落盘如实描述，避免调用方
+            用「规则应该是什么」的字面量去猜。
 
     返回:
         (final_lambda_h, final_lambda_a) : tuple[float, float]
@@ -14239,6 +14260,7 @@ def calibrate_lambdas_by_market(historical_lambda_h, historical_lambda_a, full_m
         print(f"   ⚠️ [异常已捕获·pass降级 L7144] {_silent_err}")
 
     # 深盘下限放在方向偏置之后。大小球 ≥ 3.0 时，总量不得停在「小球概率高于大球」的一侧。
+    _floor_applied = False
     try:
         _floor_total = coerce_float(_ou_line_lambda_floor(avg_ou_line))
         _now_total = float(final_lambda_h) + float(final_lambda_a)
@@ -14254,8 +14276,20 @@ def calibrate_lambdas_by_market(historical_lambda_h, historical_lambda_a, full_m
                 f"按攻防比抬到 {lifted_h:.3f}/{lifted_a:.3f}"
             )
             final_lambda_h, final_lambda_a = lifted_h, lifted_a
+            _floor_applied = True
     except Exception as _floor_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
         print(f"   ⚠️ [λ下限·盘口对齐] 已跳过: {_floor_err}")
+
+    # —— 出参：本场实际生效的顺序与权重（供报告/落盘如实描述，禁止调用方另立字面量）——
+    if isinstance(_trace, dict):
+        _trace.update({
+            'compensation_order': 'compensate_then_fuse',
+            'alpha_market': alpha_market,
+            'alpha_history': alpha_history,
+            'offset_h': _comp_offset_h,
+            'offset_a': _comp_offset_a,
+            'floor_after_fuse': _floor_applied,
+        })
 
     return final_lambda_h, final_lambda_a
 
@@ -39427,8 +39461,9 @@ def analyze_match(m_obj, i=0, total=0, first_leg_score=None, all_first_scores=No
             },
             'avg_ah_line': None,
             'avg_ou_line': None,
-            'alpha_market': 0.70,
-            'alpha_history': 0.30,
+            # 未校准时权重不存在，「70/30」不是本场事实：留 None，别让落盘记录冒充。
+            'alpha_market': None,
+            'alpha_history': None,
             'reason': '' if _formed_lam_h is not None and _formed_lam_a is not None else '进球期望未形成，不补默认λ',
         }
 
@@ -39548,13 +39583,16 @@ def analyze_match(m_obj, i=0, total=0, first_leg_score=None, all_first_scores=No
                             _betfair_missing_for_calib = False
                 except Exception:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
                     _betfair_missing_for_calib = True
-                # 融合后偏移补偿在 calibrate_lambdas_by_market 内完成（auto_offset=True）
+                # 顺序由校准器自己回报（见 _trace 出参），调用方不另立字面量：
+                # 先补偿系统性偏差、再融合，两者都在函数内完成。
+                _calib_trace = {}
                 _calib_lam_h, _calib_lam_a = calibrate_lambdas_by_market(
                     _hist_lam_h, _hist_lam_a, _calib_full_markets,
                     ref_ah_line=_ref_ah_for_calib, ref_ou_line=_ref_ou_for_calib,
                     rtm_direction=_rtm_dir_for_calib,
                     betfair_missing=_betfair_missing_for_calib,
                     auto_offset=True,
+                    _trace=_calib_trace,
                 )
                 # 计算市场隐含 λ（仅为报告展示，calibrate_* 内部已融合+补偿）
                 try:
@@ -39646,7 +39684,18 @@ def analyze_match(m_obj, i=0, total=0, first_leg_score=None, all_first_scores=No
                     'avg_ah_line': round(_avg_ah, 3) if _avg_ah is not None else None,
                     'avg_ou_line': round(_avg_ou, 3) if _avg_ou is not None else None,
                     'reason': 'okooo_ref_ah_ou' if not _calib_full_markets else '',
-                    'compensation_order': 'fuse_then_compensate',
+                    # 顺序与权重一律取自校准器回报（_trace），此处不复述、不猜：
+                    # 实际顺序是「先补偿系统性偏差、再融合」，与改前的取值相反。
+                    # 拿不到回报就如实写 unknown，不编一个看起来像事实的字面量。
+                    'compensation_order': _calib_trace.get('compensation_order', 'unknown'),
+                    'alpha_market': (round(float(_calib_trace['alpha_market']), 4)
+                                     if 'alpha_market' in _calib_trace else None),
+                    'alpha_history': (round(float(_calib_trace['alpha_history']), 4)
+                                      if 'alpha_history' in _calib_trace else None),
+                    'offset_h': (round(float(_calib_trace['offset_h'] or 0.0), 4)
+                                 if 'offset_h' in _calib_trace else None),
+                    'offset_a': (round(float(_calib_trace['offset_a'] or 0.0), 4)
+                                 if 'offset_a' in _calib_trace else None),
                 })
 
                 # 【CSP 主链路 Stage-3】LambdaCalibrator 落地覆盖 lam_h / lam_a，
@@ -39669,14 +39718,19 @@ def analyze_match(m_obj, i=0, total=0, first_leg_score=None, all_first_scores=No
                 try:
                     _imp_lh_disp = f"{_imp_lh:.3f}" if _imp_lh is not None else 'N/A'
                     _imp_la_disp = f"{_imp_la:.3f}" if _imp_la is not None else 'N/A'
+                    _am_disp = (f"{float(_calib_trace['alpha_market']):.2f}"
+                                if 'alpha_market' in _calib_trace else 'N/A')
+                    _ahist_disp = (f"{float(_calib_trace['alpha_history']):.2f}"
+                                   if 'alpha_history' in _calib_trace else 'N/A')
                     print(
-                        f"      🎯 [LambdaCalibrator] 融合→补偿完成 | "
+                        f"      🎯 [LambdaCalibrator] 补偿→融合完成 | "
                         f"样本{_sample_n} | "
                         f"AH均={(f'{_avg_ah:+.2f}' if _avg_ah is not None else 'N/A')} "
                         f"O/U均={(f'{_avg_ou:.2f}' if _avg_ou is not None else 'N/A')} | "
                         f"历史λ=({_hist_lam_h:.3f},{_hist_lam_a:.3f}) → "
                         f"市场λ=({_imp_lh_disp},{_imp_la_disp}) → "
-                        f"最终λ=({lam_h:.3f},{lam_a:.3f}) [先融合再补偿]"
+                        f"最终λ=({lam_h:.3f},{lam_a:.3f}) "
+                        f"[先补偿系统性偏差，再按 α_market={_am_disp}/α_history={_ahist_disp} 融合]"
                     )
                 except Exception as _silent_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
                     print(f"   ⚠️ [异常已捕获·pass降级 L25439] {_silent_err}")
@@ -39697,7 +39751,8 @@ def analyze_match(m_obj, i=0, total=0, first_leg_score=None, all_first_scores=No
 
         # =====================================================
         # 【架构升级·λ校准系统性偏移检测（记录侧）】
-        # 偏移补偿已在 calibrate_lambdas_by_market 内按「融合后再补偿」完成。
+        # 偏移补偿已在 calibrate_lambdas_by_market 内按「先补偿系统性偏差、再融合」完成
+        # （顺序与权重见 `lambda_calibration.compensation_order` / `alpha_market`）。
         # 此处仅记录 Δ=market−history 供 ML 特征，禁止再次改写 λ / 禁止补偿 history。
         # =====================================================
         _lambda_bias_compensation = {'applied': False, 'bias_h': 0.0, 'bias_a': 0.0, 'method': 'none'}
@@ -39724,9 +39779,9 @@ def analyze_match(m_obj, i=0, total=0, first_leg_score=None, all_first_scores=No
                         _lbc_applied = True
                     if _lbc_applied:
                         _lambda_bias_compensation['applied'] = True
-                        _lambda_bias_compensation['method'] = 'fuse_then_compensate_inside_calibrator'
+                        _lambda_bias_compensation['method'] = 'compensate_then_fuse_inside_calibrator'
                         lambda_calibration_payload['bias_compensation'] = _lambda_bias_compensation
-                        print(f"      🎯 [λ偏移记录] 系统性偏移已在校准器内按融合后补偿 | "
+                        print(f"      🎯 [λ偏移记录] 系统性偏移已在校准器内先补偿、再融合 | "
                               f"Δh={_lbc_delta_h:+.3f} Δa={_lbc_delta_a:+.3f} | "
                               f"最终λ=({lam_h:.3f},{lam_a:.3f})")
                     else:
@@ -42016,7 +42071,7 @@ Top5比分及概率：
 【中心原则：一切服务于预测波胆比分】
 本系统的唯一对外产出是两个波胆比分：首选={first_score}，次选={second_score}。
 以下所有模块都是为这两个结论提供证据链，请按"结论 → 支撑依据"的因果顺序写报告：
-  · LambdaCalibrator：用 70%市场+30%历史倒推的真实 λ 是波胆矩阵的发动机
+  · LambdaCalibrator：先修正盘口反解的系统性偏差、再按市场/历史权重融合出的真实 λ 是波胆矩阵的发动机
   · 动态 λ 修正：用 LLM 资金/盘口信号微调 λ，让矩阵获取庄家语义
   · 31 节点波胆矩阵：首选/次选波胆的原始概率池
   · KellyVarianceFilter / CrossMarketAnomalyDetector / K-Means：在 31 节点中过滤陷阱、剪枝庄家诱导
@@ -48745,13 +48800,19 @@ def handle_tg_command(msg_text):
                         _ou = _calib_info.get('avg_ou_line')
                         _ah_disp = (f"{float(_ah):+.2f}" if _ah is not None else 'N/A')
                         _ou_disp = (f"{float(_ou):.2f}" if _ou is not None else 'N/A')
+                        # 权重取自本场记录本身（alpha_market / alpha_history），
+                        # 不写死「70%市场+30%历史」：必发缺失时实际是 50/50，深盘也不同。
+                        _w_suffix = format_lambda_weight_suffix(
+                            _calib_info.get('alpha_market'),
+                            _calib_info.get('alpha_history'),
+                        )
                         extra += (
                             "\n🎯 λ校准(LambdaCalibrator):"
                             f" 样本{_sc}家 | AH均{_ah_disp} O/U均{_ou_disp}"
                             f" | 历史λ=({_hist.get('home','?')},{_hist.get('away','?')})"
                             f" | 市场隐含λ=({_imp.get('home','?')},{_imp.get('away','?')})"
                             f" | 最终λ=({_fin.get('home','?')},{_fin.get('away','?')})"
-                            " [70%市场+30%历史]"
+                            f"{_w_suffix}"
                         )
                     elif isinstance(_calib_info, dict) and _calib_info.get('reason'):
                         extra += f"\nℹ️ λ校准: 降级({_calib_info.get('reason')})"

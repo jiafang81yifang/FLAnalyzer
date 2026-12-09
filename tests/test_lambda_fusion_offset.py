@@ -35,9 +35,14 @@
 """
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+
 import pytest
 
 import app_v84_hermes as app
+
+APP_PATH = Path(app.__file__)
 
 #: 一组刻意避开融合后两条既有规则的样本：OU=2.75 < 3.0（不触发 OU 下限），
 #: 且融合后总量 > 0.8×OU（不触发总量兜底），所以 final 就是融合结果本身。
@@ -194,3 +199,102 @@ def test_offset_is_capped_before_it_enters_the_fusion() -> None:
     expected = (implied_h - 0.35) * 0.78 + 0.75 * 0.22
     assert final_h == pytest.approx(expected, abs=1e-9)
     assert final_h != pytest.approx(implied_h)   # 缺陷现场这里就是 2.0750
+
+
+# --------------------------------------------------------------------------- #
+# 6. 文案必须描述真实顺序：标签与日志不能说反
+# --------------------------------------------------------------------------- #
+def test_trace_reports_the_real_order_and_weights() -> None:
+    """校准器回报的顺序必须是「先补偿、再融合」，权重是真正参与的那一组。
+
+    这是「文案即断言」的守卫：`compensation_order` 与 `alpha_market` 由函数自己
+    回报，调用方不再另立字面量，也就不存在「写死 70/30、实际 50/50」的漂移。
+    """
+    trace = {}
+    app.calibrate_lambdas_by_market(
+        0.75, 1.40, [], ref_ah_line=AH_LINE, ref_ou_line=OU_LINE, _trace=trace,
+    )
+    assert trace['compensation_order'] == 'compensate_then_fuse'
+    assert trace['alpha_market'] == pytest.approx(0.70)
+    assert trace['alpha_history'] == pytest.approx(0.30)
+    assert trace['offset_h'] == pytest.approx(0.30)
+
+    # 必发缺失：真实权重 0.50/0.50，回报必须跟着变（写死 70/30 就会在这里露馅）
+    trace_bf = {}
+    app.calibrate_lambdas_by_market(
+        0.75, 1.40, [], ref_ah_line=AH_LINE, ref_ou_line=OU_LINE,
+        betfair_missing=True, _trace=trace_bf,
+    )
+    assert trace_bf['alpha_market'] == pytest.approx(0.50)
+    assert trace_bf['alpha_history'] == pytest.approx(0.50)
+
+
+def test_trace_is_optional_and_does_not_change_the_result() -> None:
+    """不传 _trace 时行为一字不变（出参不得成为第二条计算路径）。"""
+    with_trace = {}
+    a = app.calibrate_lambdas_by_market(
+        0.75, 1.40, [], ref_ah_line=AH_LINE, ref_ou_line=OU_LINE, _trace=with_trace,
+    )
+    b = app.calibrate_lambdas_by_market(
+        0.75, 1.40, [], ref_ah_line=AH_LINE, ref_ou_line=OU_LINE,
+    )
+    assert a == b
+
+
+def test_weight_suffix_never_hardcodes_seventy_thirty() -> None:
+    """报告尾巴按真实权重生成：70/30、50/50、85/15 都给对的数，缺字段就不编。"""
+    assert app.format_lambda_weight_suffix(0.70, 0.30) == ' [70%市场+30%历史]'
+    assert app.format_lambda_weight_suffix(0.50, 0.50) == ' [50%市场+50%历史]'
+    assert app.format_lambda_weight_suffix(0.85, 0.15) == ' [85%市场+15%历史]'
+    assert app.format_lambda_weight_suffix(None, None) == ''
+    assert app.format_lambda_weight_suffix(0.70, None) == ''
+
+
+def _runtime_string_constants():
+    """源码里的字符串常量，**排除 docstring**。
+
+    注释与 docstring 可以引用旧文案作例子（"不要把 X 写回来"），它们是说明，
+    不是会被打印/落盘的值。真正要守的是那些会出现在日志、报告、JSON 里的常量。
+    """
+    tree = ast.parse(APP_PATH.read_text(encoding='utf-8'))
+    docstrings = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            body = getattr(node, 'body', [])
+            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+                docstrings.add(id(body[0].value))
+    return [
+        n.value for n in ast.walk(tree)
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docstrings
+    ]
+
+
+def test_source_has_no_stale_order_wording() -> None:
+    """源码里不许再出现与实际顺序相反的文案 / 旧取值。
+
+    这类字符串就是给人读的：没有代码读它，不代表它可以说错。改过一次之后
+    再有人把旧值抄回来，这条会直接红。只看会被打印/落盘的字符串常量，
+    docstring 里引用旧文案作反面例子不算。
+    """
+    banned = (
+        'fuse_then_compensate',
+        '先融合再补偿',
+        '融合后再补偿',
+        '融合后补偿',
+        '融合→补偿完成',
+        ' [70%市场+30%历史]',
+    )
+    for value in _runtime_string_constants():
+        for stale in banned:
+            assert stale not in value, f'字符串常量里残留与实际顺序相反的文案：{value!r}'
+
+
+def test_payload_defaults_do_not_fake_a_weight_for_uncalibrated_matches() -> None:
+    """未校准时 `alpha_market` / `alpha_history` 必须是 None，不许填 0.70/0.30。
+
+    旧默认值会让「没校准的场次」在落盘记录里看起来也用了 70/30，
+    与报告渲染的 `[70%市场+30%历史]` 一起构成假事实。
+    """
+    source = APP_PATH.read_text(encoding='utf-8')
+    assert "'alpha_market': 0.70" not in source
+    assert "'alpha_history': 0.30" not in source
