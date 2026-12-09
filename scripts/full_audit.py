@@ -37,6 +37,7 @@ MODULES = [
     'unified_odds_evaluator',
     'tg_goal_table',
     'score_matrices',
+    'score_matrix_attribution',
     'market_guardrails',
     'okooo_analysis_tabs',
     'live500_board',

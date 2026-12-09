@@ -7800,13 +7800,195 @@ class DeepSeekAnalyzer:
             return '开赛球队：未形成，不补队名。'
         return f"开赛球队：{home or '未形成'} 对 {away or '未形成'}"
 
+    #: `build_system_ml_dual_matrix_pack` 需要的前 15 顺位最少项数。
+    DUAL_MATRIX_MIN_RANKED: ClassVar[int] = 15
+
     @staticmethod
     def build_system_ml_dual_matrix_pack(info: Any) -> dict[str, Any]:
-        return {
+        """两套固定矩阵（市短矩阵 12 项 / 市热矩阵 10 项）的真识别。
+
+        六个键名与顺序是 app 侧 `_review_match_facts` 里那句 `.format(...)`
+        逐字固定的（`app_v84_hermes.py:46484-46499`），**一个都不能改**；
+        需要附带诊断信息时只往 dict 里**加**键（`available` / `missing` /
+        `detail`），不新增 format 占位符。
+
+        ## 两把尺子分名（用户 2026-12-09 的硬约束）
+
+        * **固定矩阵归属**：`score_matrix_attribution.identify_score` 给的纯结构
+          归属（31 项 = 市短 12 + 市热 10 + 缺赔 9），**不看赔率**。
+        * **盘口差归属**：本场 `市均 − 竞彩` 的符号，唯一判据是
+          `DeepSeekAnalyzer.split_hot_short`，本函数不重写也不覆盖它。
+
+        `top8_dominant` 用的是第一把尺子（固定目录），`short_vs_hot` 把两把
+        并列印出来（`固定矩阵归属=` / `盘口差归属=` 两个前缀），读者一眼能看出
+        它们不是同一条判据。本函数**只做归属与统计**：不进权重、不做 veto、
+        不进候选池、不进市热/市短命中分母。
+
+        ## 六字段的取数
+
+        * `top8_dominant`：`info['top15_scores']` 前 8 项按固定目录数市短 / 市热 /
+          缺赔，谁最多写谁（中文名）；平票把并列双方都写出来。
+        * `top8_share_pct`：前 8 项的胜 / 平 / 负占比（`v / 8 × 100`，两位小数）。
+        * `top15_ou_dominant` / `top15_ou_share_pct`：前 15 项总进球 ≤2 为少球、
+          ≥3 为多球（与 `MARKET_GOAL_LOW_MAX` 同一个分界）。
+        * `short_vs_hot`：两把尺子并列——固定矩阵归属（前 8 的目录归属）与
+          盘口差归属（本场 `split_hot_short` 的市短 / 市热 / 边界 / 缺）。
+        * `abs_vs_short_hot`：本场 |Δ|（Δ = 市均 − 竞彩）在**固定矩阵**市短侧与
+          市热侧各自的均值与项数。
+
+        ## 缺源行为（缺源不补造，不许半行）
+
+        缺任何一份源——`top15_scores` 不足 15 项、31 全表有效行不足
+        `THREE_COUNTS_MIN_DIFF_ROWS`、或出现无法归类方向 / 进球档的比分——就
+        **整行** `未形成`：`available=False`、`missing` 点名缺哪一份，六个字段
+        全部保持 `未形成`、占比全 `0.0`。调用方见 `available=False` 直接走既有
+        「两套矩阵识别: 未形成」分支，**不会**印出
+        `占比胜0.00%/平0.00%/负0.00%` 这种假读数：0.00% 是「确实是 0」，
+        不能借给「没数据」用。
+        """
+        out: dict[str, Any] = {
+            'available': False,
+            'missing': [],
             'top8_dominant': '未形成', 'top8_share_pct': {'胜': 0.0, '平': 0.0, '负': 0.0},
             'top15_ou_dominant': '未形成', 'top15_ou_share_pct': {'少球': 0.0, '多球': 0.0},
             'short_vs_hot': '未形成', 'abs_vs_short_hot': '未形成',
         }
+        holder = info if isinstance(info, dict) else {}
+        # 惰性导入：本模块在**类体**里被求值（见 `_market_pool_labels` 的说明），
+        # 顶层 import 会让单文件内嵌顺序多一条隐式依赖。本模块无依赖，惰性即可。
+        import score_matrix_attribution as _sma
+
+        ranked: list[str] = []
+        for item in (holder.get('top15_scores') or []):
+            if isinstance(item, (list, tuple)) and item:
+                score = item[0]
+            elif isinstance(item, dict):
+                score = item.get('score')
+            else:
+                score = item
+            text = _norm_score(score)
+            if text:
+                ranked.append(text)
+
+        missing: list[str] = []
+        need = DeepSeekAnalyzer.DUAL_MATRIX_MIN_RANKED
+        if len(ranked) < need:
+            missing.append(f'top15_scores {len(ranked)}/{need}项')
+
+        rows = DeepSeekAnalyzer._raw_odds_rows(DeepSeekAnalyzer.record_31_pack(holder))
+        valid = [r for r in rows if DeepSeekAnalyzer._row_diff(r) is not None]
+        if len(valid) < THREE_COUNTS_MIN_DIFF_ROWS:
+            missing.append(
+                f'31全表 有效行{len(valid)}/{THREE_COUNTS_MIN_DIFF_ROWS}项'
+            )
+
+        if missing:
+            out['missing'] = missing
+            return out
+
+        top8 = ranked[:8]
+        top15 = ranked[:need]
+        tags8 = [_sma.identify_score(s) for s in top8]
+        bad_dir = [t.score for t in tags8 if t.direction not in ('胜', '平', '负')]
+        buckets = [_goal_bucket_of(s) for s in top15]
+        bad_bucket = [s for s, b in zip(top15, buckets) if b is None]
+        if bad_dir or bad_bucket:
+            if bad_dir:
+                missing.append('前8方向（无法归类：' + '/'.join(bad_dir) + '）')
+            if bad_bucket:
+                missing.append('前15进球档（无法归类：' + '/'.join(bad_bucket) + '）')
+            out['missing'] = missing
+            return out
+
+        # ---- 固定矩阵归属：前 8 的目录归属（不看赔率） -------------------- #
+        type_counts = {'市短': 0, '市热': 0, '缺赔': 0}
+        for tag in tags8:
+            if tag.matrix_type in type_counts:
+                type_counts[tag.matrix_type] += 1
+        unknown8 = len(tags8) - sum(type_counts.values())
+        top_n = max(type_counts.values())
+        leaders = [name for name, count in type_counts.items() if count == top_n]
+        if top_n == 0:
+            # 8 项全部不在 31 项目录：没有「最多」可言，不印一个 0 项并列。
+            dominant = '前8全部不在31项目录'
+        elif len(leaders) == 1:
+            dominant = f'{leaders[0]}{top_n}项'
+        else:
+            dominant = '与'.join(f'{name}{top_n}项' for name in leaders) + '并列'
+        if unknown8 and top_n:
+            dominant += f'（另有{unknown8}项不在31项目录）'
+
+        dir_counts = {'胜': 0, '平': 0, '负': 0}
+        for tag in tags8:
+            dir_counts[tag.direction] += 1
+        top8_share = {
+            key: round(count * 100.0 / len(tags8), 2) for key, count in dir_counts.items()
+        }
+
+        # ---- 前 15 的总进球 少球 / 多球（分界同 MARKET_GOAL_LOW_MAX） ----- #
+        low_buckets = {
+            f'{n}球' for n in range(DeepSeekAnalyzer.MARKET_GOAL_LOW_MAX + 1)
+        }
+        low = sum(1 for bucket in buckets if bucket in low_buckets)
+        high = len(buckets) - low
+        if low == high:
+            ou_dominant = '少球与多球并列'
+        elif low > high:
+            ou_dominant = '少球'
+        else:
+            ou_dominant = '多球'
+        ou_share = {
+            '少球': round(low * 100.0 / len(buckets), 2),
+            '多球': round(high * 100.0 / len(buckets), 2),
+        }
+
+        # ---- 两把尺子并列：固定矩阵归属 vs 盘口差归属 -------------------- #
+        parts = DeepSeekAnalyzer.split_hot_short(rows)
+        short_vs_hot = (
+            '固定矩阵归属=前8市短{}项/市热{}项/缺赔{}项；'
+            '盘口差归属=本场市短{}项/市热{}项/边界{}项/缺{}项'
+        ).format(
+            type_counts['市短'], type_counts['市热'], type_counts['缺赔'],
+            len(parts['short']), len(parts['hot']), len(parts['edge']),
+            len(parts['missing']),
+        )
+
+        # ---- |Δ| 在固定矩阵两侧的对比（|Δ| = |市均 − 竞彩|） ------------- #
+        by_matrix: dict[str, list[float]] = {'市短': [], '市热': []}
+        for row in valid:
+            tag = _sma.identify_score(row.get('score'))
+            if tag.matrix_type in by_matrix:
+                by_matrix[tag.matrix_type].append(abs(DeepSeekAnalyzer._row_diff(row)))
+
+        def _side_line(name: str) -> str:
+            values = by_matrix[name]
+            if not values:
+                # 这一侧本场没有任何有报价项：写清楚是「没有项」，不拿 0.00 顶。
+                return f'{name}侧未形成（0项有报价）'
+            return f'{name}侧{sum(values) / len(values):.2f}（{len(values)}项）'
+
+        abs_vs_short_hot = '固定矩阵归属|Δ|均值：' + _side_line('市短') + ' / ' + _side_line('市热')
+
+        out.update({
+            'available': True,
+            'top8_dominant': dominant,
+            'top8_share_pct': top8_share,
+            'top15_ou_dominant': ou_dominant,
+            'top15_ou_share_pct': ou_share,
+            'short_vs_hot': short_vs_hot,
+            'abs_vs_short_hot': abs_vs_short_hot,
+            'detail': {
+                'top8': top8,
+                'matrix_type_counts': type_counts,
+                'direction_counts': dir_counts,
+                'ou_counts': {'少球': low, '多球': high},
+                'catalog_abs_mean': {
+                    name: (round(sum(values) / len(values), 4) if values else None)
+                    for name, values in by_matrix.items()
+                },
+            },
+        })
+        return out
 
     @staticmethod
     def build_direction_lock_judgment_report(info: Any) -> dict[str, Any]:
