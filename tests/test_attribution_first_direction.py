@@ -291,59 +291,48 @@ def _narrowing_nodes(node: ast.AST) -> list[ast.ListComp]:
     return out
 
 
-def test_the_pool_is_never_narrowed_by_a_lock_direction() -> None:
-    """收窄判据里只许出现 `_direction`（归因/人工锁定下的方向），不许出现锁变量。
+def test_non_operator_lock_never_becomes_the_direction_source() -> None:
+    """源码级守卫：只有 `source == 'operator'` 的锁才允许决定方向。
 
-    旧路径的判据是 `_score_wdl(sc) == _lk_wdl`（直接读锁）。这条把它钉死：任何
-    收窄推导式若按锁方向筛，立即红。
+    这条不变式在引擎时代住在 `run_critical_matrix`，引擎删除后由**仲裁层**
+    （`UnifiedConvergenceArbitrator.arbitrate`）承接，判据一字未变：
+    非 operator 来源的锁必须被清空（`lock_side` / `lock_picks` 置空），
+    只作事实包留痕。
     """
-    node = _run_critical_matrix_node()
-    narrows = _narrowing_nodes(node)
-    assert narrows, '一条收窄推导式都没找到——本守卫会假绿'
-    offenders = [ast.unparse(n) for n in narrows if '_lk_wdl' in ast.unparse(n)]
-    assert offenders == [], f'候选池仍按锁方向收窄（旧路径残留）：{offenders}'
+    source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
+    assert "_lock_operator = _lock_source == 'operator'" in source, (
+        '操作员来源判据不见了：非 operator 的锁会重新变成方向来源')
+    assert 'if _lock_present and not _lock_operator:' in source, (
+        '非 operator 锁的降级分支不见了')
 
 
-def test_the_narrowing_happens_after_the_direction_is_decided() -> None:
-    """AST 顺序守卫：收窄必须在「归因 → 方向」之后。
+def test_attribution_direction_seam_still_exists() -> None:
+    """归因三件套是 v3 方向判别的指定接缝，不许被当孤儿删掉。
 
-    判据是行号：`count_attribution` 与 `attribution_direction` 的调用行必须
-    早于每一条收窄推导式。旧流程的收窄排在 `attribution` 之前，这条会红。
+    引擎删除后它们暂无生产调用者（`run_critical_matrix` 是唯一调用点，已删），
+    但 v3 要在此基础上接管方向判定，所以函数本体必须留着且行为不变。
     """
-    node = _run_critical_matrix_node()
-    decide_lines: list[int] = []
-    for child in ast.walk(node):
-        if (isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)
-                and child.func.attr in ('count_attribution', 'attribution_direction')):
-            decide_lines.append(child.lineno)
-    assert decide_lines, '没有找到归因/方向的调用点——本守卫会假绿'
-    last_decide = max(decide_lines)
-    narrows = _narrowing_nodes(node)
-    assert narrows, '一条收窄推导式都没找到——本守卫会假绿'
-    early = [n.lineno for n in narrows if n.lineno < last_decide]
-    assert early == [], f'候选池在方向定下来之前就被收窄（行号 {early} < {last_decide}）'
+    for name in ('three_way_counts', 'count_attribution', 'attribution_direction'):
+        assert hasattr(DSA, name), f'{name} 不见了——v3 就没有接缝可接'
+    counts = DSA.three_way_counts(['1-0', '2-0', '0-0', '1-1', '0-1'])
+    assert counts == {'胜': 2, '平': 2, '负': 1}, counts
+    attr = DSA.count_attribution(counts, {'胜': 0, '平': 0, '负': 0}, priced=True)
+    assert isinstance(attr, dict) and 'side' in attr, attr
+    decided = DSA.attribution_direction(attr, list(counts), None)
+    assert isinstance(decided, dict) and 'direction' in decided, decided
 
 
-def test_the_dead_count_direction_variable_is_gone_or_used() -> None:
-    """`_count_dir` 这个旧死变量必须要么接上、要么删掉。
+def test_no_dead_direction_variable_left_behind() -> None:
+    """旧死变量 `_count_dir` 必须彻底消失（它曾算完就丢、全仓零读侧）。
 
-    旧代码把它算出来就丢（全仓零读侧）。本轮的实现里它只在方向判定那一段被
-    读写，**绝不**允许它只出现一次赋值。
+    引擎删除后这条链整段不在，所以判据从「要么接上要么删掉」收紧为
+    「生产源码里不许再出现」。
     """
-    lines = [
-        (index, line) for index, line in enumerate(SOURCE.splitlines(), 1)
-        if '_count_dir' in line and not line.strip().startswith('#')
-    ]
-    assert len(lines) >= 2, f'_count_dir 只有一处出现（={lines}），说明它又被算完就丢'
-
-
-def test_the_lock_reader_requires_the_operator_source() -> None:
-    """源码级守卫：只有 `source == 'operator'` 才允许把锁方向当最终方向。"""
-    start = SOURCE.index('def run_critical_matrix')
-    body = SOURCE[start:start + 40000]
-    assert "_operator_lock = _lock_dir if _lock_source == 'operator' else ''" in body, (
-        '操作员来源判据不见了：非 operator 的锁会重新变成方向来源'
-    )
+    for path in ('blade_deepseek_pipeline.py', 'app_v84_hermes.py'):
+        text = (ROOT / path).read_text(encoding='utf-8')
+        hits = [ln for ln in text.splitlines()
+                if '_count_dir' in ln and not ln.strip().startswith('#')]
+        assert hits == [], f'{path} 里仍有 _count_dir：{hits[:3]}'
 
 
 # --------------------------------------------------------------------------- #

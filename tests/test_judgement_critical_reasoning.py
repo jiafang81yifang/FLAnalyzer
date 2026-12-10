@@ -189,7 +189,7 @@ def test_prompt_states_a_criterion_for_each_step(monkeypatch) -> None:
 def test_prompt_keeps_the_engine_as_the_only_score_authority(monkeypatch) -> None:
     """三步推理不许变成「模型自己选比分」：引擎仍是唯一权威。"""
     _instr, whole = _captured_prompt(monkeypatch)
-    assert '五阶绞杀引擎' in whole
+    assert '本场判定' in whole, whole[:2000]
     assert '唯一权威' in whole
     # 报告正文仍要求把引擎那两个比分逐字写出来（对照，不是改写）。
     assert '研判首选比分' in whole and '研判次选比分' in whole
@@ -204,7 +204,10 @@ def _prompt_with_judgement(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         'home': '主队', 'away': '客队',
         'theo_mkt_31_pack': _pack(),
         'final_judgement': _judgement(),
-        'critical_matrix': _engine_result(),
+        # 防守重点现在由 facts 的 `defense_focus` 直接给（原先藏在
+        # `critical_matrix['ctx']` 里，那份引擎结果已删）。生产同形：
+        # app 的 emit 路径会 `_ds_payload.setdefault('defense_focus', ...)`。
+        'defense_focus': 'home_win',
     }
     captured: list[dict[str, str]] = []
 
@@ -243,7 +246,7 @@ def test_contrast_names_actual_scores_from_split_hot_short() -> None:
     """对照里的比分必须与 `split_hot_short` 的读数逐项一致（不另算一份）。"""
     pack = _pack()
     contrast = pipe.build_hot_short_contrast(pack, judgement=_judgement(),
-                                             critical_matrix=_engine_result())
+                                             defense_focus='home_win')
     parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
     assert contrast['hot_scores'] == [str(r['score']) for r in parts['hot']]
     assert contrast['short_scores'] == [str(r['score']) for r in parts['short']]
@@ -258,8 +261,8 @@ def test_contrast_carries_the_defense_focus_into_the_prompt(monkeypatch) -> None
     joined = '\n'.join(facts[CONTRAST])
     assert '庄家防守重点' in joined
     assert '防冷' in joined, joined
-    engine_block = facts.get('五阶绞杀研判') or {}
-    assert engine_block.get('防守重点') == 'home_win'
+    judged_block = facts.get('本场判定') or {}
+    assert judged_block.get('首选比分') == '0-0', judged_block
 
 
 def test_contrast_says_which_direction_must_be_cut() -> None:
@@ -279,8 +282,8 @@ def test_contrast_says_which_direction_must_be_cut() -> None:
 def test_deterministic_chain_writes_all_three_steps_in_chinese() -> None:
     """模型不可用时，正文仍必须有完整三步结论链，且全中文。"""
     contrast = pipe.build_hot_short_contrast(_pack(), judgement=_judgement(),
-                                             critical_matrix=_engine_result())
-    lines = pipe.format_judgement_reasoning_lines(contrast, _judgement(), _engine_result())
+                                             defense_focus='home_win')
+    lines = pipe.format_judgement_reasoning_lines(contrast, _judgement())
     text = '\n'.join(lines)
     for heading in STEPS:
         assert heading in text, f'确定性正文缺 {heading}：\n{text}'
@@ -295,16 +298,15 @@ def test_deterministic_chain_writes_all_three_steps_in_chinese() -> None:
 def test_deterministic_chain_cuts_the_direction_the_engine_defends() -> None:
     """第二步必须落到「某个方向被整体排除」，不是泛泛说一句防守。"""
     contrast = pipe.build_hot_short_contrast(_pack(), judgement=_judgement(),
-                                             critical_matrix=_engine_result())
-    text = '\n'.join(pipe.format_judgement_reasoning_lines(
-        contrast, _judgement(), _engine_result()))
+                                             defense_focus='home_win')
+    text = '\n'.join(pipe.format_judgement_reasoning_lines(contrast, _judgement()))
     assert '负方向是必须被截断的路径' in text, text
 
 
 def test_deterministic_chain_says_no_data_instead_of_inventing_scores() -> None:
     """没有引擎结果时，三步都不许编比分，一律写「无数据（原因：…）」。"""
-    contrast = pipe.build_hot_short_contrast({}, judgement={}, critical_matrix={})
-    text = '\n'.join(pipe.format_judgement_reasoning_lines(contrast, {}, {}))
+    contrast = pipe.build_hot_short_contrast({}, judgement={})
+    text = '\n'.join(pipe.format_judgement_reasoning_lines(contrast, {}))
     for heading in STEPS:
         assert heading in text
     assert text.count('无数据（原因：') >= 3, text
@@ -418,7 +420,13 @@ def _record() -> dict[str, Any]:
         'six_market_mobile': six,
         'lam_h': 1.45, 'lam_a': 1.10,
         'lambda_home': 1.45, 'lambda_away': 1.10,
-        'anomaly_payload': {'critical_matrix': _engine_result()},
+        # 两个比分的唯一出处是仲裁结果（原 `anomaly_payload.critical_matrix`
+        # 已随引擎删除）。判定块只读这一份，补链也从它取比分。
+        'unified_arbitration': {
+            'final_first_score': '0-0', 'final_second_score': '1-1',
+            'final_direction': '平', 'writes_first_score': False,
+        },
+        'defense_focus': 'home_win',
     }
 
 
@@ -529,6 +537,5 @@ def test_engine_untouched_and_split_hot_short_untouched() -> None:
     for marker in (
         'def split_hot_short(rows: list[dict[str, Any]]) -> dict[str, Any]:',
         'def hot_short_diagnostic(pack: Any) -> dict[str, Any]:',
-        'def format_hot_short_diagnostic(pack: Any) -> list[str]:',
     ):
         assert marker in src, marker

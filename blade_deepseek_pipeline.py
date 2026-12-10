@@ -10,7 +10,7 @@ import math
 import re
 import statistics
 from html import escape
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Dict  # noqa: UP035 - `Dict` 是用户给定函数签名的原文写法
 
 # 原先这里的 `JCZQ_MACRO_BAIT_SCORES = {"1-0","0-1","1-1","2-1","1-2"}` 已删除：
 # 一份写死的「宏观诱多比分」清单不构成可复算的判据，已连同它的四处消费点一并删除。
@@ -2949,6 +2949,112 @@ def recognize_cs31_hot_short(rows: Any) -> dict[str, Any]:
 
 #: `s1_counts` 三项计数的最低有效行数：与 31 表识别层的 `CS31_MIN_VALID_ROWS`
 #: 同一个数（15），不另立一个阈值 —— 同一张表「建成了没有」只能有一个判据。
+# --------------------------------------------------------------------------- #
+# 方向锁 × 三项计数 共振校验（用户 2026-12-06 逐字给定的判据）
+#
+# 这段函数、它的全部常数（2.00 / 2.50 / 0.50 / 2 项）、全部文案与全部返回字段名
+# 都是用户原文，一个字不改。**它只读方向锁，不回写方向锁**：返回值里没有
+# `direction_lock` 这个键，调用方也不得据它改写锁。
+#
+# 本仓对它的分工只有两件事，都在这段代码之外：
+#   1. `DeepSeekAnalyzer.build_s1_three_counts` 在调用点**现算** `s1_counts` 的
+#      三项（全仓没有落盘字段叫这三个名字，也不该有第二份）；
+#   2. `DeepSeekAnalyzer.apply_three_counts_pool_strategy` 把 `target_pool_strategy`
+#      翻成对**候选池**的收窄，绝不改任何比分结论、绝不进引擎打分。
+#
+# ruff：下面两处 `Dict[...]` 与顶部那行 `Dict` 导入都是**用户原文**的写法。
+# 本仓一般的写法是内建 `dict[...]`，但那会把「逐字照抄用户给定代码」这件事改掉，
+# 所以按 `critical_matrix_engine.py` 的成例就地豁免这两个规则（只豁免这两行 +
+# 那一行导入，不用文件级开关，免得把将来别处的同类问题一起盖住）。
+# --------------------------------------------------------------------------- #
+def evaluate_three_counts_resonance(
+    direction_lock: str,
+    lambda_ratio: float,
+    s1_counts: Dict[str, Any],  # noqa: UP006 - 用户原文写法，逐字照抄
+    is_draw_inverted: bool = False
+) -> Dict[str, Any]:  # noqa: UP006 - 用户原文写法，逐字照抄
+    """
+    执行"方向锁 × 三项计数"共振校验与波胆加减权判定
+    严格遵守：缺计数不投票、至少两项同向才提示、绝不篡改方向锁
+    """
+    # 1. 缺口阻断校验
+    if s1_counts.get("three_counts_status") != "READY":
+        return {
+            "resonance_level": "BLOCKED",
+            "trigger_review_alert": False,
+            "alert_message": "三项计数未落盘，计票=不投、不补造，保留原方向锁。",
+            "target_pool_strategy": "FALLBACK_LOCK_AND_OU_ONLY",
+            "weight_bonus": 0
+        }
+
+    short_wdl = s1_counts["short_wdl_count"]       # e.g. {"胜": 5, "平": 2, "负": 4}
+    heat15_wdl = s1_counts["top15_heat_wdl_count"] # e.g. {"胜": 8, "平": 3, "负": 4}
+    mean_abs_diff = s1_counts["mean_abs_diff"]     # e.g. 2.45
+
+    # 提取市热前15与市短的主导方向
+    heat_dom = max(heat15_wdl.items(), key=lambda x: x[1])[0]
+    short_dom = max(short_wdl.items(), key=lambda x: x[1])[0]
+
+    # 计算同向信号票数（方向锁本身算1票，热15主导同向+1，市短平局>=2或主导同向+1）
+    same_dir_votes = 1
+    if heat_dom == direction_lock:
+        same_dir_votes += 1
+    if (direction_lock == "平" and short_wdl.get("平", 0) >= 2) or (short_dom == direction_lock):
+        same_dir_votes += 1
+
+    # 2. 分场景判定共振等级与复核提示
+    if direction_lock in ("胜", "负"):
+        if same_dir_votes >= 2 and heat_dom == direction_lock and mean_abs_diff >= 2.00:
+            return {
+                "resonance_level": "STRONG_RESONANCE",
+                "trigger_review_alert": True,
+                "alert_message": f"【正路强共振提示】锁定[{direction_lock}]与市热前15主导同向，均差={mean_abs_diff}高撕裂，优先锁定市热第2~8位波胆。",
+                "target_pool_strategy": "WARM_HEAT_RANK_2_TO_8",
+                "weight_bonus": +35
+            }
+        elif heat_dom != direction_lock and short_dom != direction_lock:
+            return {
+                "resonance_level": "DIVERGENCE_WARNING",
+                "trigger_review_alert": True,
+                "alert_message": f"【高危背离提示】锁定[{direction_lock}]，但市热({heat_dom})与市短({short_dom})均指向反面，不改方向锁，波胆收缩至最小代价小胜。",
+                "target_pool_strategy": "MIN_COST_WIN_ONLY",
+                "weight_bonus": -15
+            }
+        else:
+            return {
+                "resonance_level": "WEAK_SUPPORT",
+                "trigger_review_alert": False,
+                "alert_message": "单向弱共振且未达高撕裂阈值，不触发复核提示，按常规边界执行。",
+                "target_pool_strategy": "STANDARD_LOCK_AND_OU",
+                "weight_bonus": +15
+            }
+
+    else:  # direction_lock == "平"
+        if lambda_ratio < 0.50 and short_wdl.get("平", 0) >= 2 and mean_abs_diff >= 2.50:
+            return {
+                "resonance_level": "DEEP_SHORT_DRAW_RESONANCE",
+                "trigger_review_alert": True,
+                "alert_message": f"【深度市短平局提示】锁定[平]且λ比值={lambda_ratio}<0.5，市短平局={short_wdl['平']}项且均差={mean_abs_diff}，锁定市短位次>=10中高进球平局。",
+                "target_pool_strategy": "DEEP_SHORT_DRAW_RANK_GE_10",
+                "weight_bonus": +45
+            }
+        elif is_draw_inverted or (heat15_wdl.get("平", 0) >= 2):
+            return {
+                "resonance_level": "INVERTED_HEAT_DRAW_RESONANCE",
+                "trigger_review_alert": True,
+                "alert_message": "【赔率倒挂平局提示】市均压低平局赔付，锁定市热序列内平局。",
+                "target_pool_strategy": "HEAT_DRAW_ANCHOR",
+                "weight_bonus": +30
+            }
+        else:
+            return {
+                "resonance_level": "NEUTRAL_DRAW",
+                "trigger_review_alert": False,
+                "alert_message": "平局三项计数未达双项共振阈值，保留方向锁，不触发额外提示。",
+                "target_pool_strategy": "STANDARD_LOCK_AND_OU",
+                "weight_bonus": +10
+            }
+
 THREE_COUNTS_MIN_DIFF_ROWS: int = CS31_MIN_VALID_ROWS
 
 
