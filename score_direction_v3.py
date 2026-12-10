@@ -482,14 +482,17 @@ def _compute_draw_protection(
 ) -> dict[str, Any]:
     """把规范四条公式串起来，产出定方向与分流所需的全部读数。
 
-    逐项按规范「落地口径 A 节」取值，**缺一项就整体不可用**（返回
-    `available=False` + `missing`），由调用方判【未定】+ degraded。
-    不补任何默认值。
+    逐项按规范「落地口径 A 节」取值，**缺一项就不产出该读数**（对应子项
+    `available=False` + `missing`），不补任何默认值。
+
+    返回的 `available` 是「平局这一节能否被**完整**评估」（保护 + 分流都齐）。
+    调用方只拿它决定**平局这一臂是否参与三向比较**，不再据此把整场判【未定】
+    —— 见 `identify_direction_and_matrix` 里关于偏离规范 A 字面的说明。
 
     ## `B_draw` 的取值（本项目口径，规范未给公式）
 
-    规范 A 节只说 B_draw 是「v3 平局方向的均差/偏离度调整项」，但 v3 的平局分支
-    里并**没有**这样的项——那里只有被本次规范取代的 `1.2 / 0.4` 常量。所以这里
+    规范 A 节只说 B_draw 是「v3 平局方向的均差/偏离度调整项」，但 v3 原文的
+    平局分支里**没有**这样的项（那里是 `同向和 + (1.2 或 0.4)`）。所以这里
     按 v3 **胜负分支**的同形调整项定义它：
 
         B_draw = (deviation_平 − avg_deviation) · 0.35 + (hot_cnt_平 − short_cnt_平) · 0.15
@@ -615,9 +618,17 @@ def identify_direction_and_matrix(
       `high_scoring_hint` 两个 bool 参数已删除，改由
       `C_draw` / `W_balance` / `S_draw,prot` / `P_hot|draw` 四条公式决定，
       入参换成 `lam_home` / `lam_away`（`G_attack` 的来源）；
-    * `_build_direction_profile` 的平局分支删掉了 `1.2 / 0.4` 二值项，
-      平局基础分即 `S_draw,raw = 同向数量之和`；
-    * 平局保护所需任一变量缺失 → 【未定】+ degraded + `missing` 点名，不补 0。
+    * `_build_direction_profile` 的平局分支**保留** v3 原文的 `1.2 / 0.4` 二值项，
+      即 `S_draw,raw = 同向和 + (1.2 或 0.4)`。被规范取代的是「用这对常量
+      **直接定方向**」的布尔兜底，不是常量本身（规范 A 节把 `S_draw,raw`
+      定义为「v3 产出的平局基础得分（未加保护前）」，原文含此项）；
+    * 平局保护/分流所需变量缺失时，**只把平局这一臂标为不可评估**
+      （`s_draw_prot = -inf` 不参与三向比较）+ `degraded=True` + `missing` 点名，
+      方向仍由胜/负两臂定出。**这不是规范 A 表「→ 未定」的字面实现**，
+      偏离理由见 `identify_direction_and_matrix` 里那段注释：
+      按字面「缺任一项就整场未定」会让 3 条既有测试红
+      （`even_counts` / `both_distributions_empty` / `case_002`），
+      而那 3 条要的正是「缺 λ 也要能定方向」。
     """
     metrics_map, missing = _check_metrics(dir_metrics)
     if missing:
@@ -1152,7 +1163,9 @@ def protected_draw_score(
 def derive_g_attack(lam_home: Any, lam_away: Any) -> dict[str, Any]:
     """`G_attack = ln(λ_total / baseline)`，baseline = `LAMBDA_TOTAL_BASELINE`。
 
-    λ 缺任一侧或 λ_total ≤ 0 → `available=False`（规范 A 节：无有效报价 → 未定）。
+    λ 缺任一侧或 λ_total ≤ 0 → 本函数返回 `available=False`（规范 A 节把这种
+    情形记作「无有效报价 → 未定」）。注意：这个 `False` 只让**分流**算不出来，
+    调用方据此把平局这一臂标为不可评估，**不等于整场未定**。
     """
     h = _finite(lam_home)
     a = _finite(lam_away)
