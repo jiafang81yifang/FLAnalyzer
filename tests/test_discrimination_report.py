@@ -1350,7 +1350,7 @@ def _single_file_env() -> dict[str, str]:
 
 
 def test_new_module_and_its_dependency_are_in_both_MODULES_lists() -> None:
-    """两个模块名都必须在两处 `MODULES` 清单里（漏一处就是单文件版缺模块）。"""
+    """模块名必须在 `build_single_file.MODULES` 里，且 full_audit 推导出的期望集合也含它们。"""
     import sys as _sys
 
     _sys.path.insert(0, str(ROOT / 'scripts'))
@@ -1365,10 +1365,18 @@ def test_new_module_and_its_dependency_are_in_both_MODULES_lists() -> None:
     for name in required:
         assert name in build_single_file.MODULES, f'build_single_file.MODULES 缺 {name}'
 
-    audit_source = (ROOT / 'scripts' / 'full_audit.py').read_text(encoding='utf-8')
-    block = audit_source.split('MODULES = [', 1)[1].split(']', 1)[0]
+    # full_audit 不再有第二份手写清单，期望集合从 build_single_file.MODULES 同源推导；
+    # 这里核对推导结果确实含这几个名字（且推导没有退回 payload）。
+    import importlib.util as _ilu
+
+    spec = _ilu.spec_from_file_location('_full_audit_for_modules', ROOT / 'scripts' / 'full_audit.py')
+    assert spec is not None and spec.loader is not None
+    full_audit = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(full_audit)
+    derived, error = full_audit.expected_modules(ROOT)
+    assert not error, error
     for name in required:
-        assert f"'{name}'" in block, f'full_audit.MODULES 缺 {name}'
+        assert name in derived, f'full_audit 推导出的期望集合缺 {name}'
 
 
 def test_single_file_loads_our_module_in_an_isolated_dir(tmp_path: Any) -> None:

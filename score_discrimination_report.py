@@ -231,11 +231,10 @@ def direction_metrics(rows: Any) -> dict[str, Any]:
 #: 数据导出」直接冲突，已整体删除（含那个 0.35 常量与「与 v3 同一个数」的注解——
 #: 渲染层不该有自己对阈值的判断依据）。
 #:
-#: 现在的唯一来源是判别模块自己：
-#: `score_direction_v3.derive_draw_balance_hint()` / `derive_high_scoring_hint()`，
-#: 两条阈值的取值与标定分布都写在该模块的常量注释里；`identify_direction_and_matrix()`
-#: 也**不再收这两个布尔**，改收 `lam_home` / `lam_away`，由模块内部算 `G_attack`
-#: 与 `P_hot|draw`。
+#: 现在的唯一来源是判别模块自己：`score_direction_v3` 已删掉布尔 hint，
+#: `identify_direction_and_matrix()` 不收布尔，改收 `lam_home` / `lam_away`，由模块
+#: 内部按连续数学四式算平局保护、`G_attack` 与 `P_hot|draw`，参数标定写在该模块的
+#: 常量注释里。
 #:
 #: 渲染层只读 `res.hints['draw_protection']` 里模块算好的数，一个阈值都不重复定义。
 
