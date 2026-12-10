@@ -2504,6 +2504,70 @@ def _score_wdl(score: Any) -> str:
     return '胜' if h > a else ('平' if h == a else '负')
 
 
+def _build_attribution_profile(v3_result: Any, v3_bundle: Any) -> dict[str, Any]:
+    """v3 §5 的只读剖析块：per-direction 只数 / 和 / 均值 / 结构标签 + 侧别倾向。
+
+    ## 只读契约
+
+    这份数据**只进报告与落盘**：不进候选池、不进权重、不做 veto。
+    它的消费点只有 `format_*` 与 payload，任何把它接进决策的改动都应被视为
+    违反 v3 §5。
+
+    ## 结构标签
+
+    用 v3 自己的 `direction_profile`（原文 `_build_direction_profile` 的产物）
+    作主标签；另给一个二元标签 `structure`：`abs_mean` 不高于三向均值的记
+    `偏离小·结构稳`，否则记 `折让/偏离大·结构分化`。这个二元标签是**本项目口径**
+    （v3 原文没有这一项），只为报告可读性，不参与任何判定。
+    """
+    res = v3_result
+    bundle = v3_bundle if isinstance(v3_bundle, dict) else {}
+    if res is None:
+        return {
+            'available': False,
+            'reason': str(bundle.get('reason') or 'v3 未产出结果'),
+            'per_direction': {},
+            'side_tendency': {},
+        }
+    assessments = getattr(res, 'direction_assessments', None) or {}
+    devs = [
+        float((assessments.get(d) or {}).get('deviation', 0.0) or 0.0)
+        for d in ('胜', '平', '负')
+    ]
+    dev_total = sum(devs)
+    mean_dev = dev_total / len(devs) if devs else 0.0
+    per_direction: dict[str, dict[str, Any]] = {}
+    for d in ('胜', '平', '负'):
+        a = assessments.get(d) or {}
+        abs_mean = float(a.get('deviation', 0.0) or 0.0)
+        per_direction[d] = {
+            'short_count': int(a.get('short_count', 0) or 0),
+            'hot_count': int(a.get('hot_count', 0) or 0),
+            'combined_sum': int(a.get('combined_count', 0) or 0),
+            'signed_mean': round(float(a.get('signed_diff', 0.0) or 0.0), 6),
+            'abs_mean': round(abs_mean, 6),
+            'direction_profile': str(a.get('direction_profile') or ''),
+            'structure': ('偏离小·结构稳' if abs_mean <= mean_dev
+                          else '折让/偏离大·结构分化'),
+            'score_for_direction': round(float(a.get('score_for_direction', 0.0) or 0.0), 6),
+        }
+    return {
+        'available': True,
+        'degraded': bool(getattr(res, 'degraded', False)),
+        'mean_deviation': round(mean_dev, 6),
+        'per_direction': per_direction,
+        # 侧别倾向是**方向的下游读数**（C-4）：只读、不回写方向、不改候选。
+        'side_tendency': {
+            'direction': str(getattr(res, 'predicted_direction', '') or ''),
+            'likely_matrix': str(getattr(res, 'likely_matrix', '') or ''),
+            'reason': str(getattr(res, 'matrix_reason', '') or ''),
+            'draw_sub_pool': (list(res.draw_sub_pool) if getattr(res, 'draw_sub_pool', None) else None),
+        },
+        'matrix_comparison': dict(getattr(res, 'matrix_comparison', None) or {}),
+        'read_only_note': '本块只读：不进候选、不进权重、不做 veto（v3 §5）',
+    }
+
+
 def _fmt_bonus(value: Any) -> str:
     """权重增减的展示写法：整数带符号（`+35` / `-15` / `0`），缺值写「无」。
 
@@ -6835,16 +6899,13 @@ class DeepSeekAnalyzer:
 
             _v3_mats = _v3mod.per_match_matrices(_full_rows)
             _v3_dm = _v3mod.per_match_dir_metrics(_full_rows)
-            _v3_dh = _v3mod.derive_draw_balance_hint(_v3_dm['metrics'])
-            _v3_hh = _v3mod.derive_high_scoring_hint(
-                kwargs.get('lam_home'), kwargs.get('lam_away'))
             if _v3_mats['available']:
                 _v3_result = _v3mod.identify_direction_and_matrix(
                     dir_metrics=_v3_dm['metrics'],
                     short_matrix=_v3_mats['short'],
                     hot_matrix=_v3_mats['hot'],
-                    draw_balance_hint=bool(_v3_dh['value']),
-                    high_scoring_hint=bool(_v3_hh['value']),
+                    lam_home=kwargs.get('lam_home'),
+                    lam_away=kwargs.get('lam_away'),
                 )
             _v3 = {
                 'available': bool(_v3_result),
@@ -6869,8 +6930,16 @@ class DeepSeekAnalyzer:
             if _v3_dir == getattr(_v3mod, 'DIRECTION_UNDECIDED', '未定'):
                 _v3_dir = ''
         # 平局分组（整组二元组）交给规则层消费，**不缩成单点**。
-        if _v3_result is not None and _v3_result.draw_sub_pool:
-            ctx_dict['draw_sub_pool'] = list(_v3_result.draw_sub_pool)
+        #
+        # **不许写进 `ctx_dict`**：`ctx_dict` 会被 `MatchContextV2(**run_ctx)` 展开成
+        # 关键字参数，而 dataclass 没有 `draw_sub_pool` 字段——实测直接
+        # `TypeError: MatchContextV2.__init__() got an unexpected keyword argument`，
+        # 整场引擎结果变成 `ctx_build_failed`。所以只留在局部，稍后经
+        # `odds_ctx` 传给规则层。
+        _draw_sub_pool: list[str] = (
+            list(_v3_result.draw_sub_pool)
+            if _v3_result is not None and _v3_result.draw_sub_pool else []
+        )
         # 方向一律走既有 `attribution_direction`：归因侧头向 → 只数相抵时按
         # `pool_direction_mass` 的确定性兜底 → 缺源/都给不出时**不指定方向**。
         # 这里不另造一套方向判据（两套判据迟早给出两个方向）。
@@ -7492,6 +7561,9 @@ class DeepSeekAnalyzer:
                             for sc in _survivors
                         },
                         'probs': run_ctx.get('poisson_probs') or {},
+                        # 平局分组（整组二元组）：由 v3 产出、经此传给规则层。
+                        # 不进 `ctx_dict`，否则会让 `MatchContextV2(**run_ctx)` 抛 TypeError。
+                        'draw_sub_pool': list(_draw_sub_pool) or None,
                         'expected_total_goals': (
                             float(kwargs['lam_home']) + float(kwargs['lam_away'])
                             if kwargs.get('lam_home') is not None
@@ -7655,6 +7727,10 @@ class DeepSeekAnalyzer:
                 'replaced_engine_primary': _rule_layer.get('replaced_engine_primary') or '',
                 'error': _rule_layer.get('error') or '',
             },
+            # ---- v3 §5：只读剖析块 --------------------------------------
+            # per-direction 只数 / hot / short / 和 / signed_mean / abs_mean /
+            # 结构标签 + side_tendency。**只读**：不进候选、不进权重、不做 veto。
+            'attribution_profile': _build_attribution_profile(_v3_result, _v3),
             'missing': missing,
             'empty_groups': list(built.get('empty_groups') or []),
             'disabled_stages': disabled,

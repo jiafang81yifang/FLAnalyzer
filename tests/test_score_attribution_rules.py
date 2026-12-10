@@ -244,9 +244,12 @@ def test_draw_direction_only_offers_the_scores_from_the_given_group() -> None:
 def test_draw_direction_without_a_group_does_not_invent_low_draws() -> None:
     """方向=平但没有 `draw_sub_pool` 时，不许自己塞 0-0/1-1。"""
     out = R.decide_attribution(['0-0', '1-1', '2-2'], head_direction='平')
-    picked = [c['score'] for c in out['candidates']]
     # 这些比分只能以「留存」身份出现在后面，不能作为平局专项候选。
-    assert not any(c['rule'] == 'D-3' for c in out['candidates']), out['candidates']
+    # 逐条钉住实际规则集，而不是「不含 D-3」这种真空断言（v3 下 D-3 只在
+    # 拿到 `draw_sub_pool` 时才可能挂上，无条件否定它永远是绿的）。
+    assert [c['rule'] for c in out['candidates']] == ['留存', '留存', '留存'], (
+        f"没有 draw_sub_pool 却给这些比分挂了专项规则：{[c['rule'] for c in out['candidates']]}"
+    )
     assert out['draw_tendency']['scores'] == []
 
 

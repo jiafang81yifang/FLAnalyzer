@@ -1,30 +1,21 @@
-"""v3 判别逻辑的 sweep 分布统计（原 D-2 标定脚本的替代）。
+"""v3 判别逻辑 + 平局专项保护的 sweep 分布统计。
 
-## 为什么重写
+## 口径
 
-旧版本量的是 D-2 的单侧 gap 口径，那套已按 v3 整条删除（`D2_GAP_MAX` /
-`_parallel_draw` 全仓零命中）。本脚本改为统计 v3 五类分布：
+`sweep_1000` 是**合成用例**（λ × OU × 亚盘 × 31 表形状 × 锁态），不带赛后真值。
+因此「hint 触发中实际为平的比例」「实际为平但未触发」这两类真实召回/误报
+**在这批数据上无法计算**。本脚本只给它能回答的：
 
-1. `combined_sum` 三向（证明它不是恒定 9/4/9，并说明全 31 有价时恒为 13/5/13）；
-2. 判出方向分布（胜/平/负/未定）；
-3. `likely_matrix` 分布（市热/市短/未定）；
+1. `combined_sum` 三向分布（并单独点出零信息组）；
+2. 判出方向分布（胜/平/负/未定，未定再分零信息与指标缺失）；
+3. `likely_matrix` 分布；
 4. `draw_sub_pool` 分布（高平/低平/None）；
-5. hint 触发数，以及「若把 hint 关掉会判成什么」的交叉表。
+5. 平局专项保护的读数分布：`C_draw` / `W_balance` / `S_draw,prot` / 反超竞争方向的比例；
+6. `P_hot|draw` 分布与高低平分流比例；
+7. `HEAD_FORCE` 触发率。
 
-另保留 `HEAD_FORCE`（头部强制入池）的触发率——那一层仍在生产使用。
-
-## 一个必须写明的口径限制
-
-`sweep_1000` 是**合成用例（λ × OU × 亚盘 × 31 表形状 × 锁态），不带赛后真值**。
-因此「hint 触发中实际为平的比例」「实际为平但未触发」这两项**在这批数据上
-无法计算**——那需要真实完场比分。本脚本给出的是它能回答的部分：
-
-* hint 触发率；
-* hint 触发时，若**关掉 hint** 会判成什么（胜/负各多少）——即 hint 的
-  「翻转量」，这是「hint 到底有没有起作用」的直接证据；
-* hint 未触发时判成平的有多少。
-
-真实召回/误报需要赛后数据，本脚本不伪造。
+**旧布尔 hint 的对照不在这里做**：那要跑 `d1be3ab` 那棵树（本脚本没有旧实现）。
+同语料、同确定性网格下两侧各跑一次，才是可比的对照。
 
 用法：
     python scripts/calibrate_thresholds.py [--cases 1000] [--json out.json]
@@ -61,13 +52,20 @@ def _dist(counter: Counter, total: int) -> dict[str, str]:
     }
 
 
-def _head_force_rates(cases: int) -> dict:
-    """HEAD_FORCE 的规则触发率：补池后候选池成员是否真的变了。
+def _q(values: list[float], p: float) -> float:
+    s = sorted(values)
+    k = (len(s) - 1) * p
+    f = int(k)
+    c = min(f + 1, len(s) - 1)
+    return s[f] + (s[c] - s[f]) * (k - f)
 
-    指标不是「`head_force_scores` 返回了不在池里的项」——那个条件在 `all_equal`
-    表形下近乎恒真（sweep 网格 25% 是这种表），会把「表形造成的不在池」算成
-    「规则在起作用」。
-    """
+
+def _qs(values: list[float], ps=(.05, .25, .50, .75, .95)) -> dict:
+    return {f'p{int(p * 100)}': round(_q(values, p), 4) for p in ps} if values else {}
+
+
+def _head_force_rates(cases: int) -> dict:
+    """HEAD_FORCE 的规则触发率：补池后候选池成员是否真的变了。"""
     out = {}
     for n in (3, 4, 6, 8):
         fired = 0
@@ -104,7 +102,7 @@ def _head_force_rates(cases: int) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description='v3 判别逻辑 sweep 分布')
+    parser = argparse.ArgumentParser(description='v3 判别逻辑 + 平局保护 sweep 分布')
     parser.add_argument('--cases', type=int, default=1000)
     parser.add_argument('--json', type=str, default='')
     args = parser.parse_args(argv)
@@ -113,11 +111,21 @@ def main(argv: list[str] | None = None) -> int:
     direction: Counter = Counter()
     matrix: Counter = Counter()
     pool: Counter = Counter()
-    hint_would_be: Counter = Counter()
-    hint_fired = 0
-    no_hint_draw = 0
+    zero_info_would_be: Counter = Counter()
     unformed = 0
     total = 0
+    zero_info = 0
+    missing_metrics = 0
+
+    c_draws: list[float] = []
+    w_bals: list[float] = []
+    s_prots: list[float] = []
+    s_competing: list[float] = []
+    beat_competing = 0
+    p_hots: list[float] = []
+    high_draw = 0
+    low_draw = 0
+    draw_total = 0
 
     for index in range(args.cases):
         case = sweep._pick(index)
@@ -131,41 +139,92 @@ def main(argv: list[str] | None = None) -> int:
         cmp = v3.compare_short_vs_hot_counts(mats['short'], mats['hot'])
         combined[tuple(cmp[d]['combined_sum'] for d in ('胜', '平', '负'))] += 1
 
-        dh = v3.derive_draw_balance_hint(dm['metrics'])
-        hh = v3.derive_high_scoring_hint(case.lam_h, case.lam_a)
-        res = v3.identify_direction_and_matrix(
-            dir_metrics=dm['metrics'], short_matrix=mats['short'], hot_matrix=mats['hot'],
-            draw_balance_hint=bool(dh['value']), high_scoring_hint=bool(hh['value']),
+        _zero = (
+            all(d in dm['metrics'] for d in ('胜', '平', '负'))
+            and all(
+                cmp[d]['combined_sum'] == 0
+                and dm['metrics'][d]['signed_diff'] == 0.0
+                and dm['metrics'][d]['deviation'] == 0.0
+                for d in ('胜', '平', '负')
+            )
         )
-        if res.predicted_direction == v3.DIRECTION_UNDECIDED:
+        if _zero:
+            zero_info += 1
+            # 复现「零信息若不短路」的行为：三向默认分取最大（被删的 1.2/0.4 决定）。
+            _avg = sum(dm['metrics'][d]['deviation'] for d in ('胜', '平', '负')) / 3
+            _scores = {
+                d: v3._build_direction_profile(
+                    direction=d,
+                    short_cnt=cmp[d]['short_count'], hot_cnt=cmp[d]['hot_count'],
+                    signed_diff=dm['metrics'][d]['signed_diff'],
+                    deviation=dm['metrics'][d]['deviation'],
+                    avg_deviation=_avg,
+                )[1]
+                for d in ('胜', '平', '负')
+            }
+            zero_info_would_be[max(_scores, key=lambda d: _scores[d])] += 1
+
+        res = v3.evaluate_match_direction(
+            rows, lam_home=case.lam_h, lam_away=case.lam_a)
+
+        dp = res.get('draw_protection') or {}
+        if dp.get('available'):
+            sc = dp.get('scarcity') or {}
+            bal = dp.get('balance') or {}
+            prot = dp.get('protected') or {}
+            sp = dp.get('split') or {}
+            if sc.get('c_draw') is not None:
+                c_draws.append(float(sc['c_draw']))
+            if bal.get('w_balance') is not None:
+                w_bals.append(float(bal['w_balance']))
+            if prot.get('s_draw_prot') is not None:
+                s_prots.append(float(prot['s_draw_prot']))
+            if sp.get('p_hot_draw') is not None:
+                p_hots.append(float(sp['p_hot_draw']))
+            scores = {
+                d: float((res.get('direction_assessments') or {}).get(d, {})
+                         .get('score_for_direction', 0.0) or 0.0)
+                for d in ('胜', '负')
+            }
+            if scores:
+                comp = max(scores.values())
+                s_competing.append(comp)
+                if prot.get('s_draw_prot') is not None and float(prot['s_draw_prot']) > comp:
+                    beat_competing += 1
+
+        if res['predicted_direction'] == v3.DIRECTION_UNDECIDED:
             unformed += 1
-            direction['未定(指标缺失)'] += 1
+            if _zero:
+                direction['未定(零信息)'] += 1
+            else:
+                missing_metrics += 1
+                direction['未定(指标缺失)'] += 1
             continue
-        direction[res.predicted_direction] += 1
-        matrix[res.likely_matrix] += 1
-        if res.draw_sub_pool is None:
+        direction[res['predicted_direction']] += 1
+        matrix[res['likely_matrix']] += 1
+        if res['draw_sub_pool'] is None:
             pool['None'] += 1
-        elif res.draw_sub_pool == ['2-2', '3-3']:
+        elif res['draw_sub_pool'] == ['2-2', '3-3']:
             pool['高平 2-2/3-3'] += 1
         else:
             pool['低平 0-0/1-1'] += 1
 
-        if dh['value']:
-            hint_fired += 1
-            off = v3.identify_direction_and_matrix(
-                dir_metrics=dm['metrics'], short_matrix=mats['short'], hot_matrix=mats['hot'],
-                draw_balance_hint=False, high_scoring_hint=bool(hh['value']),
-            )
-            hint_would_be[off.predicted_direction] += 1
-        elif res.predicted_direction == '平':
-            no_hint_draw += 1
+        if res['predicted_direction'] == '平':
+            draw_total += 1
+            if res['draw_sub_pool'] == ['2-2', '3-3']:
+                high_draw += 1
+            elif res['draw_sub_pool'] == ['0-0', '1-1']:
+                low_draw += 1
 
     print('=' * 78)
-    print(f'样本：{args.cases} 组，可用（有价）{total} 组，指标缺失 {unformed} 组')
+    print(f'样本：{args.cases} 组，可用（有价）{total} 组，判「未定」{unformed} 组'
+          f'（零信息 {zero_info} / 指标缺失 {missing_metrics}）')
     print('=' * 78)
     print('1) combined_sum 三向分布（胜/平/负）：')
     for k, v in _dist(combined, total).items():
         print(f'   {k}: {v}')
+    print('   注：恒等式 `同向之和 = 目录项数 − 缺赔/同价项数` 只在**有信息**子集成立；'
+          '零信息组的 (0,0,0) 是 31 项全落 edge，不是同一回事。')
     print()
     print('2) 判出方向分布：')
     for k, v in _dist(direction, total).items():
@@ -179,15 +238,30 @@ def main(argv: list[str] | None = None) -> int:
     for k, v in _dist(pool, total).items():
         print(f'   {k}: {v}')
     print()
-    rate = hint_fired / total * 100 if total else 0
-    print('5) draw_balance_hint 触发：')
-    print(f'   触发 {hint_fired} / {total} = {rate:.2f}%')
-    print('   触发时**关掉 hint** 会判成：')
-    for k, v in _dist(hint_would_be, hint_fired).items():
-        print(f'     {k}: {v}')
-    print(f'   未触发却判成平：{no_hint_draw} 组')
+    print('5) 平局专项保护读数：')
+    print(f'   C_draw   分位: {_qs(c_draws)}')
+    print(f'   W_balance分位: {_qs(w_bals)}')
+    print(f'   S_draw,prot 分位: {_qs(s_prots)}')
+    print(f'   竞争方向得分 分位: {_qs(s_competing)}')
+    n_dp = len(s_prots)
+    print(f'   S_draw,prot > 竞争方向得分（可反超）: {beat_competing}/{n_dp} = '
+          f'{beat_competing / n_dp * 100:.2f}%' if n_dp else '   无可算样本')
     print()
-    print('6) HEAD_FORCE 触发率（补池后池成员真的变了）：')
+    print('6) 平局分流（P_hot|draw）：')
+    print(f'   P_hot|draw 分位: {_qs(p_hots)}')
+    print(f'   高平(≥0.5) {high_draw} / 低平 {low_draw} / 判平合计 {draw_total}')
+    if draw_total:
+        print(f'   高平占比 {high_draw / draw_total * 100:.2f}%，'
+              f'低平占比 {low_draw / draw_total * 100:.2f}%')
+    print()
+    print('7) 零信息场次（规范 B 节短路命中）：')
+    _zi_pct = f'{zero_info / total * 100:.2f}%' if total else 'n/a'
+    print(f'   {zero_info} / {total} 组（{_zi_pct}）')
+    print('   若不短路、让已删的 `1.2/0.4` 常量决定，这批会判成：')
+    for k, v in _dist(zero_info_would_be, zero_info).items():
+        print(f'     {k}: {v}')
+    print()
+    print('8) HEAD_FORCE 触发率（补池后池成员真的变了）：')
     for n, stat in _head_force_rates(args.cases).items():
         print(f"   前 {n} 位: {stat['fired']:4}/{stat['cases']} → {stat['rate_pct']:5.2f}%"
               f"（补池时平均补 {stat['avg_added_when_fired']} 项）")
@@ -197,12 +271,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         Path(args.json).write_text(json.dumps({
             'cases': args.cases, 'usable': total, 'unformed': unformed,
+            'zero_info': zero_info, 'missing_metrics': missing_metrics,
             'combined_sum': {str(k): v for k, v in combined.items()},
             'direction': dict(direction), 'likely_matrix': dict(matrix),
             'draw_sub_pool': dict(pool),
-            'hint_fired': hint_fired, 'hint_rate_pct': round(rate, 2),
-            'hint_would_be': dict(hint_would_be),
-            'no_hint_draw': no_hint_draw,
+            'c_draw_quantiles': _qs(c_draws),
+            'w_balance_quantiles': _qs(w_bals),
+            's_draw_prot_quantiles': _qs(s_prots),
+            'competing_quantiles': _qs(s_competing),
+            'beat_competing': beat_competing, 'draw_protection_n': n_dp,
+            'p_hot_quantiles': _qs(p_hots),
+            'high_draw': high_draw, 'low_draw': low_draw, 'draw_total': draw_total,
+            'zero_info_would_be': dict(zero_info_would_be),
         }, ensure_ascii=False, indent=2), encoding='utf-8')
         print(f'\n已写入 {args.json}')
     return 0

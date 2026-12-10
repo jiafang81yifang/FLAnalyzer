@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import importlib
 import io
 import sys
@@ -365,30 +366,98 @@ def test_rule_layer_does_not_take_over_when_direction_is_unformed() -> None:
         assert not layer.get('ranked'), f'方向未形成却接管了：{layer}'
 
 
-def test_reader_block_names_both_rankings_separately() -> None:
+def _run_case(index: int) -> dict:
+    case = sweep._pick(index)
+    pack = sweep._pack(case)
+    probs = dict(sweep._raw_probability_vector(case))
+    with contextlib.redirect_stdout(io.StringIO()):
+        return DSA.run_critical_matrix(
+            pack=pack, poisson_probs=probs, ou_line=2.5, over_odds=1.90,
+            max_exposure_dir='neutral', hot_score='', defense_focus='neutral',
+        )
+
+
+@functools.lru_cache(maxsize=1)
+def _reader_block_survey() -> tuple[tuple[int, bool, object], ...]:
+    """样本普查：每组「规则层是否接管」+「闸门是否换位」。
+
+    返回 `(index, rule_layer_formed, demoted)` 三元组。参数化与下面的覆盖守卫
+    共用同一份普查，避免两处各算一遍、各说一套。
+    """
+    rows: list[tuple[int, bool, object]] = []
+    for index in range(SAMPLE_CASES):
+        out = _run_case(index)
+        formed = bool((out.get('rule_layer') or {}).get('ranked_scores'))
+        demoted = (out.get('plausibility_gate') or {}).get('demoted')
+        rows.append((index, formed, demoted if formed else None))
+    return tuple(rows)
+
+
+#: 规则层接管的组才是本条测试的有效样本（方向未形成的由上面那条专门覆盖）。
+_READER_BLOCK_IDS = [f'case{i}' for i, formed, _ in _reader_block_survey() if formed]
+
+
+def test_reader_block_sample_covers_both_gate_branches() -> None:
+    """样本必须**同时**含「换位」与「未换位」两组，否则下面那条会退化成单支假绿。
+
+    这条是 2026-12-10 回归的直接教训：`test_reader_block_names_both_rankings_separately`
+    原先只取 case#3，而无条件断言 `完整推演排序 == 完整推演排序_raw`。一旦该组
+    发生合法闸门换位（`demoted='0-2' / promoted='0-1'`），断言就红——**测试写错了**，
+    不是代码错。改成两支都断言之后，这里再钉住样本确实覆盖两支，防止有人把
+    换位样本从参数化里删掉、让另一支失去检查对象。
+    """
+    survey = _reader_block_survey()
+    formed = [r for r in survey if r[1]]
+    swapped = [r[0] for r in formed if r[2]]
+    steady = [r[0] for r in formed if not r[2]]
+    assert len(formed) >= 20, f'规则层接管样本只有 {len(formed)} 组，本条测试会假绿'
+    assert swapped, '样本里没有一组发生闸门换位——换位分支无从覆盖'
+    assert steady, '样本里没有一组未换位——等值分支无从覆盖'
+
+
+@pytest.mark.parametrize('index', [int(i[4:]) for i in _READER_BLOCK_IDS], ids=_READER_BLOCK_IDS)
+def test_reader_block_names_both_rankings_separately(index: int) -> None:
     """约束 2：读者可见块必须把两个排序**分名**写出。
 
     `完整推演排序` 是引擎原始推演（审计用、永不改），`规则层排序` 是最终决策序。
     读者不能把前者误读成结论；也不许把前者删掉或改名糊过去。
+
+    **两份排序的关系分两支断言**（闸门换位是既有合法行为，不是规则层改写）：
+
+      * 闸门没换位（`plausibility_gate.demoted` 为空）→ 逐位相同；
+      * 闸门换过位 → 只允许「promoted 提到首位 + 其余保持原相对次序」这一个置换，
+        公式与 `test_rule_layer_never_rewrites_the_engine_ranking` 共用。
+
+    2026-12-10 修正：原实现只取 case#3 且无条件要求逐位相同，在该组发生合法换位
+    后变红。当时若把断言直接放宽（或翻成「长度相等」）就会丢掉「规则层不许借闸门
+    之名改写排序」这条守卫，所以两条分支都保留。
     """
-    case = sweep._pick(3)
-    pack = sweep._pack(case)
-    probs = dict(sweep._raw_probability_vector(case))
-    if not probs:
-        pytest.skip('该组无概率向量')
-    with contextlib.redirect_stdout(io.StringIO()):
-        out = DSA.run_critical_matrix(
-            pack=pack, poisson_probs=probs, ou_line=2.5, over_odds=1.90,
-            max_exposure_dir='neutral', hot_score='', defense_focus='neutral',
-        )
-    if not (out.get('rule_layer') or {}).get('ranked_scores'):
+    out = _run_case(index)
+    layer = out.get('rule_layer') or {}
+    if not layer.get('ranked_scores'):
         pytest.skip('该组方向未形成，规则层不接管（另一条测试已覆盖）')
     with contextlib.redirect_stdout(io.StringIO()):
         text = '\n'.join(DSA.format_critical_matrix_tg_lines(out))
     assert '规则层排序（最终决策序）' in text, text[-2000:]
     # 引擎原始推演仍必须存在（不许删掉或改名糊过去）。
     assert '完整推演排序' in str(out) and out.get('完整推演排序') is not None
-    assert out['完整推演排序'] == out['完整推演排序_raw']
+
+    raw = [r[0] for r in (out.get('完整推演排序_raw') or [])]
+    final = [r[0] for r in (out.get('完整推演排序') or [])]
+    gate = out.get('plausibility_gate') or {}
+    promoted = gate.get('promoted')
+    if not gate.get('demoted'):
+        assert final == raw, (
+            f'case#{index}: 闸门没换位，`完整推演排序` 却 ≠ `完整推演排序_raw`\n'
+            f'  final={final}\n  raw  ={raw}'
+        )
+    else:
+        assert promoted is not None, f'case#{index}: 闸门给了 demoted 却没给 promoted'
+        expected = expected_after_gate_promotion(raw, str(promoted))
+        assert final == expected, (
+            f'case#{index}: 换位后排序不等于「promoted 提到首位 + 其余保持次序」\n'
+            f'  final   ={final}\n  expected={expected}\n  raw={raw} promoted={promoted!r}'
+        )
 
 
 def test_gate_numbers_match_the_final_primary() -> None:
