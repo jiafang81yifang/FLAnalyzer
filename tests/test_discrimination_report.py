@@ -20,6 +20,7 @@
 """
 from __future__ import annotations
 
+import ast
 import importlib
 import re
 import sys
@@ -188,7 +189,10 @@ def test_all_six_parts_present_in_one_match_block(v3_stub: Any) -> None:
     checks = {
         '数量与层级对比': '市短（共 12 项）：胜 4（3-1, 4-0, 4-1, 4-2；偏穿盘大胜）' in text
                           and '本场命中项' in text and '层级' in text,
-        '平局分流': '平局分流：' in text and '0-0' in text and '平其它' in text,
+        '平局专项': ('N_draw（平局有效具体比分数）' in text
+                     and 'S_draw,prot（受保护得分）' in text
+                     and 'P_hot｜draw（倾市热高平概率）' in text
+                     and '分流结论' in text and '平其它' in text),
         '规则一': '同向数量和' in text and '结构判定' in text,
         '规则二': '规则二：' in text and '同向之和：' in text,
         '反推市热/市短': '反推矩阵：' in text,
@@ -203,14 +207,14 @@ def test_five_facts_are_asserted_per_match_not_globally() -> None:
 
     def audit(text: str) -> list[str]:
         required = (
-            '市短（共 12 项）', '本场命中项', '平局分流：', '平其它',
+            '市短（共 12 项）', '本场命中项', 'N_draw', '平其它',
             '同向数量和', '规则二：', '反推矩阵：', '最终归属比分',
         )
         return [token for token in required if token not in text]
 
-    assert audit('市短（共 12 项） 本场命中项 平局分流： 平其它 同向数量和 规则二： 反推矩阵： 最终归属比分') == []
+    assert audit('市短（共 12 项） 本场命中项 N_draw 平其它 同向数量和 规则二： 反推矩阵： 最终归属比分') == []
     assert audit('市短（共 12 项）') == [
-        '本场命中项', '平局分流：', '平其它', '同向数量和', '规则二：',
+        '本场命中项', 'N_draw', '平其它', '同向数量和', '规则二：',
         '反推矩阵：', '最终归属比分',
     ]
 
@@ -410,15 +414,14 @@ def test_language_rule_one_line_discloses_the_basis() -> None:
 
 
 def test_draw_split_is_not_started_when_direction_is_not_draw(v3_stub: Any) -> None:
-    """方向非平时，平局分流写「不启动（方向=X）」，不写成缺数据。
+    """方向非平时，分流结论写「不启动（方向=X）」，不写成缺数据。
 
     `short_many` 形状的胜负偏离度不接近，替身不会给 `draw_balance_hint=True`，
-    于是方向落在胜/负；这时平局分组本来就不该启动。
+    于是方向落在胜/负；这时平局分流本来就不该启动。
     """
     text = _text(_lines(_pack('short_many'), actual='2-1'))
-    assert '平局分流：不启动' in text
-    assert '本场方向=' in text
-    assert '平局分组只在方向=平时启动' in text
+    assert '不启动（本场方向=' in text
+    assert '平局分流只在方向=平时启动' in text
 
 
 def test_static_constant_sum_is_distinguishable_from_the_match_arithmetic(
@@ -849,3 +852,199 @@ def test_section_has_no_english_sentences(v3_stub: Any) -> None:
     for line in text.splitlines():
         latin_runs = re.findall(r'[A-Za-z]{3,}(?:\s+[A-Za-z]{3,}){2,}', line)
         assert not latin_runs, f'英文短语 {latin_runs} in {line!r}'
+
+
+# --------------------------------------------------------------------------- #
+# 12. 平局专项的连续数学：14 个量逐场给全（规范 §E）
+# --------------------------------------------------------------------------- #
+class _FakeDrawResult:
+    """带 `draw_protection` 的结果对象：只用于验证**渲染**，不实现任何数学。
+
+    数值都是任取的有限数，只为让 14 个量都走「有值」分支；它们**不代表**
+    任何判别口径，也不参与本文件的任何结论。
+    """
+
+    def __init__(self, *, direction: str = '平', matrix: str = '市热',
+                 p_hot: float = 0.63, drop: tuple[str, ...] = (),
+                 params: bool = True) -> None:
+        values: dict[str, Any] = {
+            'N_draw': 5.0, 'N_non_draw_mean': 13.0, 'C_draw': 1.2371,
+            'delta_wl': 0.4123, 'W_balance': 0.9142,
+            'S_draw_raw': 5.0, 'B_draw': 0.2183, 'S_draw_prot': 8.4461,
+            'S_win': 8.1012, 'S_loss': 7.6890,
+            'G_attack': 0.2718, 'delta_M_draw': -1.0,
+            'P_hot_draw': p_hot, 'P_short_draw': round(1.0 - p_hot, 4),
+        }
+        for key in drop:
+            values.pop(key, None)
+        self.draw_protection = {
+            'values': values,
+            'params': ({'alpha': 0.35, 'tau': 0.8, 'beta': 1.2,
+                        'gamma1': 1.1, 'gamma2': 0.9} if params else {}),
+        }
+        self.predicted_direction = direction
+        self.likely_matrix = matrix
+        self.direction_reason = '测试夹具：方向由外部给定'
+        self.matrix_reason = '测试夹具：矩阵由外部给定'
+        self.draw_sub_pool = ['2-2', '3-3'] if direction == '平' else []
+        self.direction_assessments = {}
+        self.matrix_comparison = {
+            d: {'short_count': 1, 'hot_count': 1, 'combined_sum': 2,
+                'short_minus_hot': 0, 'hot_minus_short': 0}
+            for d in ('胜', '平', '负')
+        }
+
+
+def _protection_block(pack: dict[str, Any], res: Any, *, actual: str = '') -> str:
+    """只取平局专项那三张表（渲染层入口，不经过 v3）。"""
+    protection = SDR._draw_protection(res)
+    facts = SDR.match_facts(pack)
+    return '\n'.join(SDR._draw_lines(
+        facts, protection, actual, str(getattr(res, 'predicted_direction', '') or ''),
+    ))
+
+
+def test_draw_protection_renders_all_fourteen_quantities() -> None:
+    """规范 §E 的 14 个量逐个出现，缺一项即 FAIL。"""
+    text = _protection_block(_pack(), _FakeDrawResult())
+    missing = [
+        label for _key, label in SDR.DRAW_PROTECTION_FIELDS if label not in text
+    ]
+    assert not missing, f'缺量 {missing}\n{text}'
+    assert len(SDR.DRAW_PROTECTION_FIELDS) == 14, '规范 §E 是 14 个量'
+
+
+def test_draw_protection_values_are_rounded_to_four_places() -> None:
+    """数值一律 `round(...,4)` 原样输出，不做二次美化。"""
+    text = _protection_block(_pack(), _FakeDrawResult())
+    for expected in ('1.2371', '0.4123', '0.9142', '8.4461', '8.1012', '7.6890',
+                     '0.2718', '0.6300', '0.3700'):
+        assert expected in text, f'缺 {expected}\n{text}'
+
+
+def test_draw_split_is_two_tables_with_distinct_purposes() -> None:
+    """保护量与分流量是**两张表**，各含自己的量与单位列（一表一目的）。"""
+    protection = SDR._draw_protection(_FakeDrawResult())
+    prot_rows = SDR._protection_rows(protection)
+    split_lines = SDR._draw_split_table(protection, '平')
+    prot_labels = [row[0] for row in prot_rows]
+    assert 'N_draw（平局有效具体比分数）' in prot_labels
+    assert 'S_draw,prot（受保护得分）' in prot_labels
+    assert 'S_win（竞争方向·胜 得分）' in prot_labels
+    assert 'S_loss（竞争方向·负 得分）' in prot_labels
+    split_text = '\n'.join(split_lines)
+    for label in ('G_attack（进球/对攻倾向指数）', 'ΔM_draw（平向 hot−short 差）',
+                  'P_hot｜draw（倾市热高平概率）', 'P_short｜draw（倾市短低平概率）',
+                  '分流结论'):
+        assert label in split_text, f'分流量缺 {label}'
+    # 两张表互不重复：保护量里不出现分流量，反之亦然
+    for label in ('G_attack（进球/对攻倾向指数）', 'P_hot｜draw（倾市热高平概率）'):
+        assert label not in '\n'.join('|'.join(r) for r in prot_rows)
+
+
+def test_both_draw_tables_are_display_width_aligned() -> None:
+    """两张表都等宽：每行显示宽度相等、`|` 逐行同列。"""
+    protection = SDR._draw_protection(_FakeDrawResult())
+    blocks = [
+        SDR._grid(['量', '取值', '单位'], SDR._protection_rows(protection),
+                  ['left', 'right', 'left']),
+        SDR._draw_split_table(protection, '平'),
+    ]
+    for block in blocks:
+        widths = {_width(line) for line in block}
+        assert len(widths) == 1, f'行宽不一致 {sorted(widths)}\n' + '\n'.join(block)
+        positions = set()
+        for line in block:
+            acc = 0
+            columns = []
+            for ch in line:
+                if ch == '|':
+                    columns.append(acc)
+                acc += _width(ch)
+            positions.add(tuple(columns))
+        assert len(positions) == 1, f'竖线列不一致 {positions}\n' + '\n'.join(block)
+
+
+def test_missing_quantity_renders_undetermined_and_is_named() -> None:
+    """规范 §A：任何量缺失都写「未定」并点名，不补 0。"""
+    protected = SDR._draw_protection(_FakeDrawResult(drop=('C_draw', 'S_draw_prot')))
+    assert 'C_draw（稀疏度补偿系数）' in protected['missing']
+    assert 'S_draw,prot（受保护得分）' in protected['missing']
+    text = _protection_block(_pack(), _FakeDrawResult(drop=('C_draw', 'S_draw_prot')))
+    assert '1.2371' not in text, '缺量不得回落到任何数值'
+    assert text.count('未定') >= 2
+
+
+def test_missing_competition_scores_make_the_overtake_undetermined() -> None:
+    """竞争方向得分缺失 → 反超判定写未定，不假装比过。"""
+    text = _protection_block(_pack(), _FakeDrawResult(drop=('S_win', 'S_loss')))
+    assert '反超判定：未定' in text
+
+
+def test_overtake_verdict_states_the_numeric_relation() -> None:
+    """反超判定只陈述数值关系，不改方向。"""
+    verdict = SDR._overtake_verdict('平', 8.4461, 8.1012, 7.6890)
+    assert '高于' in verdict and '胜=8.1012' in verdict and '本场方向=平' in verdict
+    verdict_low = SDR._overtake_verdict('胜', 1.0, 8.1012, 7.6890)
+    assert '低于' in verdict_low
+
+
+def test_split_threshold_follows_the_spec_boundary() -> None:
+    """`P_hot|draw ≥ 0.5` 取市热高平，`< 0.5` 取市短低平（规范阈值，不是本模块自定）。"""
+    hot = SDR._draw_protection(_FakeDrawResult(p_hot=0.5))
+    assert hot['split']['label'] == '市热高平', '0.5 必须落到高平一侧（≥）'
+    assert hot['split']['pool'] == ['2-2', '3-3']
+
+    short = SDR._draw_protection(_FakeDrawResult(p_hot=0.4999))
+    assert short['split']['label'] == '市短低平'
+    assert short['split']['pool'] == ['0-0', '1-1']
+
+
+def test_probability_and_module_pool_disagreement_is_disclosed() -> None:
+    """概率结论与模块 `draw_sub_pool` 冲突时，按概率出结论并**点名冲突**。"""
+
+    class _Conflict(_FakeDrawResult):
+        def __init__(self) -> None:
+            super().__init__(p_hot=0.1)
+            self.draw_sub_pool = ['2-2', '3-3']
+
+    protection = SDR._draw_protection(_Conflict())
+    assert protection['split']['label'] == '市短低平'
+    assert '不一致' in protection['split_basis']
+
+
+def test_params_are_echoed_from_the_module_never_defined_here() -> None:
+    """α/τ/β/γ1/γ2 只回显模块带出的值；模块没给就写「参数未形成」。"""
+    text = _protection_block(_pack(), _FakeDrawResult())
+    assert '参数：' in text
+    assert 'α=0.3500' in text and 'γ2=0.9000' in text
+
+    absent = _protection_block(_pack(), _FakeDrawResult(params=False))
+    assert '参数未形成' in absent
+    assert '本段不写默认值' in absent
+
+
+def test_no_numeric_parameter_literals_in_the_renderer() -> None:
+    """`score_discrimination_report.py` 里不许出现 α/τ/β/γ1/γ2 的数值字面量。
+
+    判据是**源码层面**的：参数名只允许出现在 `DRAW_PARAM_FIELDS` 的键名里，
+    不允许出现在任何赋值/表达式里。四个参数由标定脚本产出、由判别模块带出，
+    渲染层写死任何一个都会让「篡改常量必红」失去意义。
+    """
+    source = (ROOT / 'score_discrimination_report.py').read_text(encoding='utf-8')
+    tree = ast.parse(source)
+    offenders: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                name = getattr(target, 'id', '')
+                if name.lower() in {'alpha', 'tau', 'beta', 'gamma1', 'gamma2'}:
+                    offenders.append(f'line {node.lineno}: {name} = ...')
+        elif isinstance(node, ast.AnnAssign):
+            name = getattr(node.target, 'id', '')
+            if name.lower() in {'alpha', 'tau', 'beta', 'gamma1', 'gamma2'}:
+                offenders.append(f'line {node.lineno}: {name}: ... = ...')
+    assert not offenders, offenders
+    # 参数名字面量只允许出现在取值表里（`DRAW_PARAM_FIELDS` 五条）
+    for token in ("'alpha'", "'tau'", "'beta'", "'gamma1'", "'gamma2'"):
+        assert source.count(token) == 1, f'{token} 出现了 {source.count(token)} 次，只许在取值表里出现一次'
