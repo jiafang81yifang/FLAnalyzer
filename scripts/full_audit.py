@@ -473,6 +473,19 @@ def audit_embedded_block(audit: Audit, root: Path) -> None:
         not extra,
         f'embedded payload carries modules that build_single_file.MODULES does not list: {extra}',
     )
+    # The `dbd1934` direction: listed in the build, absent from the payload. It is
+    # the one shape a "is every module listed?" check cannot see (nothing about the
+    # listing is wrong) and a "is the payload in sync?" check only sees for modules
+    # already *in* the payload (it iterates the payload, so a module that never got
+    # embedded is never visited). Named separately so the completeness category owns
+    # it rather than borrowing the per-module marker records.
+    not_embedded = sorted(name for name in expected if name not in embedded)
+    audit.record(
+        'embed:payload-has-every-listed-module',
+        not not_embedded,
+        'build_single_file.MODULES 里有、内嵌 payload 里没有的模块'
+        f'（加了模块没重建，单文件版会缺）: {not_embedded}',
+    )
 
     # Completeness: every top-level runtime module must be *listed*, not merely
     # in sync if listed. A module missing from MODULES is missing from the shipped
@@ -2773,7 +2786,7 @@ CATEGORY_PREFIXES: dict[str, tuple[str, ...]] = {
     'embed-unknown': ('embed:no-unknown-modules',),
     'embed-completeness': ('embed:completeness', 'embed:modules-source',
                            'embed:no-second-registry', 'embed:no-ghost-modules',
-                           'embed:exempt:'),
+                           'embed:payload-has-every-listed-module', 'embed:exempt:'),
     'module-api': ('api-call',),
     'api-import': ('api-import:',),
     'secret': ('secret:',),
@@ -2868,6 +2881,18 @@ DEFECTS: tuple[Defect, ...] = (
            '—— 删模块的分支忘了同步清单，build 会直接崩',
            (('scripts/build_single_file.py', "    'score_books',\n",
              "    'score_books',\n    'ghost_module',\n"),)),
+    # The `dbd1934` shape itself: the module exists on disk and is listed in the
+    # build, but the payload was never rebuilt. Nothing about the *listing* is
+    # wrong here, so `embed:completeness` stays green — only the per-module payload
+    # lookup can see it. Without this plant that direction is covered by
+    # `embed-sync` only for modules already in the payload, i.e. not at all.
+    Defect('embed-completeness',
+           '新增模块文件并加进 MODULES，但不重建（payload 里没有它）'
+           '—— dbd1934 的真实形态：登记齐全，只是没重建',
+           (('scripts/build_single_file.py', "    'score_books',\n",
+             "    'score_books',\n    'score_discrimination_report',\n"),
+            ('score_discrimination_report.py', '',
+             '"""selftest: 已登记但从未被写进内嵌 payload 的模块。"""\n'))),
     Defect('embed-completeness',
            '在 full_audit.py 里重新手写一份 MODULES 清单（第二份注册表，'
            'dbd1934 上就是它比 build 少两条）',
@@ -3055,6 +3080,7 @@ def _copy_tree(src: Path, dst: Path) -> Path:
 _PREFIX_EXCLUDE: dict[str, tuple[str, ...]] = {
     'embed-module': ('embed:completeness', 'embed:modules-source',
                      'embed:no-second-registry', 'embed:no-ghost-modules',
+                     'embed:payload-has-every-listed-module',
                      'embed:exempt:', 'embed:no-unknown-modules',
                      'embed:block-present', 'embed:sources-parseable',
                      'embed-in-sync:'),
