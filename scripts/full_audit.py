@@ -235,6 +235,12 @@ def _code_only(text: str) -> str:
         tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
     except (tokenize.TokenError, IndentationError, SyntaxError):  # pragma: no cover
         return text
+    # Line-start offsets computed once. Recomputing them per comment made this
+    # O(comments x file length): the app has ~4k comments in 3.7 MB and the pass
+    # took 50 s, dwarfing every other check in the audit.
+    line_starts = [0]
+    for line in text.split('\n')[:-1]:
+        line_starts.append(line_starts[-1] + len(line) + 1)
     chars = list(text)
     for token in tokens:
         if token.type != tokenize.COMMENT:
@@ -242,7 +248,7 @@ def _code_only(text: str) -> str:
         (start_row, start_col), (end_row, end_col) = token.start, token.end
         if start_row != end_row:  # pragma: no cover - comments never span lines
             continue
-        offset = sum(len(line) + 1 for line in text.split('\n')[:start_row - 1])
+        offset = line_starts[start_row - 1]
         for index in range(offset + start_col, offset + end_col):
             if chars[index] != '\n':
                 chars[index] = ' '
