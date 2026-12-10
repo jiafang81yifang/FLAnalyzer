@@ -49,11 +49,11 @@ with contextlib.redirect_stdout(_boot), contextlib.redirect_stderr(_boot):
         _SWEEP_ERROR = ''
     except ImportError as _exc:
         # 本脚本只需要 `_pick` / `_pack` 这两个纯函数（都在 `sweep_1000_regression`
-        # 里），但那个模块在**模块级**就 `import critical_matrix_engine`。引擎一旦
+        # 里），但那个模块在**模块级**就导入了将被删除的五阶绞杀引擎。引擎一旦
         # 删除，`sweep_1000_regression` 整体不可导入，本脚本也就取不到样本网格。
         #
-        # 这里如实报错并给出去处，而不是让一句 traceback 把人引到
-        # `critical_matrix_engine` 上（那会让人以为本脚本依赖引擎——它不依赖）。
+        # 这里如实报错并给出去处，而不是让一句 traceback 把人引到引擎模块名上
+        # （那会让人以为本脚本依赖引擎——它不依赖，依赖引擎的是样本提供方）。
         sweep = None
         _SWEEP_ERROR = f'{type(_exc).__name__}: {_exc}'
 

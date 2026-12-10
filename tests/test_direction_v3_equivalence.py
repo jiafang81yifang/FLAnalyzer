@@ -747,23 +747,8 @@ def test_zero_info_cases_in_the_real_grid_are_never_reported_as_determined() -> 
 
     同时把「样本里确实存在零信息场次」钉住——否则这条在网格换形后会自动
     失去检查对象却仍然绿。
-
-    ## 这个网格随引擎一起下线，是**已知且刻意**的耦合
-
-    `sweep_1000_regression` 在模块级就 `import critical_matrix_engine`
-    （`_import_runtime()`），所以引擎一旦删除，本文件**收集期**就会失败。
-    那时这条会 skip 并写明原因，而不是留一个红测试去掩盖真正的问题；
-    零信息短路本身由上一条（不依赖网格）继续守着。这里只保留「真实网格上
-    也成立」这一层额外覆盖。
     """
-    try:
-        import sweep_1000_regression as sweep
-    except ImportError as exc:  # 引擎删除后按预期走到这里
-        pytest.skip(
-            f'sweep_1000_regression 不可导入（{exc}）；'
-            '该网格模块级依赖引擎，引擎删除后本用例自动失效，'
-            '零信息短路由 test_zero_information_on_a_real_31_row_table_is_never_determined 守着'
-        )
+    import sweep_1000_regression as sweep
 
     zero_info_seen = 0
     for index in range(60):

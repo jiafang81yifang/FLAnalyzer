@@ -75,6 +75,19 @@ def test_contract_always_has_the_four_required_keys() -> None:
         assert isinstance(contract['counts'], dict)
 
 
+def test_contract_has_no_keys_beyond_the_specified_contract() -> None:
+    """键集**恰好**是那四个，多一个都不行。
+
+    多余键会被下游读走，这个接缝就换不回去了：删掉它要改调用方，留着它就
+    成了事实上的第二套契约。判别理由留在 `result.direction_reason`，不经这里。
+    """
+    for result in (_decided(), _undecided()):
+        contract = v3.to_attribution_contract(result)
+        assert set(contract) == set(REQUIRED_KEYS), (
+            f'契约键集必须是 {sorted(REQUIRED_KEYS)}，实际 {sorted(contract)}'
+        )
+
+
 def test_counts_always_has_exactly_three_direction_keys() -> None:
     """`counts` 三键恒在，且**只有**这三个键（多一个就是新量纲混进来了）。"""
     for result in (_decided(), _undecided()):

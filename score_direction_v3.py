@@ -1222,16 +1222,18 @@ CONTRACT_SIDE_SHORT = '市短'
 def to_attribution_contract(result: IdentificationResult) -> dict[str, Any]:
     """把 v3 `IdentificationResult` 映射成 `attribution_direction` 的返回形状。
 
-    产出四键 + 一个附注键（形状与
-    `DeepSeekAnalyzer.attribution_direction` 的返回对齐）：
+    **只产出契约里的四个键，不多不少**（形状取自指定的输出契约）：
 
         {'direction': '胜'|'平'|'负'|'',
          'from_counts': bool,
          'side': '市热'|'市短'|'',
-         'counts': {'胜': n, '平': n, '负': n},   # 三键恒在
-         'basis': str}
+         'counts': {'胜': n, '平': n, '负': n}}   # 三键恒在
 
-    ## 为什么是这五项（逐项给依据，不靠约定俗成）
+    多一个键就是在定义新契约：调用方一旦读它，这个接缝就再也换不回去了。
+    判别过程的可读理由留在 `result.direction_reason`，需要的人直接读
+    `IdentificationResult`，不经这条契约。
+
+    ## 为什么四键各自是这个取值（逐项给依据，不靠约定俗成）
 
     * `direction`：**只有** `胜/平/负` 算方向。`DIRECTION_UNDECIDED`（「未定」）
       与任何非三向取值一律映射成空串 —— 契约里空串就是「没有方向」，下游
@@ -1245,18 +1247,28 @@ def to_attribution_contract(result: IdentificationResult) -> dict[str, Any]:
     * `side`：取 `likely_matrix` 的 `市热` / `市短`。方向未定时 v3 把
       `likely_matrix` 写成「未定」（不做侧别反推），这里映射成空串，与
       `attribution_direction` 拿不到侧别时的空值同义。**不猜侧别**。
+      注意这与 `attribution_direction` 的 `side`（只数归因落在哪一侧）不是
+      同一个概念：v3 的侧别是「比分更易出自哪一侧」的反推读数。两者能对齐，
+      是因为 `counts` 必须与 `side` 同源 —— 见下一条。
     * `counts`：**该侧**在三向上的项数，即 `matrix_comparison[d]['hot_count']`
-      或 `['short_count']`。这保持了 `attribution_direction` 里 `counts` 的
-      原义（归因侧各方向有多少只），不是 `combined_sum`（那是两侧之和，
-      换了量纲会让人把 13/5/13 读成「一侧 13 只」）。侧别未定时三键为 0：
-      没有侧别就没有「该侧项数」，填 combined_sum 会凭空造出一个侧别。
+      或 `['short_count']`，与 `side` 取同一列。这保持了
+      `attribution_direction` 里 `counts` 的原义（归因侧各方向有多少只），
+      不是 `combined_sum`（那是两侧之和，换了量纲会让人把 13/5/13 读成
+      「一侧 13 只」）。侧别未定时三键为 0：没有侧别就没有「该侧项数」，
+      填 combined_sum 会凭空造出一个侧别。
+
+    ## 一个已知的取值组合（不是缺陷，是如实映射）
+
+    方向已定但侧别未定会出现一次：`平` 且平局分流不可用（
+    `_judge_matrix_from_direction` 返回「未定」并标 `degraded`）。此时
+    `direction='平'`、`from_counts=True`、`side=''`、`counts` 三键全 0。
+    不把 `combined_sum` 顶上来的理由同上：那会凭空造出一个侧别。
 
     ## 不做的事
 
     * 不读、不写任何全局状态，不 import pipeline，**不改** `result`；
     * 不把 `direction_assessments` / `matrix_comparison` / `draw_protection`
-      折进返回值 —— 那些是 v3 的完整留痕，调用方要就该直接读 `result`，
-      塞进契约会让这个形状失去「与 `attribution_direction` 对齐」的意义。
+      折进返回值 —— 那些是 v3 的完整留痕，调用方要就该直接读 `result`。
     """
     if not isinstance(result, IdentificationResult):
         raise TypeError(
@@ -1284,5 +1296,4 @@ def to_attribution_contract(result: IdentificationResult) -> dict[str, Any]:
         'from_counts': bool(direction_out),
         'side': side,
         'counts': counts,
-        'basis': str(result.direction_reason or ''),
     }

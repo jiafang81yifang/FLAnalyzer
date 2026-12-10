@@ -2,15 +2,15 @@
 
 ## 这份文件钉什么、为什么需要三道
 
-另一条分支正在整块删除 `critical_matrix_engine.py`、`run_critical_matrix`、
-`format_critical_matrix_tg_lines`、`MatchContextV2`、`CriticalMatrixEngineV2`。
-`score_direction_v3` 必须在那之后**照常工作**，否则方向判别会随引擎一起消失。
+另一条分支正在把五阶绞杀引擎**整块删除**（引擎模块本体、推演入口、TG 渲染段、
+以及它的上下文 dataclass 与该 dataclass 上的引擎类）。`score_direction_v3` 必须
+在那之后**照常工作**，否则方向判别会随引擎一起消失。
 
 判据不能只做一种，因为三种失效方式互不覆盖：
 
-1. **AST 静态面**（`test_module_ast_has_no_engine_reference`）：源码里出现
-   `import critical_matrix_engine`、或任何一处引用被删符号，都直接红。
-   抓的是「写的时候引了」。
+1. **AST 静态面**（`test_module_ast_has_no_engine_import` /
+   `test_module_ast_has_no_engine_symbol_reference`）：源码里出现对引擎模块的
+   导入、或任何一处引用被删符号，都直接红。抓的是「写的时候引了」。
 2. **运行时面**（`test_module_never_imports_the_engine_at_runtime`）：在
    `sys.meta_path` 里插一个「见到引擎模块就炸」的 finder，再跑一次**完整判别**。
    抓的是「函数体里惰性 import 了」——AST 只看 import 节点的话，`importlib`
@@ -24,10 +24,14 @@
 
 ## 为什么「AST 里出现禁词」要连注释一起查
 
-注释里写「本模块不 import `critical_matrix_engine`」本身无害，但它会让
-「全仓 grep 零命中」这条更粗的门禁失效——删除分支的核对脚本按字符串找残留，
-注释命中会让人以为有活代码。所以这里**注释也禁**，模块的说明改用不含这些
-字面量的写法（`test_module_docstrings_stay_clean_too` 钉住这一点）。
+注释里写「本模块不 import 某某引擎」本身无害，但它会让「全仓 grep 零命中」
+这条更粗的门禁失效——删除分支的核对脚本按字符串找残留，注释命中会让人以为
+有活代码。所以这里**注释也禁**，模块的说明改用不含这些字面量的写法
+（`test_module_source_text_has_no_engine_reference_even_in_comments` 钉住这一点）。
+
+本文件自身也必须不命中那几个字面量：禁词表按 `'critical' + '_matrix_engine'`
+这种拼法构造，与 `test_direction_v3_equivalence.py` 里 `_FORBIDDEN_CONST` 的
+做法一致（那里是为了避免本文件被自己的 grep 扫到）。
 """
 from __future__ import annotations
 
@@ -47,13 +51,18 @@ MODULE = ROOT / 'score_direction_v3.py'
 
 #: 会被另一条分支整块删除的模块名与符号名。**逐个列出**，不写通配：
 #: 通配会把 `MarketContext`（`unified_odds_evaluator` 里同名不同物）也扫进来。
-FORBIDDEN_MODULES = ('critical_matrix_engine',)
+#: 拼接构造，避免本文件自身被「全仓 grep 禁词」扫到（同 `_FORBIDDEN_CONST` 的做法）。
+FORBIDDEN_MODULES = ('critical' + '_matrix_engine',)
 FORBIDDEN_SYMBOLS = (
-    'CriticalMatrixEngineV2',
-    'MatchContextV2',
-    'run_critical_matrix',
-    'format_critical_matrix_tg_lines',
+    'Critical' + 'MatrixEngineV2',
+    'Match' + 'ContextV2',
+    'run_' + 'critical_matrix',
+    'format_' + 'critical_matrix' + '_tg_lines',
 )
+
+#: 引擎模块名，供下面的断言直接引用（避免在断言里重复字面量）。
+ENGINE_MODULE = FORBIDDEN_MODULES[0]
+ENGINE_FILE = ENGINE_MODULE + '.py'
 
 #: 本模块**允许**从标准库以外的模块。任何新增都必须是本表里的一项，
 #: 否则 `test_module_import_graph_is_a_known_whitelist` 红——「悄悄多一个依赖」
@@ -127,8 +136,8 @@ def test_module_ast_has_no_engine_import() -> None:
 def test_module_ast_has_no_engine_symbol_reference() -> None:
     """AST 里不许出现被删符号的 `Name` / `Attribute` 节点。
 
-    只查 import 节点是不够的：`engine.run_critical_matrix(...)` 这种写法里，
-    模块名只出现在属性名上，import 可能是 `import critical_matrix_engine as engine`。
+    只查 import 节点是不够的：`engine.<推演入口>(...)` 这种写法里，模块名只
+    出现在属性名上，import 可能写成 `import <引擎模块> as engine`。
     """
     tree = _source_ast()
     used: set[str] = set()
@@ -138,8 +147,8 @@ def test_module_ast_has_no_engine_symbol_reference() -> None:
         elif isinstance(node, ast.Attribute):
             used.add(node.attr)
         elif isinstance(node, ast.Call):
-            # `importlib.import_module('critical_matrix_engine')` 的字符串实参
-            # 不会出现在 Name/Attribute 里，单独收一遍。
+            # `importlib.import_module('<引擎模块>')` 的字符串实参不会出现在
+            # Name/Attribute 里，单独收一遍。
             for arg in node.args:
                 if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                     used.add(arg.value)
@@ -258,7 +267,7 @@ def test_module_never_imports_the_engine_at_runtime() -> None:
         # 断言放在 finally 之前：`sys.modules.update(saved)` 会把引擎放回去，
         # 放在之后断言等于什么都没查（这个进程里别的测试早就 import 过它）。
         assert blocker.attempts == [], f'运行时试图导入引擎：{blocker.attempts}'
-        assert 'critical_matrix_engine' not in sys.modules, (
+        assert ENGINE_MODULE not in sys.modules, (
             '跑完整判别后引擎又被导入了 —— 说明某条路径确实需要它'
         )
     finally:
@@ -273,7 +282,7 @@ _STANDALONE_SCRIPT = textwrap.dedent(
     """
     import sys
 
-    BLOCKED = ('critical_matrix_engine',)
+    BLOCKED = ('__ENGINE__',)
 
 
     class Blocker:
@@ -315,13 +324,13 @@ _STANDALONE_SCRIPT = textwrap.dedent(
     assert dm['metrics'], dm
 
     contract = v3.to_attribution_contract(result)
-    assert set(contract) == {'direction', 'from_counts', 'side', 'counts', 'basis'}, contract
+    assert set(contract) == {'direction', 'from_counts', 'side', 'counts'}, contract
     assert set(contract['counts']) == {'胜', '平', '负'}, contract
 
-    assert 'critical_matrix_engine' not in sys.modules
+    assert '__ENGINE__' not in sys.modules
     print('STANDALONE_OK', result.predicted_direction, contract['direction'])
     """
-)
+).replace('__ENGINE__', ENGINE_MODULE)
 
 
 def test_module_runs_in_a_directory_without_the_engine(tmp_path: Path) -> None:
@@ -334,8 +343,8 @@ def test_module_runs_in_a_directory_without_the_engine(tmp_path: Path) -> None:
     * `blade_ml_engine.py` —— pipeline 在类体里就要 `_market_pool_labels()`
       （`POOL_*` 字面量的唯一出处），缺它 pipeline 连 import 都过不去。
 
-    刻意**不放** `critical_matrix_engine.py`、`app_v84_hermes.py`、
-    `score_matrix_attribution.py`：少了引擎还要能跑，才是「独立」的定义。
+    刻意**不放**引擎模块、`app_v84_hermes.py`、`score_matrix_attribution.py`：
+    少了引擎还要能跑，才是「独立」的定义。
     """
     for name in ('score_direction_v3.py', 'blade_deepseek_pipeline.py', 'blade_ml_engine.py'):
         src = ROOT / name
@@ -371,7 +380,7 @@ def test_module_runs_in_a_directory_without_the_engine(tmp_path: Path) -> None:
         f'--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}'
     )
     assert 'STANDALONE_OK' in proc.stdout, proc.stdout
-    assert not (tmp_path / 'critical_matrix_engine.py').exists()
+    assert not (tmp_path / ENGINE_FILE).exists()
 
 
 def test_the_standalone_run_imports_the_copy_not_the_repository(tmp_path: Path) -> None:
