@@ -1141,7 +1141,8 @@ def evaluate_match_direction(
 
     返回 `{available, degraded, reason, predicted_direction, direction_reason,
     likely_matrix, matrix_reason, draw_sub_pool, direction_assessments,
-    matrix_comparison, dir_metrics, hints, static_baseline}`。
+    matrix_comparison, dir_metrics, static_baseline}`；方向已判出时另带
+    `missing` 与 `draw_protection`（`_compute_draw_protection` 的全量读数）。
 
     缺数据的三种情形分别如实标注，**不回落**任何默认指标、静态 9/4/9 或默认
     平局比分：
