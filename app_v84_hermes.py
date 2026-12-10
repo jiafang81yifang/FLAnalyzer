@@ -33942,6 +33942,34 @@ def _rebuild_theo_mkt_pack_from_record(rec, payload, label=''):
         return {}
 
 
+def _compute_adaptive_weights():
+    """本场自适应权重（只作为入参往下传，**不回写**类变量）。
+
+    返回 `weights`（`None` 表示沿用静态基准）。原先这段计算内联在 `analyze_match`
+    的完整仲裁之前；比分改由「早期仲裁」产出后，早期仲裁也必须拿到同一份权重，
+    否则「本场权重经入参传下去」这条不变式只对第二次仲裁成立。
+    """
+    try:
+        _hist = load_json(HISTORY_FILE) if os.path.exists(HISTORY_FILE) else {}
+        _scan = AdaptiveWeightLearner._scan_history(_hist)
+        _rates = _scan['module_rates']
+        _stats = _scan['stats']
+        _blended, _source = AdaptiveWeightLearner.compute_blended_weights(
+            AdaptiveWeightLearner.readonly_static_weights(), _hist,
+            module_hit_rates=_rates,
+        )
+        _static = AdaptiveWeightLearner.readonly_static_weights()
+        print(AdaptiveWeightLearner.describe_adaptation(_static, _rates, _source))
+        if _stats.get('total'):
+            print(f"   📊 [自适应权重·整体口径] 近{_stats['total']}场整体方向命中率="
+                  f"{_stats['overall_dir_rate']:.3f}（{_stats['dir_hits']}/{_stats['total']}）"
+                  f"｜仅作统计，不参与模块间排序")
+        return _blended if _source == 'adaptive' else None
+    except Exception as _awl_err:  # noqa: BLE001 - 权重算不出就沿用静态基准
+        print(f"   ⚠️ [自适应权重] 异常降级(保持静态权重): {_awl_err}")
+        return None
+
+
 def _record_exposure_signal(rec):
     """本场敞口三件套（第一刀 / 第五步的入参）的**唯一取法**。
 
@@ -40712,8 +40740,11 @@ trap_signal: true/false（是否存在陷阱信号）
                 (rec.get('correct_score_books_avg') if isinstance(rec, dict) else None) or {},
                 (rec.get('correct_score_jc_official') if isinstance(rec, dict) else None) or {},
             ).to_dict(orient='records')
+            # 「本场权重必须经入参传下去」——早期仲裁现在就是产出比分的那一次，
+            # 所以权重必须在这里算好并传进去（只作入参，不回写类变量）。
+            _awl_weights = _compute_adaptive_weights()
             _arb_early = run_match_analysis_pipeline(
-                fid, _arb_early_ctx, _arb_early_odds,
+                fid, _arb_early_ctx, _arb_early_odds, weights=_awl_weights,
             ) or {}
         except Exception as _arb_early_err:  # noqa: BLE001 - 仲裁跑不起来就如实空着
             print(f"   ⚠️ [统一收敛仲裁·比分出处] 异常(已降级): {_arb_early_err}")
@@ -43655,28 +43686,6 @@ Top5比分及概率：
             # ═══ 【新增技能】AdaptiveWeightLearner 动态权重调整 ═══
             # 权重只作为本场入参往下传：不回写 UnifiedConvergenceArbitrator.MODULE_BASE_WEIGHTS，
             # 所以下一场读到的仍是同一份静态基准，不会逐场复利漂移。
-            _awl_weights = None
-            try:
-                _awl_history = load_json(HISTORY_FILE) if os.path.exists(HISTORY_FILE) else {}
-                _awl_scan = AdaptiveWeightLearner._scan_history(_awl_history)
-                _awl_rates = _awl_scan['module_rates']
-                _awl_stats = _awl_scan['stats']
-                _awl_blended, _awl_source = AdaptiveWeightLearner.compute_blended_weights(
-                    AdaptiveWeightLearner.readonly_static_weights(), _awl_history,
-                    module_hit_rates=_awl_rates,
-                )
-                _awl_static_map = AdaptiveWeightLearner.readonly_static_weights()
-                if _awl_source == 'adaptive':
-                    _awl_weights = _awl_blended
-                print(AdaptiveWeightLearner.describe_adaptation(
-                    _awl_static_map, _awl_rates, _awl_source))
-                if _awl_stats.get('total'):
-                    print(f"   📊 [自适应权重·整体口径] 近{_awl_stats['total']}场整体方向命中率="
-                          f"{_awl_stats['overall_dir_rate']:.3f}（{_awl_stats['dir_hits']}/{_awl_stats['total']}）"
-                          f"｜仅作统计，不参与模块间排序")
-            except Exception as _awl_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
-                print(f"   ⚠️ [自适应权重] 异常降级(保持静态权重): {_awl_err}")
-
             # ═══ 接入比分博弈与压赔矩阵，并提交统一收敛仲裁 ═══
             _home_team = str(m_obj.get('home') or m_obj.get('home_team') or '').strip()
             _away_team = str(m_obj.get('away') or m_obj.get('away_team') or '').strip()
