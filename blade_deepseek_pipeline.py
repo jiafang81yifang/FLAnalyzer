@@ -6816,6 +6816,61 @@ class DeepSeekAnalyzer:
         attribution = DeepSeekAnalyzer.count_attribution(
             _hot_counts, _short_counts, priced=_counts_priced,
         )
+
+        # ---- v3 核心判别（用户 2026-12-10 14:24 逐字实现）------------------
+        # 三层数据流，缺一层就退化：
+        #   1. 本场分组矩阵：`per_match_matrices(_full_rows)`，来自 `split_hot_short`；
+        #   2. 本场方向级指标：`per_match_dir_metrics(_full_rows)`，
+        #      `Δ = 市均赔率 − 竞彩官方赔率`（原始赔率量纲，与分组判据不同量纲）；
+        #   3. 两个 hint：由本场数据导出（`derive_draw_balance_hint` /
+        #      `derive_high_scoring_hint`），**不是写死的布尔**。
+        #
+        # 任何一层拿不到就让 `identify_direction_and_matrix` 返回「未定」+
+        # `degraded=True`，**不回落**任何默认指标或静态 9/4/9。
+        _v3: dict[str, Any] = {}
+        _v3_result = None
+        _v3_profile: dict[str, Any] = {}
+        try:
+            import score_direction_v3 as _v3mod
+
+            _v3_mats = _v3mod.per_match_matrices(_full_rows)
+            _v3_dm = _v3mod.per_match_dir_metrics(_full_rows)
+            _v3_dh = _v3mod.derive_draw_balance_hint(_v3_dm['metrics'])
+            _v3_hh = _v3mod.derive_high_scoring_hint(
+                kwargs.get('lam_home'), kwargs.get('lam_away'))
+            if _v3_mats['available']:
+                _v3_result = _v3mod.identify_direction_and_matrix(
+                    dir_metrics=_v3_dm['metrics'],
+                    short_matrix=_v3_mats['short'],
+                    hot_matrix=_v3_mats['hot'],
+                    draw_balance_hint=bool(_v3_dh['value']),
+                    high_scoring_hint=bool(_v3_hh['value']),
+                )
+            _v3 = {
+                'available': bool(_v3_result),
+                'reason': '' if _v3_result else str(_v3_mats.get('reason') or 'no_priced_rows'),
+                'result': _v3_result,
+                'matrix_comparison': _v3_mats['short'] and _v3mod.compare_short_vs_hot_counts(
+                    _v3_mats['short'], _v3_mats['hot']) or {},
+                'static_baseline': _v3_mats.get('static_baseline') or {},
+                'dir_metrics': _v3_dm,
+                'hints': {'draw': _v3_dh, 'high': _v3_hh},
+                'per_match_matrices': _v3_mats,
+            }
+        except Exception as _v3_err:  # noqa: BLE001 - 判别层失败不许打崩主链路，但必须留痕
+            _v3 = {'available': False,
+                   'reason': f'{type(_v3_err).__name__}: {_v3_err}',
+                   'result': None, 'matrix_comparison': {}, 'static_baseline': {},
+                   'dir_metrics': {}, 'hints': {}, 'per_match_matrices': {}}
+
+        _v3_dir = ''
+        if _v3_result is not None:
+            _v3_dir = str(_v3_result.predicted_direction or '')
+            if _v3_dir == getattr(_v3mod, 'DIRECTION_UNDECIDED', '未定'):
+                _v3_dir = ''
+        # 平局分组（整组二元组）交给规则层消费，**不缩成单点**。
+        if _v3_result is not None and _v3_result.draw_sub_pool:
+            ctx_dict['draw_sub_pool'] = list(_v3_result.draw_sub_pool)
         # 方向一律走既有 `attribution_direction`：归因侧头向 → 只数相抵时按
         # `pool_direction_mass` 的确定性兜底 → 缺源/都给不出时**不指定方向**。
         # 这里不另造一套方向判据（两套判据迟早给出两个方向）。
@@ -6868,15 +6923,26 @@ class DeepSeekAnalyzer:
         _operator_lock = _lock_dir if _lock_source == 'operator' else ''
         _missing_source = str(attribution.get('side') or '') == DeepSeekAnalyzer.MARKET_SIDE_MISSING
         if _operator_lock:
-            # 人工锁：唯一的合法覆盖来源。
+            # 人工锁：唯一的合法覆盖来源（O-1）。
             _direction = _operator_lock
             _direction_source = DeepSeekAnalyzer.DIRECTION_SOURCE_OPERATOR
-        elif _count_dir:
-            # 常规路径：方向 = 归因侧头向。只数说了算，锁不参与。
-            _direction = _count_dir
+            if _v3_dir and _v3_dir != _operator_lock:
+                _lock_downgraded = f'v3={_v3_dir}→operator={_operator_lock}'
+        elif _v3_dir:
+            # **v3 常规路径**：方向由 `identify_direction_and_matrix` 产出
+            # （两侧同向和 + 本场 Δ 均值/偏离度 + 本场导出的 hint）。
+            # C-1 已删「先选市热/市短一侧、再在侧内比只数」那条路径：
+            # `_count_dir` / `_fallback_dir` 不再参与方向。
+            _direction = _v3_dir
             _direction_source = DeepSeekAnalyzer.DIRECTION_SOURCE_ATTRIBUTION
+            if _lock_dir and _lock_dir != _v3_dir:
+                _lock_downgraded = f'{_lock_dir}→{_v3_dir}'
+        elif _count_dir:
+            # **兜底**（v3 未给出方向时）：C-1 删除前的旧归因头向。
+            # 只在本场 31 表拿不到 / v3 指标缺失时走到，报告标 fallback。
+            _direction = _count_dir
+            _direction_source = DeepSeekAnalyzer.DIRECTION_SOURCE_FALLBACK
             if _lock_dir and _lock_dir != _count_dir:
-                # 非操作员来源的锁被归因压过：留痕，不静默。
                 _lock_downgraded = f'{_lock_dir}→{_count_dir}'
         elif _missing_source:
             # **缺源不猜方向**：31 项一只都取不到时池内概率质量只反映 λ，不是市场

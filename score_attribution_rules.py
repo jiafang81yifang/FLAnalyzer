@@ -39,6 +39,7 @@
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -52,47 +53,24 @@ STATIC_DIRECTION_COUNTS: dict[str, int] = {'胜': 13, '平': 5, '负': 13}
 #: 静态层单独定方向时头向恒定为负 —— 这不是「本场信号」，是表的固定形状。
 STATIC_HEAD_DIRECTION = '负'
 
-#: 规则 D-2：胜/负信号「接近」的阈值（**归因侧只数差**）。
+''#: **C-2（v3，2026-12-10）**：旧 D-2 的 `gap` 口径、阈值与开关**整条删除**。
 #:
-#: ## 口径（本项目定义，原文未定义）
+#: 旧实现 `gap = |单侧胜只数 − 单侧负只数|` + `D2_GAP_MAX`，且只在
+#: `effective_direction == '平'` 时触发。v3 用两处取代：
 #:
-#: 规则原文只说「胜 与 负 信号接近（平衡/对冲区间，差值不超过设定阈值）」，
-#: 没说什么量纲。本项目**定义为归因侧三向只数差**：
-#: `|归因侧胜只数 − 归因侧负只数|`。理由：归因层本身就是只数判据
-#: （`count_attribution` 比的是只数不是占比），在同一个量纲里设阈值才对得上。
-#: `diff` 口径（逐方向 `short−hot`）作为**独立读数**由 `_parallel_draw`
-#: 一并带出，供复盘对照，**不参与判定**。
+#: 1. `score_direction_v3.identify_direction_and_matrix` 的
+#:    `draw_balance_hint` + `|得分胜 − 得分负| ≤ 0.35` → 直接判「平」；
+#: 2. 方向=平后由 `_judge_matrix_from_direction` 分流高平/低平。
 #:
-#: ## 标定（sweep_1000 的确定性网格，1000 组）
+#: 因此 `D2_GAP_MAX` / `D2_EFFECTIVE` / `_parallel_draw` 一个都不留，
+#: 也不留「方向=平才触发」的旧路径（`rg` 零命中）。规则编号 `D-2` 保留可追溯：
+#: 它现在指「平局平衡提示」，由 v3 的 `draw_balance_hint` 承担。
+''#: **D-3 旧阈值已删除（v3，2026-12-10）**。
 #:
-#: 用 `scripts/calibrate_thresholds.py` 跑 `scripts/sweep_1000_regression.py`
-#: 的同一批用例（λ × OU × 亚盘 × 31 表四种形状 × 方向锁四态，无事后标签）：
-#:
-#:     gap 分位数：p5=0  p25=3  p50=8  p75=9  p90=12  p95=12
-#:     阈值  触发组数  触发率
-#:     ≤1    154      18.31%   ← 落在 5%~20% 目标区间
-#:     ≤2    196      23.31%   ← 超出
-#:     ≤3    219      26.04%
-#:
-#: 目标区间取 5%~20%：低于 5% 时 D-2 等于永不触发（规则写了不生效），
-#: 高于 20% 时「并行方向」等于给五分之一以上的场次都挂一个平局候选，
-#: 规则失去判别力。**取 1**（18.31%）。
-#:
-#: 早期版本取 2，依据是 2026-12-10 那 10 场复盘——那批夹具的 `side` 等参数
-#: 由「实际比分落在哪一侧第几位」反推，已实测会随事后参数翻转，**不能用来
-#: 标定**。那两个数字已撤回。
-D2_GAP_MAX = 1
-
-#: 规则 D-2 并行方向的最大条数（不替换主方向，只额外纳入）。
-D2_PARALLEL_LIMIT = 2
-
-#: 规则 D-3 的「对攻」判定阈值：本场期望总进球（λ 之和）达到此值即视为对攻。
-#:
-#: 依据：31 项表里 2-2 / 3-3 是最低的高比分平局（总 4 / 6 球）。期望总进球
-#: ≥ 2.75 时，2-2 才不是尾部事件（`_poisson_score_probs(1.45, 1.30)` 下
-#: 2-2 占 2.9%，而 1-1 占 9.6%）；低于该值时把 2-2 塞进候选等于凭空提高尾部
-#: 权重。没有 λ 可比时退回「按市热·平是否已进池」判定，见 `_is_attacking`。
-D3_ATTACK_TOTAL_GOALS_MIN = 2.75
+#: 旧的 `D3_ATTACK_TOTAL_GOALS_MIN = 2.75` 由本模块自己按期望总进球分对攻/稳健。
+#: v3 里这一步由 `score_direction_v3._judge_matrix_from_direction` 承担，
+#: 输出 `draw_sub_pool` **整组二元组**（高平 `['2-2','3-3']` / 低平 `['0-0','1-1']`），
+#: 由 `run_critical_matrix` 以 `ctx['draw_sub_pool']` 传入。本模块不再自算阈值。
 
 #: **W-1 / L-1 的组序**，逐字取自规则原文
 #: （`internal/2026-12-10-attribution-rules-spec.md`）：
@@ -121,9 +99,11 @@ def group_order_for(direction: str) -> tuple[str, str]:
     return ()
 
 
-#: 规则 D-3 的两组平局比分（用户给定，不许改写）。
-DRAW_SHORT_SCORES: tuple[str, ...] = ('0-0', '1-1')
-DRAW_HOT_SCORES: tuple[str, ...] = ('2-2', '3-3')
+''#: **D-3 的两组平局比分常量已删除（v3，2026-12-10）**。
+#:
+#: 它们现在是 `score_direction_v3.HOT_SCORES['平']` / `SHORT_SCORES['平']`
+#: 的**派生**（`_judge_matrix_from_direction` 直接 `list(...)` 返回）。
+#: 本模块不再持有第二份手写清单——两份一旦分叉，同一个平局就有两个池子。
 
 
 # --------------------------------------------------------------------------- #
@@ -266,47 +246,16 @@ def _direction_from_head(head: Any, signals: Any) -> dict[str, Any]:
     return {'direction': '', 'rule': '', 'reason': '', 'from_counts': False}
 
 
-def head_direction_from_attribution(attribution: Any) -> dict[str, Any]:
-    """从 `count_attribution` 的产物取归因头向（第 2 层的计数，不改类型）。
-
-    归因侧 = 市短或市热；头向 = 该侧三个方向里只数最多的那一个（并列按
-    胜>平>负，与 `leading_direction` 同一口径）。`均衡` / `缺源` 一律返回空头向
-    ——那两种情形的定义就是「只数不指定方向」。
-    """
-    attr = attribution if isinstance(attribution, dict) else {}
-    side = str(attr.get('side') or '')
-    per = attr.get('per_direction') if isinstance(attr.get('per_direction'), dict) else {}
-    if side not in ('市短', '市热'):
-        return {'head': '', 'side': side, 'counts': {'胜': 0, '平': 0, '负': 0},
-                'gap': None, 'available': False,
-                'reason': f'归因侧={side or "未形成"}，只数不指定方向'}
-    key = 'short' if side == '市短' else 'hot'
-    counts = {d: int((per.get(d) or {}).get(key, 0) or 0) for d in ('胜', '平', '负')}
-    best = max(counts.values())
-    head = ''
-    for direction in ('胜', '平', '负'):
-        if counts[direction] == best:
-            head = direction
-            break
-    # 判据口径：归因侧只数差（本项目定义；原文未定义量纲）。
-    gap_counts = abs(counts['胜'] - counts['负'])
-    # 独立读数：diff 口径（逐方向 short − hot），只供复盘对照。
-    gap_diff = None
-    if isinstance(per.get('胜'), dict) and isinstance(per.get('负'), dict):
-        try:
-            gap_diff = abs(int(per['胜'].get('diff', 0)) - int(per['负'].get('diff', 0)))
-        except (TypeError, ValueError):
-            gap_diff = None
-    return {
-        'head': head if best > 0 else '',
-        'side': side,
-        'counts': counts,
-        'gap': gap_counts,
-        # `gap_diff` 是 diff 口径的独立读数，**不参与判定**（见 D2_GAP_MAX）。
-        'gap_diff': gap_diff,
-        'available': True,
-        'reason': f'{side}侧只数 胜{counts["胜"]}／平{counts["平"]}／负{counts["负"]}',
-    }
+#: **C-1（v3，2026-12-10）**：`head_direction_from_attribution` 已删除。
+#:
+#: 旧实现「先比 hot 总项数与 short 总项数、取大的那一侧，再在该侧内比方向只数」，
+#: 与用户 v3 实现直接冲突：v3 用 `compare_short_vs_hot_counts` 把两侧**同向相加**
+#: 得 `combined_sum`，与偏离度合成 `score_for_direction` 取最高者定方向；
+#: 侧别（市热/市短）由 `_judge_matrix_from_direction` 在方向定完后**反推**。
+#:
+#: 方向现在唯一来自 `score_direction_v3.identify_direction_and_matrix`
+#: （`run_critical_matrix` 调用后以 `head_direction=` 传入本模块）。
+#: 全仓不再有「先选侧再定方向」的代码路径（`rg` 零命中）。
 
 
 def _direction_from_first_candidate(scores: Sequence[Any],
@@ -342,105 +291,33 @@ def _direction_from_first_candidate(scores: Sequence[Any],
     }
 
 
-def _parallel_draw(head: Any, signals: Any) -> dict[str, Any]:
-    """D-2：胜负信号接近时，把「平」作为**并行方向**纳入（不替换主方向）。
+def draw_pool_from_ctx(odds_ctx: Any) -> dict[str, Any]:
+    """读 v3 传入的平局分组（`ctx['draw_sub_pool']`），**不自算阈值**。
 
-    ## 判据口径（本项目定义，原文未定义）
+    v3 的 `_judge_matrix_from_direction` 已经把「高平 / 低平 / 并列」判完，
+    产出的是**整组二元组**（`['2-2','3-3']` 或 `['0-0','1-1']`）。
+    本函数只做取数与形状校验：
 
-    规则原文只写「胜 与 负 信号接近（差值不超过设定阈值）」，没说量纲。
-    本项目**定义为归因侧只数差** `|胜只数 − 负只数|`（见 `D2_GAP_MAX`）。
-
-    `diff` 口径（逐方向 `short − hot` 之差）作为**独立读数**一并带出
-    （键 `gap_diff`），供复盘对照，**不参与判定**。两个口径在多数场次同向、
-    在个别场次会给出不同结论，所以必须分开记，不能拿一个顶另一个。
+    * 只接受长度恰为 2 的 list/tuple，且每项都是 `int-int` 比分；
+    * 形状不对 → `scores=[]` + `reason`，**不回落**到任何默认平局比分
+      （默认 0-0/1-1 是被明令禁止的那条）；
+    * 未给（非平局场次）→ `scores=[]`，调用方据此不追加平局候选。
     """
-    if str(head or '') not in ('胜', '负'):
-        return {'parallel': [], 'rule': 'D-2', 'triggered': False,
-                'reason': '归因头向不是胜/负，D-2 不适用'}
-    gap = None
-    if isinstance(signals, dict) and signals.get('gap') is not None:
-        gap = int(signals['gap'])
-    # 独立读数：diff 口径（不参与判定）。缺读数时给 None，不拿 0 顶替。
-    gap_diff = None
-    try:
-        gap_diff = signals.get('gap_diff') if isinstance(signals, dict) else None
-        gap_diff = int(gap_diff) if gap_diff is not None else None
-    except (TypeError, ValueError):
-        gap_diff = None
-    if gap is None:
-        return {'parallel': [], 'rule': 'D-2', 'triggered': False, 'gap_diff': gap_diff,
-                'reason': '缺归因侧三向只数，D-2 不判定（不猜）'}
-    if gap > D2_GAP_MAX:
-        return {'parallel': [], 'rule': 'D-2', 'triggered': False, 'gap': gap,
-                'gap_diff': gap_diff,
-                'reason': f'胜/负只数差 {gap} > {D2_GAP_MAX}，信号不接近，不并入平'}
-    return {
-        'parallel': ['平'],
-        'rule': 'D-2',
-        'triggered': True,
-        'gap': gap,
-        'gap_diff': gap_diff,
-        'reason': (
-            f'胜/负只数差 {gap} ≤ {D2_GAP_MAX}（平衡/对冲区间），'
-            '把平作为并行方向纳入候选（不替换主方向）（D-2）'
-        ),
-    }
-
-
-def _is_attacking(odds_ctx: Any) -> dict[str, Any]:
-    """D-3 的「偏对攻 / 偏稳健」判定。"""
     ctx = odds_ctx if isinstance(odds_ctx, dict) else {}
-    total = None
-    for key in ('expected_total_goals', 'total_goals_lambda'):
-        value = ctx.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            total = float(value)
-            break
-    if total is None:
-        lam_h, lam_a = ctx.get('lam_home'), ctx.get('lam_away')
-        if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (lam_h, lam_a)):
-            total = float(lam_h) + float(lam_a)
-    if total is None:
-        # 没有 λ 可比：退回「市热·平是否已在本场市热组」——市热·平（2-2/3-3）
-        # 本来就只在对攻场次进池（它们要求更高的进球数）。
-        pool = ctx.get('pool_by_score') if isinstance(ctx.get('pool_by_score'), dict) else {}
-        if pool:
-            hot_draw_in_pool = any(pool.get(s) == '市热' for s in DRAW_HOT_SCORES)
-            return {'attacking': hot_draw_in_pool, 'basis': '市热·平是否在本场市热组',
-                    'expected_total_goals': None, 'resolved': True}
-        # 连市热组都没有：**无法分流**。这里不许默认成「稳健」——那等于把所有
-        # 平局无脑锁死在 0-0/1-1，正是用户明令禁止的。交给调用方两组都提示。
-        return {'attacking': None, 'basis': '缺源（既无 λ 也无本场市热组）',
-                'expected_total_goals': None, 'resolved': False}
-    return {'attacking': total >= D3_ATTACK_TOTAL_GOALS_MIN,
-            'basis': f'期望总进球 {total:.2f} vs 阈值 {D3_ATTACK_TOTAL_GOALS_MIN}',
-            'expected_total_goals': total, 'resolved': True}
-
-
-def _draw_candidates(odds_ctx: Any) -> dict[str, Any]:
-    """D-3：定平后按低进球/对攻分流市短·平与市热·平，**不许锁死在 1-1/0-0**。"""
-    tendency = _is_attacking(odds_ctx)
-    if not tendency['resolved']:
-        # 缺源：两组平局比分**并列提示**，并明确「未分流」。
-        # 不选边就是这条规则的要求——选边等于替市场做了它没给的判断。
-        return {'scores': list(DRAW_SHORT_SCORES) + list(DRAW_HOT_SCORES),
-                'tendency': '未分流',
-                'short_group': list(DRAW_SHORT_SCORES),
-                'hot_group': list(DRAW_HOT_SCORES),
-                'degraded': True,
-                'rule': 'D-3', 'basis': tendency['basis'],
-                'reason': ('平局倾向无法分流（缺 λ 且无本场市热组）：'
-                           '市短·平 0-0／1-1 与市热·平 2-2／3-3 两组并列提示，'
-                           '不默认锁死任一组（D-3）')}
-    label = '对攻' if tendency['attacking'] else '稳健'
-    scores = list(DRAW_HOT_SCORES) if tendency['attacking'] else list(DRAW_SHORT_SCORES)
-    return {'scores': scores, 'tendency': label,
-            'short_group': list(DRAW_SHORT_SCORES),
-            'hot_group': list(DRAW_HOT_SCORES),
-            'degraded': False,
-            'rule': 'D-3', 'basis': tendency['basis'],
-            'reason': f'倾向={label}（{tendency["basis"]}），'
-                      f'平局候选取{"市热·平 2-2／3-3" if tendency["attacking"] else "市短·平 0-0／1-1"}（D-3）'}
+    raw = ctx.get('draw_sub_pool')
+    if raw is None:
+        return {'scores': [], 'degraded': False, 'reason': '非平局场次，无平局分组'}
+    if not isinstance(raw, (list, tuple)):
+        return {'scores': [], 'degraded': True,
+                'reason': f'draw_sub_pool 不是序列：{type(raw).__name__}'}
+    pool = [str(x) for x in raw if str(x or '').strip()]
+    if len(pool) != 2:
+        return {'scores': [], 'degraded': True,
+                'reason': f'draw_sub_pool 必须是整组二元组，实际 {len(pool)} 项：{pool}'}
+    if not all(re.fullmatch(r'\d+-\d+', x) for x in pool):
+        return {'scores': [], 'degraded': True,
+                'reason': f'draw_sub_pool 含非比分项：{pool}'}
+    return {'scores': pool, 'degraded': False, 'reason': ''}
 
 
 def _operator_override(operator_lock: Any) -> dict[str, Any]:
@@ -591,9 +468,10 @@ def decide_attribution(
         if str(operator_lock or ''):
             rules.append({'rule': 'O-2', 'reason': override['reason']})
         head = str(head_direction or '').strip()
-        signals = head_direction_from_attribution(
-            ctx.get('attribution')) if isinstance(ctx.get('attribution'), dict) else {}
-        decided = _direction_from_head(head, signals)
+        # **C-1（v3）**：方向不再从 `count_attribution` 的「先选侧」推出。
+        # `run_critical_matrix` 已用 `score_direction_v3.identify_direction_and_matrix`
+        # 定好方向，经 `head_direction=` 传入；这里只做字面校验与规则编号标注。
+        decided = _direction_from_head(head, {})
         if decided['direction']:
             rules.append({'rule': decided['rule'], 'reason': decided['reason']})
             effective = decided['direction']
@@ -618,15 +496,21 @@ def decide_attribution(
     if head_used not in ('胜', '平', '负'):
         head_used = ''
 
-    # ---- D-2 并行方向 ----------------------------------------------------
-    signals_for_d2 = head_direction_from_attribution(
-        ctx.get('attribution')) if isinstance(ctx.get('attribution'), dict) else {}
-    parallel = _parallel_draw(effective, signals_for_d2)
-    parallel_dirs = list(parallel['parallel']) if parallel['triggered'] else []
-    # 只有**真的触发**才记 D-2。未触发时把「为什么不触发」也塞进 rules，
-    # 会让「命中哪些规则」这件事不可数——读者没法区分「触发」与「考虑过」。
-    if parallel['triggered']:
-        rules.append({'rule': 'D-2', 'reason': parallel['reason']})
+    # ---- 平局专项：**不自算**，只读 v3 交给本模块的分组 ----------------
+    # v3 的 `identify_direction_and_matrix` 在 `draw_balance_hint` 成立且
+    # `|得分胜 − 得分负| ≤ 0.35` 时直接判「平」，再由
+    # `_judge_matrix_from_direction` 给出 `draw_sub_pool`（整组二元组）。
+    # 本模块只取数：没有自算阈值、没有并行方向、没有「方向=平才触发」的旧路径。
+    draw_pool = draw_pool_from_ctx(ctx)
+    if effective == '平' and draw_pool['scores']:
+        rules.append({
+            'rule': 'D-2',
+            'reason': (
+                '平局专项（v3）：由 identify_direction_and_matrix 的 draw_balance_hint / '
+                f'侧别反推给出平局分组 {draw_pool["scores"]}，'
+                '本模块不自算阈值（旧 D-2 的单侧 gap 口径已删除）'
+            ),
+        })
 
     # 方向判定这一层到此结束：快照一份，供生产接线只取「方向为什么是这个」。
     # 候选列表随后会追加「这一项为什么排在候选里」，两类记录不混。
@@ -641,7 +525,7 @@ def decide_attribution(
 
     # ---- 候选：W-1 / L-1 要求「对应方向的市热与市短两组都可见」------------
     candidates = _build_candidates(
-        items, effective=effective, parallel=parallel_dirs, ctx=ctx,
+        items, effective=effective, ctx=ctx,
         lock_scores=override['scores'] if override['active'] else [],
     )
     for entry in candidates:
@@ -681,9 +565,11 @@ def decide_attribution(
         'direction_rule': direction_rule,
         'direction_reason': direction_reason,
         'head_direction': head_used,
-        'head_signal': signals_for_d2,
-        'parallel_directions': parallel_dirs,
-        'draw_tendency': _draw_candidates(ctx) if '平' in ([effective] + parallel_dirs) else {},
+        # C-1 之后本模块不再自算「归因侧头向」，只透传 v3 的评估快照（若有）。
+        'head_signal': dict(ctx.get('head_signal') or {}),
+        # v3 取消了「并行方向」：平要么是主方向（hint 触发），要么不出现。
+        'parallel_directions': [],
+        'draw_tendency': draw_pool,
         'locked_by_operator': bool(override['locked_by_operator']),
         'lock_source': str(override['lock_source'] or ''),
         'operator_override': override,
@@ -719,7 +605,7 @@ def _candidate_entry(score: str, items: list[dict[str, Any]], effective: str,
     }
 
 
-def _build_candidates(items: list[dict[str, Any]], *, effective: str, parallel: list[str],
+def _build_candidates(items: list[dict[str, Any]], *, effective: str,
                       ctx: dict[str, Any], lock_scores: list[str]) -> list[dict[str, Any]]:
     """按 W-1 / L-1 / D-3 的规则产出候选（位次即列表顺序）。
 
@@ -777,18 +663,14 @@ def _build_candidates(items: list[dict[str, Any]], *, effective: str, parallel: 
                           f'{direction}向·静态{item["static_matrix_type"]}组'
                           f'（动态层缺源，降级到静态基线）（{rule}）')
     elif direction == '平':
-        draw = _draw_candidates(ctx)
+        draw = draw_pool_from_ctx(ctx)
         for score in draw['scores']:
             if any(i['score'] == score for i in items):
                 _push(score, 'D-3', draw['reason'])
 
-    # ---- D-2 并行方向 ----------------------------------------------------
-    if '平' in parallel and effective != '平':
-        draw = _draw_candidates(ctx)
-        for score in draw['scores']:
-            if any(i['score'] == score for i in items) or not items:
-                _push(score, 'D-2',
-                      f'胜负信号接近，平作为并行方向纳入（{draw["reason"]}）')
+    # ---- v3 取消「并行方向」：平只作为**主方向**出现（hint 触发时）----
+    # 旧 D-2 在这里追加一个并行平向；v3 里平局是 `identify_direction_and_matrix`
+    # 的直接结论，走上面 `direction == '平'` 那一支，不再有「主方向 + 并行」两套。
 
     # ---- 其余比分按概率补在后面（不删项，位次靠后）----------------------
     rest = [i for i in items if i['score'] not in {c['score'] for c in out}]

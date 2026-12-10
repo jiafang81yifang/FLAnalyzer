@@ -1,24 +1,33 @@
-"""用 sweep_1000 的同一批用例分布标定 D-2 / HEAD_FORCE 阈值。
+"""v3 判别逻辑的 sweep 分布统计（原 D-2 标定脚本的替代）。
 
-## 为什么不能用 10 场复盘
+## 为什么重写
 
-那 10 场夹具的 `side` / `group_n` 等参数由「实际比分落在哪一侧第几位」反推，
-已实测会随这些事后参数翻转（翻 `side` 直接翻转 argmax）。所以阈值不能由它标定。
+旧版本量的是 D-2 的单侧 gap 口径，那套已按 v3 整条删除（`D2_GAP_MAX` /
+`_parallel_draw` 全仓零命中）。本脚本改为统计 v3 五类分布：
 
-## 这里用什么
+1. `combined_sum` 三向（证明它不是恒定 9/4/9，并说明全 31 有价时恒为 13/5/13）；
+2. 判出方向分布（胜/平/负/未定）；
+3. `likely_matrix` 分布（市热/市短/未定）；
+4. `draw_sub_pool` 分布（高平/低平/None）；
+5. hint 触发数，以及「若把 hint 关掉会判成什么」的交叉表。
 
-直接复用 `scripts/sweep_1000_regression.py` 的 `_pick(index)` + `_pack(case)`
-——那是**确定性网格**（λ × OU × 亚盘 × 31 表四种形状 × 方向锁四态），不依赖
-任何事后结果。逐组算出：
+另保留 `HEAD_FORCE`（头部强制入池）的触发率——那一层仍在生产使用。
 
-* `d2_gap`：归因侧「胜只数 − 负只数」的绝对值（本项目的 D-2 口径）；
-* `head_hot_rank` / `head_short_rank`：实际比分（这里没有实际比分，改用
-  「引擎存活集首项」与「池内概率最高项」）在两侧头部的位次分布。
+## 一个必须写明的口径限制
 
-输出直方图与分位数，供选阈值。
+`sweep_1000` 是**合成用例（λ × OU × 亚盘 × 31 表形状 × 锁态），不带赛后真值**。
+因此「hint 触发中实际为平的比例」「实际为平但未触发」这两项**在这批数据上
+无法计算**——那需要真实完场比分。本脚本给出的是它能回答的部分：
+
+* hint 触发率；
+* hint 触发时，若**关掉 hint** 会判成什么（胜/负各多少）——即 hint 的
+  「翻转量」，这是「hint 到底有没有起作用」的直接证据；
+* hint 未触发时判成平的有多少。
+
+真实召回/误报需要赛后数据，本脚本不伪造。
 
 用法：
-    python scripts/calibrate_thresholds.py [--cases 1000]
+    python scripts/calibrate_thresholds.py [--cases 1000] [--json out.json]
 """
 from __future__ import annotations
 
@@ -32,100 +41,32 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'scripts'))
+for _p in (ROOT, ROOT / 'scripts'):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 _boot = io.StringIO()
 with contextlib.redirect_stdout(_boot), contextlib.redirect_stderr(_boot):
     sweep = importlib.import_module('sweep_1000_regression')
     pipe = importlib.import_module('blade_deepseek_pipeline')
-    rules = importlib.import_module('score_attribution_rules')
+    v3 = importlib.import_module('score_direction_v3')
 
 DSA = pipe.DeepSeekAnalyzer
 
 
-def _collect(cases: int) -> dict:
-    gaps: list[int] = []
-    sides = Counter()
-    head_hot: list[int] = []
-    head_short: list[int] = []
-    d2_would_fire = Counter()
-    unformed = 0
-
-    for index in range(cases):
-        case = sweep._pick(index)
-        pack = sweep._pack(case)
-        rows = DSA._raw_odds_rows(pack)
-        parts = DSA.split_hot_short(rows)
-        hot_counts = DSA.three_way_counts([r['score'] for r in parts['hot']])
-        short_counts = DSA.three_way_counts([r['score'] for r in parts['short']])
-        attr = DSA.count_attribution(hot_counts, short_counts, priced=True)
-        signal = rules.head_direction_from_attribution(attr)
-        sides[str(attr.get('side') or '')] += 1
-        if signal.get('gap') is None:
-            unformed += 1
-            continue
-        gap = int(signal['gap'])
-        gaps.append(gap)
-        for threshold in (1, 2, 3, 4, 5, 6):
-            if gap <= threshold:
-                d2_would_fire[threshold] += 1
-
-        # 头部位次：把「池内理论概率最高项」当作要被头部覆盖的那一项。
-        probs = dict(sweep._raw_probability_vector(case))
-        if not probs:
-            continue
-        top = max(probs, key=lambda s: probs[s])
-        bands = DSA.market_head_bands(rows)
-        if top in bands['hot']:
-            head_hot.append(bands['hot'].index(top) + 1)
-        elif top in bands['short']:
-            head_short.append(bands['short'].index(top) + 1)
-
+def _dist(counter: Counter, total: int) -> dict[str, str]:
     return {
-        'cases': cases,
-        'gap_samples': len(gaps),
-        'unformed': unformed,
-        'gaps': gaps,
-        'sides': dict(sides),
-        'head_hot': head_hot,
-        'head_short': head_short,
-        'd2_would_fire': dict(d2_would_fire),
+        str(k): (f'{v} ({v / total * 100:.2f}%)' if total else f'{v}')
+        for k, v in sorted(counter.items(), key=lambda kv: str(kv[0]))
     }
 
 
-def _histogram(values: list[int], width: int = 12) -> list[tuple[int, int, str]]:
-    counts = Counter(values)
-    rows = []
-    peak = max(counts.values()) if counts else 1
-    for value in sorted(counts):
-        bar = '#' * max(1, round(counts[value] / peak * width))
-        rows.append((value, counts[value], bar))
-    return rows
-
-
-def _quantiles(values: list[int]) -> dict[str, int]:
-    if not values:
-        return {}
-    ordered = sorted(values)
-    def q(p: float) -> int:
-        idx = min(len(ordered) - 1, max(0, round(p * (len(ordered) - 1))))
-        return ordered[idx]
-    return {f'p{int(p*100)}': q(p) for p in (0.05, 0.25, 0.5, 0.75, 0.9, 0.95)}
-
-
 def _head_force_rates(cases: int) -> dict:
-    """HEAD_FORCE 的**规则触发率**：补池是否真的改变了候选池构成。
+    """HEAD_FORCE 的规则触发率：补池后候选池成员是否真的变了。
 
-    ## 为什么不是「会补池的场次占比」
-
-    「`head_force_scores` 返回了不在 15 池里的项」这个条件在 `all_equal` 表形下
-    近乎恒真（全部边界项、池序任意），而 sweep 网格里 25% 是这种表。拿它当触发率
-    会把「表形造成的不在池」算成「规则在起作用」，指标失去意义。
-
-    这里的规则触发率定义为：补池之后，**候选池的成员集合真的变了**。
-    那才是这一层对结果的影响，也是「阈值是否失控」该看的量。
+    指标不是「`head_force_scores` 返回了不在池里的项」——那个条件在 `all_equal`
+    表形下近乎恒真（sweep 网格 25% 是这种表），会把「表形造成的不在池」算成
+    「规则在起作用」。
     """
     out = {}
     for n in (3, 4, 6, 8):
@@ -139,19 +80,17 @@ def _head_force_rates(cases: int) -> dict:
             if not any(r.get('diff') is not None for r in rows):
                 continue
             total += 1
-            pool = [str(r['score']) for r in sorted(
-                [r for r in pack['rows'] if r.get('market') is not None],
-                key=lambda r: -float(r['market']))[:15]]
-            # 该场有效方向（与生产同一判据：归因头向）。
             parts = DSA.split_hot_short(rows)
             hc = DSA.three_way_counts([r['score'] for r in parts['hot']])
             sc = DSA.three_way_counts([r['score'] for r in parts['short']])
             attr = DSA.count_attribution(hc, sc, priced=True)
             direction = DSA.attribution_direction(attr).get('direction') or ''
+            pool = {str(r['score']) for r in sorted(
+                [r for r in pack['rows'] if r.get('market') is not None],
+                key=lambda r: -float(r['market']))[:15]}
             forced = DSA.head_force_scores(
                 rows=rows, hot_n=n, short_n=n, direction=direction)
-            # 规则触发 = 补进来的项里至少有一项**方向内且有价**（真会入池）。
-            added = [s for s in forced if s not in set(pool)]
+            added = [s for s in forced if s not in pool]
             if added:
                 fired += 1
                 added_sum += len(added)
@@ -165,61 +104,105 @@ def _head_force_rates(cases: int) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description='D-2 / 头部阈值标定')
+    parser = argparse.ArgumentParser(description='v3 判别逻辑 sweep 分布')
     parser.add_argument('--cases', type=int, default=1000)
     parser.add_argument('--json', type=str, default='')
     args = parser.parse_args(argv)
 
-    data = _collect(args.cases)
-    gaps = data['gaps']
-    total = len(gaps)
+    combined: Counter = Counter()
+    direction: Counter = Counter()
+    matrix: Counter = Counter()
+    pool: Counter = Counter()
+    hint_would_be: Counter = Counter()
+    hint_fired = 0
+    no_hint_draw = 0
+    unformed = 0
+    total = 0
 
-    print('=' * 74)
-    print(f"样本：{data['cases']} 组，归因侧可判 {total} 组（未形成 {data['unformed']} 组）")
-    print(f"归因侧分布：{data['sides']}")
-    print('=' * 74)
-    print('D-2 gap 直方图（归因侧 胜只数 − 负只数 的绝对值）：')
-    for value, count, bar in _histogram(gaps):
-        pct = count / total * 100 if total else 0
-        print(f'  gap={value:2}  {count:4} 组 ({pct:5.1f}%)  {bar}')
-    print(f'分位数：{_quantiles(gaps)}')
-    print()
-    print('各阈值下的并行平向触发率（目标区间 5%~20%）：')
-    for threshold in sorted(data['d2_would_fire']):
-        fired = data['d2_would_fire'][threshold]
-        rate = fired / total * 100 if total else 0
-        mark = '  <== 落在区间内' if 5 <= rate <= 20 else ''
-        print(f'  gap ≤ {threshold}: {fired:4} 组 → {rate:5.2f}%{mark}')
-    print()
-    print('头部位次分布（以「池内理论概率最高项」为被覆盖对象）：')
-    for name, values in (('市热', data['head_hot']), ('市短', data['head_short'])):
-        if not values:
-            print(f'  {name}: 无样本')
+    for index in range(args.cases):
+        case = sweep._pick(index)
+        pack = sweep._pack(case)
+        rows = DSA._raw_odds_rows(pack)
+        mats = v3.per_match_matrices(rows)
+        if not mats['available']:
             continue
-        print(f'  {name}: 样本 {len(values)}｜分位 {_quantiles(values)}')
-        for n in (3, 4, 6, 8):
-            covered = sum(1 for v in values if v <= n)
-            print(f'    前 {n} 位覆盖 {covered}/{len(values)} = {covered/len(values)*100:.1f}%')
+        dm = v3.per_match_dir_metrics(rows)
+        total += 1
+        cmp = v3.compare_short_vs_hot_counts(mats['short'], mats['hot'])
+        combined[tuple(cmp[d]['combined_sum'] for d in ('胜', '平', '负'))] += 1
 
+        dh = v3.derive_draw_balance_hint(dm['metrics'])
+        hh = v3.derive_high_scoring_hint(case.lam_h, case.lam_a)
+        res = v3.identify_direction_and_matrix(
+            dir_metrics=dm['metrics'], short_matrix=mats['short'], hot_matrix=mats['hot'],
+            draw_balance_hint=bool(dh['value']), high_scoring_hint=bool(hh['value']),
+        )
+        if res.predicted_direction == v3.DIRECTION_UNDECIDED:
+            unformed += 1
+            direction['未定(指标缺失)'] += 1
+            continue
+        direction[res.predicted_direction] += 1
+        matrix[res.likely_matrix] += 1
+        if res.draw_sub_pool is None:
+            pool['None'] += 1
+        elif res.draw_sub_pool == ['2-2', '3-3']:
+            pool['高平 2-2/3-3'] += 1
+        else:
+            pool['低平 0-0/1-1'] += 1
+
+        if dh['value']:
+            hint_fired += 1
+            off = v3.identify_direction_and_matrix(
+                dir_metrics=dm['metrics'], short_matrix=mats['short'], hot_matrix=mats['hot'],
+                draw_balance_hint=False, high_scoring_hint=bool(hh['value']),
+            )
+            hint_would_be[off.predicted_direction] += 1
+        elif res.predicted_direction == '平':
+            no_hint_draw += 1
+
+    print('=' * 78)
+    print(f'样本：{args.cases} 组，可用（有价）{total} 组，指标缺失 {unformed} 组')
+    print('=' * 78)
+    print('1) combined_sum 三向分布（胜/平/负）：')
+    for k, v in _dist(combined, total).items():
+        print(f'   {k}: {v}')
     print()
-    print('HEAD_FORCE 触发率（会补池的场次占比；目标 5%~20%）：')
+    print('2) 判出方向分布：')
+    for k, v in _dist(direction, total).items():
+        print(f'   {k}: {v}')
+    print()
+    print('3) likely_matrix 分布：')
+    for k, v in _dist(matrix, total).items():
+        print(f'   {k}: {v}')
+    print()
+    print('4) draw_sub_pool 分布：')
+    for k, v in _dist(pool, total).items():
+        print(f'   {k}: {v}')
+    print()
+    rate = hint_fired / total * 100 if total else 0
+    print('5) draw_balance_hint 触发：')
+    print(f'   触发 {hint_fired} / {total} = {rate:.2f}%')
+    print('   触发时**关掉 hint** 会判成：')
+    for k, v in _dist(hint_would_be, hint_fired).items():
+        print(f'     {k}: {v}')
+    print(f'   未触发却判成平：{no_hint_draw} 组')
+    print()
+    print('6) HEAD_FORCE 触发率（补池后池成员真的变了）：')
     for n, stat in _head_force_rates(args.cases).items():
-        mark = '  <== 落在区间内' if 5 <= stat['rate_pct'] <= 20 else ''
-        print(f"  前 {n} 位: {stat['fired']:4}/{stat['cases']} 组 → {stat['rate_pct']:5.2f}%"
-              f"（补池时平均补 {stat['avg_added_when_fired']} 项）{mark}")
+        print(f"   前 {n} 位: {stat['fired']:4}/{stat['cases']} → {stat['rate_pct']:5.2f}%"
+              f"（补池时平均补 {stat['avg_added_when_fired']} 项）")
+    print()
+    print('注：sweep 为合成用例，无赛后真值；「实际为平」类召回/误报无法在本数据上计算。')
 
     if args.json:
         Path(args.json).write_text(json.dumps({
-            'cases': data['cases'],
-            'gap_samples': total,
-            'gap_histogram': dict(Counter(gaps)),
-            'gap_quantiles': _quantiles(gaps),
-            'd2_fire_rates': {
-                str(t): round(c / total * 100, 2) if total else 0
-                for t, c in data['d2_would_fire'].items()
-            },
-            'head_hot_quantiles': _quantiles(data['head_hot']),
-            'head_short_quantiles': _quantiles(data['head_short']),
+            'cases': args.cases, 'usable': total, 'unformed': unformed,
+            'combined_sum': {str(k): v for k, v in combined.items()},
+            'direction': dict(direction), 'likely_matrix': dict(matrix),
+            'draw_sub_pool': dict(pool),
+            'hint_fired': hint_fired, 'hint_rate_pct': round(rate, 2),
+            'hint_would_be': dict(hint_would_be),
+            'no_hint_draw': no_hint_draw,
         }, ensure_ascii=False, indent=2), encoding='utf-8')
         print(f'\n已写入 {args.json}')
     return 0
