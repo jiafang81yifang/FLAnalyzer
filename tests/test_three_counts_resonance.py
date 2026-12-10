@@ -130,9 +130,111 @@ def test_given_function_is_verbatim_and_not_a_reimplementation() -> None:
         assert needle in source, needle
 
 
+def test_resonance_never_returns_a_direction_lock_key() -> None:
+    """**绝不篡改方向锁**：函数返回的五个键里没有 `direction_lock`。"""
+    ready = {
+        'three_counts_status': 'READY',
+        'short_wdl_count': {'胜': 5, '平': 2, '负': 4},
+        'top15_heat_wdl_count': {'胜': 8, '平': 3, '负': 4},
+        'mean_abs_diff': 2.45,
+    }
+    for lock in ('胜', '负', '平'):
+        out = pipe.evaluate_three_counts_resonance(lock, 0.8, ready)
+        assert 'direction_lock' not in out, out
+        assert set(out) == {
+            'resonance_level', 'trigger_review_alert', 'alert_message',
+            'target_pool_strategy', 'weight_bonus',
+        }, out
+
+
+def test_blocked_when_status_is_not_ready() -> None:
+    """`three_counts_status != READY` 一律 BLOCKED（缺计数不投票）。"""
+    for status in ('MISSING:mean_abs_diff', 'MISSING:short_wdl_count', 'PARTIAL', ''):
+        out = pipe.evaluate_three_counts_resonance(
+            '胜', 1.2, {'three_counts_status': status,
+                        'short_wdl_count': {'胜': 1, '平': 0, '负': 0},
+                        'top15_heat_wdl_count': {'胜': 9, '平': 0, '负': 0},
+                        'mean_abs_diff': 9.99},
+        )
+        assert out['resonance_level'] == 'BLOCKED', (status, out)
+        assert out['trigger_review_alert'] is False
+        assert out['weight_bonus'] == 0
+        assert out['target_pool_strategy'] == 'FALLBACK_LOCK_AND_OU_ONLY'
+
+
 # --------------------------------------------------------------------------- #
 # 2. 三项计数的真实来源：现算，不是落盘字段
 # --------------------------------------------------------------------------- #
+def test_counts_are_computed_from_the_31_pack_not_a_stored_field() -> None:
+    """`build_s1_three_counts` 从 31 全表现算三样，且口径写进数据里。"""
+    out = DSA.build_s1_three_counts(_sample_pack())
+    s1 = out['s1_counts']
+    assert s1['three_counts_status'] == 'READY', (s1, out['missing'])
+    assert set(s1['short_wdl_count']) == {'胜', '平', '负'}
+    assert set(s1['top15_heat_wdl_count']) == {'胜', '平', '负'}
+    assert isinstance(s1['mean_abs_diff'], float)
+    # 前15 的口径必须写在数据里，复盘时不必反推。
+    assert 'Δ' in s1['top15_order'] and '非市均赔率最低' in s1['top15_order']
+
+
+def test_short_wdl_count_matches_split_hot_short() -> None:
+    """市短计数 == `split_hot_short` 的 short 组按 wdl 计数（同一份判据）。"""
+    pack = _sample_pack()
+    parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
+    expected = {'胜': 0, '平': 0, '负': 0}
+    for row in parts['short']:
+        expected[row['wdl']] += 1
+    got = DSA.build_s1_three_counts(pack)['s1_counts']['short_wdl_count']
+    assert got == expected, (got, expected)
+
+
+def test_heat_top15_is_ranked_by_delta_descending_not_cheapest_odds() -> None:
+    """「市热前15」按判据 Δ（去水概率差）降序取前 15 —— **不是**按市均赔率最低。
+
+    反证：按市均赔率最低取前 15 会是另一批比分，本断言会红。
+    排序键必须与 `split_hot_short` 同一份判据（`_row_prob_diff`），
+    不是原始赔率差 `diff`——两者量纲不同，混用会让组内名次与归属分叉。
+    """
+    pack = _sample_pack()
+    detail = DSA.build_s1_three_counts(pack)['detail']
+    rows = {r['score']: r for r in DSA._raw_odds_rows(pack)}
+    by_delta = sorted(
+        (r['score'] for r in DSA.split_hot_short(DSA._raw_odds_rows(pack))['hot']),
+        key=lambda s: rows[s]['prob_diff'], reverse=True,
+    )
+    assert detail['heat_top_scores'] == by_delta[:15], detail['heat_top_scores']
+
+    # 把市均赔率最低的 15 项算出来，两者必须不同 —— 否则这条断言没有区分力。
+    cheapest = sorted(
+        (r['score'] for r in DSA._raw_odds_rows(pack)
+         if r.get('market') is not None), key=lambda s: rows[s]['market'],
+    )[:15]
+    assert detail['heat_top_scores'] != cheapest, (
+        '按 Δ 降序与按市均最低得到同一批比分，这条断言失去区分力',
+    )
+
+
+def test_missing_data_yields_non_ready_status_and_no_invented_number() -> None:
+    """31 表一行都没有时：`mean_abs_diff` 是 `None`（不是 0.0），状态非 READY。"""
+    s1 = DSA.build_s1_three_counts({})['s1_counts']
+    assert s1['mean_abs_diff'] is None, s1
+    assert s1['three_counts_status'] != 'READY'
+    assert s1['three_counts_status'].startswith('MISSING:')
+    # 缺哪一样必须点名。
+    for name in ('short_wdl_count', 'top15_heat_wdl_count', 'mean_abs_diff'):
+        assert name in s1['three_counts_status'], (name, s1['three_counts_status'])
+
+
+def test_mean_abs_diff_divides_by_rows_that_have_a_diff() -> None:
+    """分母是**实际有 diff 的行数**，不是 31。"""
+    pack = _sample_pack()
+    rows = DSA._raw_odds_rows(pack)
+    expected = round(
+        sum(abs(r['diff']) for r in rows if r['diff'] is not None)
+        / sum(1 for r in rows if r['diff'] is not None), 4,
+    )
+    got = DSA.build_s1_three_counts(pack)['s1_counts']['mean_abs_diff']
+    assert got == pytest.approx(expected, abs=1e-4), (got, expected)
 
 
 # --------------------------------------------------------------------------- #
@@ -156,6 +258,90 @@ def test_lambda_ratio_is_away_over_home_so_the_threshold_can_fire() -> None:
 # --------------------------------------------------------------------------- #
 # 4. 两个带「位次」的策略不按市均赔率排
 # --------------------------------------------------------------------------- #
+def test_warm_heat_rank_2_to_8_uses_the_delta_descending_series() -> None:
+    """市热第 2~8 位 = 按 **Δ 降序** 的 `series[1:8]`。"""
+    pack = _sample_pack()
+    rows = {r['score']: r for r in DSA._raw_odds_rows(pack)}
+    hot = DSA.split_hot_short(DSA._raw_odds_rows(pack))['hot']
+    want_series = [r['score'] for r in sorted(hot, key=lambda r: r['diff'], reverse=True)]
+    out = DSA.apply_three_counts_pool_strategy(
+        pack=pack, candidates=list(want_series[:12]),
+        strategy='WARM_HEAT_RANK_2_TO_8', direction_lock='胜',
+    )
+    assert out['series'] == want_series, out['series']
+    assert out['applied'] is True, out
+    assert set(out['pool']) <= set(want_series[1:8]), out['pool']
+    # 不是按市均赔率最低的那个序列。
+    cheapest = sorted(
+        (s for s in rows if rows[s].get('market') is not None),
+        key=lambda s: rows[s]['market'],
+    )
+    assert out['series'] != cheapest
+
+
+def test_short_rank_ge_10_uses_the_delta_ascending_series() -> None:
+    """市短位次 >= 10 = 按 **Δ 升序**（压得最狠在前）的 `series[9:]`，且只取平局。"""
+    # 造 12 项市短，才够「第 10 位及以后」。
+    short12 = ['0-0', '0-1', '1-1', '平其它', '胜其它', '0-2', '0-3', '1-2',
+               '1-3', '0-4', '1-4', '2-3']
+    heat19 = [s for s in ALL31 if s not in set(short12)]
+    pack = _pack(heat19, short12, edge=[])
+    rows = {r['score']: r for r in DSA._raw_odds_rows(pack)}
+    short = DSA.split_hot_short(DSA._raw_odds_rows(pack))['short']
+    want_series = [r['score'] for r in sorted(short, key=lambda r: r['diff'])]
+    assert len(want_series) >= 10, want_series
+    out = DSA.apply_three_counts_pool_strategy(
+        pack=pack, candidates=list(want_series), strategy='DEEP_SHORT_DRAW_RANK_GE_10',
+        direction_lock='平',
+    )
+    assert out['series'] == want_series, (out['series'], want_series)
+    assert all(pipe._score_wdl(s) == '平' for s in out['pool']), out['pool']
+    assert set(out['pool']) <= set(want_series[9:]), out['pool']
+    cheapest = sorted((s for s in rows if rows[s].get('market') is not None),
+                      key=lambda s: rows[s]['market'])
+    assert out['series'] != cheapest
+
+
+def test_short_rank_ge_10_does_not_narrow_when_the_list_is_too_short() -> None:
+    """市短不足 10 项时不收窄 —— 凭凑不满位次的名单砍池等于凭空砍。"""
+    out = DSA.apply_three_counts_pool_strategy(
+        pack=_sample_pack(), candidates=['0-0', '1-0'],
+        strategy='DEEP_SHORT_DRAW_RANK_GE_10', direction_lock='平',
+    )
+    assert out['applied'] is False, out
+    assert out['pool'] == ['0-0', '1-0']
+    assert '不足第 10 位' in out['reason'], out['reason']
+
+
+def test_min_cost_win_only_keeps_one_goal_margins() -> None:
+    out = DSA.apply_three_counts_pool_strategy(
+        candidates=['2-1', '1-0', '0-2', '1-1', '3-0', '0-1'],
+        strategy='MIN_COST_WIN_ONLY',
+    )
+    assert out['applied'] is True
+    assert out['pool'] == ['2-1', '1-0', '0-1'], out['pool']
+    assert '3-0' in out['removed'] and '1-1' in out['removed'] and '0-2' in out['removed']
+
+
+def test_strategy_that_matches_nothing_does_not_empty_the_pool() -> None:
+    """策略命中后池为空 → 不生效（保留原池），不拿空池冒充「筛完了」。"""
+    out = DSA.apply_three_counts_pool_strategy(
+        candidates=['3-0', '4-0'], strategy='MIN_COST_WIN_ONLY',
+    )
+    assert out['applied'] is False
+    assert out['pool'] == ['3-0', '4-0']
+    assert '不收窄' in out['reason']
+
+
+def test_standard_and_fallback_strategies_leave_the_pool_alone() -> None:
+    pool = ['1-0', '2-1', '3-0']
+    for name in ('STANDARD_LOCK_AND_OU', 'FALLBACK_LOCK_AND_OU_ONLY',
+                 'HEAT_DRAW_ANCHOR', ''):
+        out = DSA.apply_three_counts_pool_strategy(
+            pack=_sample_pack(), candidates=pool, strategy=name, direction_lock='胜',
+        )
+        assert out['applied'] is False, (name, out)
+        assert out['pool'] == pool
 
 
 # --------------------------------------------------------------------------- #
@@ -171,21 +357,6 @@ def test_lambda_ratio_is_away_over_home_so_the_threshold_can_fire() -> None:
 #: 所以 `_engine` 的默认敞口取 `away`（不撞车），并在构造后**断言**头向仍是
 #: 这个值。判据再变时，这里先响亮失败，而不是让下游红成「max() 空序列」。
 _SAMPLE_ATTRIBUTION_HEAD = '胜'
-
-
-def _assert_sample_pack_head() -> None:
-    """夹具自检：`_sample_pack()` 的归因头向必须等于 `_SAMPLE_ATTRIBUTION_HEAD`。"""
-    parts = DSA.split_hot_short(DSA._raw_odds_rows(_sample_pack()))
-    attr = DSA.count_attribution(
-        DSA.three_way_counts([str(r['score']) for r in parts['hot']]),
-        DSA.three_way_counts([str(r['score']) for r in parts['short']]),
-    )
-    decided = DSA.attribution_direction(attr, [str(r['score']) for r in parts['hot']], None)
-    assert decided['direction'] == _SAMPLE_ATTRIBUTION_HEAD, (
-        f'夹具归因头向 {decided["direction"]!r} ≠ 本文件假设的 '
-        f'{_SAMPLE_ATTRIBUTION_HEAD!r}：判据或夹具口径变了，'
-        '`_engine` 默认敞口与它的「不撞车」约定需要重新核对'
-    )
 
 
 # --------------------------------------------------------------------------- #

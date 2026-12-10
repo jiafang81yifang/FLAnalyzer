@@ -8,8 +8,9 @@
     python okooo_api_sniffer.py "https://m.okooo.com/soccer/match/1234567/"
     python app_v84_hermes.py --sniff-okooo "https://m.okooo.com/soccer/match/1234567/"
 
-抓回来的 JSON 交给 `okooo_sniffed_parser.py`（`--parse-okooo-json`）映射成
-`MatchContextV2`。
+抓回来的 JSON 只落盘，供人工或下游自行读取。
+（原 `--parse-okooo-json` 与它的映射器 `okooo_sniffed_parser` 已随研判引擎
+一并移除，本模块不再链接到任何解析器。）
 
 Playwright 为什么必须惰性导入
 -----------------------------

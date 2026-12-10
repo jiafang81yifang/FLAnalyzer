@@ -8,7 +8,7 @@
 
 1. 仲裁方框的「备选」经常是 `-` —— `format_arbitration_box` 读的是仲裁自己的
    `final_second_score`，而它是「第一个有比分投票的模块」的次选，那个模块没给
-   次选就是空串，不会回落到五阶绞杀的次选。
+   次选就是空串，不会回落到仲裁的次选。
 2. 主推方向为空时只往 `anomaly_payload['predicted_result_absent_reason']` 写一句
    内部原因，报告上看不到。
 3. 大小球 `final_ou` 缺盘口线时是空串，方框那行 `大小球: ` 就留空。
@@ -75,7 +75,6 @@ def _cm(**extra) -> dict:
         '次选波胆': '1-0',
         '首选博弈定性': '常规博弈留存',
         '次选博弈定性': '常规博弈留存',
-        '五阶绞杀日志': [],
     }
     base.update(extra)
     return base
@@ -258,7 +257,7 @@ def test_everything_missing_still_renders_a_named_reason_per_row() -> None:
 
 def test_absent_reason_from_payload_reaches_the_report() -> None:
     """`predicted_result_absent_reason` 以前只躺在 payload 里，现在要出现在报告上。"""
-    why = '五阶绞杀未给出主推赛果（engine_unavailable）'
+    why = '仲裁未给出主推赛果（engine_unavailable）'
     j = BUILD_LEGACY({'available': False, 'reason': 'engine_unavailable'}, {}, None, absent_reason=why)
     assert why in j['missing_detail']['direction']
     assert why in '\n'.join(j['lines'])
@@ -342,12 +341,12 @@ def test_direction_has_exactly_one_source_in_the_assembly_code() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 9. 装配进正文：位置在【五阶绞杀研判】之后、研判正文之前
+# 9. 装配进正文：位置在研判正文之前
 # --------------------------------------------------------------------------- #
 def test_report_puts_the_judgement_section_before_the_analysis_body() -> None:
     """【最终判定】必须排在研判正文之前。
 
-    原断言还要求它排在 `🎯【五阶绞杀研判】` 之后——那一段随引擎删除，已不存在，
+    原断言还要求它排在引擎那一段之后——那一段随引擎删除，已不存在，
     所以这里只钉「判定块 → 正文」这一条顺序不变式（它才是读者关心的位置）。
     """
     sections = DSA.build_deepseek_only_tg_sections(
@@ -414,7 +413,7 @@ def test_judgement_text_passes_the_banned_word_guard() -> None:
         BUILD_LEGACY(_cm(次选波胆=''), _arb(final_second_score='2-0'), 2.5),
         BUILD_LEGACY(_cm(首选波胆='0-0', 次选波胆='0-0'), _arb(), 2.5),
         BUILD_LEGACY({'available': False, 'reason': 'engine_inputs_missing'}, {}, None,
-              absent_reason='五阶绞杀未给出主推赛果（engine_inputs_missing）'),
+              absent_reason='仲裁未给出主推赛果（engine_inputs_missing）'),
         BUILD_LEGACY(_cm(主推赛果=''), _arb(), None),
     ]
     for judgement in cases:

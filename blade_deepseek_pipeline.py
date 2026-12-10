@@ -5878,6 +5878,194 @@ class DeepSeekAnalyzer:
     POOL_TAG_HOT: ClassVar[str] = _market_pool_labels()['hot']
     POOL_TAG_OUT: ClassVar[str] = _market_pool_labels()['out']
     POOL_TAG_MISSING: ClassVar[str] = _market_pool_labels()['missing']
+    # ------------------------------------------------------------------ #
+    # 三项计数链的纯函数部分（用户 2026-12-06 逐字给定，原样保留）
+    #
+    # 现状：**无生产调用者**。
+    #   * `evaluate_three_counts_resonance`（模块级）只读方向锁，不写任何状态；
+    #   * `build_s1_three_counts` 现算 s1_counts 三项；
+    #   * `apply_three_counts_pool_strategy` 把 `target_pool_strategy` 翻成候选池收窄。
+    #
+    # 宿主（研判引擎）已删除，接线留给 v3 / 仲裁层。在此之前它们是**指定接缝**，
+    # 不许当死代码清理掉。
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def build_s1_three_counts(pack: Any = None) -> dict[str, Any]:
+        """从 31 全表现算 `s1_counts`：市短胜平负计数 / 市热前15计数 / 均差绝对值。
+
+        三样**全部**算得出来才写 `three_counts_status="READY"`；任何一样算不出来
+        就写 `f"MISSING:<哪一样>"`，让用户函数走 `BLOCKED` 分支。
+        **缺数据时绝不硬凑一个数**：那不是「这一场没有市热」，是「这一场没取到」。
+
+        三项的取数口径（每一条都指向既有实现，不新造判据）：
+
+        * `short_wdl_count`：`split_hot_short(rows)['short']` 按 `wdl` 计数。
+        * `top15_heat_wdl_count`：**市热名单按 Δ（市均−竞彩）降序取前 15 项**再计数。
+          **不是按市均赔率最低取** —— 用户 2026-12-06 硬约束：系统识别判断中禁止
+          使用「只取市均赔率最低」的排序逻辑。市热名单本身来自 `split_hot_short`
+          （Δ > 0，全仓唯一判据），这里只回答「哪些市热项的 Δ 最大」。
+        * `mean_abs_diff`：`_raw_odds_rows` 每一行 `diff` 的 `abs()` 均值。分母是
+          **实际有 diff 的行数**（`abs(diff)` 的均值，不是除以 31）。
+
+        有效行下限 `THREE_COUNTS_MIN_DIFF_ROWS`（15）与 31 表识别层同一个数：
+        不足就是「这张表没建成」，三项一概不投。
+
+        返回 `{'s1_counts': {...}, 'missing': [...], 'detail': {...}}`；
+        `detail` 是给人核对用的中间量（市热项数、有效 diff 行数、前15 的比分），
+        不进用户函数。
+        """
+        p = pack if isinstance(pack, dict) else {}
+        rows = DeepSeekAnalyzer._raw_odds_rows(p) if p else []
+        diff_rows = [r for r in rows if isinstance(r.get('diff'), (int, float))]
+        missing: list[str] = []
+        detail: dict[str, Any] = {
+            'valid_rows': len(diff_rows),
+            'expected_rows': len(rows),
+        }
+
+        parts = DeepSeekAnalyzer.split_hot_short(rows) if rows else {
+            'hot': [], 'short': [], 'edge': [], 'missing': [],
+        }
+        hot, short = list(parts.get('hot') or []), list(parts.get('short') or [])
+
+        short_wdl = DeepSeekAnalyzer._three_counts_wdl(short)
+        # 「市热前15」= 市热名单按 Δ 降序的前 15 项。Δ 是 `split_hot_short` 同一份
+        # 判据（去水隐含概率差），不是原始赔率差、更不是「市均赔率最低」。
+        heat_sorted = sorted(
+            hot, key=lambda r: float(DeepSeekAnalyzer._row_prob_diff(r) or 0.0), reverse=True,
+        )
+        heat_top = heat_sorted[:DeepSeekAnalyzer.THREE_COUNTS_HEAT_TOP_N]
+        heat15_wdl = DeepSeekAnalyzer._three_counts_wdl(heat_top)
+
+        diffs = [abs(float(r['diff'])) for r in diff_rows]
+        mean_abs_diff = round(sum(diffs) / len(diffs), 4) if diffs else None
+
+        if len(diff_rows) < THREE_COUNTS_MIN_DIFF_ROWS:
+            missing.append('mean_abs_diff（有效 diff 行不足 '
+                           f'{THREE_COUNTS_MIN_DIFF_ROWS}）')
+        if not short:
+            missing.append('short_wdl_count（市短无项）')
+        if not heat_top:
+            missing.append('top15_heat_wdl_count（市热无项）')
+
+        detail.update({
+            'hot_count': len(hot),
+            'short_count': len(short),
+            'heat_top_n': len(heat_top),
+            'heat_top_scores': [str(r.get('score') or '') for r in heat_top],
+            'edge_count': len(parts.get('edge') or []),
+            'diff_missing': list(parts.get('missing') or []),
+        })
+
+        s1_counts: dict[str, Any] = {
+            'short_wdl_count': short_wdl,
+            'top15_heat_wdl_count': heat15_wdl,
+            'mean_abs_diff': mean_abs_diff,
+            'three_counts_status': 'READY' if not missing else f"MISSING:{';'.join(missing)}",
+            # 口径写在数据里，复盘时不必反推「这个前15 是按什么排的」。
+            'top15_order': '市热按Δ(市均−竞彩)降序取前15，非市均赔率最低',
+        }
+        return {'s1_counts': s1_counts, 'missing': missing, 'detail': detail}
+
+    @staticmethod
+    def apply_three_counts_pool_strategy(pack: Any = None,
+                                         candidates: Any = None,
+                                         strategy: Any = '',
+                                         direction_lock: Any = '') -> dict[str, Any]:
+        """把 `target_pool_strategy` 翻成**候选池的收窄**（不动任何比分结论）。
+
+        用户函数的 `target_pool_strategy` 要影响的是「候选池构成」，所以这里只
+        交出一个（可能更小的）候选池，**不提供任何排序键**：池的最终名次仍由五阶
+        绞杀第五步给出，本函数不改分数、不改方向锁、不改主推赛果。
+
+        ## 两个带「位次」的策略名不按市均赔率排
+
+        `WARM_HEAT_RANK_2_TO_8` / `DEEP_SHORT_DRAW_RANK_GE_10` 里的「位次」若按
+        市均赔率最低排序，就是用户 2026-12-06 明令禁止的那把尺子。所以两个都走
+        **Δ（市均−竞彩）** 序列，名单本身来自 `split_hot_short`（全仓唯一判据）：
+
+        * `WARM_HEAT_RANK_2_TO_8`：市热名单按 **Δ 降序**（市均比竞彩高得最多在前）
+          的第 2~8 位；只保留候选池里出现过的那些。
+        * `DEEP_SHORT_DRAW_RANK_GE_10`：市短名单按 **Δ 升序**（被压得最狠在前）的
+          第 10 位及以后，且必须是平局方向。
+
+        名单凑不满该策略要求的位次时**不收窄**（`applied=False` + `reason`）：
+        凭一个填不满位次的名单去砍池，等于凭空砍。
+
+        返回 `{'strategy', 'applied', 'pool', 'removed', 'reason', 'series'}`；
+        `series` 是本次判「第 N 位」用的名单顺序，复盘时可逐项核对。
+        """
+        pool = [str(s) for s in (candidates or []) if str(s or '').strip()]
+        name = str(strategy or '')
+        out: dict[str, Any] = {
+            'strategy': name, 'applied': False, 'pool': list(pool),
+            'removed': [], 'reason': '', 'series': [],
+        }
+        if not pool:
+            out['reason'] = '候选池为空，无从收窄'
+            return out
+        if name in ('', 'STANDARD_LOCK_AND_OU', 'FALLBACK_LOCK_AND_OU_ONLY',
+                    'HEAT_DRAW_ANCHOR'):
+            # 这几个策略不改候选池构成：STANDARD 是「按常规边界执行」；
+            # FALLBACK 是缺计数时的「保留原方向锁」；HEAT_DRAW_ANCHOR 的落点是
+            # 市热序列内平局，由引擎第五步自己的加权体现，这里再砍一刀就是第二个判据。
+            return out
+
+        if name == 'MIN_COST_WIN_ONLY':
+            # 「波胆收缩至最小代价小胜」：最小代价小胜 = 一球差。只留一球差比分。
+            kept = [s for s in pool if _is_one_goal_margin(s)]
+            return DeepSeekAnalyzer._pool_strategy_result(out, kept)
+
+        rows = DeepSeekAnalyzer._raw_odds_rows(pack) if isinstance(pack, dict) else []
+        parts = DeepSeekAnalyzer.split_hot_short(rows) if rows else {
+            'hot': [], 'short': [], 'edge': [], 'missing': [],
+        }
+
+        if name == 'WARM_HEAT_RANK_2_TO_8':
+            series = [
+                str(r.get('score') or '') for r in sorted(
+                    (r for r in (parts.get('hot') or []) if r.get('diff') is not None),
+                    key=lambda r: float(r.get('diff') or 0.0), reverse=True,
+                )
+            ]
+            out['series'] = series
+            if len(series) < 8:
+                out['reason'] = f'市热仅 {len(series)} 项，不足第 2~8 位，不收窄'
+                return out
+            window = series[1:8]
+            kept = [s for s in pool if s in set(window)]
+            return DeepSeekAnalyzer._pool_strategy_result(out, kept)
+
+        if name == 'DEEP_SHORT_DRAW_RANK_GE_10':
+            series = [
+                str(r.get('score') or '') for r in sorted(
+                    (r for r in (parts.get('short') or []) if r.get('diff') is not None),
+                    key=lambda r: float(r.get('diff') or 0.0),
+                )
+            ]
+            out['series'] = series
+            if len(series) < 10:
+                out['reason'] = f'市短仅 {len(series)} 项，不足第 10 位，不收窄'
+                return out
+            tail = series[9:]
+            kept = [s for s in pool if s in set(tail) and _score_wdl(s) == '平']
+            return DeepSeekAnalyzer._pool_strategy_result(out, kept)
+
+        out['reason'] = f'未知策略名 {name}，不收窄'
+        return out
+
+    @staticmethod
+    def _pool_strategy_result(out: dict[str, Any], kept: list[str]) -> dict[str, Any]:
+        """收窄结果的统一收口：空结果**不生效**（不拿空池冒充「筛完了」）。"""
+        kept_unique = list(dict.fromkeys(str(s) for s in kept if str(s or '').strip()))
+        if not kept_unique:
+            out['reason'] = '策略命中后池为空，不收窄（保留原池）'
+            return out
+        out['applied'] = True
+        out['removed'] = [s for s in out['pool'] if s not in set(kept_unique)]
+        out['pool'] = kept_unique
+        return out
+
     @staticmethod
     #: 引擎删除后本函数暂无生产调用者，但它是 v3 方向判别的指定接缝（见 PR #135），
     #: 不许当孤儿删除。当前调用者为 0 是预期状态。

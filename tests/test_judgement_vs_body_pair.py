@@ -69,7 +69,7 @@ _CS_ODDS = {
 def _record(fid: str, name: str, lam, odds, arb: dict[str, Any]) -> dict[str, Any]:
     """按阶段1 真实落盘形状造一条记录：两比分来自统一收敛仲裁 `unified_arbitration`。
 
-    五阶绞杀引擎已删除，记录里的比分出处改为仲裁结果（`final_first_score` /
+    研判引擎已删除，记录里的比分出处改为仲裁结果（`final_first_score` /
     `final_second_score`）。判定块 `build_final_judgement` 只读这一份。
     """
     return {

@@ -1,4 +1,4 @@
-"""验收：五阶绞杀引擎的市均/竞彩输入接线。
+"""验收：31 表建表器的市均/竞彩输入接线。
 
 修复前 `execute_15to2_matrix` 只给建表器 15 池与 λ，31 表的
 `market_odds_raw` 31 行全是 None → `_raw_odds_rows` 的 diff 全 None →

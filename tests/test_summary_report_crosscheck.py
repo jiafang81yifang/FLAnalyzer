@@ -598,7 +598,6 @@ def _cm(**extra) -> dict:
     base = {
         'available': True, '主推赛果': '胜', '首选波胆': '0-0', '次选波胆': '0-1',
         '首选博弈定性': '常规博弈留存', '次选博弈定性': '常规博弈留存',
-        '五阶绞杀日志': [],
     }
     base.update(extra)
     return base

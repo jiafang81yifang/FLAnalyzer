@@ -9,7 +9,6 @@
 3. **懒导入 + CLI**：
    * 屏蔽 `playwright` 后 `import okooo_api_sniffer` 不抛异常，只有调用 `run()`
      才报那条中文提示（用子进程验证，不污染本进程的 `sys.modules`）；
-   * `--parse-okooo-json` 在 tmp 沙箱里跑通并打印关键行；
    * `--sniff-okooo` 在没有 playwright 时给中文提示、退出码非 0、不出 traceback。
 
 所有落盘都在 `tmp_path` 里；导出路径用 `OKOOO_SNIFF_DIR` 之外显式传 `--out`，

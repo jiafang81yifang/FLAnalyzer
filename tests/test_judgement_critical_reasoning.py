@@ -108,7 +108,6 @@ def _engine_result() -> dict[str, Any]:
         '首选博弈定性': '三盘通杀核弹',
         '次选博弈定性': '弃卒保车均衡',
         '完整推演排序': [],
-        '五阶绞杀日志': [],
         'ctx': {'defense_focus': 'home_win'},
     }
 
