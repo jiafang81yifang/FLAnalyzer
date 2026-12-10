@@ -3451,7 +3451,7 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
         source['secondary_score'] = 'arbitration'
     else:
         detail['secondary_score'] = (
-            f'{_secondary_note}；仲裁未给出可与首选区分的次选比分'
+            f'{_secondary_note}；仲裁未给出可与首选比分区分的次选比分'
             if _secondary_note else '仲裁未给出次选比分'
         )
     judgement['secondary_score'] = secondary

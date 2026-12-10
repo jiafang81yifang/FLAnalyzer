@@ -36,6 +36,28 @@ with contextlib.redirect_stdout(_boot), contextlib.redirect_stderr(_boot):
     pipe = importlib.import_module('blade_deepseek_pipeline')
 
 BUILD = pipe.build_final_judgement
+
+
+def _build_legacy(cm, arb, ou_line, **kwargs):
+    """旧版签名适配：`build_final_judgement(cm, arb, line, ...)` → 新版 `(arb, line, ...)`。
+
+    研判引擎删除后，本函数不再接受 `critical_matrix`——两个比分的唯一出处是仲裁。
+    这些用例测的是判定块本身的契约（四项齐备、缺失点名、来源标签、说明行），
+    仍然有效，所以在这里做一次**入参整形**而不是删用例：
+    `cm` 里的首选/次选/主推赛果被合并进仲裁结果的同名字段。
+    """
+    a = dict(arb) if isinstance(arb, dict) else {}
+    if isinstance(cm, dict):
+        if cm.get('首选波胆') and not a.get('final_first_score'):
+            a['final_first_score'] = cm['首选波胆']
+        if cm.get('次选波胆') and not a.get('final_second_score'):
+            a['final_second_score'] = cm['次选波胆']
+        if cm.get('主推赛果') and not a.get('final_direction'):
+            a['final_direction'] = cm['主推赛果']
+    return pipe.build_final_judgement(a, ou_line, **kwargs)
+
+
+BUILD_LEGACY = _build_legacy
 LINES = pipe.format_final_judgement_lines
 SECTION = pipe.format_final_judgement_section
 DSA = pipe.DeepSeekAnalyzer
@@ -80,7 +102,7 @@ def _assert_no_empty_render(lines: list[str]) -> None:
 # 1. 四项齐全
 # --------------------------------------------------------------------------- #
 def test_all_four_fields_form_a_complete_judgement() -> None:
-    j = BUILD(_cm(), _arb(), 3.5, ou_pred='小球', match_name='甲 vs 乙', match_id='1347776')
+    j = BUILD_LEGACY(_cm(), _arb(), 3.5, ou_pred='小球', match_name='甲 vs 乙', match_id='1347776')
     assert j['available'] is True
     assert j['missing'] == []
     assert j['primary_score'] == '0-0'
@@ -107,7 +129,7 @@ def test_all_four_fields_form_a_complete_judgement() -> None:
 
 
 def test_full_section_has_the_head_line_and_five_rows() -> None:
-    j = BUILD(_cm(), _arb(), 3.5, ou_pred='小球')
+    j = BUILD_LEGACY(_cm(), _arb(), 3.5, ou_pred='小球')
     sec = SECTION(j)
     assert sec[0] == '🎯【最终判定】'
     assert len(sec) == 6
@@ -119,7 +141,7 @@ def test_rows_are_aligned_by_display_width_not_by_len() -> None:
     def _w(text: str) -> int:
         return sum(2 if unicodedata.east_asian_width(ch) in 'WF' else 1 for ch in text)
 
-    j = BUILD(_cm(), _arb(), 3.5, ou_pred='小球')
+    j = BUILD_LEGACY(_cm(), _arb(), 3.5, ou_pred='小球')
     label_rows = j['lines'][:4]
     colons = [ln.index(':') for ln in label_rows]
     assert len({_w(ln[:i]) for ln, i in zip(label_rows, colons)}) == 1, label_rows
@@ -130,7 +152,7 @@ def test_rows_are_aligned_by_display_width_not_by_len() -> None:
 # 2. 次选回落
 # --------------------------------------------------------------------------- #
 def test_secondary_falls_back_to_arbitration_when_engine_has_none() -> None:
-    j = BUILD(_cm(次选波胆=''), _arb(final_second_score='2-0'), 2.5, ou_pred='大球')
+    j = BUILD_LEGACY(_cm(次选波胆=''), _arb(final_second_score='2-0'), 2.5, ou_pred='大球')
     assert j['secondary_score'] == '2-0'
     assert j['source']['secondary_score'] == 'arbitration'
     assert 'secondary_score' not in j['missing']
@@ -143,7 +165,7 @@ def test_secondary_falls_back_to_arbitration_when_engine_has_none() -> None:
 # 3. 次选与首选相同 → 视为缺，去回落；回落也没有就点名
 # --------------------------------------------------------------------------- #
 def test_secondary_equal_to_primary_is_not_a_second_score() -> None:
-    j = BUILD(_cm(首选波胆='0-0', 次选波胆='0-0'), _arb(), 2.5, ou_pred='小球')
+    j = BUILD_LEGACY(_cm(首选波胆='0-0', 次选波胆='0-0'), _arb(), 2.5, ou_pred='小球')
     assert j['secondary_score'] == ''
     assert 'secondary_score' in j['missing']
     rows = [ln for ln in j['lines'] if ln.startswith(' 次选比分:')]
@@ -155,13 +177,13 @@ def test_secondary_equal_to_primary_is_not_a_second_score() -> None:
 
 
 def test_secondary_equal_to_primary_then_falls_back_to_arbitration() -> None:
-    j = BUILD(_cm(首选波胆='0-0', 次选波胆='0-0'), _arb(final_second_score='1-1'), 2.5)
+    j = BUILD_LEGACY(_cm(首选波胆='0-0', 次选波胆='0-0'), _arb(final_second_score='1-1'), 2.5)
     assert j['secondary_score'] == '1-1'
     assert j['source']['secondary_score'] == 'arbitration'
 
 
 def test_arbitration_secondary_equal_to_primary_is_rejected_too() -> None:
-    j = BUILD(_cm(次选波胆=''), _arb(final_second_score='0-0'), 2.5)
+    j = BUILD_LEGACY(_cm(次选波胆=''), _arb(final_second_score='0-0'), 2.5)
     assert j['secondary_score'] == ''
     assert 'secondary_score' in j['missing']
     assert '仲裁的次选比分也与首选比分相同（0-0）' in j['missing_detail']['secondary_score']
@@ -171,7 +193,7 @@ def test_arbitration_secondary_equal_to_primary_is_rejected_too() -> None:
 # 4. 方向缺失 → 由首选比分反推，且自报家门
 # --------------------------------------------------------------------------- #
 def test_direction_is_derived_from_primary_when_engine_gives_none() -> None:
-    j = BUILD(_cm(主推赛果='', 首选波胆='0-0', 次选波胆='1-0'), _arb(), 2.5)
+    j = BUILD_LEGACY(_cm(主推赛果='', 首选波胆='0-0', 次选波胆='1-0'), _arb(), 2.5)
     assert j['direction'] == '平'
     assert j['source']['direction'] == 'derived_from_primary'
     row = next(ln for ln in j['lines'] if '主推方向' in ln)
@@ -180,7 +202,7 @@ def test_direction_is_derived_from_primary_when_engine_gives_none() -> None:
 
 
 def test_direction_cannot_be_derived_without_a_primary_score() -> None:
-    j = BUILD({'available': False, 'reason': 'engine_unavailable'}, {}, 2.5)
+    j = BUILD_LEGACY({'available': False, 'reason': 'engine_unavailable'}, {}, 2.5)
     assert j['direction'] == ''
     assert 'direction' in j['missing']
     row = next(ln for ln in j['lines'] if '主推方向' in ln)
@@ -191,7 +213,7 @@ def test_direction_cannot_be_derived_without_a_primary_score() -> None:
 # 5. 缺 ou_line → 点名，且绝不出现 2.5
 # --------------------------------------------------------------------------- #
 def test_missing_ou_line_is_named_and_never_replaced_by_2_5() -> None:
-    j = BUILD(_cm(), _arb(), None)
+    j = BUILD_LEGACY(_cm(), _arb(), None)
     assert j['ou'] == ''
     assert 'ou' in j['missing']
     text = '\n'.join(j['lines'])
@@ -205,7 +227,7 @@ def test_missing_ou_line_is_named_and_never_replaced_by_2_5() -> None:
 
 def test_zero_and_negative_lines_are_treated_as_missing() -> None:
     for bad in (0, 0.0, -1.5, '不是数字'):
-        j = BUILD(_cm(), _arb(), bad)
+        j = BUILD_LEGACY(_cm(), _arb(), bad)
         assert 'ou' in j['missing'], bad
         assert '2.5' not in '\n'.join(j['lines']), bad
 
@@ -214,7 +236,7 @@ def test_zero_and_negative_lines_are_treated_as_missing() -> None:
 # 6. 全缺
 # --------------------------------------------------------------------------- #
 def test_everything_missing_still_renders_a_named_reason_per_row() -> None:
-    j = BUILD({'available': False, 'reason': 'engine_inputs_missing', 'missing': ['ou_line']}, {}, None)
+    j = BUILD_LEGACY({'available': False, 'reason': 'engine_inputs_missing', 'missing': ['ou_line']}, {}, None)
     assert j['available'] is False
     assert set(j['missing']) == {'primary_score', 'secondary_score', 'direction', 'ou'}
     rows = [ln for ln in j['lines'] if ln.startswith(' ')]
@@ -237,7 +259,7 @@ def test_everything_missing_still_renders_a_named_reason_per_row() -> None:
 def test_absent_reason_from_payload_reaches_the_report() -> None:
     """`predicted_result_absent_reason` 以前只躺在 payload 里，现在要出现在报告上。"""
     why = '五阶绞杀未给出主推赛果（engine_unavailable）'
-    j = BUILD({'available': False, 'reason': 'engine_unavailable'}, {}, None, absent_reason=why)
+    j = BUILD_LEGACY({'available': False, 'reason': 'engine_unavailable'}, {}, None, absent_reason=why)
     assert why in j['missing_detail']['direction']
     assert why in '\n'.join(j['lines'])
 
@@ -258,7 +280,7 @@ def _box_result(**extra) -> dict:
 
 def test_arbitration_box_takes_its_backup_score_from_the_judgement() -> None:
     """引擎有次选、仲裁没有次选：`备选:` 后面必须是判定块的次选，不是 `-`。"""
-    judgement = BUILD(_cm(次选波胆='1-0'), _arb(final_second_score=''), 2.5, ou_pred='小球')
+    judgement = BUILD_LEGACY(_cm(次选波胆='1-0'), _arb(final_second_score=''), 2.5, ou_pred='小球')
     assert judgement['secondary_score'] == '1-0'
     box = app.format_arbitration_box(
         _box_result(), 8, 50.0, '0-0', '', judgement=judgement,
@@ -269,7 +291,7 @@ def test_arbitration_box_takes_its_backup_score_from_the_judgement() -> None:
 
 
 def test_arbitration_box_reads_the_judgement_off_the_result_when_not_passed() -> None:
-    judgement = BUILD(_cm(次选波胆='1-0'), _arb(), 2.5)
+    judgement = BUILD_LEGACY(_cm(次选波胆='1-0'), _arb(), 2.5)
     box = app.format_arbitration_box(
         _box_result(final_judgement=judgement), 8, 50.0, '0-0', '',
     )
@@ -299,7 +321,7 @@ def test_direction_always_follows_the_primary_score() -> None:
     `主推赛果` 因此**不再是结论的来源**——它与比分推出的方向不一致时，另起一行
     说明（`lock_note` 之外的 engine 侧说明由 `source` 自报），结论永远跟比分走。
     """
-    j = BUILD(_cm(主推赛果='负', 首选波胆='0-0', 次选波胆='1-0'), _arb(), 2.5)
+    j = BUILD_LEGACY(_cm(主推赛果='负', 首选波胆='0-0', 次选波胆='1-0'), _arb(), 2.5)
     assert j['direction'] == '平', j
     assert j['source']['direction'] == 'derived_from_primary', j['source']
     row = next(ln for ln in j['lines'] if '主推方向' in ln)
@@ -385,12 +407,12 @@ def test_judgement_text_passes_the_banned_word_guard() -> None:
         spec.loader.exec_module(sweep)
 
     cases = [
-        BUILD(_cm(), _arb(), 3.5, ou_pred='小球'),
-        BUILD(_cm(次选波胆=''), _arb(final_second_score='2-0'), 2.5),
-        BUILD(_cm(首选波胆='0-0', 次选波胆='0-0'), _arb(), 2.5),
-        BUILD({'available': False, 'reason': 'engine_inputs_missing'}, {}, None,
+        BUILD_LEGACY(_cm(), _arb(), 3.5, ou_pred='小球'),
+        BUILD_LEGACY(_cm(次选波胆=''), _arb(final_second_score='2-0'), 2.5),
+        BUILD_LEGACY(_cm(首选波胆='0-0', 次选波胆='0-0'), _arb(), 2.5),
+        BUILD_LEGACY({'available': False, 'reason': 'engine_inputs_missing'}, {}, None,
               absent_reason='五阶绞杀未给出主推赛果（engine_inputs_missing）'),
-        BUILD(_cm(主推赛果=''), _arb(), None),
+        BUILD_LEGACY(_cm(主推赛果=''), _arb(), None),
     ]
     for judgement in cases:
         text = '\n'.join(SECTION(judgement))
