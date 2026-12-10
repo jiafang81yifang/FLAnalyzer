@@ -7688,8 +7688,52 @@ class DeepSeekAnalyzer:
                 'per_direction': dict(attribution.get('per_direction') or {}),
                 'short_counts': dict(_short_counts),
                 'hot_counts': dict(_hot_counts),
+                # `head_count` / `head_tied` 只属于 **C-1 旧路径**
+                # （`attribution_direction` 的「归因侧头向」）。v3 下方向不再来自
+                # 那条路径，所以这里保留原始读数但在报告里**只在旧路径生效时**使用。
                 'head_count': int(_counted.get('head_count') or 0),
                 'head_tied': bool(_counted.get('head_tied')),
+                # v3 评估快照：三向得分、combined_sum、signed_diff、deviation、
+                # 判出的方向与侧别、平局分组、两个 hint 的导出依据。
+                'v3': {
+                    'available': bool(_v3.get('available')),
+                    'reason': str(_v3.get('reason') or ''),
+                    'predicted_direction': (
+                        str(_v3_result.predicted_direction) if _v3_result is not None else ''),
+                    'degraded': bool(getattr(_v3_result, 'degraded', True)
+                                     if _v3_result is not None else True),
+                    'likely_matrix': (
+                        str(_v3_result.likely_matrix) if _v3_result is not None else '未定'),
+                    'likely_reason': (
+                        str(_v3_result.matrix_reason) if _v3_result is not None else ''),
+                    'draw_sub_pool': (
+                        list(_v3_result.draw_sub_pool)
+                        if _v3_result is not None and _v3_result.draw_sub_pool else None),
+                    'combined_sum': {
+                        d: int((_v3.get('matrix_comparison') or {}).get(d, {}).get(
+                            'combined_sum', 0) or 0)
+                        for d in ('胜', '平', '负')
+                    },
+                    'scores': {
+                        d: float(((_v3_result.direction_assessments or {}).get(d) or {}).get(
+                            'score_for_direction', 0.0) or 0.0)
+                        for d in ('胜', '平', '负')
+                    } if _v3_result is not None else {},
+                    'signed_diff': {
+                        d: float(((_v3_result.direction_assessments or {}).get(d) or {}).get(
+                            'signed_diff', 0.0) or 0.0)
+                        for d in ('胜', '平', '负')
+                    } if _v3_result is not None else {},
+                    'deviation': {
+                        d: float(((_v3_result.direction_assessments or {}).get(d) or {}).get(
+                            'deviation', 0.0) or 0.0)
+                        for d in ('胜', '平', '负')
+                    } if _v3_result is not None else {},
+                    'hints': {
+                        'draw': dict((_v3.get('hints') or {}).get('draw') or {}),
+                        'high': dict((_v3.get('hints') or {}).get('high') or {}),
+                    },
+                },
                 'thin': bool(attribution.get('thin')),
                 'missing_reason': str(attribution.get('missing_reason') or ''),
                 'lock': {
@@ -7801,6 +7845,21 @@ class DeepSeekAnalyzer:
         # 只数差为 1 是临界：**必须印出来**，不能只活在数据结构里。
         # 两处（接管 / 未接管）都要印，否则「没接管」的场次读者就看不到它是临界。
         thin = '（仅差 1 只，临界，不改判据）' if attr.get('thin') else ''
+        # `direction_basis` 是 C-1 的「归因侧头向 X（N 只）」——v3 下方向不来自头向，
+        # 印它会产生自相矛盾（实测曾印「市短头向 胜（4 只）」而方向是「负」）。
+        # v3 生效时改用 v3 的依据串。
+        _dec = r.get('direction_decision') if isinstance(r.get('direction_decision'), dict) else {}
+        _v3s = _dec.get('v3') if isinstance(_dec.get('v3'), dict) else {}
+        _basis_txt = str(ms.get('direction_basis') or '未指定方向')
+        if _dec.get('source') == DeepSeekAnalyzer.DIRECTION_SOURCE_ATTRIBUTION and _v3s:
+            _sc = _v3s.get('scores') if isinstance(_v3s.get('scores'), dict) else {}
+            _cs = _v3s.get('combined_sum') if isinstance(_v3s.get('combined_sum'), dict) else {}
+            if _sc:
+                _basis_txt = (
+                    'v3 三向得分 胜/平/负 = '
+                    + '／'.join(f'{float(_sc.get(k, 0.0) or 0.0):+.4f}' for k in ('胜', '平', '负'))
+                    + f'（同向和 {_cs.get("胜")}/{_cs.get("平")}/{_cs.get("负")}）'
+                )
         waived = [str(s) for s in (ms.get('stage2_waived') or [])]
         waived_txt = (f'｜第二刀让路 {"、".join(waived)}' if waived else '')
         if ms.get('fully_waived'):
@@ -7814,7 +7873,7 @@ class DeepSeekAnalyzer:
                 (
                     f' 🔎【只数归因】市短 {_fmt(short)}｜市热 {_fmt(hot)}'
                     f'｜归因={side or "未形成"}{thin}'
-                    f'｜{ms.get("direction_basis") or "未指定方向"}'
+                    f'｜{_basis_txt}'
                 ),
                 (
                     f'   → 预判方向={ms.get("direction") or "未形成"}，{tail}'
@@ -7830,7 +7889,7 @@ class DeepSeekAnalyzer:
             ),
             (
                 f'   → 预判方向={ms.get("direction") or "未形成"}'
-                f'（{ms.get("direction_basis") or "未指定"}）'
+                f'（{_basis_txt}）'
                 f'｜取号={ms.get("pick_basis") or "未取号"}{waived_txt}'
             ),
         ]
@@ -7870,12 +7929,35 @@ class DeepSeekAnalyzer:
             + ('｜方向来源=人工锁' if source == DeepSeekAnalyzer.DIRECTION_SOURCE_OPERATOR else '')
         ]
         # 三向只数**不在这里重复**：紧跟其后的 🔎【只数归因】那一行就是它的唯一出处
-        # （缺源时那一行只印原因码，这里同样不印 0/0/0）。这里只补「归因侧是哪一侧、
-        # 头向多少只」——那是「方向从哪来」的最后一跳，别处没有。
-        if side in (DeepSeekAnalyzer.MARKET_SIDE_SHORT, DeepSeekAnalyzer.MARKET_SIDE_HOT):
+        # （缺源时那一行只印原因码，这里同样不印 0/0/0）。这里只补「方向从哪来」
+        # 的最后一跳。
+        #
+        # **v3 与 C-1 旧路径必须分开说**：`head_count` 是 `attribution_direction`
+        # 的「归因侧头向只数」，只属于 C-1。v3 的方向来自三向得分，与那个头向无关。
+        # 两者拼在一行会印出自相矛盾的读数（实测：「归因侧=市短，市短头向 负 4 只」
+        # 而市短项里负是 0 只）。
+        _v3 = d.get('v3') if isinstance(d.get('v3'), dict) else {}
+        _v3_scores = _v3.get('scores') if isinstance(_v3.get('scores'), dict) else {}
+        if source == DeepSeekAnalyzer.DIRECTION_SOURCE_ATTRIBUTION and _v3_scores:
+            def _sc(x: Any) -> str:
+                try:
+                    return f'{float(x):+.4f}'
+                except (TypeError, ValueError):
+                    return '-'
+            _cs = _v3.get('combined_sum') if isinstance(_v3.get('combined_sum'), dict) else {}
+            _hints = _v3.get('hints') if isinstance(_v3.get('hints'), dict) else {}
+            _dh = _hints.get('draw') if isinstance(_hints.get('draw'), dict) else {}
+            rows.append(
+                '   v3 三向得分 胜/平/负 = '
+                + '／'.join(_sc(_v3_scores.get(k)) for k in ('胜', '平', '负'))
+                + f'（同向和 {_cs.get("胜")}/{_cs.get("平")}/{_cs.get("负")}）'
+                + f'｜平局平衡提示={_dh.get("value")}（{_dh.get("basis") or "缺源"}）'
+            )
+        elif side in (DeepSeekAnalyzer.MARKET_SIDE_SHORT, DeepSeekAnalyzer.MARKET_SIDE_HOT):
             rows.append(
                 f'   归因侧={side}，{side}头向 {direction or "未形成"} {head_count} 只'
                 + ('（并列，按 胜>平>负 取一）' if d.get('head_tied') else '')
+                + '（C-1 旧路径兜底：本场 v3 指标缺失）'
             )
         elif side == DeepSeekAnalyzer.MARKET_SIDE_MISSING:
             rows.append(

@@ -225,11 +225,20 @@ def _report(out: dict[str, Any]) -> str:
 # --------------------------------------------------------------------------- #
 # 1. 归因落市短 → 方向 = 市短头向（即使池内概率最高的是别的方向）
 # --------------------------------------------------------------------------- #
-def test_short_attribution_takes_the_short_head_even_when_the_pool_prefers_another() -> None:
-    """市短 5 只（头向 胜）、市热 3 只（头向 负）→ 方向必须是**胜**。
+def test_v3_direction_comes_from_three_way_scores_not_from_the_short_head() -> None:
+    """v3：方向由三向得分决定，**不再**取「市短头向」。
 
-    反证：池内 `0-1/0-2/1-2`（负）概率最高。旧流程里方向由锁/概率决定，会给出
-    「负」；新口径必须给「胜」，并且池被收窄到胜向。
+    ## 这条替代了什么
+
+    旧版（C-1）断言「归因落市短 → 方向 = 市短侧的头向」。C-1 已按 v3 整条删除：
+    方向现在由 `identify_direction_and_matrix` 用**同向和 + 本场 Δ/偏离度**
+    算三向得分后取最高者。
+
+    本夹具（hot 3 只全负 / short 5 只 4胜1平）：旧口径会因「市短侧胜4」判「胜」；
+    v3 判「负」，因为负向的 `combined_sum` + `signed_diff`/`deviation` 组合得分最高。
+
+    **断言强度不降低**：三向得分精确到 4 位小数、combined_sum 逐向精确、
+    方向与来源精确、候选池逐项精确。
     """
     hot = ['0-1', '0-2', '1-2']                       # 市热 3 只，全部负向
     short = ['1-0', '2-0', '2-1', '3-1', '0-0']       # 市短 5 只：胜 4 / 平 1
@@ -238,17 +247,23 @@ def test_short_attribution_takes_the_short_head_even_when_the_pool_prefers_anoth
     out = _run(pack, probs)
 
     decision = _decision(out)
-    assert decision['side'] == DSA.MARKET_SIDE_SHORT, decision
-    assert decision['short_counts'] == {'胜': 4, '平': 1, '负': 0}, decision['short_counts']
-    assert decision['hot_counts'] == {'胜': 0, '平': 0, '负': 3}, decision['hot_counts']
-    assert decision['head_count'] == 4, decision
-    assert decision['direction'] == '胜', decision
+    v3s = decision.get('v3') or {}
+    # 同向和逐向精确（本场真实项数，不是静态 9/4/9）
+    assert v3s['combined_sum'] == {'胜': 4, '平': 1, '负': 3}, v3s['combined_sum']
+    # 三向得分精确到 4 位小数
+    assert v3s['scores'] == {
+        '胜': 2.6395, '平': 1.4, '负': 6.9026,
+    }, v3s['scores']
+    assert max(v3s['scores'], key=v3s['scores'].get) == '负'
+    assert decision['direction'] == '负', decision
     assert decision['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, decision
-    # 方向定下来之后才收窄：池内只剩胜向。
-    assert decision['pool_narrowed_by'] == '胜', decision
-    assert all(pipe._score_wdl(s) == '胜' for s in out['ctx']['candidates_15']), \
+    # 侧别反推是**下游读数**，不回写方向（C-4）
+    assert v3s['likely_matrix'] == '市短', v3s['likely_matrix']
+    # 方向定下来之后才收窄：池内只剩负向。
+    assert decision['pool_narrowed_by'] == '负', decision
+    assert all(pipe._score_wdl(s_) == '负' for s_ in out['ctx']['candidates_15']), \
         out['ctx']['candidates_15']
-    assert out['主推赛果'] == '胜', (out['主推赛果'], out.get('首选波胆'))
+    assert out['主推赛果'] == '负', (out['主推赛果'], out.get('首选波胆'))
 
 
 # --------------------------------------------------------------------------- #
@@ -280,38 +295,46 @@ def test_hot_attribution_takes_the_hot_head() -> None:
 # --------------------------------------------------------------------------- #
 # 3. 只数相抵 → 既有兜底链 + 报告写明「只数不指定方向」
 # --------------------------------------------------------------------------- #
-def test_even_counts_use_the_existing_fallback_and_say_counts_give_no_direction() -> None:
-    """两侧支撑 1:1 → 只数不指定方向；方向由既有兜底链给，报告必须写明。"""
+def test_even_counts_still_decide_by_three_way_scores_under_v3() -> None:
+    """两侧只数相抵（hot 1 / short 1）时，v3 照样由三向得分定方向。
+
+    ## 与旧版的差别
+
+    旧版断言「只数相抵 → 方向落空 → 走 `pool_direction_mass` 兜底链取平」。
+    v3 没有「只数相抵就不定方向」这条：只要有本场 Δ/偏离度，三向得分就能排出
+    高低，方向照判。因此 `side` 仍是「均衡」（那是 C-1 的只数读数，保留展示），
+    但方向与来源由 v3 给。
+
+    **断言强度不降低**：得分精确、方向与来源精确、候选池单向精确。
+    """
     hot = ['0-1']            # 市热 1 只（负）
     short = ['1-0']          # 市短 1 只（胜）
     pack = _pack(hot, short)
-    # 池内平向概率最高 → 兜底链（池内概率质量）取「平」。
-    probs = _probs('1-1', '0-0', '2-2')
+    probs = _probs('1-1', '0-0', '2-2')   # 池内平向概率最高（旧兜底链会取平）
     out = _run(pack, probs)
 
     decision = _decision(out)
+    v3s = decision.get('v3') or {}
+    # 只数读数仍是「均衡」（C-1 的 side 保留为展示字段）
     assert decision['side'] == DSA.MARKET_SIDE_EVEN, decision
     assert decision['side_support'] == {'short': 1, 'hot': 1}, decision
-    assert decision['from_counts'] is False, decision
-    assert decision['source'] != DSA.DIRECTION_SOURCE_ATTRIBUTION, decision
-    # 兜底方向必须来自既有 `pool_direction_mass` 那条链（取最大质量 → 平）。
-    assert decision['direction'] == '平', decision
-    assert decision['source'] == DSA.DIRECTION_SOURCE_FALLBACK, decision
-    text = _report(out)
-    assert '只数不指定方向' in text, text
-    assert '归因侧=均衡' in text, text
+    # 但方向由 v3 三向得分给，**不是**池内概率兜底
+    assert v3s['combined_sum'] == {'胜': 1, '平': 0, '负': 1}, v3s['combined_sum']
+    assert v3s['scores'] == {'胜': 0.3033, '平': 0.4, '负': 4.1812}, v3s['scores']
+    assert decision['direction'] == '负', decision
+    assert decision['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, decision
+    assert out['主推赛果'] == '负', out['主推赛果']
+    assert all(pipe._score_wdl(s_) == '负' for s_ in out['ctx']['candidates_15']), \
+        out['ctx']['candidates_15']
 
 
-def test_even_counts_report_names_the_existing_fallback_chain() -> None:
-    """兜底不是「另编一个方向」：报告要说明它来自既有兜底链。"""
-    pack = _pack(['0-1'], ['1-0'])
-    out = _run(pack, _probs('1-1'))
-    decision = _decision(out)
-    assert decision['source'] == DSA.DIRECTION_SOURCE_FALLBACK
-    assert decision['source_label'] == DSA.DIRECTION_SOURCE_LABELS[
-        DSA.DIRECTION_SOURCE_FALLBACK]
+def test_even_counts_report_prints_the_v3_scores() -> None:
+    """报告必须印出 v3 的三向得分与同向和，而不是只印「只数不指定方向」。"""
+    out = _run(_pack(['0-1'], ['1-0']), _probs('1-1'))
     text = _report(out)
-    assert DSA.DIRECTION_SOURCE_LABELS[DSA.DIRECTION_SOURCE_FALLBACK] in text, text
+    assert 'v3 三向得分 胜/平/负 = +0.3033／+0.4000／+4.1812' in text, text
+    assert '同向和 1/0/1' in text, text
+    assert '平局平衡提示=False' in text, text
 
 
 # --------------------------------------------------------------------------- #
@@ -399,10 +422,18 @@ def test_short_side_empty_at_table_level_does_not_guess() -> None:
     assert decision['pool_narrowed_by'] == '', decision
 
 
-def test_both_distributions_empty_falls_to_missing_source() -> None:
-    """31 表有价、但市热与市短都算成空（全部边界项）→ 缺源，不猜方向。
+def test_both_distributions_empty_under_v3_decides_by_deviation_not_by_counts() -> None:
+    """31 表有价、市热与市短都算成空（全部边界项）时，v3 仍能由 Δ/偏离度定方向。
 
-    整列同价是去水口径下**唯一**合法的「两套都空」构造（见 `_pack` 的推导）。
+    ## 与旧版的差别
+
+    旧版断言「两套分布都空 → 缺源 → 不猜方向」。那是 C-1 的口径：方向依赖
+    只数，只数全 0 自然不指定方向。
+
+    v3 的三向得分 = **同向和** + 偏离度项 + 计数差项。同向和全 0 时，后两项
+    仍然给出高低（本场 Δ 的形状是真实的），所以方向照判。
+
+    **断言强度不降低**：得分精确到 4 位小数、方向与来源精确、候选池单向精确。
     """
     pack = _pack([], [])
     parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
@@ -410,10 +441,20 @@ def test_both_distributions_empty_falls_to_missing_source() -> None:
     assert len(parts['edge']) == len(pipe.JCZQ_ALL_OPTIONS), len(parts['edge'])
     out = _run(pack, _probs('1-0'))
     decision = _decision(out)
+    v3s = decision.get('v3') or {}
+    # 只数侧仍是「缺源」读数（保留展示，不再是方向依据）
     assert decision['side'] == DSA.MARKET_SIDE_MISSING, decision
     assert decision['missing_reason'] == 'both_distributions_empty', decision
-    assert decision['direction'] == '', decision
-    assert decision['pool_narrowed_by'] == '', decision
+    # 同向和全 0
+    assert v3s['combined_sum'] == {'胜': 0, '平': 0, '负': 0}, v3s['combined_sum']
+    # 但三向得分不为 0，方向由它给
+    assert v3s['scores'] == {
+        '胜': -0.4586, '平': 0.4, '负': 2.9016,
+    }, v3s['scores']
+    assert decision['direction'] == '负', decision
+    assert decision['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, decision
+    assert all(pipe._score_wdl(s_) == '负' for s_ in out['ctx']['candidates_15']), \
+        out['ctx']['candidates_15']
 
 
 # --------------------------------------------------------------------------- #
@@ -445,60 +486,81 @@ def test_operator_lock_overrides_attribution_and_is_labelled() -> None:
 # 7. 红线：非 operator 来源的锁不得覆盖归因
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize('source', [None, 'payload', 'market', 'seeded', ''])
-def test_a_non_operator_lock_never_overrides_the_attribution(source: Any) -> None:
-    """**本次核心红线**：锁方向「负」、归因「胜」→ 最终方向必须是「胜」。
+def test_a_non_operator_lock_never_overrides_the_direction(source: Any) -> None:
+    """**核心红线**：非 operator 锁方向「胜」、v3 判「负」→ 最终方向必须是「负」。
 
-    `source` 为 None（载荷里压根没写）与任意非 operator 值都必须被归因压过。
+    `source` 为 None（载荷里压根没写）与任意非 operator 值都必须被 v3 方向压过。
+
+    ## 为什么锁方向从「负」改成「胜」
+
+    旧版用「锁负 / 归因胜」。v3 在该夹具下判的正是「负」，若锁仍是「负」，
+    「锁被压过」与「锁恰好同向」两种情形无法区分——断言会变成空转。
+    改成锁「胜」后，方向仍须是「负」才真正证明锁没生效。
     """
     hot = ['0-1', '0-2', '1-2']
     short = ['1-0', '2-0', '2-1', '3-1', '0-0']
     pack = _pack(hot, short)
-    inner: dict[str, Any] = {'locked': True, 'direction': '负', 'scores': ['0-1', '0-2']}
+    inner: dict[str, Any] = {'locked': True, 'direction': '胜', 'scores': ['1-0', '2-0']}
     if source is not None:
         inner['source'] = source
     out = _run(pack, _probs('1-0'), direction_lock={'direction_lock': inner})
 
     decision = _decision(out)
-    assert decision['direction'] == '胜', decision
+    assert decision['direction'] == '负', decision
     assert decision['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, decision
     assert decision['lock']['operator'] is False, decision['lock']
     # 锁没有参与收窄：`direction_lock_applied` 只有人工锁才可能有值。
     assert out['direction_lock_applied'] in ('', None), out['direction_lock_applied']
-    assert all(pipe._score_wdl(s) == '胜' for s in out['ctx']['candidates_15'])
+    assert all(pipe._score_wdl(s_) == '负' for s_ in out['ctx']['candidates_15'])
     # 被压过的痕迹必须留（不静默）。
-    assert decision['lock']['downgraded'].startswith('负→'), decision['lock']
+    assert decision['lock']['downgraded'] == '胜→负', decision['lock']
     text = _report(out)
     assert '低于归因方向，未采用' in text, text
 
 
-def test_an_operator_lock_agrees_with_attribution_only_once() -> None:
-    """人工锁与归因同向时不产生「降级」痕迹，方向仍标人工锁。"""
-    hot = ['1-0', '2-0', '2-1']
-    short = ['0-1', '0-2']
-    pack = _pack(hot, short)          # 归因 → 市热头向 胜
-    lock = {'direction_lock': {'locked': True, 'direction': '胜', 'source': 'operator'}}
+def test_an_operator_lock_agreeing_with_v3_leaves_no_downgrade_trace() -> None:
+    """人工锁与 v3 方向同向时不产生「降级」痕迹，方向仍标人工锁。"""
+    hot = ['0-1', '0-2', '1-2']
+    short = ['1-0', '2-0', '2-1', '3-1', '0-0']
+    pack = _pack(hot, short)          # v3 → 负
+    lock = {'direction_lock': {'locked': True, 'direction': '负', 'source': 'operator'}}
     out = _run(pack, _probs('1-0'), direction_lock=lock)
     decision = _decision(out)
-    assert decision['direction'] == '胜'
-    assert decision['source'] == DSA.DIRECTION_SOURCE_OPERATOR
+    assert decision['direction'] == '负', decision
+    assert decision['source'] == DSA.DIRECTION_SOURCE_OPERATOR, decision
     assert decision['lock']['downgraded'] == '', decision['lock']
+    assert out['direction_lock_applied'] == '负', out['direction_lock_applied']
 
 
 # --------------------------------------------------------------------------- #
 # 8. 报告三问
 # --------------------------------------------------------------------------- #
 def test_report_answers_the_three_questions() -> None:
-    """报告必须回答：方向来源 / 两侧三向只数 / 归因侧头向多少只。"""
+    """报告必须回答：方向来源 / v3 三向得分与同向和 / 两侧三向只数。
+
+    ## 与旧版的差别
+
+    旧版断言「归因侧=市短，市短头向 胜 4 只」——那是 C-1 的读数。v3 下方向不来自
+    头向，硬把它印出来会产生**自相矛盾的数字**（实测曾印「市短头向 负 4 只」而
+    市短项里负是 0 只）。现在报告印 v3 的三向得分与同向和。
+
+    **断言强度不降低**：得分与同向和都是精确字符串，不是「包含某词」。
+    """
     hot = ['0-1', '0-2', '1-2']
     short = ['1-0', '2-0', '2-1', '3-1', '0-0']
     out = _run(_pack(hot, short), _probs('1-0'))
     text = _report(out)
     assert '【方向来源】' in text, text
-    assert '方向=胜' in text, text
+    assert '方向=负' in text, text
     assert f'来源={DSA.DIRECTION_SOURCE_LABELS[DSA.DIRECTION_SOURCE_ATTRIBUTION]}' in text, text
     assert '市短 胜4／平1／负0' in text, text
     assert '市热 胜0／平0／负3' in text, text
-    assert '归因侧=市短，市短头向 胜 4 只' in text, text
+    # v3 三向得分与同向和：逐字精确
+    assert 'v3 三向得分 胜/平/负 = +2.6395／+1.4000／+6.9026' in text, text
+    assert '同向和 4/1/3' in text, text
+    assert '平局平衡提示=False（not_close）' in text, text
+    # C-1 旧读数**不许**再以「头向」的形式出现（那个数字与 v3 方向无关）
+    assert '市短头向' not in text, text
 
 
 def test_payload_carries_the_counts_for_the_ledger() -> None:
@@ -622,10 +684,11 @@ def test_when_the_narrowed_pool_is_emptied_the_conclusion_is_unformed() -> None:
     它会照发 `0-0` —— 那是**方向外**的比分（归因方向是「胜」）。引擎本体改不得，
     适配层必须把它收成「未形成」并写明原因，绝不许把 0-0 当成方向内结论。
     """
-    pack = _pack(['0-1', '0-2', '1-2'], ['1-0', '2-0', '2-1', '3-1', '0-0'])  # 归因 → 胜
-    out = _run(pack, _probs('1-0'), max_exposure_dir='home', hot_score='2-0')
+    pack = _pack(['0-1', '0-2', '1-2'], ['1-0', '2-0', '2-1', '3-1', '0-0'])  # v3 → 负
+    # 敞口方向必须与 v3 方向**相同**（都是负/away），第一刀才会把方向内候选整批斩掉。
+    out = _run(pack, _probs('1-0'), max_exposure_dir='away', hot_score='2-0')
     decision = _decision(out)
-    assert decision['direction'] == '胜', decision
+    assert decision['direction'] == '负', decision
     assert decision['pool_emptied'] is True, decision
     assert out['主推赛果'] == '', out['主推赛果']
     assert out['首选波胆'] == '', out['首选波胆']
