@@ -409,17 +409,67 @@ def _judge_matrix_from_direction(
             list(SHORT_SCORES["平"]),
         )
 
-    # 胜 / 负方向：偏离度明显高于均值或市短项数显著占优 -> 倾向市短；否则倾向市热
-    if dev_delta >= 0.5 or (short_cnt - hot_cnt) >= 2:
+    # 胜 / 负方向：偏离度明显高于均值或市短项数显著占优 -> 倾向市短；否则倾向市热。
+    #
+    # **判据本身不动**（v3 原文的判侧规则）：`dev_delta >= 0.5 or (short_cnt - hot_cnt) >= 2`。
+    # 判据只说「更倾向哪一侧」，**不保证那一侧有项**。所以判完之后必须再过一道
+    # 「可达性」：该侧组内项数为 0 时回落到另一侧；两侧都 0 则给不出侧别。
+    #
+    # 为什么必须加这一道（实测四例，修前全部返回空组作为侧别）：
+    #
+    #   (短 0, 热13, dev_delta=112.90) -> 市短（负向市短组 0 项）
+    #   (短 0, 热 5, dev_delta= 20.00) -> 市短（胜向市短组 0 项）
+    #   (短 1, 热 0, dev_delta= -5.00) -> 市热（市热组 0 项）
+    #   (短 0, 热 1, dev_delta= 10.00) -> 市短（市短组 0 项）
+    #
+    # 下游按「市短·负」去取比分必然取空 —— 侧别说的是「比分更易出自哪一侧」，
+    # 一个空组不可能给出任何比分。
+    prefer_short = dev_delta >= 0.5 or (short_cnt - hot_cnt) >= 2
+    preferred = CONTRACT_SIDE_SHORT if prefer_short else CONTRACT_SIDE_HOT
+    preferred_cnt = short_cnt if prefer_short else hot_cnt
+    other = CONTRACT_SIDE_HOT if prefer_short else CONTRACT_SIDE_SHORT
+    other_cnt = hot_cnt if prefer_short else short_cnt
+
+    dev_note = (f"{direction}向偏离度({deviation:.2f})对均值({avg_deviation:.2f})、"
+                f"均差{signed_diff:+.2f}")
+    cnt_note = f"短项({short_cnt})对热项({hot_cnt})"
+
+    # 措辞必须说出**是哪一条触发的**，不能一律声称数量占优：
+    # `dev_delta >= 0.5` 成立而短项并不更多时（如 短1/热3），
+    # 写成「短项较多」就是自相矛盾的读数。实测过这一条被写错过。
+    by_dev = dev_delta >= 0.5
+    by_cnt = (short_cnt - hot_cnt) >= 2
+
+    if prefer_short:
+        if by_dev and by_cnt:
+            why = f"偏离度高于均值且{cnt_note}短项显著占优"
+        elif by_dev:
+            why = f"偏离度高于均值（{cnt_note}未达显著占优）"
+        else:
+            why = f"{cnt_note}短项显著占优"
+        base_reason = f"{dev_note}，{why}，比分更易出自市短"
+    else:
+        base_reason = (
+            f"{dev_note}，偏离度未明显高于均值且{cnt_note}未显著占优，比分更易出自市热"
+        )
+
+    if preferred_cnt > 0:
+        return preferred, base_reason, None
+
+    # 判据倾向的那一侧**一个项都没有** → 回落到另一侧（仍在两个合法侧别之内）。
+    if other_cnt > 0:
         return (
-            "市短",
-            f"{direction}向偏离度({deviation:.2f})高于均值({avg_deviation:.2f})且短项({short_cnt})较多，比分更易出自市短",
+            other,
+            (f"{base_reason}；但{preferred}该侧组内 0 项，"
+             f"回落到{other}（该侧 {other_cnt} 项）"),
             None,
         )
 
+    # 两侧都空：给不出侧别。调用方据此标 degraded，不猜。
     return (
-        "市热",
-        f"{direction}向偏离度({deviation:.2f})相对克制或热项({hot_cnt})占优(均差{signed_diff:+.2f})，比分更易出自市热",
+        "未定",
+        (f"{dev_note}，但{CONTRACT_SIDE_SHORT}与{CONTRACT_SIDE_HOT}两组均 0 项，"
+         "无法反推比分出自哪一侧"),
         None,
     )
 
@@ -825,6 +875,18 @@ def identify_direction_and_matrix(
     # 不把方向改成「未定」：胜负证据是齐的，废掉它等于用缺失的分流项
     # 否决已有的本场数据。`missing` 点名缺的是什么，读者能分辨「这场的平局
     # 没被评估过」与「这场判不出方向」。
+    #
+    # 另一条独立的降级来源：**侧别反推不出来**（胜/负方向上，市短与市热两组
+    # 都 0 项）。方向仍然是可判的（三向得分照算），但「比分更容易出自哪一侧」
+    # 给不出答案。这与平局臂缺失是两件事，`missing` 用不同措辞区分。
+    side_undecided = likely_matrix == "未定" and chosen_dir != "平"
+    degraded = (not draw_arm_available) or side_undecided
+    missing: list[str] = []
+    if not draw_arm_available:
+        missing.extend(draw_arm_missing)
+    if side_undecided:
+        missing.append(f"{chosen_dir}向侧别不可判（{CONTRACT_SIDE_SHORT}/{CONTRACT_SIDE_HOT} 两组均 0 项）")
+
     return IdentificationResult(
         predicted_direction=chosen_dir,
         direction_reason=dir_reason,
@@ -833,8 +895,8 @@ def identify_direction_and_matrix(
         draw_sub_pool=draw_pool,
         direction_assessments={k: asdict(v) for k, v in assessments.items()},
         matrix_comparison=comparison,
-        degraded=not draw_arm_available,
-        missing=draw_arm_missing if not draw_arm_available else [],
+        degraded=degraded,
+        missing=missing,
         hints={"draw_protection": draw_calc},
     )
 
