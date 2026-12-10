@@ -68,9 +68,28 @@ def test_removed_short_matrix_wording_is_gone_from_source() -> None:
     """源码级：旧抬头、旧口径词、同口径桶与它们的构造器都不许再出现。
 
     反证：把任何一处 `市均隐含` / `同口径` / `same_caliber` 写回产品文件 → 红。
+
+    ## 为什么先剥掉内嵌 payload
+
+    `app_v84_hermes.py` 里有一大块 `_sources = {...}`，是各运行时模块源码的
+    **逐字内嵌副本**。不剥掉它，任何一个模块的注释里出现这些词都会让这条守卫变红
+    ——而那不是「产品里还有旧口径」，只是别的模块在讲自己的标定（实测：
+    `score_direction_v3` 的 β 标定注释写「同口径 N=750」，它指的是「同一次复算的
+    样本口径」，与已删的「同口径桶」无关）。
+
+    剥掉之后守卫的覆盖面不变：`blade_deepseek_pipeline.py` 自己仍在扫描列表里，
+    而 `app_v84_hermes.py` 的内嵌副本另有 `verify_embedded_modules` 做逐字节比对。
     """
     for name in ('blade_deepseek_pipeline.py', 'app_v84_hermes.py'):
         source = (ROOT / name).read_text(encoding='utf-8')
+        if name == 'app_v84_hermes.py':
+            start = '# >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>'
+            end = '# <<< FLANALYZER_EMBEDDED_RUNTIME_MODULES <<<'
+            assert start in source and end in source
+            source = (
+                source.split(start, 1)[0]
+                + source.split(end, 1)[1]
+            )
         for needle in ('市均隐含', '同口径', 'same_caliber', '市均高于竞彩'):
             assert needle not in source, f'{name} 里仍有已删功能的字样：{needle}'
         for symbol in ('build_mkt_short_matrix_from_pack', '_same_caliber_buckets',

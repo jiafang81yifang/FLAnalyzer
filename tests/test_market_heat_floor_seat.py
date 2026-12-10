@@ -234,6 +234,44 @@ def _code_only(path: Path) -> str:
     return ''.join(out)
 
 
+def test_falsified_abs_diff_swap_rule_is_absent() -> None:
+    """`abs(pick1) > abs(pick0) + 0.5 → 交换` 已被 02/05 互证证伪，不许回来。
+
+    只扫**代码**（注释里提到它是在解释为什么拒绝，不算实现）。
+    """
+    code = _code_only(ROOT / 'blade_deepseek_pipeline.py')
+    assert 'swap_pick_by_abs_diff' not in code, '被证伪的规则以代码形式回来了'
+    assert 'swap_by_abs_diff' not in code
+
+
+def test_head_force_scores_pulls_the_short_head_into_the_pool() -> None:
+    """001：实际比分是市短第 1 位，候选池（按市均占比取前 15）却不含它。
+
+    `head_force_scores` 负责把两侧头部、方向内有价的项交出来，供调用方补池。
+    这里直接问那一层：市短第 1 位必须在返回值里，方向外的项不许出现。
+    """
+    import devig_fixtures
+
+    hot = ['1-0', '2-0', '2-1']
+    short = ['3-1', '4-0', '0-0']
+    pack = devig_fixtures.build(DSA, pipe.JCZQ_ALL_OPTIONS, hot=hot, short=short)
+    rows = DSA._raw_odds_rows(pack)
+    bands = DSA.market_head_bands(rows)
+    assert set(bands['short']) == set(short), bands['short']
+    assert set(bands['hot']) == set(hot), bands['hot']
+    direction = pipe._score_wdl(bands['short'][0])
+    forced = DSA.head_force_scores(rows=rows, direction=direction)
+    assert bands['short'][0] in forced, forced
+    # 方向是硬约束：返回的每一项都必须与指定方向同向。
+    for score in forced:
+        assert pipe._score_wdl(score) == direction, forced
+    # 方向外的头部项不得混进来。
+    other = next(d for d in ('胜', '平', '负') if d != direction)
+    foreign = [s for s in bands['hot'] + bands['short'] if pipe._score_wdl(s) == other]
+    if foreign:
+        assert not (set(foreign) & set(forced)), (foreign, forced)
+
+
 # --------------------------------------------------------------------------- #
 # 5. 分母守卫：06 必须进市短分母（3/4 而不是 3/3）
 # --------------------------------------------------------------------------- #

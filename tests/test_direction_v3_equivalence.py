@@ -459,6 +459,55 @@ def test_module_source_has_no_boolean_hint_reference() -> None:
         assert name not in src, name
 
 
+#: `120c85a` 整条删除的布尔 hint 层。它们曾经在这里各有两条等价性测试
+#: （`test_draw_balance_hint_depends_on_metrics` / `test_high_scoring_hint_depends_on_lambda`）。
+#:
+#: 为什么删测试而不是保留：被测对象已经不存在了（模块里零命中），留着只会是
+#: `AttributeError`，或者更糟——把「被推翻的旧口径」当成现役接口供着。
+#:
+#: 为什么换成「必须不存在」而不是直接删干净：这是**回归守卫**。布尔 hint 曾是
+#: 「常量兜底、零判别力」的入口，被用户明令废弃；一旦有人把它们写回来，这条要红。
+#: 现在取代它们的是连续数学（`C_draw` / `W_balance` / `S_draw,prot` / `P_hot|draw`），
+#: 那四条各自的语义由本文件其它用例与 `tests/test_discrimination_report.py` 覆盖。
+REMOVED_BOOLEAN_HINT_NAMES: tuple[str, ...] = _REMOVED_HINT_NAMES
+
+
+def test_boolean_hint_layer_is_gone() -> None:
+    """布尔 hint 层必须整条不存在——它是被「连续数学」取代的旧口径。"""
+    present = [name for name in REMOVED_BOOLEAN_HINT_NAMES if hasattr(v3, name)]
+    assert not present, f'布尔 hint 层被写回来了：{present}'
+
+
+def test_draw_protection_replaces_the_hint_layer() -> None:
+    """取代者必须在位：四条连续数学的量都能算，且缺项不补。"""
+    # C_draw：稀疏度补偿
+    scarcity = v3.draw_scarcity_compensation(n_draw=4, n_win=13, n_loss=13)
+    assert scarcity['available'] is True
+    assert scarcity['c_draw'] > 1.0, '平局项数少时补偿系数必须 > 1'
+
+    # W_balance：胶着权重，Δ_wl 越小越接近 1
+    close = v3.draw_balance_weight(0.0)['w_balance']
+    far = v3.draw_balance_weight(50.0)['w_balance']
+    assert close == pytest.approx(1.0, abs=1e-9)
+    assert far < 0.01
+    assert v3.draw_balance_weight(None)['available'] is False, 'Δ_wl 缺失不许补 0'
+
+    # S_draw,prot：四项缺任一都不可计算
+    score = v3.protected_draw_score(s_draw_raw=5.0, c_draw=1.4, w_balance=0.9, b_draw=0.2)
+    assert score['available'] is True
+    assert score['s_draw_prot'] > 5.0 * 1.4
+    assert v3.protected_draw_score(5.0, 1.4, 0.9, None)['available'] is False, (
+        'B_draw 缺失不许补 0'
+    )
+
+    # P_hot|draw：Sigmoid 分流
+    hot = v3.derive_draw_split(g_attack=2.0, d_m_draw=3.0)
+    assert hot['available'] is True
+    assert hot['p_hot_draw'] + hot['p_short_draw'] == pytest.approx(1.0, abs=1e-9)
+    assert hot['high_draw'] is True
+    assert v3.derive_draw_split(None, 3.0)['available'] is False, 'G_attack 缺失不许默认低平'
+
+
 # --------------------------------------------------------------------------- #
 # 7. C-4：反推不回写
 # --------------------------------------------------------------------------- #
