@@ -1163,7 +1163,12 @@ def test_new_module_and_its_dependency_are_in_both_MODULES_lists() -> None:
     _sys.path.insert(0, str(ROOT / 'scripts'))
     import build_single_file
 
-    required = ('score_discrimination_report', 'score_attribution_rules')
+    required = ['score_discrimination_report', 'score_attribution_rules']
+    # `score_direction_v3` 目前不在这棵树上，`build_block()` 读不到文件会直接抛错，
+    # 所以现在加不进 MODULES。**一旦它落地，本断言自动开始要求它**——这样「落地时
+    # 忘了补内嵌」会在 CI 上立刻红，而不是等到用户在单文件版上撞 ModuleNotFoundError。
+    if (ROOT / 'score_direction_v3.py').exists():
+        required.append('score_direction_v3')
     for name in required:
         assert name in build_single_file.MODULES, f'build_single_file.MODULES 缺 {name}'
 
