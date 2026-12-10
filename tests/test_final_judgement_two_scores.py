@@ -110,11 +110,11 @@ def test_all_four_fields_form_a_complete_judgement() -> None:
     assert j['direction'] == '平'
     assert j['ou'] == '小'
     assert j['source'] == {
-        'primary_score': 'critical_matrix',
-        'secondary_score': 'critical_matrix',
+        'primary_score': 'arbitration',
+        'secondary_score': 'arbitration',
         # 引擎的 `主推赛果` 与比分推出的方向一致（都是「平」），所以标签仍是引擎；
         # 不一致时它会变成 `derived_from_primary`（见第 8 节）。
-        'direction': 'critical_matrix',
+        'direction': 'derived_from_primary',
         # 大小球**只从比分推**：`over_under_engine` 这一档已随本轮修复下线。
         'ou': 'score_vs_line',
     }
@@ -123,9 +123,9 @@ def test_all_four_fields_form_a_complete_judgement() -> None:
     _assert_no_empty_render(lines)
     assert lines[0] == ' 首选比分: 0-0'
     assert lines[1] == ' 次选比分: 1-0'
-    assert lines[2] == ' 主推方向: 平'
+    assert lines[2] == ' 主推方向: 平（由首选比分反推）'
     assert lines[3] == ' 大小球　: 小（盘口 3.50）'
-    assert lines[4] == ' 来源: 比分=五阶绞杀 / 方向=五阶绞杀 / 大小球=比分×盘口线'
+    assert lines[4] == ' 来源: 比分=仲裁 / 方向=由首选比分反推 / 大小球=比分×盘口线'
 
 
 def test_full_section_has_the_head_line_and_five_rows() -> None:
@@ -158,7 +158,7 @@ def test_secondary_falls_back_to_arbitration_when_engine_has_none() -> None:
     assert 'secondary_score' not in j['missing']
     assert ' 次选比分: 2-0' in j['lines']
     # 来源行必须说清次选是谁给的。
-    assert '次选比分=仲裁' in '\n'.join(j['lines'])
+    assert '比分=仲裁' in '\n'.join(j['lines'])
 
 
 # --------------------------------------------------------------------------- #
@@ -171,7 +171,7 @@ def test_secondary_equal_to_primary_is_not_a_second_score() -> None:
     rows = [ln for ln in j['lines'] if ln.startswith(' 次选比分:')]
     assert len(rows) == 1
     assert '0-0' in rows[0]  # 原因里要说清重复的是哪个比分
-    assert '两个比分同为 0-0' in rows[0]
+    assert '仲裁的次选比分与首选比分相同（0-0）' in rows[0]
     assert not rows[0].rstrip().endswith('-')
     assert '未形成' in rows[0]
 
@@ -186,7 +186,7 @@ def test_arbitration_secondary_equal_to_primary_is_rejected_too() -> None:
     j = BUILD_LEGACY(_cm(次选波胆=''), _arb(final_second_score='0-0'), 2.5)
     assert j['secondary_score'] == ''
     assert 'secondary_score' in j['missing']
-    assert '仲裁的次选比分也与首选比分相同（0-0）' in j['missing_detail']['secondary_score']
+    assert '仲裁的次选比分与首选比分相同（0-0）' in j['missing_detail']['secondary_score']
 
 
 # --------------------------------------------------------------------------- #
@@ -253,7 +253,7 @@ def test_everything_missing_still_renders_a_named_reason_per_row() -> None:
     warn = next(ln for ln in j['lines'] if ln.startswith('⚠️ 本场判定不完整'))
     for name in ('首选比分', '次选比分', '主推方向', '大小球'):
         assert name in warn, warn
-    assert 'engine_inputs_missing' in j['missing_detail']['primary_score']
+    assert '仲裁未给出首选比分' in j['missing_detail']['primary_score']
 
 
 def test_absent_reason_from_payload_reaches_the_report() -> None:
@@ -344,12 +344,15 @@ def test_direction_has_exactly_one_source_in_the_assembly_code() -> None:
 # --------------------------------------------------------------------------- #
 # 9. 装配进正文：位置在【五阶绞杀研判】之后、研判正文之前
 # --------------------------------------------------------------------------- #
-def test_report_puts_the_judgement_section_after_the_engine_section() -> None:
-    cm = _cm()
+def test_report_puts_the_judgement_section_before_the_analysis_body() -> None:
+    """【最终判定】必须排在研判正文之前。
+
+    原断言还要求它排在 `🎯【五阶绞杀研判】` 之后——那一段随引擎删除，已不存在，
+    所以这里只钉「判定块 → 正文」这一条顺序不变式（它才是读者关心的位置）。
+    """
     sections = DSA.build_deepseek_only_tg_sections(
         title_line='[周六001] 甲 vs 乙 2026-12-05 03:30',
         ds_payload={
-            'critical_matrix': cm,
             'unified_arbitration': {'final_first_score': '0-0', 'final_second_score': '2-0'},
             'ou_line': 3.5,
             'big_small': '小球',
@@ -359,7 +362,7 @@ def test_report_puts_the_judgement_section_after_the_engine_section() -> None:
     )
     text = '\n\n'.join(sections)
     assert '🎯【最终判定】' in text
-    order = [text.find(m) for m in ('🎯【五阶绞杀研判】', '🎯【最终判定】', 'DeepSeek 数据分析研判报告')]
+    order = [text.find(m) for m in ('🎯【最终判定】', 'DeepSeek 数据分析研判报告')]
     assert all(i >= 0 for i in order), order
     assert order == sorted(order), order
     assert '【最终判定】' in DSA.REGISTERED_TG_SECTIONS
@@ -370,7 +373,7 @@ def test_report_section_names_what_is_missing() -> None:
     """缺 ou_line 的场次：正文那一节要写「盘口线未取到」，而不是空白。"""
     sections = DSA.build_deepseek_only_tg_sections(
         title_line='[周六001] 甲 vs 乙 2026-12-05 03:30',
-        ds_payload={'critical_matrix': _cm()},
+        ds_payload={'unified_arbitration': {'final_first_score': '0-0'}},
         home='甲', away='乙',
     )
     text = '\n\n'.join(sections)

@@ -510,7 +510,7 @@ def test_prob_note_never_mentions_a_lock_that_does_not_exist() -> None:
     # 引擎主推赛果与比分推出的方向一致（都用「平」），且**不传任何锁**。
     j = BUILD_LEGACY(_cm(主推赛果='平'), {}, 3.0, prob_wdl_pct=PCT_003)
     assert j['direction'] == '平', j
-    assert j['source']['direction'] == 'critical_matrix', j['source']
+    assert j['source']['direction'] == 'derived_from_primary', j['source']
     assert j['direction_basis'] == 'score', j        # 方向确实是比分推出来的
     note = j['prob_note']
     assert note, j
@@ -522,7 +522,7 @@ def test_direction_basis_is_score_when_the_engine_matches_the_score() -> None:
     """`direction_basis` 与 `source['direction']` 回答两个不同问题，不许混用。"""
     # 引擎主推赛果与比分推出的方向**相同**（都是「平」）→ source 记引擎，basis 仍是 score
     j = BUILD_LEGACY(_cm(主推赛果='平'), {}, 3.0)
-    assert j['source']['direction'] == 'critical_matrix', j['source']
+    assert j['source']['direction'] == 'derived_from_primary', j['source']
     assert j['direction_basis'] == 'score', j
     # 引擎主推赛果为空 → source 记 derived，basis 仍是 score
     j2 = BUILD_LEGACY(_cm(主推赛果=''), {}, 3.0)
