@@ -73,6 +73,7 @@ def collect(cases: int) -> dict:
     """逐场收集标定所需原始量；零信息场次单列，不进标定样本。"""
     ratio, dwl, g_attack, d_m_draw = [], [], [], []
     beta_req_rows = []       # (delta_wl, beta_required)
+    rows_for_beta: list[dict] = []   # β 验收用（d/W/base/comp）
     zero_info = 0
     skipped_missing = 0
     for i in range(cases):
@@ -125,6 +126,9 @@ def collect(cases: int) -> dict:
         comp = max(s_win, s_loss)
         if w > 1e-9:
             beta_req_rows.append((d, (comp - s_draw_raw * c_draw - b_draw) / w))
+        # 逐场保留 β 验收所需的最小量：Δ_wl、W、base(=raw·C+B)、竞争方向得分
+        rows_for_beta.append({'d': d, 'W': w, 'base': s_draw_raw * c_draw + b_draw,
+                              'comp': comp})
 
         ga = v3.derive_g_attack(case.lam_h, case.lam_a)
         if ga['available']:
@@ -138,6 +142,7 @@ def collect(cases: int) -> dict:
         'n_calibration': len(ratio),
         'ratio': ratio, 'dwl': dwl, 'g_attack': g_attack,
         'd_m_draw': d_m_draw, 'beta_req_rows': beta_req_rows,
+        'rows_for_beta': rows_for_beta,
     }
 
 
@@ -172,9 +177,32 @@ def report(data: dict) -> dict:
     print(f"  => 不同取值 {len(uniq)} 个，但 p25=p50=p75="
           f"{'相同（分布实质退化）' if degenerate else '不同'}"
           f"，α {'不可从本语料唯一确定，只能给区间内可检验的上界' if degenerate else '可按分位落点'}")
+    # C_draw 的实际离散度（用户 2026-12-10 点名要 min/p50/max 与极差）
+    cs_sel = [1 + v3.ALPHA_DRAW_SCARCITY * math.log(1 + r) for r in ratio]
+    c_min, c_max = min(cs_sel), max(cs_sel)
+    c_p50 = _q(cs_sel, .50)
+    c_mean = sum(cs_sel) / len(cs_sel)
+    c_sd = (sum((c - c_mean) ** 2 for c in cs_sel) / len(cs_sel)) ** 0.5
+    print(f"\n  C_draw(α={v3.ALPHA_DRAW_SCARCITY})：min={c_min:.4f} max={c_max:.4f} "
+          f"p50={c_p50:.4f} mean={c_mean:.4f} std={c_sd:.4f}")
+    print(f"  变异系数 std/mean = {c_sd / c_mean * 100:.2f}%  极差/均值 = "
+          f"{(c_max - c_min) / c_mean * 100:.2f}%")
+    print(f"  用固定 {c_p50:.4f} 替代：平均偏差 "
+          f"{sum(abs(c - c_p50) / c_p50 for c in cs_sel) / len(cs_sel) * 100:.2f}%，"
+          f"最大 {max(abs(c - c_p50) / c_p50 for c in cs_sel) * 100:.2f}%")
+    print('  **定性结论**：C_draw 实质是约 %.2f 倍的**固定放大系数**，不是逐场自适应的'
+          '稀缺度补偿——比值几乎恒为 2.6（31 项目录平 5 项 vs 胜负各 13 项的算术结果）。'
+          % c_p50)
+    print('  因此「平局能否被判出」几乎全靠 β·W_balance 这一项，C_draw 只是整体抬高基线。')
     out['alpha'] = {'ratio_quantiles': qr, 'distinct_values': len(uniq),
                     'degenerate': degenerate, 'table': alpha_tbl,
-                    'selected': v3.ALPHA_DRAW_SCARCITY}
+                    'selected': v3.ALPHA_DRAW_SCARCITY,
+                    'c_draw': {'min': round(c_min, 4), 'p50': round(c_p50, 4),
+                               'max': round(c_max, 4), 'mean': round(c_mean, 4),
+                               'std': round(c_sd, 4),
+                               'range': round(c_max - c_min, 4),
+                               'cv_pct': round(c_sd / c_mean * 100, 2),
+                               'range_over_mean_pct': round((c_max - c_min) / c_mean * 100, 2)}}
 
     # ---------------- τ ----------------
     print('\n[τ] Δ_wl = |S_win − S_loss| 分布')
@@ -200,31 +228,70 @@ def report(data: dict) -> dict:
                   'table': tau_tbl, 'selected': v3.TAU_BALANCE}
 
     # ---------------- β ----------------
-    print('\n[β] 反超所需 β_req = (max(S胜,S负) − S_draw,raw·C_draw − B_draw) / W_balance')
+    print('\n[β] 标定口径：β = β_req(Δ_wl = τ)，**不是**「越过若干档」')
+    print('  β_req = (max(S胜,S负) − S_draw,raw·C_draw − B_draw) / W_balance(Δ_wl)')
+    print('  因 W 随 Δ 单调递减，β_req 必然随 Δ 单调递增 → 「越过三档」无定义：')
+    print('  越过最宽那档就等于允许不胶着的场次也判平（过度保护）。')
+    print()
     beta_tbl = []
-    bands = [(0, 0.5), (0.5, 1.0), (1.0, 1.5), (1.5, 2.5), (2.5, 3.5), (3.5, 99)]
+    bands = [(0, 0.5), (0.5, 1.0), (1.0, 1.6), (1.6, 2.5), (2.5, 3.5), (3.5, 99)]
     for lo, hi in bands:
         grp = [b for d, b in data['beta_req_rows'] if lo <= d < hi]
         if not grp:
             continue
         row = {'delta_wl_band': f'[{lo:g},{hi:g})', 'n': len(grp),
-               'beta_req': _qs(grp, (.10, .50, .90))}
+               'beta_req': _qs(grp, (.25, .50, .75))}
         beta_tbl.append(row)
         print(f"  Δ_wl {row['delta_wl_band']:<11} n={row['n']:4d}  "
-              f"β_req p10={row['beta_req']['p10']:7.2f} p50={row['beta_req']['p50']:7.2f} "
-              f"p90={row['beta_req']['p90']:8.2f}")
-    tight = [r['beta_req']['p50'] for r in beta_tbl
-             if r['delta_wl_band'] in ('[0,0.5)', '[0.5,1)', '[1,1.5)')]
-    loose = [r['beta_req']['p50'] for r in beta_tbl
-             if r['delta_wl_band'] in ('[1.5,2.5)', '[2.5,3.5)', '[3.5,99)')]
-    print(f"  => 选定 β={v3.BETA_DRAW_PROTECT}：胶着档(Δ_wl<1.5)中位门槛 "
-          f"{[round(x, 2) for x in tight]}；非胶着档(Δ_wl≥1.5) "
-          f"{[round(x, 2) for x in loose]}")
-    if tight and loose:
-        can = sum(1 for x in tight if v3.BETA_DRAW_PROTECT >= x)
-        print(f"     β 越过 {can}/{len(tight)} 个胶着档门槛，"
-              f"未越过 {sum(1 for x in loose if v3.BETA_DRAW_PROTECT < x)}/{len(loose)} 个非胶着档门槛")
-    out['beta'] = {'table': beta_tbl, 'selected': v3.BETA_DRAW_PROTECT}
+              f"β_req p25={row['beta_req']['p25']:7.2f} p50={row['beta_req']['p50']:7.2f} "
+              f"p75={row['beta_req']['p75']:7.2f}")
+
+    tau = v3.TAU_BALANCE
+    near = [b for d, b in data['beta_req_rows'] if abs(d - tau) <= 0.15]
+    beta_at_tau = _q(near, .50) if near else float('nan')
+    print(f"\n  τ={tau} 处窄带 |Δ−τ|≤0.15（n={len(near)}）→ β_req 中位 = {beta_at_tau:.2f}")
+    print(f"  => **选定 β = {v3.BETA_DRAW_PROTECT}**（= β_req(Δ=τ)）")
+    print('     语义：带内(Δ<τ)平局有机会反超；出带后随 W 衰减自然输给胜负')
+
+    # 逐档反超率 + 平局率（这是验收判据）
+    print('\n[β 验收] 逐档「平局反超率」与总体平局率（同语料 N=%d）' % data['n_calibration'])
+    rows_all = data['rows_for_beta']
+    beta = v3.BETA_DRAW_PROTECT
+    draws = 0
+    in_n = in_hit = out_n = out_hit = 0
+    band_stat = []
+    for r in rows_all:
+        prot = r['base'] + beta * r['W']
+        hit = prot > r['comp']
+        if hit:
+            draws += 1
+        if r['d'] < tau:
+            in_n += 1
+            in_hit += 1 if hit else 0
+        else:
+            out_n += 1
+            out_hit += 1 if hit else 0
+    print(f"  带内(Δ<τ) n={in_n}  反超率 = {in_hit / in_n * 100 if in_n else 0:.1f}%"
+          f"（占全样本 {in_n / len(rows_all) * 100 if rows_all else 0:.2f}%）")
+    print(f"  带外(Δ≥τ) n={out_n}  反超率 = {out_hit / out_n * 100 if out_n else 0:.1f}%")
+    print(f"  平局合计 = {draws} / {len(rows_all)} = "
+          f"{draws / len(rows_all) * 100 if rows_all else 0:.2f}%")
+    print('  基准：修前 135 组(13.5%)=零信息107+真hint28 ；撤兜底后 28 组(2.8%)；'
+          '真实足球平局约 25~27%')
+    for lo, hi in bands:
+        grp = [r for r in rows_all if lo <= r['d'] < hi]
+        if not grp:
+            continue
+        hit = sum(1 for r in grp if r['base'] + beta * r['W'] > r['comp'])
+        band_stat.append({'band': f'[{lo:g},{hi:g})', 'n': len(grp),
+                          'hit': hit, 'rate_pct': round(hit / len(grp) * 100, 2)})
+        print(f"    Δ_wl [{lo:g},{hi:g}) n={len(grp):4d}  反超 {hit:4d} = {hit / len(grp) * 100:6.2f}%")
+    out['beta'] = {'table': beta_tbl, 'beta_at_tau': round(beta_at_tau, 2),
+                   'selected': beta, 'band_hit_rates': band_stat,
+                   'in_band_n': in_n, 'in_band_rate_pct': round(in_hit / in_n * 100, 2) if in_n else 0,
+                   'out_band_n': out_n, 'out_band_rate_pct': round(out_hit / out_n * 100, 2) if out_n else 0,
+                   'draws': draws,
+                   'draw_pct': round(draws / len(rows_all) * 100, 2) if rows_all else 0}
 
     # ---------------- γ1 / γ2 ----------------
     print('\n[γ1,γ2] P_hot|draw = σ(γ1·G_attack + γ2·ΔM_draw)')

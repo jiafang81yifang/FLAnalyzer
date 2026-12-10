@@ -4845,6 +4845,15 @@ class DeepSeekAnalyzer:
             'lambda_source_key': str(_lambda_prov.get('home_key') or ''),
             'lambda_away_key': str(_lambda_prov.get('away_key') or ''),
             'lambda_source': str(_lambda_prov.get('source') or ''),
+            # **λ 数值本身必须留在表里**（2026-12-10 修）：
+            # 平局专项保护的 `G_attack = ln(λ_total / baseline)` 需要它。此前这里只留了
+            # 键名与来源（`lambda_source_key` 等），把数值丢了；而 `run_critical_matrix`
+            # 只从 `kwargs['lam_home']` 取 λ，调用方却只传 `pack` —— 于是 λ 恒为 None，
+            # `derive_g_attack` 判「无有效总报价」，**31 项全有价的场次全部被判成「未定」**。
+            # 那是本轮最严重的一处断链：三层各自都对，没人把它们接起来，
+            # 而没有任何测试走过这条链（现由 `tests/test_all_priced_smoke.py` 守住）。
+            'lam_home': lam_h,
+            'lam_away': lam_a,
             'theory_filled_from_lambda': bool(_theory_filled),
             'home': str(kwargs.get('home') or ''),
             'away': str(kwargs.get('away') or ''),
@@ -6886,17 +6895,42 @@ class DeepSeekAnalyzer:
         #   1. 本场分组矩阵：`per_match_matrices(_full_rows)`，来自 `split_hot_short`；
         #   2. 本场方向级指标：`per_match_dir_metrics(_full_rows)`，
         #      `Δ = 市均赔率 − 竞彩官方赔率`（原始赔率量纲，与分组判据不同量纲）；
-        #   3. 两个 hint：由本场数据导出（`derive_draw_balance_hint` /
-        #      `derive_high_scoring_hint`），**不是写死的布尔**。
+        #   3. 平局专项保护（`C_draw` / `W_balance` / `S_draw,prot` / `P_hot|draw`），
+        #      参数全部由本场数据算，**不读任何写死的 hint 布尔**。
         #
         # 任何一层拿不到就让 `identify_direction_and_matrix` 返回「未定」+
         # `degraded=True`，**不回落**任何默认指标或静态 9/4/9。
+        #
+        # ## 失败必须可区分（2026-12-10 第六条阻断）
+        #
+        # 这里原来是一个 `except Exception` 把所有失败压成
+        # `available: False`，于是**缺模块**（`ModuleNotFoundError`：部署/打包缺陷，
+        # 全功能失效）与本场**缺赔**（合法降级，只影响这一场）在报告里长一个样。
+        # 那正是它能同时躲过 ruff / pytest / full_audit 三道门禁的机制：写代码的人
+        # 从 payload 里看得见 `类型名: 消息`，而读 TG 报告的人和门禁看不见。
+        #
+        # 现在分开记两件事：
+        #   * `import_ok` / `failure_kind`：`missing_module` 还是 `runtime_error`；
+        #   * `fatal`：`missing_module` 时为 True —— 它不是「本场没数据」，
+        #     而是「这个功能根本没装进分发包」，必须与缺赔区分并上报。
         _v3: dict[str, Any] = {}
         _v3_result = None
         _v3_profile: dict[str, Any] = {}
+        _v3_import_ok = False
+        _v3_failure_kind = ''
+        _v3_fatal = False
+        # λ 解析：先看调用方显式传的 kwargs，再退回 pack 里存的冻结 λ。
+        # 只认 kwargs 是这条断链的成因（调用方只传 pack，于是 λ 恒为 None）。
+        _v3_lam_home = kwargs.get('lam_home')
+        _v3_lam_away = kwargs.get('lam_away')
+        if _v3_lam_home is None and isinstance(_pack, dict):
+            _v3_lam_home = _pack.get('lam_home')
+        if _v3_lam_away is None and isinstance(_pack, dict):
+            _v3_lam_away = _pack.get('lam_away')
         try:
             import score_direction_v3 as _v3mod
 
+            _v3_import_ok = True
             _v3_mats = _v3mod.per_match_matrices(_full_rows)
             _v3_dm = _v3mod.per_match_dir_metrics(_full_rows)
             if _v3_mats['available']:
@@ -6904,8 +6938,8 @@ class DeepSeekAnalyzer:
                     dir_metrics=_v3_dm['metrics'],
                     short_matrix=_v3_mats['short'],
                     hot_matrix=_v3_mats['hot'],
-                    lam_home=kwargs.get('lam_home'),
-                    lam_away=kwargs.get('lam_away'),
+                    lam_home=_v3_lam_home,
+                    lam_away=_v3_lam_away,
                 )
             _v3 = {
                 'available': bool(_v3_result),
@@ -6915,14 +6949,29 @@ class DeepSeekAnalyzer:
                     _v3_mats['short'], _v3_mats['hot']) or {},
                 'static_baseline': _v3_mats.get('static_baseline') or {},
                 'dir_metrics': _v3_dm,
-                'hints': {'draw': _v3_dh, 'high': _v3_hh},
                 'per_match_matrices': _v3_mats,
             }
         except Exception as _v3_err:  # noqa: BLE001 - 判别层失败不许打崩主链路，但必须留痕
+            _v3_failure_kind = (
+                'missing_module' if isinstance(_v3_err, ImportError) else 'runtime_error')
+            _v3_fatal = (_v3_failure_kind == 'missing_module')
             _v3 = {'available': False,
                    'reason': f'{type(_v3_err).__name__}: {_v3_err}',
+                   'failure_kind': _v3_failure_kind,
+                   'fatal': _v3_fatal,
+                   'import_ok': _v3_import_ok,
                    'result': None, 'matrix_comparison': {}, 'static_baseline': {},
-                   'dir_metrics': {}, 'hints': {}, 'per_match_matrices': {}}
+                   'dir_metrics': {}, 'per_match_matrices': {}}
+        _v3['import_ok'] = _v3_import_ok
+        _v3['failure_kind'] = _v3_failure_kind
+        _v3['fatal'] = _v3_fatal
+        if _v3_fatal:
+            # 缺模块是**部署缺陷**，不是本场数据问题。留一条显眼的 flag，
+            # 报告层据此单独印一行，门禁据此判红。
+            _v3['deploy_defect'] = (
+                f'打包缺陷：score_direction_v3 未打进分发包（{_v3.get("reason")}）'
+                f' —— 方向判别整个失效，这不是缺赔降级'
+            )
 
         _v3_dir = ''
         if _v3_result is not None:
@@ -7805,10 +7854,15 @@ class DeepSeekAnalyzer:
                             'deviation', 0.0) or 0.0)
                         for d in ('胜', '平', '负')
                     } if _v3_result is not None else {},
-                    'hints': {
-                        'draw': dict((_v3.get('hints') or {}).get('draw') or {}),
-                        'high': dict((_v3.get('hints') or {}).get('high') or {}),
-                    },
+                    # 平局专项保护读数（规范第 6 条要求逐场给全量）。
+                    'draw_protection': dict(
+                        (_v3_result.hints or {}).get('draw_protection') or {}
+                    ) if _v3_result is not None else {},
+                    # 部署缺陷（缺模块）与「本场数据缺失」必须可区分地进报告。
+                    # 空串 = 无部署缺陷；非空 = 打包层坏了，不是这一场没数据。
+                    'deploy_defect': str(_v3.get('deploy_defect') or ''),
+                    'failure_kind': str(_v3.get('failure_kind') or ''),
+                    'import_ok': bool(_v3.get('import_ok', True)),
                 },
                 'thin': bool(attribution.get('thin')),
                 'missing_reason': str(attribution.get('missing_reason') or ''),
@@ -8014,6 +8068,18 @@ class DeepSeekAnalyzer:
         # 而市短项里负是 0 只）。
         _v3 = d.get('v3') if isinstance(d.get('v3'), dict) else {}
         _v3_scores = _v3.get('scores') if isinstance(_v3.get('scores'), dict) else {}
+        # ---- 部署缺陷：必须与「本场缺赔」区分开（第六条阻断第 2 项） ----
+        #
+        # 判据是「读报告的人能不能看出这是部署缺陷而不是数据缺失」。
+        # 缺模块时方向判别整个没跑，任何「本场缺赔/指标缺失」的说法都是误导，
+        # 所以这里单起一段、点名模块与异常类型，并且不写进缺赔那类降级文案。
+        _deploy_defect = str(_v3.get('deploy_defect') or '')
+        if _deploy_defect:
+            rows.append('   ⛔【部署缺陷｜非本场数据问题】' + _deploy_defect)
+            rows.append(
+                '   ⛔ 说明：方向判别模块没打进分发包，本场方向未经 v3 判别；'
+                '这不是「缺赔降级」，请检查打包（scripts/build_single_file.py）。'
+            )
         if source == DeepSeekAnalyzer.DIRECTION_SOURCE_ATTRIBUTION and _v3_scores:
             def _sc(x: Any) -> str:
                 try:
@@ -8021,13 +8087,30 @@ class DeepSeekAnalyzer:
                 except (TypeError, ValueError):
                     return '-'
             _cs = _v3.get('combined_sum') if isinstance(_v3.get('combined_sum'), dict) else {}
-            _hints = _v3.get('hints') if isinstance(_v3.get('hints'), dict) else {}
-            _dh = _hints.get('draw') if isinstance(_hints.get('draw'), dict) else {}
+            _dp = _v3.get('draw_protection') if isinstance(_v3.get('draw_protection'), dict) else {}
+            _pt = _dp.get('protected') if isinstance(_dp.get('protected'), dict) else {}
+            _sc2 = _dp.get('scarcity') if isinstance(_dp.get('scarcity'), dict) else {}
+            _ba = _dp.get('balance') if isinstance(_dp.get('balance'), dict) else {}
+            _sp = _dp.get('split') if isinstance(_dp.get('split'), dict) else {}
+            _prot_txt = ''
+            if _pt.get('available'):
+                _prot_txt = (
+                    f'｜平局保护 raw×C_draw={_pt.get("base_term")}'
+                    f' +β·W={_pt.get("gain_term")} +B={_pt.get("b_draw")}'
+                    f' ⇒ S_draw,prot={_pt.get("s_draw_prot")}'
+                    f'（C_draw={_sc2.get("c_draw")}, W_balance={_ba.get("w_balance")},'
+                    f' Δ_wl={_ba.get("delta_wl")}）'
+                )
+                if _sp.get('available'):
+                    _prot_txt += (
+                        f'｜P_hot|draw={_sp.get("p_hot_draw")}'
+                        f'（P_short={_sp.get("p_short_draw")}）⇒ {_sp.get("prefer")}'
+                    )
             rows.append(
                 '   v3 三向得分 胜/平/负 = '
                 + '／'.join(_sc(_v3_scores.get(k)) for k in ('胜', '平', '负'))
                 + f'（同向和 {_cs.get("胜")}/{_cs.get("平")}/{_cs.get("负")}）'
-                + f'｜平局平衡提示={_dh.get("value")}（{_dh.get("basis") or "缺源"}）'
+                + _prot_txt
             )
         elif side in (DeepSeekAnalyzer.MARKET_SIDE_SHORT, DeepSeekAnalyzer.MARKET_SIDE_HOT):
             rows.append(

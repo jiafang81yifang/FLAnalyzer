@@ -174,22 +174,38 @@ _PER_MATCH_CASES = [
 
 
 @pytest.mark.parametrize('short,hot,metrics,draw_hint,high_hint', _PER_MATCH_CASES)
-def test_scores_are_bit_identical_to_the_user_reference(short, hot, metrics,
-                                                        draw_hint, high_hint) -> None:
-    """同一输入下，三向 `score_for_direction` 与参照实现**四位小数一致**。"""
+def test_scores_are_bit_identical_to_the_superseded_reference(short, hot, metrics,
+                                                              draw_hint, high_hint) -> None:
+    """**历史对拍（已取代）**：旧布尔 hint 实现下的三向得分仍与旧参照一致。
+
+    为什么保留这条：`1.2 / 0.4` 与布尔 hint 已被用户 2026-12-10 的平局专项数学
+    规范整条取代（`score_direction_v3._build_direction_profile` 的平局分支已删掉
+    那对常量）。但**胜负分支的公式没变**，而这条测试证明「胜负两向的得分与
+    profile 文案逐字未动」——取代只发生在我们声明的那条线上。
+
+    平局向的断言从「得分相等」改为「raw 相等」：新实现的平局基础分是
+    `S_draw,raw = 同向数量之和`（规范第 3 条的 `S_draw,raw`），旧参照里的
+    `+1.2/+0.4` 已不在这一层。
+    """
     ref = _ref_identify(metrics, short, hot, draw_hint, high_hint)
     got = v3.identify_direction_and_matrix(
         dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
-        draw_balance_hint=draw_hint, high_scoring_hint=high_hint,
+        lam_home=2.6, lam_away=2.6,
     )
     assert got.degraded is False, got
-    for d in _REF_DIRECTIONS:
+    # 胜负两向：得分与 profile 都逐字一致（取代未触及这两条分支）。
+    for d in ('胜', '负'):
         assert got.direction_assessments[d]['score_for_direction'] == ref['scores'][d], (
             d, got.direction_assessments[d]['score_for_direction'], ref['scores'][d]
         )
-        # profile 文案也必须逐字一致（它是报告面的读数）。
         assert got.direction_assessments[d]['direction_profile'] == ref['profiles'][d], d
-    assert got.predicted_direction == ref['chosen'], (got.predicted_direction, ref['chosen'])
+    # 平局向：新实现给的是 S_draw,raw（同向数量之和），不是旧的 +1.2/+0.4。
+    _cmp = ref['comparison']['平']
+    assert got.direction_assessments['平']['score_for_direction'] == float(
+        _cmp['combined_sum']), (
+        '平局基础分应为 S_draw,raw = 同向数量之和',
+        got.direction_assessments['平']['score_for_direction'], _cmp['combined_sum'],
+    )
 
 
 def test_rounding_is_applied_exactly_as_in_the_reference() -> None:
@@ -201,7 +217,7 @@ def test_rounding_is_applied_exactly_as_in_the_reference() -> None:
                '负': {'signed_diff': -3.0, 'deviation': 3.0}}
     out = v3.identify_direction_and_matrix(
         dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
-        draw_balance_hint=False, high_scoring_hint=False,
+        lam_home=2.6, lam_away=2.6,
     )
     scores = [out.direction_assessments[d]['score_for_direction'] for d in _REF_DIRECTIONS]
     for value in scores:
@@ -232,17 +248,24 @@ _FORBIDDEN_CONST = 'DEFAULT' + '_DIR_' + 'METRICS'
 
 
 def test_module_has_no_default_metrics_constant_and_no_default_arguments() -> None:
-    """源码级：默认指标常量已整块删除，三个参数**无默认值**。"""
+    """源码级：默认指标常量已整块删除，全部参数**无默认值**。
+
+    2026-12-10 平局专项数学规范落地后，两个 bool 参数（`draw_balance_hint` /
+    `high_scoring_hint`）已整条删除，改收 `lam_home` / `lam_away`。这里同时
+    断言「旧的两个 bool 参数确实不存在了」——否则删一半（保留旧参数但不再使用）
+    会静默通过。
+    """
     src = inspect.getsource(v3)
     assert _FORBIDDEN_CONST not in src, '默认指标常量仍然存在'
     sig = inspect.signature(v3.identify_direction_and_matrix)
-    for name in ('dir_metrics', 'short_matrix', 'hot_matrix'):
+    for name in ('dir_metrics', 'short_matrix', 'hot_matrix', 'lam_home', 'lam_away'):
+        assert name in sig.parameters, f'缺少必填参数 {name}'
         assert sig.parameters[name].default is inspect.Parameter.empty, (
             f'{name} 仍然有默认值 {sig.parameters[name].default!r}'
         )
     for name in ('draw_balance_hint', 'high_scoring_hint'):
-        assert sig.parameters[name].default is inspect.Parameter.empty, (
-            f'{name} 仍然有默认值（不许写死布尔）'
+        assert name not in sig.parameters, (
+            f'{name} 仍在签名里——布尔 hint 路径应按规范整条删除'
         )
 
 
@@ -268,7 +291,7 @@ def test_missing_or_invalid_metrics_return_undecided(bad_metrics, expect_missing
         dir_metrics=bad_metrics,
         short_matrix={'胜': ['3-1'], '平': ['0-0'], '负': ['0-1']},
         hot_matrix={'胜': ['1-0'], '平': ['2-2'], '负': ['1-2']},
-        draw_balance_hint=False, high_scoring_hint=False,
+        lam_home=2.6, lam_away=2.6,
     )
     assert out.predicted_direction == v3.DIRECTION_UNDECIDED, out.predicted_direction
     assert out.predicted_direction not in ('胜', '平', '负')
@@ -481,7 +504,7 @@ def test_matrix_inference_is_read_only_and_never_touches_the_direction() -> None
                '负': {'signed_diff': -1.0, 'deviation': 1.0}}
     before = v3.identify_direction_and_matrix(
         dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
-        draw_balance_hint=False, high_scoring_hint=False,
+        lam_home=2.6, lam_away=2.6,
     )
     before_dir = before.predicted_direction
     before_candidates = [d for d in before.direction_assessments]
@@ -504,15 +527,25 @@ def test_matrix_inference_is_read_only_and_never_touches_the_direction() -> None
 # 8. C-6 / D-4：平局组不缩点
 # --------------------------------------------------------------------------- #
 def test_draw_pool_is_always_a_two_item_group() -> None:
-    """`draw_sub_pool` 只能是整组二元组：高平 2-2/3-3 或低平 0-0/1-1。"""
+    """`draw_sub_pool` 只能是整组二元组：高平 2-2/3-3 或低平 0-0/1-1。
+
+    分流输入改为 `derive_draw_split` 的产物（规范第 4 条），不再用布尔 hint。
+    这里直接用 `P_hot|draw` 的两侧构造真/假分支。
+    """
+    high_g = v3.derive_g_attack(v3.LAMBDA_TOTAL_BASELINE * 2, 0.0)['g_attack']
+    low_g = v3.derive_g_attack(v3.LAMBDA_TOTAL_BASELINE * 0.5, 0.0)['g_attack']
+    high_split = v3.derive_draw_split(high_g, 0)
+    low_split = v3.derive_draw_split(low_g, 0)
     high = v3._judge_matrix_from_direction(
         direction='平', short_cnt=2, hot_cnt=2, signed_diff=0.5,
-        deviation=1.0, avg_deviation=2.0, high_scoring_hint=True,
+        deviation=1.0, avg_deviation=2.0, draw_split=high_split,
     )
     low = v3._judge_matrix_from_direction(
         direction='平', short_cnt=2, hot_cnt=2, signed_diff=-3.0,
-        deviation=3.0, avg_deviation=2.0, high_scoring_hint=False,
+        deviation=3.0, avg_deviation=2.0, draw_split=low_split,
     )
+    assert high_split['p_hot_draw'] >= 0.5, high_split
+    assert low_split['p_hot_draw'] < 0.5, low_split
     assert high[2] == ['2-2', '3-3'], high
     assert low[2] == ['0-0', '1-1'], low
     for pool in (high[2], low[2]):
@@ -562,7 +595,7 @@ def test_zero_information_table_returns_undecided_and_degraded() -> None:
     metrics, short, hot = _zero_info_inputs()
     res = v3.identify_direction_and_matrix(
         dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
-        draw_balance_hint=False, high_scoring_hint=False,
+        lam_home=2.6, lam_away=2.6,
     )
     assert res.predicted_direction == v3.DIRECTION_UNDECIDED, (
         f'零信息却判出了方向 {res.predicted_direction!r}——常量当了证据'
@@ -571,15 +604,17 @@ def test_zero_information_table_returns_undecided_and_degraded() -> None:
     joined = ' '.join(res.missing or [])
     for d in v3.DIRECTIONS:
         assert f'{d}.counted=0' in joined, f'missing 未点名 {d} 计数为零：{res.missing}'
-    # hint 再宽也不许把零信息救成「平」。
-    rescued = v3.identify_direction_and_matrix(
-        dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
-        draw_balance_hint=True, high_scoring_hint=True,
-    )
-    assert rescued.predicted_direction == v3.DIRECTION_UNDECIDED, (
-        'hint 全开就把零信息场次救成方向了'
-    )
-    assert rescued.degraded is True
+    # 保护参数再有利也不许把零信息救成「平」：用高 λ（P_hot 高）与低 λ 两侧都试。
+    for lam_h, lam_a in ((v3.LAMBDA_TOTAL_BASELINE * 2, v3.LAMBDA_TOTAL_BASELINE),
+                         (v3.LAMBDA_TOTAL_BASELINE * 0.5, 0.1)):
+        rescued = v3.identify_direction_and_matrix(
+            dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
+            lam_home=lam_h, lam_away=lam_a,
+        )
+        assert rescued.predicted_direction == v3.DIRECTION_UNDECIDED, (
+            '保护参数有利就把零信息场次救成方向了'
+        )
+        assert rescued.degraded is True
 
 
 def test_zero_information_detection_is_not_vacuous() -> None:
@@ -595,23 +630,44 @@ def test_zero_information_detection_is_not_vacuous() -> None:
                '负': {'signed_diff': -1.0, 'deviation': 1.0}}
     res = v3.identify_direction_and_matrix(
         dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
-        draw_balance_hint=False, high_scoring_hint=False,
+        lam_home=2.6, lam_away=2.6,
     )
     assert res.predicted_direction in v3.DIRECTIONS, res.predicted_direction
     assert res.degraded is False, res.missing
 
 
-def test_the_1_2_and_0_4_constants_are_still_the_users_original() -> None:
-    """常量一个字没动：零信息靠**早返回**拦住，不是靠改常量。
+def test_the_superseded_1_2_and_0_4_constants_are_gone_from_the_draw_branch() -> None:
+    """`1.2 / 0.4` 两个常量已按规范从平局分支删除，平局基础分是 `S_draw,raw`。
 
-    这条防的是「用调常量代替拦住常量」——那样会同时改掉用户原文公式，
-    并且仍然会在其他形状下让常量当证据。三向全零时 `平` 的默认分仍是 1.2、
-    胜/负仍是 0.0，与原文逐字一致。
+    历史：这对常量是「被取代的布尔 hint 兜底逻辑」（规范第 5 条）。它们在
+    零信息场次里独自把方向定成「平」（107/1000 组），属「常量当证据」。
+    规范要求换成连续数学（`β·W_balance` + 连续的 `B_draw`），所以这对常量
+    必须**消失**，而不是保留。
+
+    这条同时钉住替代品的存在：平局基础分等于同向数量之和，且保护项由
+    `C_draw` / `W_balance` / `B_draw` 三项组成 —— 任何把常量偷偷加回来的实现
+    都会让下面的等式失效。
     """
     flat = v3._build_direction_profile(
-        direction='平', short_cnt=0, hot_cnt=0, signed_diff=0.0,
+        direction='平', short_cnt=3, hot_cnt=2, signed_diff=0.0,
         deviation=0.0, avg_deviation=0.0,
     )
+    # S_draw,raw = 同向数量之和 = 5，不含任何常数项。
+    assert flat[1] == 5.0, f'平局基础分不是同向和：{flat[1]!r}（应为 3+2=5）'
+
+    # 行为级证伪：旧实现在 dev_delta>=0 时加 1.2、<0 时加 0.4。
+    # 构造两种 delta，得分都必须仍是 5.0。
+    above = v3._build_direction_profile(
+        direction='平', short_cnt=3, hot_cnt=2, signed_diff=0.0,
+        deviation=10.0, avg_deviation=2.0,
+    )
+    below = v3._build_direction_profile(
+        direction='平', short_cnt=3, hot_cnt=2, signed_diff=0.0,
+        deviation=0.0, avg_deviation=2.0,
+    )
+    assert above[1] == 5.0, f'dev_delta>=0 仍被加了常量：{above[1]!r}（应为 5.0，旧实作为 6.2）'
+    assert below[1] == 5.0, f'dev_delta<0 仍被加了常量：{below[1]!r}（应为 5.0，旧实作为 5.4）'
+    # 胜负分支与原文逐字一致（未受影响）。
     win = v3._build_direction_profile(
         direction='胜', short_cnt=0, hot_cnt=0, signed_diff=0.0,
         deviation=0.0, avg_deviation=0.0,
@@ -620,8 +676,7 @@ def test_the_1_2_and_0_4_constants_are_still_the_users_original() -> None:
         direction='负', short_cnt=0, hot_cnt=0, signed_diff=0.0,
         deviation=0.0, avg_deviation=0.0,
     )
-    assert flat[1] == 1.2, f'平向默认分被改了：{flat[1]!r}（原文 1.2）'
-    assert win[1] == 0.0 and loss[1] == 0.0, f'胜负默认分被改了：{win[1]!r}/{loss[1]!r}'
+    assert win[1] == 0.0 and loss[1] == 0.0, f'胜负得分被改了：{win[1]!r}/{loss[1]!r}'
 
 
 def test_zero_info_cases_in_the_real_grid_are_never_reported_as_determined() -> None:
@@ -654,7 +709,7 @@ def test_zero_info_cases_in_the_real_grid_are_never_reported_as_determined() -> 
         zero_info_seen += 1
         res = v3.identify_direction_and_matrix(
             dir_metrics=dm['metrics'], short_matrix=mats['short'],
-            hot_matrix=mats['hot'], draw_balance_hint=True, high_scoring_hint=True,
+            hot_matrix=mats['hot'], lam_home=3.4, lam_away=3.0,
         )
         assert res.predicted_direction == v3.DIRECTION_UNDECIDED, (
             f'case#{index}: 整表落 edge 仍判出 {res.predicted_direction!r}'
