@@ -1312,12 +1312,16 @@ def to_attribution_contract(result: IdentificationResult) -> dict[str, Any]:
       「一侧 13 只」）。侧别未定时三键为 0：没有侧别就没有「该侧项数」，
       填 combined_sum 会凭空造出一个侧别。
 
-    ## 一个已知的取值组合（不是缺陷，是如实映射）
+    ## 两个「方向已定但侧别为空」的取值组合（不是缺陷，是如实映射）
 
-    方向已定但侧别未定会出现一次：`平` 且平局分流不可用（
-    `_judge_matrix_from_direction` 返回「未定」并标 `degraded`）。此时
-    `direction='平'`、`from_counts=True`、`side=''`、`counts` 三键全 0。
-    不把 `combined_sum` 顶上来的理由同上：那会凭空造出一个侧别。
+    1. `平` 且平局分流不可用（`G_attack` 缺）—— `_judge_matrix_from_direction`
+       返回「未定」。此时 `direction='平'`、`from_counts=True`、`side=''`、
+       `counts` 三键全 0。
+    2. 胜/负，但该方向上**市短与市热两组都 0 项** —— 侧别反推不出，同样
+       `side=''`、`counts` 三键全 0，且 `IdentificationResult.degraded=True`
+       并在 `missing` 里点名「{方向}向侧别不可判」。
+
+    两种都不把 `combined_sum` 顶上来：那会凭空造出一个侧别。
 
     ## 不做的事
 

@@ -203,3 +203,11 @@ def test_side_undecided_marks_degraded_end_to_end() -> None:
     assert res.likely_matrix == '未定', res.likely_matrix
     assert res.degraded is True, '侧别不可判却没标 degraded'
     assert any('侧别不可判' in m for m in (res.missing or [])), res.missing
+
+    # 契约映射：方向非空、侧别为空、counts 三键全 0。（这是契约里第二个
+    # 「方向已定但侧别为空」的组合，与「平 + 分流缺」并列。）
+    contract = v3.to_attribution_contract(res)
+    assert contract['direction'] == '胜', contract
+    assert contract['from_counts'] is True, contract
+    assert contract['side'] == '', contract
+    assert contract['counts'] == {'胜': 0, '平': 0, '负': 0}, contract
