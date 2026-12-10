@@ -1,6 +1,6 @@
 """The acceptance gates must be able to *see* a defect, not merely avoid going red.
 
-`scripts/full_audit.py` prints 709 PASS lines, and `scripts/verify_embedded_modules.py`
+`scripts/full_audit.py` prints ~710 PASS lines, and `scripts/verify_embedded_modules.py`
 / `scripts/runtime_module_self_check.py` print clean summaries. None of that says the
 checks have teeth: a comparison that always returns "equal" prints the same thing.
 
@@ -64,7 +64,9 @@ def test_full_audit_plants_a_defect_per_category_and_every_one_goes_red() -> Non
     assert proc.returncode == 0, out[-6000:]
 
     # The baseline must be green, otherwise nothing below is attributable.
-    assert 'SELFTEST baseline: 检查 709  PASS 709  FAIL 0' in out, out[-4000:]
+    baseline = [ln for ln in out.splitlines() if ln.startswith('SELFTEST baseline')]
+    assert baseline, out[-4000:]
+    assert 'FAIL 0' in baseline[0], baseline[0]
 
     # No category may silently stay green, and none may be skipped as "no checks ran".
     assert '植入缺陷后仍全绿' not in out, out[-6000:]
@@ -77,15 +79,22 @@ def test_full_audit_plants_a_defect_per_category_and_every_one_goes_red() -> Non
 
 
 def test_full_audit_default_run_is_unchanged_by_the_self_test_flag() -> None:
-    """`--self-test` is opt-in: the default run must still be the shipped 709-check matrix.
+    """`--self-test` is opt-in: the default run is still the plain matrix, not a self-test.
 
-    Revert tested: make `--self-test` the default (or let the stage table drop a
-    stage) and the count or the FAIL column moves.
+    The totals are pinned to the *current* matrix (711 = 710 PASS + 1 GAP), not to
+    the historical 709: `api-import` stopped being a tautology and now classifies
+    every sibling, which added five records and removed three. What this test
+    protects is the flag boundary — the default run prints no `SELFTEST` output and
+    exits 0 — plus a shrink guard, so a stage table accidentally losing a stage is
+    caught here rather than in a report.
+
+    Revert tested: make `--self-test` the default and `SELFTEST` appears in the
+    output; drop a stage and the count falls below the floor.
     """
     proc = _run(['scripts/full_audit.py'], timeout=1800)
     out = _lines(proc)
     assert proc.returncode == 0, out[-6000:]
-    assert 'TOTAL 709  PASS 709  FAIL 0' in out, out[-3000:]
+    assert 'TOTAL 711  PASS 710  FAIL 0  GAP 1' in out, out[-3000:]
     assert 'SELFTEST' not in out, 'the default run must not print self-test output'
 
 
@@ -129,15 +138,124 @@ def test_a_planted_defect_that_stays_green_is_reported_as_a_failure(capsys) -> N
     assert full_audit._verdict([(defect, ['syntax:x'], 28, 'LookupError: …')]) == 1
 
 
-def test_untestable_categories_are_declared_with_a_reason() -> None:
-    """A category nobody can break must be named, never quietly omitted."""
+def test_no_category_is_declared_untestable_any_more() -> None:
+    """Nothing is allowed to be "cannot self-test" while a real defect can be planted.
+
+    `api-import` used to live here: its check was `... or True`, so no input could
+    make it red. That was a toothless check, not an untestable category — the fix
+    was the check, not the label. This test keeps the escape hatch closed: if a
+    category genuinely cannot be broken, it has to come back with a written reason
+    **and** someone has to see this test fail and decide deliberately.
+    """
     sys.path.insert(0, str(SCRIPTS))
     import full_audit
 
-    for category, reason in full_audit.NOT_SELF_TESTABLE.items():
-        assert category in full_audit.CATEGORIES, category
-        assert len(reason) > 40, f'{category}: the reason must say why, not just "n/a"'
-        assert category not in {d.category for d in full_audit.DEFECTS}, category
+    assert full_audit.NOT_SELF_TESTABLE == {}, (
+        '有类别被登记为无法自检；请先确认它真的是「植不进缺陷」而不是「检查恒真」：'
+        f'{full_audit.NOT_SELF_TESTABLE}')
+    planted = {d.category for d in full_audit.DEFECTS}
+    assert planted == set(full_audit.CATEGORIES), (
+        sorted(set(full_audit.CATEGORIES) - planted))
+
+
+def test_api_import_is_a_real_judgement_not_a_tautology() -> None:
+    """`api-import` must fail when a sibling stops being reachable from the app.
+
+    Revert tested: put `or True` back and the planted import deletion leaves every
+    `api-import:*` record green, so this fails.
+    """
+    sys.path.insert(0, str(SCRIPTS))
+    import shutil
+    import tempfile
+
+    import full_audit
+
+    with tempfile.TemporaryDirectory(prefix='flaudit-apiimport-') as tmp:
+        case = Path(tmp) / 'tree'
+        shutil.copytree(ROOT, case, ignore=shutil.ignore_patterns(
+            '.git', '__pycache__', 'node_modules', '.pytest_cache', '.ruff_cache', 'dist'))
+        app = case / 'app_v84_hermes.py'
+        text = app.read_text(encoding='utf-8')
+        needle = '            from okooo_analysis_tabs import scrape_okooo_analysis_tabs as _scrape_tabs\n'
+        assert text.count(needle) == 1
+        app.write_text(text.replace(needle, ''), encoding='utf-8')
+
+        audit = full_audit.Audit()
+        full_audit.audit_module_api(audit, case)
+        red = [r.name for r in audit.failed]
+        assert 'api-import:okooo_analysis_tabs' in red, red
+        assert 'api-import:coverage' in red, red
+
+
+def test_api_import_reports_the_unwired_guardrails_as_a_known_gap() -> None:
+    """The one real integration gap must stay visible instead of scoring as PASS.
+
+    The module ships in every single-file install and nothing calls it. If somebody
+    wires it up (or deletes it), the `known-gap-current` assertion fails and forces
+    the entry to be updated in the same change — that is the point of recording it.
+    """
+    sys.path.insert(0, str(SCRIPTS))
+    import full_audit
+
+    audit = full_audit.Audit()
+    full_audit.audit_module_api(audit, ROOT)
+    gaps = {r.name for r in audit.gaps}
+    assert 'api-import:known-gap:market_guardrails' in gaps, gaps
+    # A gap is not a pass and not a failure.
+    assert 'api-import:known-gap:market_guardrails' not in {r.name for r in audit.results if r.ok}
+    assert full_audit.KNOWN_UNWIRED_GAPS['market_guardrails'].strip()
+
+
+def test_comment_text_cannot_satisfy_a_code_check() -> None:
+    """The three substring checks must judge code, with comments blanked out.
+
+    Each case below is the *real* file with only the code line removed and the
+    comment/prose line that mentions the same token left in place. The old
+    text-level judgement stayed green on all three (verified: `'lessons':`,
+    `刷新已有安装` and `getMe` were each still present in the text), which is
+    exactly the false green this guards against.
+    """
+    sys.path.insert(0, str(SCRIPTS))
+    import shutil
+    import tempfile
+
+    import full_audit
+
+    with tempfile.TemporaryDirectory(prefix='flaudit-comments-') as tmp:
+        case = Path(tmp) / 'tree'
+        shutil.copytree(ROOT, case, ignore=shutil.ignore_patterns(
+            '.git', '__pycache__', 'node_modules', '.pytest_cache', '.ruff_cache', 'dist'))
+
+        app = case / 'app_v84_hermes.py'
+        text = app.read_text(encoding='utf-8')
+        entry = "        'lessons': ('📖 教训', '铁律库浏览与手工补录'),\n"
+        assert text.count(entry) == 1
+        app.write_text(text.replace(entry, ''), encoding='utf-8')
+
+        installer = case / 'install_blade_quant.ps1'
+        raw = installer.read_bytes()
+        itext = raw.decode('utf-8-sig')
+        banner = '    Write-Host "  刷新已有安装（复用 .venv，不动 config.env）" -ForegroundColor Cyan\n'
+        assert itext.count(banner) == 1
+        installer.write_bytes((b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') else b'')
+                              + itext.replace(banner, '').encode('utf-8'))
+
+        wizard = case / 'configure_blade_quant.ps1'
+        wraw = wizard.read_bytes()
+        wtext = wraw.decode('utf-8-sig')
+        probe = "$url = $TelegramBase + '/bot' + $Token + '/getMe'\n"
+        assert wtext.count(probe) == 1
+        wizard.write_bytes((b'\xef\xbb\xbf' if wraw.startswith(b'\xef\xbb\xbf') else b'')
+                           + wtext.replace(probe, '').encode('utf-8'))
+
+        audit = full_audit.Audit()
+        full_audit.audit_war_room(audit, case)
+        full_audit.audit_installer_refresh(audit, case)
+        full_audit.audit_configure_wizard(audit, case)
+        red = {r.name for r in audit.failed}
+        assert 'war:sections:lessons' in red, red
+        assert 'refresh:refresh-banner' in red, red
+        assert 'wizard:telegram-getme' in red, red
 
 
 # --------------------------------------------------------------------------

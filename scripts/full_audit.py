@@ -59,11 +59,87 @@ MODULES = [
 APP = 'app_v84_hermes.py'
 
 
+#: Siblings the app is **not** expected to import, with the reason each one exists.
+#:
+#: These are standalone libraries: `score_books` and `unified_odds_evaluator` are
+#: consumed by the comparison scripts and their own tests, not by the program.
+#: They still ship in the single file because `build_single_file.MODULES` lists
+#: them, so they are not dead code — they are just not part of the app's import
+#: graph. Recording them here is what keeps "unwired" a decision, not an accident.
+UNWIRED_MODULES: dict[str, str] = {
+    'score_books': (
+        '竞彩 31 项 / 市场 26·25 项口径的对照工具。消费方是 scripts/compare_score_books.py、'
+        'scripts/stress_score_books.py 与 tests/test_score_books.py；程序本体经 score_matrices '
+        '用同一份口径，不需要 import 本模块。'
+    ),
+    'unified_odds_evaluator': (
+        '统一赔率评估器（CN/INTL 分源）。消费方是 scripts/demo_unified_odds_evaluator.py、'
+        'scripts/runtime_module_self_check.py 与 tests/test_unified_odds_evaluator.py；'
+        '程序本体的赔率概率走 odds_index_math.calc_instant_probs。'
+    ),
+}
+
+#: Siblings that are **supposed** to be wired into the program but are not.
+#:
+#: This is not a category of "fine, ignore it". It is a live gap in the product:
+#: `market_guardrails` (four guardrails + two clearing stages, a pure-function
+#: module the user specified on 2026-11-26) is embedded into every single-file
+#: install and never called, while the app runs an older, narrower risk gate
+#: (`apply_hard_risk_gate`). Recording it here makes the gap assertable — the
+#: check below fails the moment somebody deletes the module, and the audit prints
+#: the gap instead of hiding it behind a tautology.
+KNOWN_UNWIRED_GAPS: dict[str, str] = {
+    'market_guardrails': (
+        '四道护栏 + 五阶段清算（用户 2026-11-26 指定的纯函数实现）已内嵌进单文件并随程序'
+        '分发，但 app_v84_hermes.py 从不 import、从不调用；程序用的是更老的 '
+        'RiskFirstDecisionEngine / apply_hard_risk_gate。属于未接线的真实缺口，'
+        '不是「该模块没用」。要接线还是要从构建清单摘掉，需要单独一单决定。'
+    ),
+}
+
+
+def _app_import_closure(app_text: str, root: Path) -> set[str]:
+    """Siblings reachable from the app, following sibling-to-sibling imports.
+
+    Direct-import-only would call `score_matrix_attribution` and
+    `critical_matrix_engine` unwired even though the app reaches both through
+    `blade_deepseek_pipeline` / `okooo_sniffed_parser`. Reachability is the honest
+    question ("does the program actually load this?"), so the closure is walked.
+    """
+
+    def imports_of(text: str) -> set[str]:
+        found: set[str] = set()
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in MODULES:
+                found.add(node.module)
+            elif isinstance(node, ast.Import):
+                found.update(a.name for a in node.names if a.name in MODULES)
+        return found
+
+    reachable: set[str] = set()
+    cache: dict[str, set[str]] = {'__app__': imports_of(app_text)}
+    pending = ['__app__']
+    while pending:
+        current = pending.pop()
+        for dep in cache.get(current, set()):
+            if dep in reachable:
+                continue
+            reachable.add(dep)
+            if dep not in cache:
+                path = root / f'{dep}.py'
+                cache[dep] = imports_of(path.read_text(encoding='utf-8')) if path.exists() else set()
+            pending.append(dep)
+    return reachable
+
+
 @dataclass
 class Result:
     name: str
     ok: bool
     detail: str = ''
+    #: A check that found a real, *accepted* defect: it is neither a pass nor an
+    #: error. Counted and printed separately so it can never be read as green.
+    known_gap: bool = False
 
 
 @dataclass
@@ -72,6 +148,16 @@ class Audit:
 
     def record(self, name: str, ok: bool, detail: str = '') -> None:
         self.results.append(Result(name, bool(ok), detail))
+
+    def record_known_gap(self, name: str, detail: str) -> None:
+        """A real defect the audit accepts for now, with the reason attached.
+
+        Not a PASS (it would hide the defect) and not a FAIL (it would leave the
+        gate permanently red for something this change did not introduce and
+        cannot decide). It gets its own line and its own count, so it stays
+        visible until somebody either fixes it or removes the entry.
+        """
+        self.results.append(Result(name, False, detail, known_gap=True))
 
     def check(self, name: str, fn: Callable[[], Any], expect: Callable[[Any], bool] | None = None) -> None:
         """Run fn(); pass unless it raises or fails `expect`."""
@@ -104,7 +190,12 @@ class Audit:
 
     @property
     def failed(self) -> list[Result]:
-        return [r for r in self.results if not r.ok]
+        """Real failures. Known, accepted gaps are counted separately."""
+        return [r for r in self.results if not r.ok and not r.known_gap]
+
+    @property
+    def gaps(self) -> list[Result]:
+        return [r for r in self.results if r.known_gap]
 
 
 def _repo_root(explicit: str | None) -> Path:
@@ -120,6 +211,44 @@ def _repo_root(explicit: str | None) -> Path:
 # --------------------------------------------------------------------------- #
 # Static checks
 # --------------------------------------------------------------------------- #
+def _code_only(text: str) -> str:
+    """The source with every `#` comment blanked out (everything else untouched).
+
+    The war-room and installer checks are substring tests on the source, and a
+    comment that mentions the token they look for satisfies them just as well as
+    real code. That is how `war:sections:lessons` and `refresh:refresh-banner`
+    stayed green in the self-test until the defect deleted the comment *and* the
+    code. Judging prose is not judging the program, so the prose is removed first.
+
+    Implemented as "blank the comment spans of the original text" rather than
+    "rebuild the text from tokens": rebuilding loses the whitespace between
+    tokens, which turns `def helper` into `defhelper` and breaks every
+    `f'def {name}' in source` test. Using `tokenize` rather than a regex keeps a
+    `#` inside a string literal (a URL fragment, `'#1'`) from counting as a
+    comment. Each comment becomes spaces of the same length, so byte offsets and
+    line numbers still line up with the original file.
+    """
+    import io
+    import tokenize
+
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):  # pragma: no cover
+        return text
+    chars = list(text)
+    for token in tokens:
+        if token.type != tokenize.COMMENT:
+            continue
+        (start_row, start_col), (end_row, end_col) = token.start, token.end
+        if start_row != end_row:  # pragma: no cover - comments never span lines
+            continue
+        offset = sum(len(line) + 1 for line in text.split('\n')[:start_row - 1])
+        for index in range(offset + start_col, offset + end_col):
+            if chars[index] != '\n':
+                chars[index] = ' '
+    return ''.join(chars)
+
+
 def audit_syntax(audit: Audit, root: Path) -> None:
     for name in [APP, *[f'{m}.py' for m in MODULES], 'scripts/build_single_file.py']:
         path = root / name
@@ -254,8 +383,56 @@ def audit_module_api(audit: Audit, root: Path) -> None:
             for alias in node.names:
                 imported[alias.asname or alias.name] = node.module
 
+    # Which siblings the program actually loads. This used to be
+    # `module in imported.values() or True` — a constant `True`, so the 26 records
+    # below proved nothing while claiming to guard 26 modules. The real contract is
+    # "every sibling is either reachable from the app or explicitly declared", so
+    # the closure is walked and each module is classified once:
+    #   wired            reachable from the app (directly or through a sibling)
+    #   UNWIRED_MODULES  a library by design; ships, but nothing in the app uses it
+    #   KNOWN_UNWIRED_GAPS  should be wired and is not — printed as a gap, never green
+    app_text = (root / APP).read_text(encoding='utf-8')
+    reachable = _app_import_closure(app_text, root)
     for module in MODULES:
-        audit.record(f'api-import:{module}', module in imported.values() or True)
+        if module in KNOWN_UNWIRED_GAPS or module in UNWIRED_MODULES:
+            continue
+        audit.record(
+            f'api-import:{module}',
+            module in reachable,
+            f'{module} is not reachable from {APP} and is not declared in '
+            'UNWIRED_MODULES/KNOWN_UNWIRED_GAPS (a new sibling must not slip in unwired)',
+        )
+    for module, reason in UNWIRED_MODULES.items():
+        # Declared-as-library must hold: still not reachable, still present.
+        # Otherwise a library that quietly gets wired (or deleted) goes unnoticed.
+        audit.record(
+            f'api-import:unwired:{module}',
+            module not in reachable and (root / f'{module}.py').exists() and bool(reason),
+            f'{module}: reachable={module in reachable} '
+            f'exists={(root / f"{module}.py").exists()} reason={reason[:40]!r}',
+        )
+    for module, reason in KNOWN_UNWIRED_GAPS.items():
+        # Two separate facts, deliberately not merged:
+        #   1. the gap itself  -> recorded as a *known gap*, so it prints and counts
+        #      on its own line and can never be read as a pass;
+        #   2. the bookkeeping -> a real assertion. A stale entry (module deleted,
+        #      or somebody wired it up without removing the entry) is a FAIL.
+        if module not in reachable:
+            audit.record_known_gap(f'api-import:known-gap:{module}', reason)
+        audit.record(
+            f'api-import:known-gap-current:{module}',
+            (root / f'{module}.py').exists() and module not in reachable and bool(reason),
+            f'{module}: exists={(root / f"{module}.py").exists()} '
+            f'reachable={module in reachable} — 条目已过时（模块被删或已接线），'
+            '请在同一处更新 KNOWN_UNWIRED_GAPS',
+        )
+    audit.record(
+        'api-import:coverage',
+        set(UNWIRED_MODULES) | set(KNOWN_UNWIRED_GAPS) | reachable >= set(MODULES)
+        and not ({*UNWIRED_MODULES, *KNOWN_UNWIRED_GAPS} & reachable),
+        f'undispositioned={sorted(set(MODULES) - reachable - set(UNWIRED_MODULES) - set(KNOWN_UNWIRED_GAPS))} '
+        f'declared-but-wired={sorted(({*UNWIRED_MODULES, *KNOWN_UNWIRED_GAPS}) & reachable)}',
+    )
 
     mismatches = 0
     matched_call_records = 0
@@ -1001,10 +1178,29 @@ def audit_unified_report(audit: Audit, root: Path, workdir: Path) -> None:
 
 
 def audit_war_room(audit: Audit, root: Path) -> None:
-    """War room layout: section navigation, status strip, metric/badge/empty-state helpers."""
-    source = (root / APP).read_text(encoding='utf-8')
-    for section in ('overview', 'schedule', 'analysis', 'review', 'furnace', 'lessons', 'status'):
-        audit.record(f'war:sections:{section}', f"'{section}':" in source)
+    """War room layout: section navigation, status strip, metric/badge/empty-state helpers.
+
+    Judged on **code**, not on the file's text: every check below is a substring
+    test, and a comment mentioning `'lessons':` or `schema v` satisfied it just as
+    well as the real key did. `_code_only` blanks comments (keeping strings) so a
+    documentation line can no longer stand in for the wiring.
+    """
+    source = _code_only((root / APP).read_text(encoding='utf-8'))
+    # Each section must appear in `_SECTION_META` specifically — the table that
+    # decides what the nav renders — not merely somewhere in the file. A bare
+    # `'lessons':` test was satisfied by three other tables (the icon map, the
+    # renderer map, the display-name map), so deleting the one entry that drives
+    # navigation still passed. The tuple shape below is unique to `_SECTION_META`.
+    section_meta = {
+        'overview': '🧭 概览', 'schedule': '📅 赛程', 'analysis': '🎯 分析',
+        'review': '📊 复盘', 'furnace': '🔥 熔炉', 'lessons': '📖 教训', 'status': '🧪 状态',
+    }
+    for section, icon in section_meta.items():
+        audit.record(
+            f'war:sections:{section}',
+            f"'{section}': ('{icon}'" in source,
+            f'{section} missing from _SECTION_META (or its icon changed)',
+        )
     for helper in (
         '_ui_render_status_strip',
         '_ui_render_summary_cards',
@@ -1196,6 +1392,74 @@ def _ps_parse(audit: Audit, path: Path, label: str) -> bool:
     return ok
 
 
+def _ps_code_only(text: str) -> str:
+    """PowerShell source with comments blanked, string literals **kept**.
+
+    `_ps_source_only` below drops comments *and* strings, which is right for the
+    ASCII / PS7-syntax checks. It is wrong for the wizard and installer checks:
+    what they look for lives inside strings (`Write-Host "刷新已有安装…"`, the
+    `getMe` URL), so dropping strings would make every one of them fail. What must
+    stop counting is the *comment* that also mentions the token — otherwise a doc
+    line keeps the check green after the real line is gone. Newlines are kept so
+    the reported line numbers still match the file.
+    """
+    out: list[str] = []
+    in_block = False
+    for line in text.splitlines():
+        if in_block:
+            if '#>' in line:
+                in_block = False
+                out.append(line.split('#>', 1)[1])
+            else:
+                out.append('')
+            continue
+        if line.lstrip().startswith('<#'):
+            if '#>' in line:
+                out.append(line.split('#>', 1)[1])
+            else:
+                in_block = True
+                out.append('')
+            continue
+        out.append(_ps_strip_line_comment(line))
+    return '\n'.join(out)
+
+
+def _ps_strip_line_comment(line: str) -> str:
+    """Drop a trailing `#` comment, ignoring `#` inside quotes and `$#` / `#{`."""
+    out: list[str] = []
+    in_single = in_double = False
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if in_single:
+            out.append(char)
+            if char == "'":
+                # A doubled '' is an escaped quote, not a terminator.
+                if index + 1 < len(line) and line[index + 1] == "'":
+                    out.append(line[index + 1])
+                    index += 2
+                    continue
+                in_single = False
+        elif in_double:
+            out.append(char)
+            if char == '`' and index + 1 < len(line):
+                out.append(line[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_double = False
+        else:
+            if char == "'":
+                in_single = True
+            elif char == '"':
+                in_double = True
+            elif char == '#' and not line[:index].rstrip().endswith(('`', '$')):
+                break
+            out.append(char)
+        index += 1
+    return ''.join(out)
+
+
 def _ps_source_only(text: str) -> str:
     """Drop comments and string literals so only executable code remains.
 
@@ -1296,24 +1560,33 @@ def audit_gitignore(audit: Audit, root: Path) -> None:
 
 
 def audit_configure_wizard(audit: Audit, root: Path) -> None:
-    """Wire the wizard's contract into the audit without running it."""
+    """Wire the wizard's contract into the audit without running it.
+
+    Judged on code, not on the file text: `wizard:telegram-getme` looked for the
+    bare string `getMe`, which also appears in the help prose at the top of the
+    script, so deleting the probe left it green. `_ps_code_only` keeps string
+    literals (the endpoint URL *is* a string) and drops only comments.
+    """
     path = root / 'configure_blade_quant.ps1'
     if not path.exists():
         return
     text = path.read_bytes().decode('utf-8-sig')
+    code = _ps_code_only(text)
 
-    audit.record('wizard:has-check-mode', '--check' in text)
-    audit.record('wizard:telegram-getme', 'getMe' in text)
-    audit.record('wizard:deepseek-balance', '/user/balance' in text)
-    audit.record('wizard:writes-config-env', 'config.env' in text)
-    audit.record('wizard:no-bom-write', 'UTF8Encoding($false)' in text,
+    audit.record('wizard:has-check-mode', '--check' in code)
+    audit.record('wizard:telegram-getme', '/getMe' in code,
+                 'the getMe probe URL is gone (a mention in a comment or the help text '
+                 'does not count)')
+    audit.record('wizard:deepseek-balance', '/user/balance' in code)
+    audit.record('wizard:writes-config-env', 'config.env' in code)
+    audit.record('wizard:no-bom-write', 'UTF8Encoding($false)' in code,
                  'config.env must be written as UTF-8 without BOM')
-    audit.record('wizard:probes-local-proxy', '127.0.0.1' in text and '7890' in text)
+    audit.record('wizard:probes-local-proxy', '127.0.0.1' in code and '7890' in code)
 
     # The token-bearing Telegram URL must never reach an output cmdlet: scanning
     # for a Write-* call that mentions a URL-ish variable is the cheap guard.
     leaked = []
-    for lineno, line in enumerate(text.splitlines(), 1):
+    for lineno, line in enumerate(code.splitlines(), 1):
         if not re.search(r'\bWrite-(Host|Note|Ok|Warn|Step)\b', line):
             continue
         if re.search(r'\$(url|Url|URL|TelegramBase|DeepSeekBase|token|Token)\b', line):
@@ -1323,18 +1596,19 @@ def audit_configure_wizard(audit: Audit, root: Path) -> None:
 
     # Secrets must never be persisted outside config.env: no Set-Content/Out-File
     # or WriteAllText other than the config writer itself.
-    writes = re.findall(r'\[System\.IO\.File\]::WriteAll\w+\(([^)]*)\)', text)
+    writes = re.findall(r'\[System\.IO\.File\]::WriteAll\w+\(([^)]*)\)', code)
     foreign = [w for w in writes if 'Path' not in w and '$configPath' not in w]
     audit.record('wizard:only-writes-config', not foreign, f'unexpected file writes: {foreign[:3]}')
 
     installer = root / 'install_blade_quant.ps1'
     if installer.exists():
         installer_text = installer.read_bytes().decode('utf-8-sig')
-        audit.record('installer:loads-config-env', 'blade_load_config' in installer_text)
-        audit.record('installer:guards-proxy-default', 'if not defined OKOOO_PROXY' in installer_text)
+        installer_code = _ps_code_only(installer_text)
+        audit.record('installer:loads-config-env', 'blade_load_config' in installer_code)
+        audit.record('installer:guards-proxy-default', 'if not defined OKOOO_PROXY' in installer_code)
         audit.record('installer:hints-configure-script',
-                     'configure_blade_quant.ps1' in installer_text)
-        audit.record('installer:runs-check-summary', '--check' in installer_text)
+                     'configure_blade_quant.ps1' in installer_code)
+        audit.record('installer:runs-check-summary', '--check' in installer_code)
         audit_installer_ships_scraper(audit, installer_text)
 
 
@@ -1352,19 +1626,26 @@ def audit_installer_refresh(audit: Audit, root: Path) -> None:
         return
     audit.record('refresh:installer-present', True)
     text = path.read_bytes().decode('utf-8-sig')
+    # Judged on code, not on the file text. `refresh:refresh-banner` looked for
+    # '刷新已有安装' and the install guide near the top also says it, so deleting
+    # the actual banner still passed. `hint:present` is the one check that *must*
+    # read the raw text: the usage hint is documentation, and living in the
+    # comment block is exactly what it is for.
+    code = _ps_code_only(text)
 
     # Detection and the fast path.
-    audit.record('refresh:detects-venv', 'VenvPython' in text and 'Test-Path $VenvPython' in text)
-    audit.record('refresh:probes-broken-venv', 'venvProbe' in text,
+    audit.record('refresh:detects-venv', 'VenvPython' in code and 'Test-Path $VenvPython' in code)
+    audit.record('refresh:probes-broken-venv', 'venvProbe' in code,
                  'a venv that cannot run must fall back to a full install')
-    audit.record('refresh:refresh-banner', '刷新已有安装' in text)
-    audit.record('refresh:skips-pip-when-satisfied', 'depsReady' in text and '依赖已满足' in text)
-    audit.record('refresh:skips-venv-creation', '跳过创建虚拟环境' in text)
+    audit.record('refresh:refresh-banner', '刷新已有安装' in code,
+                 'the refresh banner is gone (the mention in the install guide does not count)')
+    audit.record('refresh:skips-pip-when-satisfied', 'depsReady' in code and '依赖已满足' in code)
+    audit.record('refresh:skips-venv-creation', '跳过创建虚拟环境' in code)
 
     # config.env must never be written by the installer. The only files it may
     # write are the launcher and the throwaway knowledge-base seeding helper
     # (written to `$KbHelper`, run, then deleted in the same block).
-    writes = re.findall(r'\[System\.IO\.File\]::WriteAll\w+\(([^)]*)\)', text)
+    writes = re.findall(r'\[System\.IO\.File\]::WriteAll\w+\(([^)]*)\)', code)
     allowed_targets = ('StartBat', 'KbHelper')
     foreign = [w for w in writes if not any(t in w for t in allowed_targets)]
     audit.record('refresh:never-writes-config-env', not foreign,
@@ -1374,9 +1655,9 @@ def audit_installer_refresh(audit: Audit, root: Path) -> None:
                  f'installer writes config.env: {[w for w in writes if "ConfigEnv" in w or "config.env" in w][:1]}')
 
     # Launcher regeneration and the guarded proxy default.
-    audit.record('refresh:regenerates-start-cmd', 'blade_load_config' in text)
+    audit.record('refresh:regenerates-start-cmd', 'blade_load_config' in code)
     audit.record('refresh:guarded-proxy-default',
-                 'if not defined OKOOO_PROXY set' in text)
+                 'if not defined OKOOO_PROXY set' in code)
 
     # The copy-paste usage hint must name the default branch. Whoever copies it out
     # of this file gets that branch's installer, and therefore that branch's
@@ -2355,11 +2636,6 @@ class Defect:
     bom_file: str = ''
 
 
-_WRITE_CONFIG_ENV = (
-    'function Get-RemoteArtifact {\n'
-    '    [System.IO.File]::WriteAllText((Join-Path $InstallDir "config.env"), "")'
-)
-
 _GAP_DICT_ONLY = (
     "    if isinstance(data, dict):\n"
     "        items = data.get('contradictions')\n"
@@ -2386,6 +2662,10 @@ DEFECTS: tuple[Defect, ...] = (
     Defect('embed-module', '删掉一个已登记的内嵌模块源文件', deletes=('score_books.py',)),
     Defect('embed-unknown', '内嵌 _sources 里塞一个未登记的模块键',
            ((APP_FILE, '    _sources = {\n', '    _sources = {\n  "selftest_unknown_module": "x",\n'),)),
+    Defect('api-import', 'app 删掉对 okooo_analysis_tabs 的 import（该模块变成无人加载）',
+           ((APP_FILE,
+             '            from okooo_analysis_tabs import scrape_okooo_analysis_tabs as _scrape_tabs\n',
+             ''),)),
     Defect('module-api', 'parse_league_from_title 加一个必填形参，调用点不跟着改',
            (('okooo_mobile_cs.py', 'def parse_league_from_title(title: Any) -> str:',
              'def parse_league_from_title(title: Any, selftest_extra: Any) -> str:'),)),
@@ -2411,20 +2691,21 @@ DEFECTS: tuple[Defect, ...] = (
              'function Get-RemoteArtifact { $selftest = $null ?? "x"'),)),
     Defect('gitignore', '.gitignore 取消忽略本地凭据文件',
            (('.gitignore', 'config.env\n', ''),)),
-    Defect('wizard', '向导脚本两处 getMe 都改名（探针 URL + 注释）',
-           (('configure_blade_quant.ps1', "'/bot' + $Token + '/getMe'",
-             "'/bot' + $Token + '/get_me'"),
-            ('configure_blade_quant.ps1', '会真的调用 getMe 校验',
-             '会真的调用 get_me 校验'))),
+    # 只删代码里的探针 URL 行（文件顶部说明文字里的 getMe 不动）：旧实现读原文、
+    # 子串命中「getMe」就绿；现在读去注释代码，必须真删。
+    Defect('wizard', '删掉向导里 getMe 探针那一行（说明文字不动）',
+           (('configure_blade_quant.ps1',
+             "$url = $TelegramBase + '/bot' + $Token + '/getMe'\n", ''),)),
     Defect('installer', '安装器删掉 scraper 的下载调用',
            (('install_blade_quant.ps1',
              'if (-not (Get-RemoteArtifact -FileName $ScraperName -OutFile $ScraperFile)) {',
              'if ($false) {'),)),
-    # refresh 这一组里多数是子串判定，但 `never-writes-config-env` 是正则扫
-    # `[System.IO.File]::WriteAll*(...)` 的目标，有真实语义。缺陷就打在它上面：
-    # 让安装器真的去写 config.env。
-    Defect('refresh', '安装器新增一处对 config.env 的 WriteAllText',
-           (('install_blade_quant.ps1', 'function Get-RemoteArtifact {', _WRITE_CONFIG_ENV),)),
+    # 只删真正的横幅代码行；安装说明注释里那句「刷新已有安装」原样保留。
+    # 旧实现读原文、子串命中就绿，删掉这行仍 PASS；现在读去注释代码，必须红。
+    Defect('refresh', '删掉安装器里的刷新横幅代码行（说明注释保留）',
+           (('install_blade_quant.ps1',
+             '    Write-Host "  刷新已有安装（复用 .venv，不动 config.env）" -ForegroundColor Cyan\n',
+             ''),)),
     Defect('pin', '把 $PinCommit 从不可变 SHA 改成分支名',
            (('install_blade_quant.ps1',
              "$PinCommit = 'da59ebbce5d1cb69fa8dde6c74b9394550cb51db'",
@@ -2476,11 +2757,11 @@ DEFECTS: tuple[Defect, ...] = (
     Defect('report', '统一报告 schema 版本号写错',
            ((APP_FILE, "UNIFIED_REPORT_SCHEMA = 'blade.unified_report.v1'",
              "UNIFIED_REPORT_SCHEMA = 'blade.unified_report.v2'"),)),
-    Defect('war', '整个 app 删掉 lessons 分区键（三张战情室表 + 图标表）',
-           ((APP_FILE, "        'lessons': '教训',\n", ''),
-            (APP_FILE, "        'lessons': _page_render_lessons,\n", ''),
-            (APP_FILE, "        'lessons': ('📖 教训', '铁律库浏览与手工补录'),\n", ''),
-            (APP_FILE, "    'lessons': '📖',\n", ''))),
+    # 判定已改成「读代码、不读注释」（`_code_only`），所以植入也必须是**删代码**：
+    # 只删那一行 `_SECTION_META` 条目，别处（图标表/渲染表/注释）仍提到 lessons，
+    # 旧实现会因此继续绿；现在会红。
+    Defect('war', '删掉 _SECTION_META 里的 lessons 条目（其余表与注释不动）',
+           ((APP_FILE, "        'lessons': ('📖 教训', '铁律库浏览与手工补录'),\n", ''),)),
     Defect('ui', 'app 顶层直接抛错，Streamlit 无法启动',
            ((APP_FILE, EMBED_END + '\n', EMBED_END + '\nraise RuntimeError("selftest boot break")\n'),)),
     Defect('lambda', 'lambda_ready 恒返回 True',
@@ -2504,15 +2785,10 @@ DEFECTS: tuple[Defect, ...] = (
 #: Categories a defect cannot be planted for, with the reason. Listed rather than
 #: silently skipped: an unproven category is a known gap, a skipped one is a lie.
 NOT_SELF_TESTABLE: dict[str, str] = {
-    'api-import': (
-        '检查写成 `module in imported.values() or True`，恒为真：没有任何输入能让它变红。'
-        '这不是「难以植入缺陷」，而是这条检查本身没有牙齿——26 个模块里有 11 个 app 根本没 '
-        'import（unified_odds_evaluator / market_guardrails / score_books / tg_goal_table / '
-        'score_matrix_attribution / match_data_matrix / api_football_fixtures / fixture_id_map / '
-        'critical_matrix_engine / okooo_api_sniffer / okooo_sniffed_parser），真按语义判会有 '
-        '11 条红。修它等于改变默认结果（709/0 → 698/11），超出本单「默认行为一个字节不许变」'
-        '的范围，故只登记不修。'
-    ),
+    # Empty on purpose, and kept so `self_test` can assert "nothing is silently
+    # untested": every category in `CATEGORIES` must have a defect in `DEFECTS`.
+    # `api-import` used to be listed here; it was a tautology (`... or True`) and
+    # is now a real check, so it has a real defect below.
 }
 
 
@@ -2583,9 +2859,14 @@ def _run_category(root: Path, category: str) -> Audit:
             )
         data = json.loads(report.read_text(encoding='utf-8'))
     failed = {item['name'] for item in data.get('failed') or []}
+    gaps = {item['name'] for item in data.get('gaps') or []}
     audit = Audit()
     for name in data.get('names') or []:
+        if name in gaps:
+            continue  # recorded once, as a gap, by the loop below
         audit.record(name, name not in failed)
+    for name in gaps:
+        audit.record_known_gap(name, 'known gap (see the gate itself)')
     return audit
 
 
@@ -2623,7 +2904,8 @@ def self_test(root: Path) -> int:
         base = _copy_tree(root, Path(tmp) / 'baseline')
         baseline = _run_category(base, ','.join(CATEGORIES))
         print(f'SELFTEST baseline: 检查 {len(baseline.results)}  '
-              f'PASS {baseline.passed}  FAIL {len(baseline.failed)}')
+              f'PASS {baseline.passed}  FAIL {len(baseline.failed)}  '
+              f'GAP {len(baseline.gaps)}')
         shutil.rmtree(base, ignore_errors=True)
         if baseline.failed:
             print('FAIL 干净副本上基线就没绿，任何红都不能归因于植入的缺陷：')
@@ -2641,7 +2923,8 @@ def self_test(root: Path) -> int:
                 audit = _run_category(case, defect.category)
             except (LookupError, RuntimeError, OSError) as exc:
                 error = f'{type(exc).__name__}: {exc}'
-            considered = [r for r in audit.results if _matches(defect.category, r.name)]
+            considered = [r for r in audit.results
+                          if _matches(defect.category, r.name) and not r.known_gap]
             red = sorted(r.name for r in considered if not r.ok)
             rows.append((defect, red, len(considered), error))
             shutil.rmtree(case, ignore_errors=True)
@@ -2711,17 +2994,27 @@ def main() -> int:
     run_stages(audit, root, only)
 
     for result in audit.results:
-        status = 'PASS' if result.ok else 'FAIL'
+        if result.known_gap:
+            status = 'GAP '
+        else:
+            status = 'PASS' if result.ok else 'FAIL'
         suffix = f'  <- {result.detail}' if result.detail and not result.ok else ''
         print(f'{status} {result.name}{suffix}')
 
     total = len(audit.results)
     failed = audit.failed
+    gaps = audit.gaps
     print()
-    print(f'TOTAL {total}  PASS {audit.passed}  FAIL {len(failed)}')
+    print(f'TOTAL {total}  PASS {audit.passed}  FAIL {len(failed)}  GAP {len(gaps)}')
     if failed:
         print('FAILURES:')
         for result in failed:
+            print(f'  - {result.name}: {result.detail}')
+    if gaps:
+        # Printed every run, never folded into PASS: a known gap that stops being
+        # printed is how a real defect turns into a green number.
+        print('KNOWN GAPS（已知未修，单独计数，不算 PASS）:')
+        for result in gaps:
             print(f'  - {result.name}: {result.detail}')
 
     if args.json:
@@ -2729,6 +3022,7 @@ def main() -> int:
             json.dumps(
                 {'total': total, 'passed': audit.passed,
                  'names': [r.name for r in audit.results],
+                 'gaps': [{'name': r.name, 'detail': r.detail} for r in gaps],
                  'failed': [{'name': r.name, 'detail': r.detail} for r in failed]},
                 ensure_ascii=False, indent=2,
             ),
