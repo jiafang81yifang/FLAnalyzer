@@ -590,3 +590,94 @@ def derive_high_scoring_hint(lam_home: Any = None, lam_away: Any = None) -> dict
         'reason': f'期望总进球 {total:.2f} {"≥" if total >= HIGH_SCORING_GOALS_MIN else "<"} '
                   f'{HIGH_SCORING_GOALS_MIN}',
     }
+
+
+# --------------------------------------------------------------------------- #
+# 独立门面：引擎删除后仍可调用的唯一入口（接缝）
+# --------------------------------------------------------------------------- #
+#: 本模块对 `blade_deepseek_pipeline` 的**全部依赖**，逐项列出以便删除分支核对。
+#:
+#: 删五阶绞杀引擎（`critical_matrix_engine.py` / `run_critical_matrix` /
+#: `format_critical_matrix_tg_lines` / `engine_ctx_from_pack`）**不会**影响本模块，
+#: 因为这里只用到下面三个纯函数/静态方法，它们都不在删除范围内：
+#:
+#:   * `DeepSeekAnalyzer.split_hot_short(rows)` —— 分组判据（去水隐含概率差）
+#:   * `DeepSeekAnalyzer._raw_odds_rows(pack)`  —— 31 表行（调用方传入，本模块不调）
+#:   * `DeepSeekAnalyzer._row_diff(row)`        —— `Δ = 市均赔率 − 竞彩赔率`
+#:   * `_score_wdl(score)`                      —— 比分 → 胜/平/负（模块级纯函数）
+#:
+#: **本模块不 import `critical_matrix_engine`**，也不碰 `MatchContextV2`。
+V3_PIPELINE_DEPENDENCIES: tuple[str, ...] = (
+    'DeepSeekAnalyzer.split_hot_short',
+    'DeepSeekAnalyzer._raw_odds_rows',
+    'DeepSeekAnalyzer._row_diff',
+    '_score_wdl',
+)
+
+
+def evaluate_match_direction(
+    rows: Any,
+    *,
+    lam_home: Any = None,
+    lam_away: Any = None,
+) -> dict[str, Any]:
+    """**引擎无关**的方向判别门面：31 表行 → 方向 + 侧别 + 平局分组 + 全部读数。
+
+    这是五阶绞杀引擎被删除后，仲裁层 / 报告层唯一需要调用的入口。
+    它不依赖 `run_critical_matrix`、不依赖 `MatchContextV2`、不依赖任何引擎产物：
+    输入只要本场 31 表行（`_raw_odds_rows` 的产物或其上游），加上可选的 λ。
+
+    返回 `{available, degraded, reason, predicted_direction, direction_reason,
+    likely_matrix, matrix_reason, draw_sub_pool, direction_assessments,
+    matrix_comparison, dir_metrics, hints, static_baseline}`。
+
+    任一层缺失（无有价行 / 指标缺方向 / λ 缺）都如实标 `degraded=True` 并给出
+    原因，**不回落**任何默认指标、静态 9/4/9 或默认平局比分。
+    """
+    mats = per_match_matrices(rows)
+    dm = per_match_dir_metrics(rows)
+    draw_hint = derive_draw_balance_hint(dm['metrics'])
+    high_hint = derive_high_scoring_hint(lam_home, lam_away)
+
+    base: dict[str, Any] = {
+        'dir_metrics': dm,
+        'hints': {'draw': draw_hint, 'high': high_hint},
+        'static_baseline': mats.get('static_baseline') or {},
+        'matrix_comparison': {},
+        'direction_assessments': {},
+    }
+
+    if not mats['available']:
+        return {
+            **base,
+            'available': False,
+            'degraded': True,
+            'reason': f'本场没有有价 31 表（{mats.get("reason") or "no_priced_rows"}）',
+            'predicted_direction': DIRECTION_UNDECIDED,
+            'direction_reason': '无本场分组矩阵，不猜方向',
+            'likely_matrix': '未定',
+            'matrix_reason': '方向未定，不做侧别反推',
+            'draw_sub_pool': None,
+        }
+
+    result = identify_direction_and_matrix(
+        dir_metrics=dm['metrics'],
+        short_matrix=mats['short'],
+        hot_matrix=mats['hot'],
+        draw_balance_hint=bool(draw_hint['value']),
+        high_scoring_hint=bool(high_hint['value']),
+    )
+    return {
+        **base,
+        'available': True,
+        'degraded': bool(result.degraded),
+        'reason': '' if not result.degraded else '；'.join(result.missing or []),
+        'predicted_direction': result.predicted_direction,
+        'direction_reason': result.direction_reason,
+        'likely_matrix': result.likely_matrix,
+        'matrix_reason': result.matrix_reason,
+        'draw_sub_pool': list(result.draw_sub_pool) if result.draw_sub_pool else None,
+        'direction_assessments': result.direction_assessments,
+        'matrix_comparison': result.matrix_comparison,
+        'missing': list(result.missing or []),
+    }

@@ -30,7 +30,7 @@
 | L-1 | 归因头为 负 → 有效方向 负，同上 | `_direction_from_head` |
 | WL-2 | 无归因头 → 按第一候选的胜平负反推，不隐式默认 | `_direction_from_first_candidate` |
 | D-1 | 归因头为 平 → 直接定平 | `_direction_from_head` |
-| D-2 | 胜负信号接近 → 平作为**并行方向**（不替换） | `_parallel_draw` |
+| ~~D-2~~ | **已删除**（不可达分支，见 `TRACE_RULE_IDS`） | 无 |
 | D-3 | 定平后按低进球/对攻分流市短·平与市热·平 | `_draw_candidates` |
 | O-1 | 唯一锁源：只认 operator 显式锁 | `_operator_override` |
 | O-2 | 禁自动加锁：本模块绝不生成锁 | `decide_attribution`（只读） |
@@ -53,7 +53,7 @@ STATIC_DIRECTION_COUNTS: dict[str, int] = {'胜': 13, '平': 5, '负': 13}
 #: 静态层单独定方向时头向恒定为负 —— 这不是「本场信号」，是表的固定形状。
 STATIC_HEAD_DIRECTION = '负'
 
-''#: **C-2（v3，2026-12-10）**：旧 D-2 的 `gap` 口径、阈值与开关**整条删除**。
+#: **C-2（v3，2026-12-10）**：旧 D-2 的 `gap` 口径、阈值与开关**整条删除**。
 #:
 #: 旧实现 `gap = |单侧胜只数 − 单侧负只数|` + `D2_GAP_MAX`，且只在
 #: `effective_direction == '平'` 时触发。v3 用两处取代：
@@ -381,11 +381,17 @@ def _candidate_universe(scores: Sequence[Any], *, allow_missing: bool) -> dict[s
     return {'kept': kept, 'excluded': excluded}
 
 
-#: `decide_trace` 允许出现的规则编号（用户 2026-12-10 给定的八条）。
-#: 守卫 `tests/test_rule_layer_ordering_invariants.py` 逐条比对，防止 trace 里
-#: 混进没有编号的说明性条目。
+#: `decide_trace` 允许出现的规则编号。
+#:
+#: **`D-2` 已删除**（2026-12-10 独立复核裁决）：48 组触发 / 0 组结论变化，根因是
+#: 触发条件（胜/负方向下的胶着）与唯一作用（把平局比分塞进候选）互斥——48 组
+#: 触发时存活集里一个平局比分都没有；有平局存活项的 44 组方向恒为「未形成」或
+#: 「平」。触发路径在真实引擎输入下永远碰不到作用面，因此它不是「待标定的规则」，
+#: 是不可达分支。编号保留可追溯，但不再出现在 trace 里。
+#:
+#: 现役编号：W-1 / L-1 / WL-2 / D-1 / D-3 / O-1 / O-2。
 TRACE_RULE_IDS: frozenset[str] = frozenset({
-    'W-1', 'L-1', 'WL-2', 'D-1', 'D-2', 'D-3', 'O-1', 'O-2',
+    'W-1', 'L-1', 'WL-2', 'D-1', 'D-3', 'O-1', 'O-2',
 })
 
 
@@ -501,21 +507,15 @@ def decide_attribution(
     # `|得分胜 − 得分负| ≤ 0.35` 时直接判「平」，再由
     # `_judge_matrix_from_direction` 给出 `draw_sub_pool`（整组二元组）。
     # 本模块只取数：没有自算阈值、没有并行方向、没有「方向=平才触发」的旧路径。
+    # 平局分组只取数，**不产生 D-2 trace**：D-2 已按复核结论整条删除
+    # （48 组触发 / 0 组结论变化，且触发条件与作用面互斥，是不可达分支）。
+    # 平局归入 `D-3` 的平局分流语义（由 v3 的 `_judge_matrix_from_direction` 承担）。
     draw_pool = draw_pool_from_ctx(ctx)
-    if effective == '平' and draw_pool['scores']:
-        rules.append({
-            'rule': 'D-2',
-            'reason': (
-                '平局专项（v3）：由 identify_direction_and_matrix 的 draw_balance_hint / '
-                f'侧别反推给出平局分组 {draw_pool["scores"]}，'
-                '本模块不自算阈值（旧 D-2 的单侧 gap 口径已删除）'
-            ),
-        })
 
     # 方向判定这一层到此结束：快照一份，供生产接线只取「方向为什么是这个」。
     # 候选列表随后会追加「这一项为什么排在候选里」，两类记录不混。
     #
-    # 只收**规则编号**（W-1/L-1/WL-2/D-1/D-2/D-3/O-1/O-2）：`decide_trace` 的
+    # 只收**规则编号**（W-1/L-1/WL-2/D-1/D-3/O-1/O-2；D-2 已删除）：`decide_trace` 的
     # 契约是「每条都能回溯到一个编号」，把「缺赔默认剔除」这类过滤说明混进去
     # 会让「命中哪些规则」不可数、也会让守卫失去判别力。
     direction_rules = [
@@ -742,13 +742,13 @@ def order_engine_survivors(
 
     * 候选宇宙 = 引擎五刀跑完的存活集（`survivors`）。本函数**不新增**比分：
       `critical_matrix_engine.py` 一个字不改，五刀照旧产出存活集；
-    * 唯一允许越过存活集的入口是 D-2（并行平向）与 D-3（平局分流）——它们要的
+    * 唯一允许越过存活集的入口是 D-3（平局分流，整组二元组）——它们要的
       平局比分会从 `survivors` 里已有的项里取，取不到就**不越过**（记
       `blocked`），绝不从池外编一个比分；
     * 头向由归因给出（`head_direction`），operator 锁是唯一覆盖（O-1）。
 
     返回 `{ranked, primary, secondary, decide_trace, ...}`；`decide_trace` 逐条
-    带规则编号，可直接回溯到 W-1/L-1/WL-2/D-1/D-2/D-3/O-1/O-2。
+    带规则编号，可直接回溯到 W-1/L-1/WL-2/D-1/D-3/O-1/O-2（D-2 已删除）。
     """
     ctx = dict(odds_ctx) if isinstance(odds_ctx, dict) else {}
     alive = [str(s) for s in (survivors or []) if str(s or '').strip()]

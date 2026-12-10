@@ -196,119 +196,69 @@ def test_d1_head_draw_sets_draw_directly() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# D-2：胜负信号接近 → 平作为并行方向（不替换）
+# D-2 / D-3 → v3：平局分组由 `draw_sub_pool` 传入，本模块不自算阈值
 # --------------------------------------------------------------------------- #
-def _attribution_with_gap(win: int, draw: int, loss: int) -> dict:
-    return {
-        'side': '市热',
-        'per_direction': {
-            '胜': {'hot': win, 'short': 0, 'diff': win},
-            '平': {'hot': draw, 'short': 0, 'diff': draw},
-            '负': {'hot': loss, 'short': 0, 'diff': loss},
-        },
-    }
+#: 旧 D-2（单侧 gap 阈值）与旧 D-3（本模块自己按期望总进球分对攻/稳健）已按
+#: v3 整条删除。现在的契约是：
+#:
+#: * 阈值与分流在 `score_direction_v3._judge_matrix_from_direction` 里；
+#: * 本模块只通过 `draw_pool_from_ctx` 读 `ctx['draw_sub_pool']`；
+#: * 它必须是**整组二元组**，形状不对就 `degraded=True` 并给空池，
+#:   **绝不回落到默认 0-0/1-1**。
+def test_draw_pool_accepts_a_two_item_group() -> None:
+    high = R.draw_pool_from_ctx({'draw_sub_pool': ['2-2', '3-3']})
+    low = R.draw_pool_from_ctx({'draw_sub_pool': ['0-0', '1-1']})
+    assert high['scores'] == ['2-2', '3-3'], high
+    assert low['scores'] == ['0-0', '1-1'], low
+    assert high['degraded'] is False and low['degraded'] is False
 
 
-def test_d2_parallel_draw_fires_when_the_signal_gap_is_small() -> None:
+def test_draw_pool_rejects_single_point_and_falls_back_to_nothing() -> None:
+    """单点 / 空 / 非比分都判 degraded，且**不回落** 0-0 或 1-1。"""
+    for bad in (['0-0'], ['2-2'], [], ['0-0', '1-1', '2-2'], ['x-y', '0-0']):
+        out = R.draw_pool_from_ctx({'draw_sub_pool': bad})
+        assert out['scores'] == [], (bad, out)
+        assert out['degraded'] is True, (bad, out)
+        assert '0-0' not in out['scores'] and '1-1' not in out['scores'], out
+
+
+def test_draw_pool_missing_means_no_draw_candidates_not_a_default() -> None:
+    """没给 `draw_sub_pool`（非平局场次）→ 空池且不 degraded。"""
+    out = R.draw_pool_from_ctx({})
+    assert out['scores'] == []
+    assert out['degraded'] is False
+    assert out['reason'] == '非平局场次，无平局分组'
+
+
+def test_draw_direction_only_offers_the_scores_from_the_given_group() -> None:
+    """方向=平时，候选只取 `draw_sub_pool` 给出的那两项。"""
+    out = R.decide_attribution(
+        ['0-0', '1-1', '2-2', '3-3'], head_direction='平',
+        odds_ctx={'draw_sub_pool': ['2-2', '3-3']},
+    )
+    picked = [c['score'] for c in out['candidates']]
+    assert picked[:2] == ['2-2', '3-3'], picked
+    assert out['draw_tendency']['scores'] == ['2-2', '3-3']
+
+
+def test_draw_direction_without_a_group_does_not_invent_low_draws() -> None:
+    """方向=平但没有 `draw_sub_pool` 时，不许自己塞 0-0/1-1。"""
+    out = R.decide_attribution(['0-0', '1-1', '2-2'], head_direction='平')
+    picked = [c['score'] for c in out['candidates']]
+    # 这些比分只能以「留存」身份出现在后面，不能作为平局专项候选。
+    assert not any(c['rule'] == 'D-3' for c in out['candidates']), out['candidates']
+    assert out['draw_tendency']['scores'] == []
+
+
+def test_no_parallel_direction_is_produced_any_more() -> None:
+    """v3 取消了「并行方向」：平要么是主方向，要么不出现。"""
     out = R.decide_attribution(
         ['1-0', '1-1', '0-0'], head_direction='胜',
-        odds_ctx={'attribution': _attribution_with_gap(7, 4, 6),   # gap=1
-                  'pool_by_score': {'1-0': '市热', '1-1': '市短', '0-0': '市短'}},
-    )
-    assert out['effective_direction'] == '胜', '主方向必须保持为胜'
-    assert '平' in out['parallel_directions']
-    assert any(r['rule'] == 'D-2' for r in out['rules'])
-
-
-def test_d2_does_not_fire_when_the_gap_is_wide() -> None:
-    out = R.decide_attribution(
-        ['1-0', '1-1'], head_direction='胜',
-        odds_ctx={'attribution': _attribution_with_gap(13, 4, 5),  # gap=8
-                  'pool_by_score': {'1-0': '市热', '1-1': '市短'}},
-    )
-    assert out['parallel_directions'] == []
-    assert not any(r['rule'] == 'D-2' for r in out['rules'])
-
-
-def test_d2_threshold_boundary_is_exactly_one() -> None:
-    """D-2 的阈值**逐值钉住**：只在 gap ≤ `D2_GAP_MAX` 时触发。
-
-    这条是变异测试补出来的：原来的 D-2 用例只覆盖 gap=1（触发）与 gap=8
-    （不触发），把 `D2_GAP_MAX` 从 1 改成 2 时两者行为都不变，**守卫抓不到**。
-    所以这里逐值断言边界两侧的行为，并把阈值本身钉成 1。
-
-    阈值 1 的依据是 sweep 触发率（gap≤1 18.31% 落在 5%~20% 带内，gap≤2
-    23.31% 出带），见 `D2_GAP_MAX` 的标定块。
-    """
-    assert R.D2_GAP_MAX == 1, '阈值被改动：请同步 sweep 触发率与报告'
-    fired = R._parallel_draw('胜', {'gap': 1})
-    assert fired['triggered'] is True, fired
-    not_fired = R._parallel_draw('胜', {'gap': 2})
-    assert not_fired['triggered'] is False, (
-        f'gap=2 也触发了：阈值不是 1（实际 {R.D2_GAP_MAX}）'
-    )
-    assert not_fired['parallel'] == [], not_fired
-    # 差值口径是**独立读数**，不参与判定：gap_diff 很大也不能改变结论。
-    wide_diff = R._parallel_draw('胜', {'gap': 2, 'gap_diff': 99})
-    assert wide_diff['triggered'] is False, wide_diff
-    narrow_diff = R._parallel_draw('胜', {'gap': 1, 'gap_diff': 99})
-    assert narrow_diff['triggered'] is True, narrow_diff
-
-
-def test_d2_parallel_draw_never_replaces_the_head_direction() -> None:
-    out = R.decide_attribution(
-        ['1-0', '1-1'], head_direction='胜',
-        odds_ctx={'attribution': _attribution_with_gap(7, 4, 6),
-                  'pool_by_score': {'1-0': '市热', '1-1': '市短'}},
+        odds_ctx={'draw_sub_pool': ['0-0', '1-1']},
     )
     assert out['effective_direction'] == '胜'
-    assert out['head_direction'] == '胜'
-
-
-# --------------------------------------------------------------------------- #
-# D-3：平局按低进球 / 对攻分流，**严禁**锁死在 1-1 / 0-0
-# --------------------------------------------------------------------------- #
-def test_d3_attacking_tendency_must_offer_a_high_scoring_draw() -> None:
-    """倾向为对攻时，候选必须出现 2-2 或 3-3 至少一项。"""
-    scores = ['0-0', '1-1', '2-2', '3-3']
-    out = R.decide_attribution(
-        scores, head_direction='平',
-        odds_ctx={'expected_total_goals': 3.2},
-    )
-    picked = {c['score'] for c in out['candidates']}
-    assert ('2-2' in picked) or ('3-3' in picked), picked
-    assert out['draw_tendency']['tendency'] == '对攻'
-
-
-def test_d3_steady_tendency_offers_low_scoring_draws() -> None:
-    out = R.decide_attribution(
-        ['0-0', '1-1', '2-2'], head_direction='平',
-        odds_ctx={'expected_total_goals': 1.9},
-    )
-    picked = {c['score'] for c in out['candidates']}
-    assert '0-0' in picked and '1-1' in picked
-    assert out['draw_tendency']['tendency'] == '稳健'
-
-
-def test_d3_without_any_signal_does_not_deadlock_on_low_draws() -> None:
-    """缺 λ 且无市热组时**不默认稳健**：两组并列提示并标 `degraded`。
-
-    这是用户明令禁止的那件事——把所有平局无脑锁死在 1-1 / 0-0。缺源时选边
-    等于替市场做它没给的判断。
-    """
-    out = R.decide_attribution(['0-0', '1-1', '2-2', '3-3'], head_direction='平')
-    assert out['draw_tendency']['tendency'] == '未分流'
-    assert out['draw_tendency']['degraded'] is True
-    picked = {c['score'] for c in out['candidates']}
-    assert {'0-0', '1-1'} & picked and {'2-2', '3-3'} & picked, picked
-
-
-def test_d3_uses_lambda_when_expected_total_is_absent() -> None:
-    out = R.decide_attribution(
-        ['0-0', '2-2'], head_direction='平',
-        odds_ctx={'lam_home': 1.9, 'lam_away': 1.5},   # 3.4 ≥ 2.75 → 对攻
-    )
-    assert out['draw_tendency']['tendency'] == '对攻'
+    assert out['parallel_directions'] == [], out['parallel_directions']
+    assert not any(r['rule'] == 'D-2' for r in out['direction_rules']), out['direction_rules']
 
 
 # --------------------------------------------------------------------------- #
