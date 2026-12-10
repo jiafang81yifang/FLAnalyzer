@@ -176,16 +176,20 @@ _PER_MATCH_CASES = [
 @pytest.mark.parametrize('short,hot,metrics,draw_hint,high_hint', _PER_MATCH_CASES)
 def test_scores_are_bit_identical_to_the_superseded_reference(short, hot, metrics,
                                                               draw_hint, high_hint) -> None:
-    """**历史对拍（已取代）**：旧布尔 hint 实现下的三向得分仍与旧参照一致。
+    """**三向得分与用户原文逐字等价**（含平局分支的 `1.2 / 0.4`）。
 
-    为什么保留这条：`1.2 / 0.4` 与布尔 hint 已被用户 2026-12-10 的平局专项数学
-    规范整条取代（`score_direction_v3._build_direction_profile` 的平局分支已删掉
-    那对常量）。但**胜负分支的公式没变**，而这条测试证明「胜负两向的得分与
-    profile 文案逐字未动」——取代只发生在我们声明的那条线上。
+    ## 这条断言曾经被削弱过，现在恢复成原来的强度
 
-    平局向的断言从「得分相等」改为「raw 相等」：新实现的平局基础分是
-    `S_draw,raw = 同向数量之和`（规范第 3 条的 `S_draw,raw`），旧参照里的
-    `+1.2/+0.4` 已不在这一层。
+    `007d0c8` 曾把 `_build_direction_profile` 平局分支里的
+    `1.2 if dev_delta >= 0 else 0.4` 整条删掉，并把这条测试的平局断言从
+    「得分相等」降级成「等于同向和」。那是**把断言迁就了当时的实现**：
+    平局基础分从此恒少 0.4（`dev_delta<0`）或 1.2（`dev_delta>=0`），
+    两个互不相干的夹具都恰好差 0.4。
+
+    现在恢复成逐字对拍：三向（含平局）得分与 profile 文案全部四位小数相等。
+    `S_draw,raw` 的定义就写在平局专项数学规范 A 节——「v3 产出的平局基础得分
+    （未加保护前）」，而 v3 原文这一项**含**那对常量；规范取代的是
+    「用布尔 hint / 常量直接定方向」那条路径，不是把常量从基础分里抹掉。
     """
     ref = _ref_identify(metrics, short, hot, draw_hint, high_hint)
     got = v3.identify_direction_and_matrix(
@@ -193,19 +197,12 @@ def test_scores_are_bit_identical_to_the_superseded_reference(short, hot, metric
         lam_home=2.6, lam_away=2.6,
     )
     assert got.degraded is False, got
-    # 胜负两向：得分与 profile 都逐字一致（取代未触及这两条分支）。
-    for d in ('胜', '负'):
+    # 三向全部逐字一致：得分 + profile 文案。
+    for d in _REF_DIRECTIONS:
         assert got.direction_assessments[d]['score_for_direction'] == ref['scores'][d], (
             d, got.direction_assessments[d]['score_for_direction'], ref['scores'][d]
         )
         assert got.direction_assessments[d]['direction_profile'] == ref['profiles'][d], d
-    # 平局向：新实现给的是 S_draw,raw（同向数量之和），不是旧的 +1.2/+0.4。
-    _cmp = ref['comparison']['平']
-    assert got.direction_assessments['平']['score_for_direction'] == float(
-        _cmp['combined_sum']), (
-        '平局基础分应为 S_draw,raw = 同向数量之和',
-        got.direction_assessments['平']['score_for_direction'], _cmp['combined_sum'],
-    )
 
 
 def test_rounding_is_applied_exactly_as_in_the_reference() -> None:
@@ -644,38 +641,46 @@ def test_zero_information_detection_is_not_vacuous() -> None:
     assert res.degraded is False, res.missing
 
 
-def test_the_superseded_1_2_and_0_4_constants_are_gone_from_the_draw_branch() -> None:
-    """`1.2 / 0.4` 两个常量已按规范从平局分支删除，平局基础分是 `S_draw,raw`。
+def test_the_draw_branch_keeps_the_verbatim_1_2_and_0_4_term() -> None:
+    """平局分支的 `1.2 / 0.4` **必须在**——它是 v3 原文的 `S_draw,raw`。
 
-    历史：这对常量是「被取代的布尔 hint 兜底逻辑」（规范第 5 条）。它们在
-    零信息场次里独自把方向定成「平」（107/1000 组），属「常量当证据」。
-    规范要求换成连续数学（`β·W_balance` + 连续的 `B_draw`），所以这对常量
-    必须**消失**，而不是保留。
+    ## 这条测试被反转过，先说清为什么
 
-    这条同时钉住替代品的存在：平局基础分等于同向数量之和，且保护项由
-    `C_draw` / `W_balance` / `B_draw` 三项组成 —— 任何把常量偷偷加回来的实现
-    都会让下面的等式失效。
+    `007d0c8` 曾按「规范第 5 条取代了这对常量」把它删掉，并把断言改成
+    「`S_draw,raw` = 同向和」。那个读法错在把两条不同的话混成一条：
+
+    * 规范真正说的是「**兜底**被取代」——即不许用这对常量**直接定方向**
+      （布尔 `draw_balance_hint` 那条二值跳变）；
+    * 规范 A 节对 `S_draw,raw` 的定义是「**v3 产出的平局基础得分（未加保护前）**」，
+      而 v3 原文这一项就含这对常量。删掉它就等于换了个 `S_draw,raw` 定义，
+      而 α/τ/β 三个参数全是按含此项的基础分标定的。
+
+    所以现在钉的是：基础分含此项（`3+2=5` → 6.2 / 5.4），
+    且**零信息时它没有机会独自定方向**（零信息短路在保护计算之前返回「未定」）。
+    后者才是当年审计真正要挡的东西，由零信息用例单独钉住。
     """
-    flat = v3._build_direction_profile(
-        direction='平', short_cnt=3, hot_cnt=2, signed_diff=0.0,
-        deviation=0.0, avg_deviation=0.0,
-    )
-    # S_draw,raw = 同向数量之和 = 5，不含任何常数项。
-    assert flat[1] == 5.0, f'平局基础分不是同向和：{flat[1]!r}（应为 3+2=5）'
-
-    # 行为级证伪：旧实现在 dev_delta>=0 时加 1.2、<0 时加 0.4。
-    # 构造两种 delta，得分都必须仍是 5.0。
+    # dev_delta >= 0 → +1.2
     above = v3._build_direction_profile(
         direction='平', short_cnt=3, hot_cnt=2, signed_diff=0.0,
         deviation=10.0, avg_deviation=2.0,
     )
+    assert above[1] == 6.2, f'dev_delta>=0 应为 5+1.2=6.2，实际 {above[1]!r}'
+
+    # dev_delta < 0 → +0.4
     below = v3._build_direction_profile(
         direction='平', short_cnt=3, hot_cnt=2, signed_diff=0.0,
         deviation=0.0, avg_deviation=2.0,
     )
-    assert above[1] == 5.0, f'dev_delta>=0 仍被加了常量：{above[1]!r}（应为 5.0，旧实作为 6.2）'
-    assert below[1] == 5.0, f'dev_delta<0 仍被加了常量：{below[1]!r}（应为 5.0，旧实作为 5.4）'
-    # 胜负分支与原文逐字一致（未受影响）。
+    assert below[1] == 5.4, f'dev_delta<0 应为 5+0.4=5.4，实际 {below[1]!r}'
+
+    # dev_delta == 0 走 `>= 0` 那一支（与原文的 `1.2 if dev_delta >= 0 else 0.4` 一致）。
+    flat = v3._build_direction_profile(
+        direction='平', short_cnt=3, hot_cnt=2, signed_diff=0.0,
+        deviation=0.0, avg_deviation=0.0,
+    )
+    assert flat[1] == 6.2, f'dev_delta=0 应走 >=0 分支 → 6.2，实际 {flat[1]!r}'
+
+    # 胜负分支与原文逐字一致（不含这对常量）。
     win = v3._build_direction_profile(
         direction='胜', short_cnt=0, hot_cnt=0, signed_diff=0.0,
         deviation=0.0, avg_deviation=0.0,
@@ -685,6 +690,34 @@ def test_the_superseded_1_2_and_0_4_constants_are_gone_from_the_draw_branch() ->
         deviation=0.0, avg_deviation=0.0,
     )
     assert win[1] == 0.0 and loss[1] == 0.0, f'胜负得分被改了：{win[1]!r}/{loss[1]!r}'
+
+
+def test_the_draw_term_cannot_decide_direction_on_its_own() -> None:
+    """当年审计要挡的是「常量独自定方向」——现在由零信息短路挡住，不是靠删常量。
+
+    这条把两件事分开钉死：
+
+    * **有判别信息**时，平局基础分里的常量参与正常比较（`test_above` 已证）；
+    * **零判别信息**时（三向计数全 0、三向 Δ/偏离度全 0），
+      `identify_direction_and_matrix` 在保护计算**之前**就返回「未定」，
+      常量连被加进来的机会都没有 —— 于是它不可能独自决定方向。
+
+    即：删常量的理由（107/1000 组全判「平」）已由零信息短路消除，
+    保留常量不再带来那条退化。
+    """
+    metrics = {d: {'signed_diff': 0.0, 'deviation': 0.0, 'counted': 0} for d in v3.DIRECTIONS}
+    empty = {d: [] for d in v3.DIRECTIONS}
+    res = v3.identify_direction_and_matrix(
+        dir_metrics=metrics, short_matrix=empty, hot_matrix=empty,
+        lam_home=2.6, lam_away=2.6,
+    )
+    assert res.predicted_direction == v3.DIRECTION_UNDECIDED, (
+        f'零信息仍判出方向 {res.predicted_direction!r}——常量又独自当证据了'
+    )
+    assert res.degraded is True
+    assert res.direction_assessments == {}, (
+        '零信息短路必须在评估之前返回，不许先算出含常量的三向得分'
+    )
 
 
 def _zero_info_rows_from_pipeline_options() -> list[dict]:

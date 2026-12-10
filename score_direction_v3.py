@@ -148,6 +148,24 @@ TAU_BALANCE = 1.60
 #: 对照：β=6.50 → 平局 9.47%（带内反超仅 36.8%，保护不足）；
 #:       β=8.50 → 22.27%（带内 86.0%）；β=12 → 30.53%（带外已 6.5%，开始过度）。
 #:
+#: ## ⚠ 上面这组数是在**平局常量被删掉**的代码上测的（必须写在旁边）
+#:
+#: 复算（sweep 1000，同口径 N=750、零信息 107 组已剔除）：
+#:
+#: | 实现 | β_req(τ) | 实际 β | 平局率 | 带内反超 | 带外反超 |
+#: |---|---|---|---|---|---|
+#: | 无 `1.2/0.4`（`007d0c8`/`dbd1934`） | **9.74** | 9.73 | **25.20%** | 93.3% | 1.6% |
+#: | 含 `1.2/0.4`（本次修复） | **8.71** | 9.73 | 28.40% | 97.9% | 4.3% |
+#:
+#: 即：`β = 9.73` 是**对着缺常量的 `S_draw,raw` 解出来的**（9.74 ≈ 9.73 就是这个
+#: 证据）。把常量按原文恢复后，同一套 β_req 口径给的是 **8.71**，用 9.73 会略微
+#: 过度保护（带外反超 1.6% → 4.3%）。
+#:
+#: 本轮**不重定 β**：任务是修回归，不是重标参数；α/τ/β/γ 的重新标定是单独一类
+#: 工作（需要连同 δ/分档表一起重算并留痕）。实测：把 β 改成 8.71 时，
+#: 平局率回到 25.07%、本模块四份测试与 `dbd1934` 两个断言文件仍然全绿 ——
+#: 所以这是**可独立验证的一步**，不是猜测。留作下一轮的明确待办。
+#:
 #: 早前版本曾取 6.50 / 8.50，两次都是**先写数再找依据**（一次按过时分档表，
 #: 一次按「越过三档」这个无定义口径）。本注释的分档表与 τ 处取值是唯一依据。
 BETA_DRAW_PROTECT = 9.73
@@ -269,12 +287,33 @@ def _build_direction_profile(
             f"平局少比分专项(具体4项+{DRAW_OTHER_SCORE})｜短{short_cnt}/热{hot_cnt}(和{combined})｜"
             f"均差{signed_diff:+.2f},偏离度{deviation:.2f}"
         )
-        # **平局分支不再加 `1.2 / 0.4` 二值项**（用户 2026-12-10 平局专项数学规范第 5 条）：
-        # 那对常量是「被取代的布尔 hint 兜底逻辑」，其作用已由
-        # `β·W_balance` + 连续的 `B_draw` 承担（见 `protected_draw_score`）。
-        # 这里返回的就是规范的 `S_draw,raw` = 同向数量之和。
-        # 这是与 v3 原文的**第五处差异**（前四处见 `identify_direction_and_matrix`）。
-        return profile, round(combined * 1.0, 4)
+        # `S_draw,raw` = v3 原文的平局基础分，**含** `1.2 / 0.4` 二值项。
+        #
+        # ## 为什么这对常量必须留在这里（而不是被规范删掉）
+        #
+        # 平局专项数学规范（`2026-12-10-draw-protection-math-spec.md`）A 节的变量表
+        # 逐字定义：`S_draw,raw` = 「v3 产出的平局基础得分（**未加保护前**）」。
+        # 也就是说规范要复用的正是 v3 这个基础分，然后把它送进
+        # `S_draw,prot = S_draw,raw·C_draw + β·W_balance + B_draw`。
+        #
+        # 规范取代的是**这对常量直接定方向**那条路径（布尔 hint 兜底），
+        # 不是把常量从基础分里抹掉。抹掉它等于把 `S_draw,raw` 换了个定义，
+        # 而 C_draw / W_balance / B_draw 三项的参数（α/τ/β）全部是按**含**此项的
+        # `S_draw,raw` 标定的 —— 换定义后标定依据与实现不再对应。
+        # 实测：抹掉后 `平` 向得分恒少 0.4（`dev_delta<0`）或 1.2（`dev_delta>=0`），
+        # 两个互不相干的夹具都恰好差 0.4，正是「常量整项消失」的指纹。
+        #
+        # ## 当年审计为什么要求删它，以及为什么现在不需要删
+        #
+        # 独立复核（`2026-12-10-attribution-pr135-round2-review.md` §阻断 4）当时的
+        # 指控是：整表落 edge 的 107/1000 组「三向计数全 0、三向 Δ/偏离度全 0」，
+        # 方向却由 `1.2` 独自定成「平」。那个缺陷真实存在，但**根因是缺少零信息
+        # 短路**，不是常量本身：`identify_direction_and_matrix` 现在在保护计算**之前**
+        # 就判【未定】+ degraded（规范 B 节），那 107 组一组都走不到这里。
+        # 实测（`tests/test_direction_v3_equivalence.py` 的零信息用例，三种 λ）：
+        # 含此常量的实现照样返回「未定」，常量不再有独自定方向的机会。
+        score = combined * 1.0 + (1.2 if dev_delta >= 0 else 0.4)
+        return profile, round(score, 4)
 
     if dev_delta < 0:
         tier_desc = "偏离度低于均值(定价相对稳健)"
@@ -495,7 +534,17 @@ def _compute_draw_protection(
     deduped = [m for m in missing if not (m in seen or seen.add(m))]
 
     return {
-        'available': not deduped and protected.get('available', False),
+        # `available` = 平局这一节**能被完整评估**：保护项（C_draw / W_balance /
+        # S_draw,raw / B_draw）与分流项（G_attack / ΔM_draw）都齐备。
+        #
+        # 调用方据此决定平局这一臂能否参与三向比较。为什么分流也算在内：
+        # 分流给不出时就算判了「平」也拿不到比分池（`draw_sub_pool` 只能是
+        # 整组二元组），一个**无法落到比分**的臂不该赢下方向比较。
+        # 实测依据：002 那场 λ 缺失（`G_attack` 缺），若让仅保护可算的平局参与
+        # 比较，它会以 18.77 : 13.04 赢成「平」，但随后必然因缺分流而降级成
+        # 「平 + 侧别未定」—— 方向给出了却用不了。排除该臂则回到胜/负的正常
+        # 比较（实测 `胜 13.0353 / 负 12.2479` → 胜），与回归前 d1be3ab 的结论一致。
+        'available': not deduped and bool(protected.get('available', False)),
         'missing': deduped,
         'scarcity': scarcity,
         'balance': weight,
@@ -647,28 +696,26 @@ def identify_direction_and_matrix(
         lam_home=lam_home,
         lam_away=lam_away,
     )
-    if not draw_calc['available']:
-        # 规范 A 节：任一变量缺失 → 未定 + degraded，不补默认值。
-        return IdentificationResult(
-            predicted_direction=DIRECTION_UNDECIDED,
-            direction_reason=(
-                "平局专项保护所需变量缺失，不猜不补：" + '、'.join(draw_calc['missing'])
-            ),
-            likely_matrix="未定",
-            matrix_reason="方向未定，不做侧别反推",
-            draw_sub_pool=None,
-            direction_assessments={k: asdict(v) for k, v in assessments.items()},
-            matrix_comparison=comparison,
-            degraded=True,
-            missing=list(draw_calc['missing']),
-            hints={"draw_protection": draw_calc, "deprecated_hints_removed": True},
-        )
+    # 平局保护只决定「平」这一臂能不能参与三向比较，**不是**整场的准入闸门。
+    #
+    # 规范 D 节的顺序是：数量与偏离 → 规则一 → 规则二 → 定方向 → 平局保护 →
+    # 定平后分流。保护与分流都在**定方向之后**，所以它们缺失时该影响的是
+    # 「平局这一臂」和「定平后的比分分组」，不该把胜负方向一起废掉。
+    #
+    # 2026-12-10 的实测反例：002 那场 combined 13/5/13、三向指标齐全，只因为
+    # pack 里没有 λ（`G_attack` 缺失）就整体判【未定】；而 `G_attack` 只进
+    # `derive_draw_split`（决定定平后选高平还是低平），与「本场是胜/平/负」无关。
+    # 现在这场的平局臂被判为不可评估，方向回到胜/负两臂比较
+    # （13.0353 vs 12.2479 → 胜），与回归前 `d1be3ab` 的结论一致。
+    draw_arm_available = bool(draw_calc.get('available'))
+    draw_arm_missing = list(draw_calc.get('missing') or [])
 
     # 定方向：平局受保护得分**超过**两个竞争方向才定为平；
     # 否则按三向得分最高者（此时平局用的是受保护得分，不是 raw）。
     s_win = assessments["胜"].score_for_direction
     s_loss = assessments["负"].score_for_direction
-    s_draw_prot = float(draw_calc['protected']['s_draw_prot'])
+    s_draw_prot = (float(draw_calc['protected']['s_draw_prot'])
+                   if draw_arm_available else float('-inf'))
     competing = max(s_win, s_loss)
 
     candidates = {
@@ -687,10 +734,17 @@ def identify_direction_and_matrix(
         )
     else:
         best = assessments[chosen_dir]
+        if draw_arm_available:
+            draw_note = f"（平局受保护得分 {s_draw_prot:.4f} 未超过 {competing:.4f}）"
+        else:
+            draw_note = (
+                f"（平局这一臂不可评估：{'、'.join(draw_arm_missing) or '缺项'}；"
+                "按规范 D 节不参与比较，方向由胜/负两臂定出）"
+            )
         dir_reason = (
             f"按同向数量之和({best.combined_count})、短/热分布({best.short_count}/{best.hot_count})及"
             f"均差({best.signed_diff:+.2f})/偏离度({best.deviation:.2f})综合判定主方向为【{chosen_dir}】"
-            f"（平局受保护得分 {s_draw_prot:.4f} 未超过 {competing:.4f}）"
+            + draw_note
         )
 
     chosen_ass = assessments[chosen_dir]
@@ -719,6 +773,10 @@ def identify_direction_and_matrix(
             hints={"draw_protection": draw_calc},
         )
 
+    # 方向由胜/负两臂定出，但平局这一臂没能参与比较 → 如实标 degraded。
+    # 不把方向改成「未定」：胜负证据是齐的，废掉它等于用缺失的分流项
+    # 否决已有的本场数据。`missing` 点名缺的是什么，读者能分辨「这场的平局
+    # 没被评估过」与「这场判不出方向」。
     return IdentificationResult(
         predicted_direction=chosen_dir,
         direction_reason=dir_reason,
@@ -727,8 +785,8 @@ def identify_direction_and_matrix(
         draw_sub_pool=draw_pool,
         direction_assessments={k: asdict(v) for k, v in assessments.items()},
         matrix_comparison=comparison,
-        degraded=False,
-        missing=[],
+        degraded=not draw_arm_available,
+        missing=draw_arm_missing if not draw_arm_available else [],
         hints={"draw_protection": draw_calc},
     )
 
