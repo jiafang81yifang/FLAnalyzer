@@ -17,6 +17,8 @@ import importlib
 import json
 import os
 import re
+import shutil
+import subprocess  # nosec B404 - fixed argv, never a shell
 import sys
 import tempfile
 from collections.abc import Callable
@@ -200,20 +202,18 @@ def audit_embedded_block(audit: Audit, root: Path) -> None:
         if not source.exists():
             audit.record(f'embed:{module}', False, 'sibling module missing')
             continue
-        # The block stores sources as a JSON object, so each module's body appears
-        # escaped. Compare a stable fingerprint instead of raw text.
+        # The block stores sources as a JSON object; `_embedded_sources` already
+        # decoded it, so compare the whole body — not a fingerprint of its first
+        # line. The first-line variant below let a 5254-byte drift in
+        # okooo_mobile_cs pass (docstring untouched, body changed) until a body
+        # comparison was added; keeping a first-line needle as the *only* probe
+        # reintroduced exactly that hole.
         marker = f'"{module}"'
         audit.record(f'embed:{module}', marker in block, 'module not referenced in embedded payload')
-        first_line = source.read_text(encoding='utf-8').lstrip().splitlines()[0]
-        # build_single_file.py serialises with ensure_ascii=False, so the payload
-        # holds real CJK characters. Decoding the needle with the json default
-        # (ensure_ascii=True, i.e. \uXXXX) can never match a file whose first line
-        # is not pure ASCII. Check both spellings so the probe keeps working for
-        # ASCII first lines and stops false-alarming on CJK ones.
-        needles = {json.dumps(first_line, ensure_ascii=False)[1:-1], json.dumps(first_line)[1:-1]}
+        body = source.read_text(encoding='utf-8')
         audit.record(
             f'embed-in-sync:{module}',
-            any(needle in block for needle in needles),
+            embedded.get(module) == body,
             'embedded copy is stale; run scripts/build_single_file.py',
         )
     extra = sorted(set(embedded) - set(MODULES))
@@ -2195,48 +2195,520 @@ def audit_tg_chat_id(audit: Audit, root: Path, workdir: Path) -> None:
         app.reset_tg_delivery_state()
 
 
+# --------------------------------------------------------------------------- #
+# Check categories and the stage table
+# --------------------------------------------------------------------------- #
+#: One entry per audit stage: `(label, function, categories it reports in, wants_workdir)`.
+#:
+#: The category names — not the function names — are what the self-test drives,
+#: because one function can own several independent kinds of check (`audit_embedded_block`
+#: emits both a "the block is present" check and a "the embedded copy is in sync"
+#: check, and those fail for completely different reasons).
+STAGES: tuple[tuple[str, Callable[..., None], tuple[str, ...], bool], ...] = (
+    ('syntax', audit_syntax, ('syntax',), False),
+    ('embedded-block', audit_embedded_block,
+     ('embed-block', 'embed-sync', 'embed-module', 'embed-unknown'), False),
+    ('module-api', audit_module_api, ('module-api', 'api-import'), False),
+    ('secrets', audit_secrets, ('secret', 'secret-error-path'), False),
+    ('requirements', audit_requirements, ('deps',), False),
+    ('powershell', audit_powershell,
+     ('ps-parse', 'ps-encoding', 'ps-ascii', 'ps-syntax'), False),
+    ('gitignore', audit_gitignore, ('gitignore',), False),
+    ('configure-wizard', audit_configure_wizard, ('wizard', 'installer'), False),
+    ('installer-refresh', audit_installer_refresh, ('refresh', 'pin', 'hint'), False),
+    ('modules', audit_modules, ('module-import', 'module-attr'), True),
+    ('feature-store', audit_feature_store, ('db',), True),
+    ('diagnostics', audit_diagnostics, ('diag',), True),
+    ('json-io', audit_json_io, ('json',), True),
+    ('scores', audit_scores, ('score',), True),
+    ('commands', audit_commands, ('cmd',), True),
+    ('telegram-status', audit_telegram_status, ('tg',), True),
+    ('ml', audit_ml, ('ml', 'ml-learning'), True),
+    ('score-attribution', audit_score_attribution, ('attribution',), True),
+    ('odds', audit_odds, ('odds',), True),
+    ('parse-robustness', audit_parse_robustness, ('robust',), True),
+    ('node', audit_node, ('node',), True),
+    ('unified-report', audit_unified_report, ('report',), True),
+    ('war-room', audit_war_room, ('war',), True),
+    ('streamlit', audit_streamlit, ('ui',), True),
+    ('lambda-guard', audit_lambda_guard, ('lambda',), True),
+    ('reconciliation-gap', audit_reconciliation_gap, ('gap',), True),
+    ('secret-shape', audit_secret_shape_guard, ('secret-shape', 'secret-guard'), True),
+    ('tg-one-shot', audit_tg_one_shot_warning, ('tg-oneshot',), True),
+    ('tg-chat-id', audit_tg_chat_id, ('tg-chat',), True),
+    ('console-encoding', audit_console_encoding, ('console',), True),
+)
+
+#: Every category name the stage table can report in, in table order.
+CATEGORIES: tuple[str, ...] = tuple(
+    category for _label, _fn, categories, _needs in STAGES for category in categories
+)
+
+
+def _stage_takes_workdir(fn: Callable[..., None]) -> bool:
+    return fn.__code__.co_argcount > 2
+
+
+def run_stages(audit: Audit, root: Path, only: set[str] | None = None) -> None:
+    """Run every stage in table order, or only those reporting in `only`.
+
+    Order and grouping are load-bearing, not cosmetic: stages share module
+    globals and a temp workdir, and the shipped run has always executed the
+    first nine outside the temp-cwd block and everything after `modules` inside
+    it. The grouping comes from the table's fourth column, not from inspecting
+    signatures — `audit_modules` takes no workdir but still belongs inside the
+    block, and deriving the split from the signature silently moved it out.
+    The self-test narrows the set; it never reorders or regroups it.
+    """
+    selected = [
+        (label, fn, needs_workdir)
+        for label, fn, categories, needs_workdir in STAGES
+        if only is None or (only & set(categories))
+    ]
+    static = [(label, fn) for label, fn, needs_workdir in selected if not needs_workdir]
+    runtime = [(label, fn) for label, fn, needs_workdir in selected if needs_workdir]
+
+    for _label, fn in static:
+        fn(audit, root)
+    if runtime:
+        with _fresh_cwd() as tmp:
+            workdir = Path(tmp)
+            for _label, fn in runtime:
+                if _stage_takes_workdir(fn):
+                    fn(audit, root, workdir)
+                else:
+                    fn(audit, root)
+
+
+# --------------------------------------------------------------------------- #
+# Self-test: prove the checks can see a defect
+# --------------------------------------------------------------------------- #
+#: Check-name prefixes each category owns.
+#:
+#: The category is the *kind of thing* a check proves; these prefixes are where
+#: that kind shows up in `Result.name`. They differ in a few places (the three
+#: embedded-block kinds all live under `embed:`, and `module-api` reports as
+#: `api-call:*`) because the names predate this table and renaming them would
+#: churn every downstream reader for no gain.
+CATEGORY_PREFIXES: dict[str, tuple[str, ...]] = {
+    'syntax': ('syntax:',),
+    'embed-block': ('embed:block-present', 'embed:sources-parseable'),
+    'embed-sync': ('embed-in-sync:',),
+    'embed-module': ('embed:',),
+    'embed-unknown': ('embed:no-unknown-modules',),
+    'module-api': ('api-call',),
+    'api-import': ('api-import:',),
+    'secret': ('secret:',),
+    'secret-error-path': ('secret:no-token-in-error-paths',),
+    'deps': ('deps:',),
+    'ps-parse': ('ps:parses:',),
+    'ps-encoding': ('ps:encoding:', 'ps:single-bom:'),
+    'ps-ascii': ('ps:ascii-code:',),
+    'ps-syntax': ('ps:ps51-syntax:',),
+    'gitignore': ('gitignore:',),
+    'wizard': ('wizard:',),
+    'installer': ('installer:',),
+    'refresh': ('refresh:',),
+    'pin': ('pin:',),
+    'hint': ('hint:',),
+    'module-import': ('module-import:',),
+    'module-attr': ('module-attr:',),
+    'db': ('db:',),
+    'diag': ('diag:', 'diag:mentions:'),
+    'json': ('json:',),
+    'score': ('score:',),
+    'cmd': ('cmd:',),
+    'tg': ('tg:',),
+    'ml-learning': ('ml:learning-',),
+    'ml': ('ml:',),
+    'attribution': ('attribution:',),
+    'odds': ('odds:',),
+    'robust': ('robust:',),
+    'node': ('node:',),
+    'report': ('report:',),
+    'war': ('war:',),
+    'ui': ('ui:',),
+    'lambda': ('lambda:',),
+    'gap': ('gap:',),
+    'secret-shape': ('secret-shape:',),
+    'secret-guard': ('secret-guard:',),
+    'tg-oneshot': ('tg-oneshot:',),
+    'tg-chat': ('tg-chat:',),
+    'console': ('console:',),
+}
+
+APP_FILE = 'app_v84_hermes.py'
+EMBED_START = '# >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>'
+EMBED_END = '# <<< FLANALYZER_EMBEDDED_RUNTIME_MODULES <<<'
+
+
+@dataclass(frozen=True)
+class Defect:
+    """One planted defect: text edits (and deletions) applied to a copy of the tree."""
+
+    category: str
+    what: str
+    edits: tuple[tuple[str, str, str], ...] = ()
+    deletes: tuple[str, ...] = ()
+    #: `'keep'` (default), `'strip'` or `'add'` — the UTF-8 BOM of `bom_file`.
+    bom: str = 'keep'
+    bom_file: str = ''
+
+
+_WRITE_CONFIG_ENV = (
+    'function Get-RemoteArtifact {\n'
+    '    [System.IO.File]::WriteAllText((Join-Path $InstallDir "config.env"), "")'
+)
+
+_GAP_DICT_ONLY = (
+    "    if isinstance(data, dict):\n"
+    "        items = data.get('contradictions')\n"
+    "        return items if isinstance(items, list) else []"
+)
+
+_GAP_LIST_ONLY = "    if isinstance(data, dict):\n        return []"
+
+#: category -> the defect planted for it. One defect per category on purpose:
+#: the claim being tested is "this *kind* of check sees this *kind* of break",
+#: and 43 plants across one codebase cannot prove that by volume alone.
+DEFECTS: tuple[Defect, ...] = (
+    Defect('syntax', 'score_books.py 末尾插入语法错误',
+           (('score_books.py',
+             'coreBookInvariantError(f"{jc_key} 投到了市场盘面外的键 {market_key}")\n',
+             ('coreBookInvariantError(f"{jc_key} 投到了市场盘面外的键 {market_key}")\n'
+              '\n\ndef _selftest_broken(:\n')),)),
+    Defect('embed-block', 'app 删掉内嵌块起始哨兵',
+           ((APP_FILE, EMBED_START, '# >>> SENTINEL REMOVED >>>'),)),
+    Defect('embed-sync', '改 score_books.py 正文一行但不重建内嵌块',
+           (('score_books.py',
+             'coreBookInvariantError(f"{jc_key} 投到了市场盘面外的键 {market_key}")',
+             'coreBookInvariantError(f"{jc_key} 投到了市场盘面外的键 {market_key}")  # drift'),)),
+    Defect('embed-module', '删掉一个已登记的内嵌模块源文件', deletes=('score_books.py',)),
+    Defect('embed-unknown', '内嵌 _sources 里塞一个未登记的模块键',
+           ((APP_FILE, '    _sources = {\n', '    _sources = {\n  "selftest_unknown_module": "x",\n'),)),
+    Defect('module-api', 'parse_league_from_title 加一个必填形参，调用点不跟着改',
+           (('okooo_mobile_cs.py', 'def parse_league_from_title(title: Any) -> str:',
+             'def parse_league_from_title(title: Any, selftest_extra: Any) -> str:'),)),
+    Defect('secret', '模块里写入一个假 Telegram token 形态',
+           (('score_books.py',
+             'coreBookInvariantError(f"{jc_key} 投到了市场盘面外的键 {market_key}")\n',
+             ('coreBookInvariantError(f"{jc_key} 投到了市场盘面外的键 {market_key}")\n'
+              '\n_SELFTEST_TOKEN = "1234567890:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"\n')),)),
+    Defect('secret-error-path', 'app 里加入裸连接 repr 会泄漏 token 的字面量',
+           ((APP_FILE, EMBED_END + '\n',
+             EMBED_END + '\n_SELFTEST_LEAK = "HTTPSConnectionPool" + repr("url")\n'),)),
+    Defect('deps', 'requirements.txt 删掉一个必需依赖',
+           (('requirements.txt', 'plotly\n', ''),)),
+    Defect('ps-parse', '安装脚本花括号失衡',
+           (('install_blade_quant.ps1', 'function Get-RemoteArtifact {', 'function Get-RemoteArtifact {{'),)),
+    Defect('ps-encoding', '给必须无 BOM 的安装脚本加上 UTF-8 BOM',
+           bom='add', bom_file='install_blade_quant.ps1'),
+    Defect('ps-ascii', '安装脚本代码行（字符串外）里写入非 ASCII 标识符',
+           (('install_blade_quant.ps1', 'function Get-RemoteArtifact {',
+             'function Get-RemoteArtifact { $值 = 1'),)),
+    Defect('ps-syntax', '安装脚本写入 PS7-only 语法 ??',
+           (('install_blade_quant.ps1', 'function Get-RemoteArtifact {',
+             'function Get-RemoteArtifact { $selftest = $null ?? "x"'),)),
+    Defect('gitignore', '.gitignore 取消忽略本地凭据文件',
+           (('.gitignore', 'config.env\n', ''),)),
+    Defect('wizard', '向导脚本两处 getMe 都改名（探针 URL + 注释）',
+           (('configure_blade_quant.ps1', "'/bot' + $Token + '/getMe'",
+             "'/bot' + $Token + '/get_me'"),
+            ('configure_blade_quant.ps1', '会真的调用 getMe 校验',
+             '会真的调用 get_me 校验'))),
+    Defect('installer', '安装器删掉 scraper 的下载调用',
+           (('install_blade_quant.ps1',
+             'if (-not (Get-RemoteArtifact -FileName $ScraperName -OutFile $ScraperFile)) {',
+             'if ($false) {'),)),
+    # refresh 这一组里多数是子串判定，但 `never-writes-config-env` 是正则扫
+    # `[System.IO.File]::WriteAll*(...)` 的目标，有真实语义。缺陷就打在它上面：
+    # 让安装器真的去写 config.env。
+    Defect('refresh', '安装器新增一处对 config.env 的 WriteAllText',
+           (('install_blade_quant.ps1', 'function Get-RemoteArtifact {', _WRITE_CONFIG_ENV),)),
+    Defect('pin', '把 $PinCommit 从不可变 SHA 改成分支名',
+           (('install_blade_quant.ps1',
+             "$PinCommit = 'da59ebbce5d1cb69fa8dde6c74b9394550cb51db'",
+             "$PinCommit = 'master'"),)),
+    Defect('hint', '用法提示里的分支名改成 cursor/* 分支',
+           (('install_blade_quant.ps1',
+             'FLAnalyzer/master/install_blade_quant.ps1',
+             'FLAnalyzer/cursor/selftest/install_blade_quant.ps1'),)),
+    Defect('module-import', '让 odds_fallback 在导入时抛错',
+           (('odds_fallback.py', 'from __future__ import annotations',
+             'from __future__ import annotations\nraise RuntimeError("selftest import break")'),)),
+    Defect('module-attr', 'market_guardrails 里改掉一个被审计的符号名',
+           (('market_guardrails.py', 'def stage2_true_protection(',
+             'def stage2_true_protection_renamed('),)),
+    Defect('db', '把特征库 schema_version 从 2 改成 3',
+           ((APP_FILE, 'FEATURE_STORE_SCHEMA_VERSION = "2"', 'FEATURE_STORE_SCHEMA_VERSION = "3"'),)),
+    Defect('diag', '诊断正文里改掉 DB 路径标签',
+           ((APP_FILE, "        f\"DB路径: {db.get('path') or resolve_feature_db_path()}\",",
+             "        f\"Database path: {db.get('path') or resolve_feature_db_path()}\","),)),
+    Defect('json', 'load_json 恒返回空字典',
+           ((APP_FILE, '                return safe_json_loads(f.read())',
+             '                return {}'),)),
+    Defect('score', 'parse_score 把无法解析的输入记成 0-0',
+           ((APP_FILE, '    except (ValueError, TypeError, AttributeError):\n        return None, None',
+             '    except (ValueError, TypeError, AttributeError):\n        return 0, 0'),)),
+    Defect('cmd', 'handle_tg_command 入口直接抛错',
+           ((APP_FILE, 'def handle_tg_command(msg_text):\n    """处理Telegram手机端指令（增强版）"""\n    msg = msg_text.strip()',
+             'def handle_tg_command(msg_text):\n    """处理Telegram手机端指令（增强版）"""\n    raise RuntimeError("selftest")\n    msg = msg_text.strip()'),)),
+    Defect('tg', 'token 缺失时的状态码改名',
+           ((APP_FILE, "        result = {'ok': False, 'status': 'missing_token', 'message': 'token not configured'}",
+             "        result = {'ok': False, 'status': 'no_token', 'message': 'token not configured'}"),)),
+    Defect('ml', '_safe_float 对垃圾输入回落 0.0',
+           (('blade_ml_engine.py', '    except (TypeError, ValueError, OverflowError):\n        return default',
+             '    except (TypeError, ValueError, OverflowError):\n        return 0.0'),)),
+    Defect('ml-learning', 'ratio_text 分母为 0 时印 0.00% 而不是 0/0=—',
+           (('blade_ml_engine.py', "    if d <= 0:\n        return '0/0=—'",
+             "    if d <= 0:\n        return '0/0=0.00%'"),)),
+    Defect('attribution', 'attribute_actual_score 把市短误报成市热',
+           (('blade_deepseek_pipeline.py', "            out['verdict'] = 'short_only'",
+             "            out['verdict'] = 'hot_only'"),)),
+    Defect('odds', 'calc_return_rate 对全无效赔率返回 0.0 而不是 None',
+           (('odds_index_math.py', '    if not vals:\n        return None',
+             '    if not vals:\n        return 0.0'),)),
+    Defect('robust', '竞技彩完赛判定对 None 抛 TypeError',
+           (('okooo_mobile_cs.py', '    if day_closed or inside_end_hide:',
+             '    if row is None:\n        raise TypeError("selftest")\n    if day_closed or inside_end_hide:'),)),
+    Defect('node', 'parser.int 返回字符串而不是数字',
+           (('app/utils/parser.js', '  return parseInt(str)||0;', '  return String(parseInt(str)||0);'),)),
+    Defect('report', '统一报告 schema 版本号写错',
+           ((APP_FILE, "UNIFIED_REPORT_SCHEMA = 'blade.unified_report.v1'",
+             "UNIFIED_REPORT_SCHEMA = 'blade.unified_report.v2'"),)),
+    Defect('war', '整个 app 删掉 lessons 分区键（三张战情室表 + 图标表）',
+           ((APP_FILE, "        'lessons': '教训',\n", ''),
+            (APP_FILE, "        'lessons': _page_render_lessons,\n", ''),
+            (APP_FILE, "        'lessons': ('📖 教训', '铁律库浏览与手工补录'),\n", ''),
+            (APP_FILE, "    'lessons': '📖',\n", ''))),
+    Defect('ui', 'app 顶层直接抛错，Streamlit 无法启动',
+           ((APP_FILE, EMBED_END + '\n', EMBED_END + '\nraise RuntimeError("selftest boot break")\n'),)),
+    Defect('lambda', 'lambda_ready 恒返回 True',
+           ((APP_FILE, '    return _one_lambda_ready(lam_h) and _one_lambda_ready(lam_a)',
+             '    return True'),)),
+    Defect('gap', '对账缺口读取只认裸列表，dict 新格式静默变空',
+           (('okooo_mobile_cs.py', _GAP_DICT_ONLY, _GAP_LIST_ONLY),)),
+    Defect('secret-shape', 'secret_shape_issue 恒返回空串（不校验形态）',
+           ((APP_FILE, '    if not text.isascii():', '    return ""\n    if not text.isascii():'),)),
+    Defect('secret-guard', '停用密钥时的可操作提示改掉标签',
+           ((APP_FILE, "'[DeepSeek] DEEPSEEK_API_KEY {reason}", "'[DeepSeek] KEY {reason}"),)),
+    Defect('tg-oneshot', '不可达告警的首次/后续判定反转',
+           ((APP_FILE, '    if should_warn and first_time:', '    if should_warn and not first_time:'),)),
+    Defect('tg-chat', 'chat_id 归一化不再拒绝垃圾输入',
+           ((APP_FILE, "    body = text.removeprefix('-')\n    return text if body.isdigit() and body else ''",
+             "    return text"),)),
+    Defect('console', '控制台代码页切换的 API 名写错（原名的前缀仍在也不许蒙混）',
+           ((APP_FILE, 'SetConsoleOutputCP', 'SetConsoleOutputPage'),)),
+)
+
+#: Categories a defect cannot be planted for, with the reason. Listed rather than
+#: silently skipped: an unproven category is a known gap, a skipped one is a lie.
+NOT_SELF_TESTABLE: dict[str, str] = {
+    'api-import': (
+        '检查写成 `module in imported.values() or True`，恒为真：没有任何输入能让它变红。'
+        '这不是「难以植入缺陷」，而是这条检查本身没有牙齿——26 个模块里有 11 个 app 根本没 '
+        'import（unified_odds_evaluator / market_guardrails / score_books / tg_goal_table / '
+        'score_matrix_attribution / match_data_matrix / api_football_fixtures / fixture_id_map / '
+        'critical_matrix_engine / okooo_api_sniffer / okooo_sniffed_parser），真按语义判会有 '
+        '11 条红。修它等于改变默认结果（709/0 → 698/11），超出本单「默认行为一个字节不许变」'
+        '的范围，故只登记不修。'
+    ),
+}
+
+
+def _apply_defect(tree: Path, defect: Defect) -> None:
+    for rel in defect.deletes:
+        target = tree / rel
+        if target.exists():
+            target.unlink()
+    for rel, old, new in defect.edits:
+        path = tree / rel
+        text, bom = _read_text(path)
+        if text.count(old) != 1:
+            raise LookupError(
+                f'缺陷「{defect.what}」的锚点在 {rel} 里出现了 {text.count(old)} 次'
+                f'（要求恰好 1 次）: {old[:80]!r}'
+            )
+        text = text.replace(old, new)
+        path.write_bytes((b'\xef\xbb\xbf' if bom else b'') + text.encode('utf-8'))
+    if defect.bom != 'keep':
+        if not defect.bom_file:
+            raise LookupError(f'缺陷「{defect.what}」要改 BOM 却没给 bom_file')
+        path = tree / defect.bom_file
+        text, _bom = _read_text(path)
+        path.write_bytes((b'\xef\xbb\xbf' if defect.bom == 'add' else b'') + text.encode('utf-8'))
+
+
+def _read_text(path: Path) -> tuple[str, bool]:
+    raw = path.read_bytes()
+    return raw.decode('utf-8-sig'), raw.startswith(b'\xef\xbb\xbf')
+
+
+_COPY_IGNORE = shutil.ignore_patterns(
+    '.git', '__pycache__', 'node_modules', '.pytest_cache', '.ruff_cache', 'dist',
+)
+
+
+def _copy_tree(src: Path, dst: Path) -> Path:
+    shutil.copytree(src, dst, ignore=_COPY_IGNORE)
+    return dst
+
+
+def _matches(category: str, name: str) -> bool:
+    return any(name.startswith(prefix) for prefix in CATEGORY_PREFIXES[category])
+
+
+def _run_category(root: Path, category: str) -> Audit:
+    """Run one category in a **fresh subprocess**.
+
+    In-process would be wrong, not merely slower: the stages `importlib.import_module`
+    the sibling modules, and `sys.modules` is process-global. The `module-import`
+    case plants a raise inside `odds_fallback`, but the baseline run has already
+    imported it successfully, so a second import returns the cached module and the
+    planted raise is never reached — the check stays green and the self-test would
+    report the category as covered. One subprocess per case is what keeps a red
+    result attributable to the defect.
+    """
+    with tempfile.TemporaryDirectory(prefix='flaudit-cat-') as out:
+        report = Path(out) / 'audit.json'
+        proc = subprocess.run(  # nosec B603 - fixed argv, no shell
+            [sys.executable, str(Path(__file__).resolve()), '--repo-root', str(root),
+             '--only-category', category, '--json', str(report)],
+            cwd=str(out), text=True, capture_output=True, timeout=3600, check=False,
+        )
+        if not report.exists():
+            raise RuntimeError(
+                f'category {category!r} produced no JSON report (exit {proc.returncode}): '
+                f'{(proc.stderr or proc.stdout or "")[-800:]}'
+            )
+        data = json.loads(report.read_text(encoding='utf-8'))
+    failed = {item['name'] for item in data.get('failed') or []}
+    audit = Audit()
+    for name in data.get('names') or []:
+        audit.record(name, name not in failed)
+    return audit
+
+
+def self_test(root: Path) -> int:
+    """Plant one defect per category and require the matching checks to go red.
+
+    Why a whole tree copy per defect: the checks are static readers of the
+    checkout (`audit_syntax` parses `score_books.py`, `audit_embedded_block`
+    compares the embedded payload against the sibling file). There is no seam to
+    inject through without editing files, and editing the real checkout is not
+    an option. Each defect therefore runs against a throwaway copy.
+
+    Why the baseline is one full run: every category's baseline would otherwise
+    re-run the same stages. One pristine run establishes "these checks are green
+    on the real tree", which is the precondition that makes a red result
+    attributable to the planted defect rather than to the copy.
+
+    A green result after a planted defect is a FAIL, not a PASS. That is the
+    whole point: a check that cannot go red proves nothing, and reporting it as
+    covered is how "709 PASS" became misleading in the first place.
+    """
+    declared = {d.category for d in DEFECTS} | set(NOT_SELF_TESTABLE)
+    unknown = sorted(set(CATEGORIES) - declared)
+    orphan = sorted(declared - set(CATEGORIES))
+    if unknown or orphan:
+        print(f'FAIL self-test table is incomplete: 未登记类别={unknown} 表外类别={orphan}')
+        return 1
+    missing_prefix = sorted(c for c in CATEGORIES if not CATEGORY_PREFIXES.get(c))
+    if missing_prefix:
+        print(f'FAIL 这些类别没有登记检查名前缀，探针无从匹配：{missing_prefix}')
+        return 1
+
+    print('SELFTEST 每个用例在独立子进程 + 独立树副本上跑；基线为全部类别一次跑完')
+    with tempfile.TemporaryDirectory(prefix='flaudit-selftest-') as tmp:
+        base = _copy_tree(root, Path(tmp) / 'baseline')
+        baseline = _run_category(base, ','.join(CATEGORIES))
+        print(f'SELFTEST baseline: 检查 {len(baseline.results)}  '
+              f'PASS {baseline.passed}  FAIL {len(baseline.failed)}')
+        shutil.rmtree(base, ignore_errors=True)
+        if baseline.failed:
+            print('FAIL 干净副本上基线就没绿，任何红都不能归因于植入的缺陷：')
+            for result in baseline.failed:
+                print(f'  - {result.name}: {result.detail}')
+            return 1
+
+        rows: list[tuple[Defect, list[str], int, str]] = []
+        for index, defect in enumerate(DEFECTS):
+            case = _copy_tree(root, Path(tmp) / f'case{index:02d}')
+            error = ''
+            audit = Audit()
+            try:
+                _apply_defect(case, defect)
+                audit = _run_category(case, defect.category)
+            except (LookupError, RuntimeError, OSError) as exc:
+                error = f'{type(exc).__name__}: {exc}'
+            considered = [r for r in audit.results if _matches(defect.category, r.name)]
+            red = sorted(r.name for r in considered if not r.ok)
+            rows.append((defect, red, len(considered), error))
+            shutil.rmtree(case, ignore_errors=True)
+
+    failures = _verdict(rows)
+    print()
+    for category, reason in sorted(NOT_SELF_TESTABLE.items()):
+        print(f'N/A  {category:16s} 无法自检：{reason}')
+
+    print()
+    print(f'SELFTEST 类别 {len(CATEGORIES)}  已自检 {len(rows)}  '
+          f'无法自检 {len(NOT_SELF_TESTABLE)}  变红 {len(rows) - failures}  '
+          f'未变红 {failures}')
+    return 0 if failures == 0 else 1
+
+
+def _verdict(rows: list[tuple[Defect, list[str], int, str]]) -> int:
+    """Print the per-category verdict and return how many categories did not go red.
+
+    Pulled out of `self_test` so the rule "a planted defect that leaves the checks
+    green is a FAIL" can be tested directly, without re-running 43 subprocesses.
+    `rows` carries `(defect, red check names, checks considered, apply error)`;
+    a category is only proven when it had checks to run *and* at least one of them
+    went red. A no-op defect therefore scores exactly like a toothless check.
+    """
+    failures = 0
+    print()
+    print('类别 → 植入的缺陷 → 变红的检查名')
+    for defect, red, considered, error in rows:
+        if error:
+            print(f'FAIL {defect.category:16s} 缺陷没能落地，这条类别等于没自检过'
+                  f'  <- {defect.what}  [{error}]')
+            failures += 1
+        elif not considered:
+            print(f'FAIL {defect.category:16s} 该类别一条检查都没跑到  <- {defect.what}')
+            failures += 1
+        elif not red:
+            print(f'FAIL {defect.category:16s} 植入缺陷后仍全绿——这条检查没有牙齿'
+                  f'  <- {defect.what}')
+            failures += 1
+        else:
+            shown = ', '.join(red[:4]) + (f' …(+{len(red) - 4})' if len(red) > 4 else '')
+            print(f'PASS {defect.category:16s} {shown}  <- {defect.what}')
+    return failures
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--repo-root', default=None)
     parser.add_argument('--json', default=None)
+    parser.add_argument(
+        '--only-category', default=None,
+        help='internal: comma-separated categories to run (used by --self-test)',
+    )
+    parser.add_argument(
+        '--self-test', action='store_true',
+        help='prove the checks can see defects: plant one defect per category and '
+             'require the matching checks to go red; default run is unaffected',
+    )
     args = parser.parse_args()
 
     root = _repo_root(args.repo_root)
+    if args.self_test:
+        return self_test(root)
     audit = Audit()
-
-    audit_syntax(audit, root)
-    audit_embedded_block(audit, root)
-    audit_module_api(audit, root)
-    audit_secrets(audit, root)
-    audit_requirements(audit, root)
-    audit_powershell(audit, root)
-    audit_gitignore(audit, root)
-    audit_configure_wizard(audit, root)
-    audit_installer_refresh(audit, root)
-
-    with _fresh_cwd() as tmp:
-        workdir = Path(tmp)
-        audit_modules(audit, root)
-        audit_feature_store(audit, root, workdir)
-        audit_diagnostics(audit, root)
-        audit_json_io(audit, root, workdir)
-        audit_scores(audit, root)
-        audit_commands(audit, root, workdir)
-        audit_telegram_status(audit, root)
-        audit_ml(audit, root, workdir)
-        audit_score_attribution(audit, root)
-        audit_odds(audit, root)
-        audit_parse_robustness(audit, root)
-        audit_node(audit, root)
-        audit_unified_report(audit, root, workdir)
-        audit_war_room(audit, root)
-        audit_streamlit(audit, root, workdir)
-        audit_lambda_guard(audit, root, workdir)
-        audit_reconciliation_gap(audit, root, workdir)
-        audit_secret_shape_guard(audit, root, workdir)
-        audit_tg_one_shot_warning(audit, root, workdir)
-        audit_tg_chat_id(audit, root, workdir)
-        audit_console_encoding(audit, root)
+    only = {c.strip() for c in (args.only_category or '').split(',') if c.strip()} or None
+    run_stages(audit, root, only)
 
     for result in audit.results:
         status = 'PASS' if result.ok else 'FAIL'
@@ -2256,6 +2728,7 @@ def main() -> int:
         Path(args.json).write_text(
             json.dumps(
                 {'total': total, 'passed': audit.passed,
+                 'names': [r.name for r in audit.results],
                  'failed': [{'name': r.name, 'detail': r.detail} for r in failed]},
                 ensure_ascii=False, indent=2,
             ),

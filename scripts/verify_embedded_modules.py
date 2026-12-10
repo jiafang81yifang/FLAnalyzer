@@ -23,7 +23,9 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import shutil
 import sys
+import tempfile
 import textwrap
 from pathlib import Path
 
@@ -214,9 +216,145 @@ def verify(root: Path) -> list[str]:
     return problems
 
 
+# --------------------------------------------------------------------------- #
+# Self-test: prove the verifier can see a defect
+# --------------------------------------------------------------------------- #
+#: Defect categories this verifier can plant, keyed to the problem-message shapes
+#: `verify` produces. `classify` is a substring probe of the message: the strings
+#: are user-facing Chinese/English text, so they double as the machine key here
+#: rather than adding a parallel error-code field to every `problems.append`.
+CATEGORIES: dict[str, tuple[str, ...]] = {
+    'copy-drift': ('embedded copy differs', 'embedded but no sibling'),
+    'hash-mismatch': ('内嵌哈希与内嵌源码不符', '内嵌哈希与仓库不符',
+                      '内嵌哈希缺失', '内嵌哈希指向不存在的内嵌模块',
+                      '_FLANALYZER_EMBEDDED_HASHES'),
+    'build-id': ('_FLANALYZER_EMBEDDED_BUILD_ID',),
+    'kb-content': ('内嵌技能与仓库不一致', '表内容与仓库不一致'),
+    'build-list': ('not listed in build_single_file',),
+}
+
+#: category -> (description, [(relative path, old, new), ...]).
+#:
+#: Every plant is a *content* change on a copy of the tree, never a change to this
+#: script: a self-test that edited its own assertions could always pass.
+DEFECTS: dict[str, tuple[str, tuple[tuple[str, str, str], ...]]] = {
+    'copy-drift': (
+        'score_books.py 正文加一行注释但不重建内嵌块',
+        (('score_books.py', 'from __future__ import annotations',
+          'from __future__ import annotations\n# selftest drift: body changed, embed stale'),),
+    ),
+    'hash-mismatch': (
+        '把 _FLANALYZER_EMBEDDED_HASHES 里 score_books 的哈希改掉',
+        ((APP, '    "score_books": "0df159125821d4daf8338c7897a330febd71884903185904581c7f18d0ba654d"',
+          '    "score_books": "0df159125821d4daf8338c7897a330febd71884903185904581c7f18d0ba654e"'),),
+    ),
+    'build-id': (
+        '把 _FLANALYZER_EMBEDDED_BUILD_ID 改成别的值',
+        ((APP, '_FLANALYZER_EMBEDDED_BUILD_ID = ', '_FLANALYZER_EMBEDDED_BUILD_ID = "0" #'),),
+    ),
+    'kb-content': (
+        '改 knowledge_base/statistical_skills.json 里一条技能 id 但不重建（JSON 仍合法）',
+        (('knowledge_base/statistical_skills.json', '"id": "STAT-001"', '"id": "STAT-001-selftest"'),),
+    ),
+    'build-list': (
+        '从 build_single_file.MODULES 里去掉一个已内嵌的模块',
+        (('scripts/build_single_file.py', "    'score_books',\n", ''),),
+    ),
+}
+
+
+def classify(problem: str) -> str:
+    """The category a problem message belongs to, or '' when it matches none."""
+    for category, needles in CATEGORIES.items():
+        if any(needle in problem for needle in needles):
+            return category
+    return ''
+
+
+def _plant(tree: Path, edits: tuple[tuple[str, str, str], ...]) -> None:
+    for rel, old, new in edits:
+        path = tree / rel
+        text = path.read_text(encoding='utf-8')
+        if text.count(old) != 1:
+            raise LookupError(f'{rel}: 锚点出现 {text.count(old)} 次（要求 1 次）: {old[:60]!r}')
+        path.write_text(text.replace(old, new), encoding='utf-8')
+
+
+#: Files `verify` reads; a copy only needs these, which keeps each case fast.
+_COPY_FILES = (APP, 'scripts/build_single_file.py')
+
+
+def _copy_tree(root: Path, dst: Path) -> Path:
+    dst.mkdir(parents=True, exist_ok=True)
+    for name in _COPY_FILES:
+        target = dst / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((root / name).read_bytes())
+    for path in root.glob('*.py'):
+        (dst / path.name).write_bytes(path.read_bytes())
+    (dst / 'knowledge_base').mkdir(parents=True, exist_ok=True)
+    for path in (root / 'knowledge_base').glob('*.json'):
+        (dst / 'knowledge_base' / path.name).write_bytes(path.read_bytes())
+    return dst
+
+
+def self_test(root: Path) -> int:
+    """Plant one defect per category and require `verify` to report it.
+
+    The verifier's whole job is "report a problem"; a run that reports nothing is
+    indistinguishable from a run whose comparisons are broken. So each category
+    gets a real defect on a throwaway copy, and a category that stays clean is a
+    FAIL — silence after a planted defect is the false-green this exists to catch.
+    """
+    unknown = sorted(set(DEFECTS) - set(CATEGORIES))
+    uncovered = sorted(set(CATEGORIES) - set(DEFECTS))
+    if unknown or uncovered:
+        print(f'FAIL self-test table incomplete: 未登记={unknown} 未覆盖={uncovered}')
+        return 1
+
+    with tempfile.TemporaryDirectory(prefix='vim-selftest-') as tmp:
+        base = _copy_tree(root, Path(tmp) / 'baseline')
+        base_problems = verify(base)
+        print(f'SELFTEST baseline: PROBLEMS {len(base_problems)}')
+        if base_problems:
+            print('FAIL 干净副本上基线就有问题，任何红都不能归因于植入的缺陷:')
+            for problem in base_problems:
+                print(f'  - {problem}')
+            return 1
+        shutil.rmtree(base, ignore_errors=True)
+
+        rows: list[tuple[str, str, list[str]]] = []
+        for index, (category, (what, edits)) in enumerate(DEFECTS.items()):
+            case = _copy_tree(root, Path(tmp) / f'case{index:02d}')
+            _plant(case, edits)
+            problems = verify(case)
+            rows.append((category, what, [p for p in problems if classify(p) == category]))
+            shutil.rmtree(case, ignore_errors=True)
+
+    failures = 0
+    print()
+    print('类别 → 植入的缺陷 → verify() 报出的问题')
+    for category, what, hits in rows:
+        if not hits:
+            print(f'FAIL {category:14s} 植入缺陷后 verify() 没有报出该类别的问题'
+                  f'——这条比较没有牙齿  <- {what}')
+            failures += 1
+        else:
+            print(f'PASS {category:14s} {hits[0][:84]}  <- {what}')
+
+    print()
+    print(f'SELFTEST 类别 {len(CATEGORIES)}  已自检 {len(rows)}  变红 {len(rows) - failures}  '
+          f'未变红 {failures}')
+    return 0 if failures == 0 else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    self_test_mode = '--self-test' in args
+    args = [a for a in args if a != '--self-test']
     root = Path(args[0]).resolve() if args else Path(__file__).resolve().parents[1]
+    if self_test_mode:
+        return self_test(root)
     try:
         sources = embedded_sources((root / APP).read_text(encoding='utf-8'))
     except SystemExit as exc:
