@@ -5773,6 +5773,8 @@ class DeepSeekAnalyzer:
     POOL_TAG_OUT: ClassVar[str] = _market_pool_labels()['out']
     POOL_TAG_MISSING: ClassVar[str] = _market_pool_labels()['missing']
     @staticmethod
+    #: 引擎删除后本函数暂无生产调用者，但它是 v3 方向判别的指定接缝（见 PR #135），
+    #: 不许当孤儿删除。当前调用者为 0 是预期状态。
     def three_way_counts(scores: Any) -> dict[str, int]:
         """一组比分按胜平负数成 `{'胜': n, '平': n, '负': n}`（三个键恒在）。
 
@@ -5788,6 +5790,8 @@ class DeepSeekAnalyzer:
         return counts
 
     @staticmethod
+    #: 引擎删除后本函数暂无生产调用者，但它是 v3 方向判别的指定接缝（见 PR #135），
+    #: 不许当孤儿删除。当前调用者为 0 是预期状态。
     def count_attribution(hot_counts: Any, short_counts: Any, *,
                           priced: bool = True) -> dict[str, Any]:
         """「市短只数 vs 市热只数」→ 比分归因（用户规则第 4 步）。
@@ -5860,6 +5864,8 @@ class DeepSeekAnalyzer:
         }
 
     @staticmethod
+    #: 引擎删除后本函数暂无生产调用者，但它是 v3 方向判别的指定接缝（见 PR #135），
+    #: 不许当孤儿删除。当前调用者为 0 是预期状态。
     def attribution_direction(attribution: Any, pool: Any = None,
                               probs: Any = None) -> dict[str, Any]:
         """由只数归因**预判方向**（用户规则第 5 步的前半句）。

@@ -279,73 +279,11 @@ def test_five_shapes_do_not_pick_the_same_score() -> None:
 # --------------------------------------------------------------------------- #
 # 3. 市热压倒性多：只钉「读数如实」，不钉结论好看
 # --------------------------------------------------------------------------- #
-def test_hot_dominant_input_is_no_longer_hot_dominant() -> None:
-    """竞彩整列 × 0.65（真实比分盘返奖率水平）：**不再是市热 31 / 市短 0**。
-
-    旧口径下这条输入 31 项全部 `diff > 0`，于是「市热 22 项 / 市短 0 项」、
-    第二刀清空池、安全阀回灌——那正是本单要消灭的病根。
-
-    去水口径把两侧各自归一，整列乘 0.65 的主体折价被约掉：剩下的只有**报价
-    两位小数取整**留下的 0.005pp 量级残差。本夹具（市均 25 项 + 6 项填充常
-    数 40.00）实测：市热 5 / 市短 20，不再是「一侧全占、另一侧为 0」。
-    残差本身无法消除（报价就是两位小数），所以这里断言的是**不再是单向压倒**，
-    而不是「恰好 0 / 0」。
-    """
-    shape = HEERENVEEN
-    market = _market_for(shape['lam_h'], shape['lam_a'])
-    jc = {option: round(market.get(option, 40.0) * 0.65, 2) for option in ALL_31}
-    res = _run(shape, market, HEAT6, SHORT2, jc=jc)
-
-    diag = DeepSeekAnalyzer.hot_short_diagnostic(res['pack'])
-    priced = 31 - diag['prob']['missing']
-    prob_hot = diag['prob']['hot']
-    # 旧口径那一组仍然如实打出「一侧全占」——它是**展示口径**，不是判据。
-    assert diag['raw']['short'] == 0, diag['raw']
-    assert diag['raw']['hot'] == priced, diag['raw']
-    # 判据侧不再是单向压倒：市短有实质数量，市热也没有吃掉全部有价行。
-    assert diag['prob']['short'] > 0, diag['prob']
-    assert prob_hot < priced, diag['prob']
-    text = '\n'.join(DeepSeekAnalyzer.format_hot_short_diagnostic(res['pack']))
-    assert f'去水概率差口径: 市热 {prob_hot} / 市短 {diag["prob"]["short"]}' in text, text
-    assert res['first'], '仍应给出首选（不崩）'
-
-
-def test_payout_scaling_does_not_change_the_engine_facing_lists() -> None:
-    """同一张**真实抓包**的竞彩整列乘 0.65 / 1.00 / 1.54，引擎拿到的名单不变。
-
-    这条是「判据不依赖折价水平」在生产链路（`run_critical_matrix` →
-    `engine_ctx_from_pack`）上的证据，不只是 `split_hot_short` 的函数级断言。
-
-    **必须用真实抓包的 31 行**：本文件那份合成夹具的市均只覆盖 25 项，另外 6 项
-    被填成同一个常数 40.00，整列缩放时这 6 项的比例随之改变——归一后那 6 项
-    会真的换边。那是**夹具**不满足「两侧同一批有价行」这个前提，不是判据失败；
-    真实抓包里这 6 项没有独立市均报价，判据把它们记成 `missing`，不参与归一。
-    """
-    pack = devig_real_capture()
-    seen = []
-    for factor in (0.65, 1.00, 1.54):
-        scaled = devig_scale_jc(pack, factor)
-        built = DeepSeekAnalyzer.engine_ctx_from_pack(
-            scaled, poisson_probs={'1-1': 0.09}, max_exposure_dir='home',
-            hot_score='', defense_focus='draw', ou_line=2.5, over_odds=1.95,
-        )
-        seen.append((
-            tuple(sorted(built['ctx'].get('market_heat_scores') or [])),
-            tuple(sorted(built['ctx'].get('market_short_scores') or [])),
-        ))
-        assert seen[-1][0] and seen[-1][1], seen[-1]
-    assert len(set(seen)) == 1, seen
 
 
 # --------------------------------------------------------------------------- #
 # 4. 常驻诊断日志：两组口径同时打
 # --------------------------------------------------------------------------- #
-def test_diagnostic_prints_both_yardsticks() -> None:
-    market = _market_for(HEERENVEEN['lam_h'], HEERENVEEN['lam_a'])
-    res = _run(HEERENVEEN, market, HEAT6, SHORT2)
-    text = '\n'.join(DeepSeekAnalyzer.format_hot_short_diagnostic(res['pack']))
-    assert '📊 [五阶绞杀·市热市短] 原始赔率差口径:' in text, text
-    assert '去水概率差口径:' in text, text
 
 
 def test_diagnostic_prob_yardstick_uses_the_devig_probability() -> None:

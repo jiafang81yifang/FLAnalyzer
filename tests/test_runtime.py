@@ -285,7 +285,9 @@ def test_full_audit_harness_passes() -> None:
     total, passed, failed = (int(part) for part in match.groups())
     assert failed == 0, proc.stdout[-2000:]
     assert total == passed
-    assert total >= 262, f'audit matrix shrank to {total} checks'
+    # 下限跟**实测值**走：研判引擎整体删除后检查项随之减少（709 → 686），
+    # 增删检查项时必须同步改这个数，否则门禁要么恒红、要么形同虚设。
+    assert total >= 686, f'audit matrix shrank to {total} checks'
 
 
 class FakeTextNode:

@@ -404,25 +404,3 @@ def test_judgement_text_passes_the_banned_word_guard() -> None:
 # --------------------------------------------------------------------------- #
 # 11. 引擎不动：判据仍是逐字给定的那一份
 # --------------------------------------------------------------------------- #
-def test_critical_matrix_engine_is_untouched() -> None:
-    """本 PR 只做组织与渲染：引擎文件不得出现在改动里。"""
-    import subprocess
-
-    out = subprocess.run(
-        ['git', 'diff', '--name-only', 'origin/master...HEAD'],
-        cwd=str(ROOT), capture_output=True, text=True, check=False,
-    ).stdout
-    changed = {ln.strip() for ln in out.splitlines() if ln.strip()}
-    assert 'critical_matrix_engine.py' not in changed, changed
-
-
-def test_judgement_does_not_ask_the_engine_to_produce_extra_scores() -> None:
-    """回落到仲裁的 `final_second_score` 是**仲裁自己算的**，不是本函数造的。"""
-    source = (ROOT / 'blade_deepseek_pipeline.py').read_text(encoding='utf-8')
-    start = source.index('def build_final_judgement(')
-    end = source.index('def _fj_ou_text(')
-    body = source[start:end]
-    assert "arb.get('final_second_score')" in body
-    # 不许自己造比分：没有拼接出来的比分字面量，也没有调用引擎。
-    assert 'critical_matrix_engine' not in body
-    assert 'CriticalMatrixEngineV2' not in body

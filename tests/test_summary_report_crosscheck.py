@@ -629,11 +629,3 @@ def test_final_judgement_still_names_each_missing_field() -> None:
     text = '\n'.join(j['lines'])
     assert '2.5' not in text, text
     assert 'None' not in text and ' -' not in text.replace('未形成', ''), text
-
-
-def test_engine_file_is_untouched_by_this_fix() -> None:
-    source = (ROOT / 'critical_matrix_engine.py').read_text(encoding='utf-8')
-    assert 'CriticalMatrixEngineV2' in source
-    assert 'def execute' in source
-    # 引擎的 `primary = ranked[0]` 仍是它自己的写法，没有被搬到适配层。
-    assert 'primary = ranked[0]' in source
