@@ -34655,7 +34655,7 @@ def format_arbitration_box(result, n_modules, convergence_pct, first, second, ov
 
     `备选` 的取值来源是**唯一判定块**（`build_final_judgement` 的 `secondary_score`），
     不再直接读仲裁自己的 `_arb_second`：仲裁的次选经常为空（43 场实机日志里
-    `备选: -` 就是这么来的），而判定块的次选会回落到五阶绞杀的次选。判定块由
+    `备选: -` 就是这么来的），而判定块的次选来自仲裁 `final_second_score`。判定块由
     `judgement` 参数传入；不给时读 `result['final_judgement']`。两处都没有
     （旧调用方）才退回形参，且**绝不**印 `-`。
     """
@@ -36914,7 +36914,7 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
         #
         # 这里原来是 `first_score = ''` 起手、再从正文重抽赋值，注释写着「唯一允许写
         # first_score/second_score 的路径」。那句话在单函数内成立，跨函数看是**第二处**
-        # 赋值，而且排在 `execute_15to2_matrix` 之后 —— 于是五阶绞杀引擎给出的
+        # 赋值，而且排在 `execute_15to2_matrix` 之后 —— 于是仲裁给出的
         # `0-0` 会被正文里的任意 `\d+-\d+` 覆盖成 `18-4`（用户日志里的 `①=18-4`
         # 就是这么来的：`1.18-4.50` 与 `2026-12-07` 都会被那个正则吃进去）。
         #
@@ -37776,7 +37776,7 @@ def _batch_result_card_from_payload(rec, payload, first_score='', second_score='
     """汇总卡：比分预判 / 胜平负 / 大小球 **三格由同一个比分派生**。
 
     这是用户 2026-12-07 要求的核心：「三个结论都从同一份本场最终比分读出来，
-    保证自洽」。曾经三格各读各的来源（比分←绞杀池、大小球←λ、胜平负←方向锁），
+    保证自洽」。曾经三格各读各的来源（比分←候选池、大小球←λ、胜平负←方向锁），
     于是同一份报告能同时说「大球」「0-0」「胜」。现在：
 
       * 胜平负 = 首选比分的方向（0-0 → 平，1-0 → 胜）；
