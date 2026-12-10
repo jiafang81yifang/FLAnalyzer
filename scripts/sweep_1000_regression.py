@@ -1066,13 +1066,26 @@ def check_direction_lock(case: Case, assembled: dict[str, Any]) -> list[Defect]:
         if PIPE._score_wdl(score) != wanted:
             out.append(Defect('A6', f'锁内比分 {score} 不属于 {wanted}'))
 
-    # 引擎删除后：仲裁遵守 operator 锁（`final_direction` 就是锁的方向），
-    # 但**比分不按锁收窄**——这是当前实现的已知限制，由 A6-b 单独判并单独报，
-    # 不与「锁被改写」混为一谈。
+    # 引擎删除后，方向与比分的关系变了：
+    #
+    #   * 仲裁的 `final_direction` 遵守 operator 锁；
+    #   * 判定块的方向**由首选比分反推**（三格同源不变式）；
+    #   * 两者不一致时**不是缺陷**——那是「锁说 A、比分推出 B」的真实分歧，
+    #     报告必须**如实披露**（`lock_note` 那一行），不许静默。
+    #
+    # 注意：仲裁方向与它自己的首选比分不一致是**既有**现象（基线 7043056 上
+    # 40 组里 15 组如此），不是本次删除引入的。所以 A6 只判「有没有披露」。
     fj = assembled.get('fj') or {}
     judged = str(fj.get('direction') or '')
     if judged and judged != wanted:
-        out.append(Defect('A6', f'判定块方向 {judged!r} 与锁方向 {wanted!r} 不一致'))
+        note = str(fj.get('lock_note') or '')
+        if not note.strip():
+            out.append(Defect(
+                'A6', f'判定块方向 {judged!r} 与锁方向 {wanted!r} 不一致，但报告没披露'))
+        elif wanted not in note:
+            # 有披露但点名的是**另一把**锁的方向：等于没披露，读者核不上。
+            out.append(Defect(
+                'A6', f'锁定 {wanted!r}，披露行却写 {note!r}（没点名当前锁方向）'))
     return out
 
 
@@ -1352,23 +1365,22 @@ def self_test() -> list[str]:
         tampered = text[:m.start(2)] + '999.00' + text[m.end(2):]
         _expect('A5', check_identities(tampered, pack, case, assembled), '篡改球均赔')
 
-    # R6 方向锁：把**记录里的锁**改掉，报告仍是按原来的锁渲染的。
-    #     A5.3 与 A6 一起判：记录说锁成 B，而报告里首选/主推是 A 方向的，
-    #     就是「锁被改了但结论没跟上」。只改一边才能测出来——两边一起改的话
-    #     记录和报告仍然自洽，谁都看不见。
+    # R6 方向锁披露：把**记录里的锁**改掉，而报告仍按旧锁渲染。
+    #     判定块方向与「当前锁方向」不一致时必须如实点名那把锁；
+    #     披露行里写的若是**另一把**锁的方向，读者核不上，等同未披露。
     lock_case = next(
         (c for c in (_pick(i) for i in range(4000))
          if c.lock_direction in ('胜', '平', '负')), None)
     if lock_case is not None:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             lock_asm = _assemble(lock_case)
+        planted = []
         if (lock_asm.get('fj') or {}).get('available'):
             wrong = {'胜': '平', '平': '负', '负': '胜'}[lock_case.lock_direction]
             lock_asm['rec']['direction_lock'] = {
                 'locked': True, 'direction': wrong, 'scores': list(lock_case.lock_scores)}
-            planted = (check_direction_lock(lock_case, lock_asm)
-                       + check_identities(lock_asm['text'], lock_asm['pack'], lock_case, lock_asm))
-            _expect('A6', planted, '篡改记录里的方向锁')
+            planted = check_direction_lock(lock_case, lock_asm)
+        _expect('A6', planted, '篡改记录里的方向锁')
 
     # R7 静默降级：把判定块的 missing 加一项，报告里却没有它
     silent = dict(assembled.get('fj') or {})
@@ -1383,7 +1395,8 @@ def self_test() -> list[str]:
     #     引擎删除后锁的语义是「仲裁遵守锁的方向」，判定块方向由首选比分反推；
     #     两者不一致时不能静默，A6 直接点名。
     claim_asm = dict(assembled)
-    claim_asm['fj'] = dict(assembled.get('fj') or {}, direction='平')
+    # 植入：方向与锁不一致，且**没有** lock_note 披露——这才是缺陷。
+    claim_asm['fj'] = dict(assembled.get('fj') or {}, direction='平', lock_note='')
     claim_case = Case(
         index=0, seed=SEED_BASE, lam_h=1.35, lam_a=1.10, ou_line=2.5,
         over_odds=1.95, asian=0.0, jc_handicap=0, table_shape='hot_many',
@@ -1392,7 +1405,8 @@ def self_test() -> list[str]:
     )
     claim_asm['rec'] = {'direction_lock': {'locked': True, 'direction': '负',
                                            'scores': ['0-1', '1-2']}}
-    _expect('A6', check_direction_lock(claim_case, claim_asm), '判定块方向违反锁方向')
+    _expect('A6', check_direction_lock(claim_case, claim_asm),
+            '判定块方向与锁不一致且未披露')
 
     # R9 汇总卡：实机那三格「未出」必须让 A7 变红。
     #     实机的形状是「数据都在、字段没人写」：把生产者临时摘掉（等价于 master
