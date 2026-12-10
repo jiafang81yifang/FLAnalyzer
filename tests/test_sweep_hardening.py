@@ -85,13 +85,28 @@ def test_classify_score_wdl_returns_direction_at_index_one() -> None:
 
 
 def test_classify_score_wdl_lets_the_lock_filter_do_its_job() -> None:
-    """The filter is the production consumer: it must drop off-direction scores."""
-    lock = {'direction_lock': {'locked': True, 'direction': '负',
-                               'scores': ['0-1', '0-2']}}
-    kept = app.filter_scores_to_direction_lock(['1-0', '2-0', '0-1', '0-2'], lock)
+    """The filter is the production consumer: it must drop off-direction scores.
+
+    2026-12-10 起只有**操作员人工锁**（`source == 'operator'`）才有权收窄；台账锁
+    （历史 seeded / 来源不明）不得作为比分推导前提——方向唯一来源是市热/市短
+    三向只数归因。所以这条同时钉两件事：operator 锁照旧收窄，非 operator 一律放行。
+    """
+    operator = {'direction_lock': {'locked': True, 'direction': '负',
+                                   'scores': ['0-1', '0-2'], 'source': 'operator'}}
+    kept = app.filter_scores_to_direction_lock(['1-0', '2-0', '0-1', '0-2'], operator)
     assert kept == ['0-1', '0-2'], (
-        f'a 负 lock must keep only away scores, kept={kept}'
+        f'a 负 operator lock must keep only away scores, kept={kept}'
     )
+
+    for source in (None, 'seeded', 'payload', 'market', ''):
+        inner = {'locked': True, 'direction': '负', 'scores': ['0-1', '0-2']}
+        if source is not None:
+            inner['source'] = source
+        unchanged = app.filter_scores_to_direction_lock(
+            ['1-0', '2-0', '0-1', '0-2'], {'direction_lock': inner})
+        assert unchanged == ['1-0', '2-0', '0-1', '0-2'], (
+            f'非 operator 锁（source={source!r}）不得收窄候选，实测 {unchanged}'
+        )
 
 
 # --------------------------------------------------------------------------

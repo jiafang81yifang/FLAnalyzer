@@ -759,7 +759,11 @@ def test_sample_engine_primary_lands_on_one_one() -> None:
     first = out['首选波胆']
     assert first, out
     tags = out['market_selection']['pool_tags']
-    assert tags.get(first) == '市短', (first, tags)
+    # 2026-12-10：判据换成去水隐含概率差之后，本夹具的「30 项全落市短」形状
+    # 不再成立（`0-1` 现在是本场市热）。这条的**意图**是「首选必须落在优先池里
+    # ——市热或市短，不能是两边都不在的比分」，而不是「必须是市短」；把「市短」
+    # 写死等于把旧口径的产物当规则。
+    assert tags.get(first) in ('市短', '市热'), (first, tags)
     assert out['主推赛果'] == pipe._score_wdl(first), (out['主推赛果'], first)
 
 

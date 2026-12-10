@@ -110,8 +110,32 @@ def test_lock_branch_writes_chinese_final_direction_and_english_code() -> None:
 
 
 def test_lock_branch_no_longer_overwrites_final_direction_with_english() -> None:
+    """锁分支不得把英文方向直接写进 `final_direction`，必须走 `apply_arbitration_direction`。
+
+    2026-12-10：方向来源由「台账锁」改成「operator 人工锁」（
+    `operator_locked_direction`）。这条守卫的**意图**不变——仍然只许经
+    `apply_arbitration_direction` 这一个入口改写，仍然不许直接赋英文值——
+    但形参从 `_arb_lock.get('direction')` 换成了 `_arb_dir`，因为台账锁
+    已经不允许参与方向。
+    """
     assert "_arbitration_result['final_direction'] = _arb_dir" not in SOURCE
-    assert 'apply_arbitration_direction(_arbitration_result, _arb_lock.get(' in SOURCE
+    assert 'apply_arbitration_direction(_arbitration_result, _arb_dir)' in SOURCE
+    # 方向必须来自 operator 判据，不能直接读台账锁的 `direction`。
+    assert "apply_arbitration_direction(_arbitration_result, _arb_lock.get(" not in SOURCE
+    assert '_arb_dir = operator_locked_direction(_arb_lp)[0]' in SOURCE
+
+
+def test_non_operator_lock_does_not_move_the_arbitration_direction() -> None:
+    """台账锁（非 operator 来源）不得改写仲裁方向：`_arb_dir` 恒为空。"""
+    for source in (None, 'seeded', 'payload'):
+        inner = {'locked': True, 'direction': '负', 'scores': ['0-1', '1-2']}
+        if source is not None:
+            inner['source'] = source
+        assert app.operator_locked_direction({'direction_lock': inner})[0] == '', source
+
+    operator = {'direction_lock': {'locked': True, 'direction': '负',
+                                   'scores': ['0-1', '1-2'], 'source': 'operator'}}
+    assert app.operator_locked_direction(operator)[0] == '负'
 
 
 def test_apply_ignores_an_unknown_lock_direction() -> None:

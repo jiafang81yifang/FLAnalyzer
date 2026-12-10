@@ -40,6 +40,16 @@ MODULES = [
     # 31 项固定目录归属（市短矩阵 12 / 市热矩阵 10 / 缺赔 9）。无依赖、纯函数，
     # 位置只需保证不在本模块 import 的任何模块之前被需要。
     'score_matrix_attribution',
+    # 31 项归因规则层（2026-12-10）。**必须排在 `score_matrix_attribution` 之后**：
+    # 它在**模块体**（不是函数内）就 `import score_matrix_attribution`，内嵌版按本表
+    # 顺序逐个 `exec`，排在前面会在 exec 时直接 ModuleNotFoundError。
+    # `blade_deepseek_pipeline` 是在函数内惰性 import 它，与它在表里的相对位置无关。
+    'score_attribution_rules',
+    # v3 核心判别（2026-12-10）。`blade_deepseek_pipeline` 在
+    # `run_critical_matrix` 内**惰性** import 它，所以位置不参与启动期的类体求值；
+    # 但它必须在内嵌表里，否则单文件版跑到该函数时 `ModuleNotFoundError`
+    # （开发树上因为有同名 .py 文件而不会暴露——这正是它漏掉的经过）。
+    'score_direction_v3',
     'market_guardrails',
     'okooo_analysis_tabs',
     'live500_board',

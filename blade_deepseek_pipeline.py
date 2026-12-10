@@ -272,17 +272,64 @@ SHORT_BIG_DIFF_MIN_GOALS = 5
 DIFF_VOTE_NONE = 0.05
 DIFF_VOTE_HALF = 1.0
 
-#: 市热正差「直接进第一候选」的门槛（用户 2026-12-09 深审 002 §3 ①）。
+#: 候选定序的**一级判据**阈值（2026-12-10 十场复盘实测校准，不是拍脑袋）。
 #:
-#: **去掉「市热排名 ≤4」的附加门槛**：8 场回代显示排名上限是把阈值精确拟合到
-#: 01 的第 4 位，03 的差 +1.91 更大却因排第 5 被误杀。回代结果：市热 1/4 → 3/4，
-#: 市短 3/4 全保留、零回退。
+#: 旧口径是「同方向内取 |Δ| 更大的那一项」，007 因此用 0-2（|Δ| 4.73）压过
+#: 0-1（|Δ| 1.55、IBI 1.30）—— 而 0-1 才是实际比分。|Δ| 只回答「两家差得多远」，
+#: 不回答「这一项是不是被保护的」；把它当定序主键，等于系统性偏向长尾大比分。
 #:
-#: **取法（已写死）**：候选中均差 ≥ 本阈值的那些，按**差值降序**取最大；同差按
-#: **IBI 降序**；IBI 也相同按 `score_sort_key` 固定次序。
-#: **未经验证的限制**：用户手上每场只有 3 个比分的均差，全 31 项里有几个满足
-#: 本阈值、以及「差降序＋IBI 降序」是否在全表上仍最优，本批数据无法验证。
-POSITIVE_DIFF_PRIMARY_MIN = 1.0
+#: 新口径用两条一级判据，|Δ| 降级为展示值：
+#:
+#: * `IBI_PRIMARY_MIN` / `IBI_PRIMARY_DELTA_MIN`：IBI（市均占比 ÷ 理论占比）
+#:   与 Δ（市均占比 − 理论占比）**同时**达标 ⇒ 一级候选。
+#: * 组内顺位（市热/市短各自按判据排序的前 N 位）⇒ 强制进候选核对。
+#:
+#: ## 阈值来源与「未标定」声明
+#:
+#: 这两个数是**保守常量，未经标定**。sweep_1000 的用例不携带「实际比分」，
+#: 因此无法用它统计「IBI 达标的项与实盘结果的关系」——那条指标需要赛后数据，
+#: 而赛后数据不在 sweep 的输入里。`scripts/calibrate_thresholds.py` 只标定了
+#: HEAD_FORCE 一类（只需要赛前可得的位次）。
+#:
+#: 取值理由（非标定）：IBI = 市均占比 ÷ 理论占比，1.20 表示市均给这一项的
+#: 概率比模型高出 20%；Δ ≥ +1.00 表示同一项的绝对差达到 1 个百分点。
+#: 两条同时成立才是「被市场保护且幅度可观测」，单独一条都不够——只卡 IBI 会
+#: 把 Δ 极小的边界项升格，只卡 Δ 会把 IBI < 1 的项升格。
+#:
+#: 早期版本文档写「依据 2026-12-10 那 10 场实测：4/10 场次满足」。那个数字
+#: **已撤回**：那批夹具的 `side` 等参数由事后位次反推，已实测会随事后参数
+#: 翻转（翻 `side` 直接翻转 argmax），不能用来标定任何阈值。
+IBI_PRIMARY_MIN = 1.20
+IBI_PRIMARY_DELTA_MIN = 1.00
+
+#: 市热 / 市短**头部强制进候选**的位次上限（各自独立）。
+#:
+#: ## 指标与标定（sweep_1000 的确定性网格，1000 组）
+#:
+#: 指标**不是**「`head_force_scores` 返回了不在池里的项」——那个条件在
+#: `all_equal` 表形下近乎恒真（sweep 网格里 25% 是这种表），会把「表形造成的
+#: 不在池」算成「规则在起作用」。这里的触发率是：**补池后候选池成员真的变了**
+#: （补进来的项方向内且有价，即真会入池）。
+#:
+#:     阈值  触发场次    触发率    补池时平均补几项
+#:     前3   239/1000   23.90%    1.65
+#:     前4   262/1000   26.20%    2.49
+#:     前6   514/1000   51.40%    2.56
+#:     前8   857/1000   85.70%    3.06
+#:
+#: **如实记录：没有任何取值落在 5%~20% 目标带内。** 这个族里最小的是前 3
+#: （23.90%），最接近带的上沿。用户 2026-12-10 裁决取 4（26.20%），略高于
+#: 上沿 6.2 个百分点；若日后要收紧到带内，应改为从「池序」而不是「前 N 位」
+#: 重新定义这一层，而不是继续调 N。
+#:
+#: 早期版本取 6（51.40%）并声称「覆盖 9/10 场」，那个数字来自 2026-12-10 那
+#: 10 场复盘夹具——其 `side` / `group_n` 由事后位次反推，已实测会随事后参数
+#: 翻转，已撤回。
+#:
+#: 这两个数与 `SECOND_KNIFE_HEAT_CAP = 4` **不是**同一个量：后者是第二刀一次
+#: 最多斩掉几项市热，这里是「必须被看见的头部有几位」。
+HEAD_FORCE_HOT_N = 4
+HEAD_FORCE_SHORT_N = 4
 
 #: 泊松 top2 与五阶绞杀候选的**合并策略**（用户 2026-12-09 要求写死并说明理由）。
 #:
@@ -2455,6 +2502,70 @@ def _score_wdl(score: Any) -> str:
         return ''
     h, a = int(m.group(1)), int(m.group(2))
     return '胜' if h > a else ('平' if h == a else '负')
+
+
+def _build_attribution_profile(v3_result: Any, v3_bundle: Any) -> dict[str, Any]:
+    """v3 §5 的只读剖析块：per-direction 只数 / 和 / 均值 / 结构标签 + 侧别倾向。
+
+    ## 只读契约
+
+    这份数据**只进报告与落盘**：不进候选池、不进权重、不做 veto。
+    它的消费点只有 `format_*` 与 payload，任何把它接进决策的改动都应被视为
+    违反 v3 §5。
+
+    ## 结构标签
+
+    用 v3 自己的 `direction_profile`（原文 `_build_direction_profile` 的产物）
+    作主标签；另给一个二元标签 `structure`：`abs_mean` 不高于三向均值的记
+    `偏离小·结构稳`，否则记 `折让/偏离大·结构分化`。这个二元标签是**本项目口径**
+    （v3 原文没有这一项），只为报告可读性，不参与任何判定。
+    """
+    res = v3_result
+    bundle = v3_bundle if isinstance(v3_bundle, dict) else {}
+    if res is None:
+        return {
+            'available': False,
+            'reason': str(bundle.get('reason') or 'v3 未产出结果'),
+            'per_direction': {},
+            'side_tendency': {},
+        }
+    assessments = getattr(res, 'direction_assessments', None) or {}
+    devs = [
+        float((assessments.get(d) or {}).get('deviation', 0.0) or 0.0)
+        for d in ('胜', '平', '负')
+    ]
+    dev_total = sum(devs)
+    mean_dev = dev_total / len(devs) if devs else 0.0
+    per_direction: dict[str, dict[str, Any]] = {}
+    for d in ('胜', '平', '负'):
+        a = assessments.get(d) or {}
+        abs_mean = float(a.get('deviation', 0.0) or 0.0)
+        per_direction[d] = {
+            'short_count': int(a.get('short_count', 0) or 0),
+            'hot_count': int(a.get('hot_count', 0) or 0),
+            'combined_sum': int(a.get('combined_count', 0) or 0),
+            'signed_mean': round(float(a.get('signed_diff', 0.0) or 0.0), 6),
+            'abs_mean': round(abs_mean, 6),
+            'direction_profile': str(a.get('direction_profile') or ''),
+            'structure': ('偏离小·结构稳' if abs_mean <= mean_dev
+                          else '折让/偏离大·结构分化'),
+            'score_for_direction': round(float(a.get('score_for_direction', 0.0) or 0.0), 6),
+        }
+    return {
+        'available': True,
+        'degraded': bool(getattr(res, 'degraded', False)),
+        'mean_deviation': round(mean_dev, 6),
+        'per_direction': per_direction,
+        # 侧别倾向是**方向的下游读数**（C-4）：只读、不回写方向、不改候选。
+        'side_tendency': {
+            'direction': str(getattr(res, 'predicted_direction', '') or ''),
+            'likely_matrix': str(getattr(res, 'likely_matrix', '') or ''),
+            'reason': str(getattr(res, 'matrix_reason', '') or ''),
+            'draw_sub_pool': (list(res.draw_sub_pool) if getattr(res, 'draw_sub_pool', None) else None),
+        },
+        'matrix_comparison': dict(getattr(res, 'matrix_comparison', None) or {}),
+        'read_only_note': '本块只读：不进候选、不进权重、不做 veto（v3 §5）',
+    }
 
 
 def _fmt_bonus(value: Any) -> str:
@@ -4734,6 +4845,15 @@ class DeepSeekAnalyzer:
             'lambda_source_key': str(_lambda_prov.get('home_key') or ''),
             'lambda_away_key': str(_lambda_prov.get('away_key') or ''),
             'lambda_source': str(_lambda_prov.get('source') or ''),
+            # **λ 数值本身必须留在表里**（2026-12-10 修）：
+            # 平局专项保护的 `G_attack = ln(λ_total / baseline)` 需要它。此前这里只留了
+            # 键名与来源（`lambda_source_key` 等），把数值丢了；而 `run_critical_matrix`
+            # 只从 `kwargs['lam_home']` 取 λ，调用方却只传 `pack` —— 于是 λ 恒为 None，
+            # `derive_g_attack` 判「无有效总报价」，**31 项全有价的场次全部被判成「未定」**。
+            # 那是本轮最严重的一处断链：三层各自都对，没人把它们接起来，
+            # 而没有任何测试走过这条链（现由 `tests/test_all_priced_smoke.py` 守住）。
+            'lam_home': lam_h,
+            'lam_away': lam_a,
             'theory_filled_from_lambda': bool(_theory_filled),
             'home': str(kwargs.get('home') or ''),
             'away': str(kwargs.get('away') or ''),
@@ -5188,8 +5308,9 @@ class DeepSeekAnalyzer:
     def _raw_odds_rows(pack: Any) -> list[dict[str, Any]]:
         """31 项按用户给定顺序取出 `(比分, 市均, 竞彩, 差)`。
 
-        **口径**：差 = 市均原始赔率 − 竞彩原始赔率。这是全仓唯一的「市短」
-        口径（差 < 0 即市短），`split_hot_short` 在它上面切组。
+        **口径**：差 = 市均原始赔率 − 竞彩原始赔率，**展示值口径，不参与分桶**。
+        市热/市短的判据是 `prob_diff`（去水隐含概率差，见 `_row_prob_diff`）；
+        `diff` 只用于报告里的「差 +x.xx」与既有赔率量纲阈值。
 
         取数入口就是 31 全表本身（`build_theo_mkt_31_pack` 的行），不另找一份：
         行的 `market` / `jc_odds_pct` 是概率，不能拿来相减；原始赔率由
@@ -5220,6 +5341,15 @@ class DeepSeekAnalyzer:
             market = _f(row.get('market_odds_raw'))
             jc = _f(row.get('jc_odds_raw'))
             exact = market - jc if market is not None and jc is not None else None
+            market_pct = _f(row.get('market'))
+            theory_pct = _f(row.get('theory'))
+            # `ibi` / `delta` 是 31 表里**已经有**的两列（`build_theo_mkt_31_pack` 从
+            # 上游行带来，缺就不补），旧版这里把它们丢掉了，于是选号层的 `ibi=`
+            # 映射恒为空 dict —— IBI 从来没有参与过任何排序（2026-12-10 复盘的 002
+            # 0-0 IBI 1.26 / 007 0-1 IBI 1.30 都没有被看到）。原样带来，不重算：
+            # 重算会与 31 表上的读数分叉，同一比分就有两个 IBI。
+            ibi = _f(row.get('ibi'))
+            delta_theory = _f(row.get('delta'))
             # `diff` 是**展示值**（2 位）；`diff_exact` 是**展示值的判据版**（不取整）。
             # 二者分开是必须的：展示若读 2 位取整后的差，`market − jc = +0.004`
             # 会印成 `0.00`，读者看不出方向。**两者都是原始赔率差，不是市热/市短判据**
@@ -5232,6 +5362,10 @@ class DeepSeekAnalyzer:
                 'diff': round(exact, 2) if exact is not None else None,
                 'diff_exact': exact,
                 'prob_diff': None,
+                'market_pct': market_pct,
+                'theory_pct': theory_pct,
+                'ibi': ibi,
+                'delta_theory': delta_theory,
                 'missing': market is None or jc is None,
             })
         DeepSeekAnalyzer._attach_prob_diff(out)
@@ -5355,9 +5489,10 @@ class DeepSeekAnalyzer:
     def hot_short_diagnostic(pack: Any) -> dict[str, Any]:
         """市热/市短两组口径的分布读数。**只读，不改任何判据。**
 
-        为什么要有第二组：`split_hot_short` 的判据是 `市均原始赔率 − 竞彩原始赔率`，
-        而竞彩比分盘返奖率（约 65%）系统性低于境外公司（90-95%），同一项竞彩赔率
-        天然更低。只打这一组，就分不清「某项被资金压热」与「整个竞彩市场的水位差」。
+        两组的关系是「历史对照 / 现行判据」，不是「两个候选判据」：
+        `raw` 组按原始赔率差切（旧口径，仅作历史对照），`prob` 组按去水隐含
+        概率差切（**现行唯一判据**，与 `split_hot_short` 同一份）。打两组是为了
+        看出「换口径之后哪几项被判到另一侧」，不是让读者挑一个用。
 
         第二组取 31 全表里已经归一好的两列：`market`（市均，已去水归一到 100）
         与 `jc_odds_pct`（竞彩，同样归一到 100 基准）——这两列在
@@ -6308,6 +6443,18 @@ class DeepSeekAnalyzer:
             missing.append('defense_focus')
 
         # ---- 3. 市热 / 市短四个集合 ------------------------------------
+        # ## 方向层只许有一个来源：`split_hot_short` 的比分归因
+        #
+        # 用户 2026-12-10 硬要求「必须通过市热和市短比分的归因比较来确定方向」。
+        # 于是 `market_heat_dirs` / `market_short_dirs`（**方向层**，home/draw/away）
+        # 一律由 `split_hot_short` 的比分归因给出，**不接受资金口径覆盖**。
+        #
+        # 资金口径（成交量 + 庄家盈亏）仍然是有价值的读数，但它回答的是「钱压在
+        # 哪个方向」，与「比分归因指向哪个方向」是两个问题。让资金口径定义方向层，
+        # 同一场就会出现两个方向：方向层一个、比分层归因一个——那正是 003/006/010
+        # 那种「全列命中 / 归因未中」混乱的上游。所以资金方向数据降级为**独立
+        # 读数**（`fund_heat_dirs` / `fund_short_dirs` + 集中度），只进报告展示，
+        # 不参与方向判定、不参与候选收窄。
         funding = str(kwargs.get('funding_source') or '').strip()
         fund = kwargs.get('fund_extract') if isinstance(kwargs.get('fund_extract'), dict) else {}
         heat_dirs = kwargs.get('market_heat_dirs')
@@ -6315,14 +6462,19 @@ class DeepSeekAnalyzer:
         short_dirs = kwargs.get('market_short_dirs')
         short_scores = kwargs.get('market_short_scores')
         concentration = kwargs.get('heat_concentration_ratio')
-        effective_funding = funding
-        #: 四个集合各自的实际口径（`成交量盈亏` 走资金，`赔率差` 走 31 表）。
+        #: 「本场有没有资金侧读数」——这是它现在唯一的意思。
+        #: 旧语义是「方向与比分来自哪个口径」，那会让资金口径变成方向来源。
+        effective_funding = '成交量盈亏' if (funding == '成交量盈亏' and fund) else '赔率差'
+        #: 资金侧的**方向层读数**（独立键，不参与方向判定）。
+        fund_heat_dirs: list[str] = []
+        fund_short_dirs: list[str] = []
+        #: 四个集合各自的来源（`赔率差` = 31 表比分归因，唯一的方向来源）。
         score_funding: dict[str, str] = {}
         #: 「算出来是空」的集合（31 表有价行里一个正差/负差都没有）。它们与
         #: `missing` 是两件事：空是本场的真实结论，缺是数据没拿到。
         empty_groups: list[str] = []
-        #: 这四个键在任何口径下都是**算得出**的（赔率差口径由 `split_hot_short`
-        #: 切、资金口径缺比分层时回落同一份）。所以「空」只能是结论，不是缺数。
+        #: 这四个键在任何口径下都是**算得出**的（由 `split_hot_short` 切）。
+        #: 所以「空」只能是结论，不是缺数。
         computed_groups: tuple[str, ...] = (
             'market_heat_dirs', 'market_heat_scores',
             'market_short_dirs', 'market_short_scores',
@@ -6338,68 +6490,47 @@ class DeepSeekAnalyzer:
             else {'hot': [], 'short': [], 'edge': [], 'missing': []}
         )
 
-        if funding == '成交量盈亏' and fund:
-            heat_dirs = fund.get('market_heat_dirs')
-            heat_scores = fund.get('market_heat_scores')
-            short_dirs = fund.get('market_short_dirs')
-            short_scores = fund.get('market_short_scores')
-            concentration = fund.get('heat_concentration_ratio')
-            # 资金口径只有**方向层**数据（胜/平/负的成交量与盈亏）。逐项波胆的
-            # 成交量/挂牌量/盈亏全仓没有来源（见 `build_fund_snapshots_from_exchange`），
-            # 所以 `market_heat_scores` / `market_short_scores` 在资金口径下恒为空。
-            # 但**比分集合另有一个合法来源**：赔率差口径的 `split_hot_short`。
-            # 以前这两格被资金口径的空列表直接顶掉，于是同一场比赛：
-            #   阶段1（赔率差口径）算出市热 9/市短 13，
-            #   报告块却写「缺 market_heat_scores，未启用第 2 刀」。
-            # 两个口径回答的是不同问题（钱压在哪个方向 / 哪个比分的市均占比更高），
-            # 方向层用资金口径、比分层缺资金数据时回落赔率差口径，不是造数：
-            # 回落用的就是报告里那张 31 表的同一列，口径写在 `score_funding` 里。
-            if not heat_scores or not short_scores:
-                parts = _criterion_parts
-                _has_priced_rows = len(parts['missing']) < len(
-                    DeepSeekAnalyzer._raw_odds_rows(p))
-                if not heat_scores:
-                    heat_scores = DeepSeekAnalyzer._second_knife_heat_scores(parts['hot'])
-                    if heat_scores:
-                        score_funding['market_heat_scores'] = '赔率差'
-                if not short_scores:
-                    short_scores = [str(r['score']) for r in parts['short']]
-                    if short_scores:
-                        score_funding['market_short_scores'] = '赔率差'
-                if not _has_priced_rows:
-                    computed_groups = ()
-        else:
-            # 赔率差口径：这四个集合由 `split_hot_short` 给出，集中度**不存在**。
-            _raw = DeepSeekAnalyzer._raw_odds_rows(p)
-            parts = DeepSeekAnalyzer.split_hot_short(_raw)
-            # 「整张表一项有价行都没有」与「有价行切完之后某一侧为空」是两件事：
-            # 前者是**没数据**（31 表没建成 / 市均竞彩都没给），后者是**算了就是空**
-            # 这一场的真实结论。判据用 `split_hot_short` 自己报的 `missing`：
-            # 只要有一行同时拿到市均与竞彩，这张表就是算得出来的。
-            _has_priced_rows = len(parts['missing']) < len(_raw)
-            if funding not in ('成交量盈亏', '赔率差'):
-                effective_funding = '赔率差'
-            if heat_dirs is None:
-                heat_dirs = [_score_wdl(r['score']) for r in parts['hot']]
-            if heat_scores is None:
-                # 第二刀的目标名单按**去水概率差幅度降序**取前 `SECOND_KNIFE_HEAT_CAP`
-                # 项（见 `_second_knife_heat_scores` 的标定依据），不是按 31 表行序取前 4：
-                # 新口径下市热有 13~23 项，行序前 4 与「最热的 4 项」完全不同。
-                heat_scores = DeepSeekAnalyzer._second_knife_heat_scores(parts['hot'])
-            if short_dirs is None:
-                short_dirs = [_score_wdl(r['score']) for r in parts['short']]
-            if short_scores is None:
-                short_scores = [str(r['score']) for r in parts['short']]
-            for name in ('market_heat_dirs', 'market_heat_scores',
-                         'market_short_dirs', 'market_short_scores'):
-                score_funding[name] = '赔率差'
-            # 赔率差口径自己算不出集中度：没显式给就**不放这个键**，也不放 0.0。
-            # 显式给了（生产上只有资金口径会给）就照用——那不是「赔率差算出来的」，
-            # 是上游算好递进来的同一个数。
-            concentration = kwargs.get('heat_concentration_ratio')
-            # 整表没有任何有价行：空名单就是「没取到」，四个键都退回 `missing`。
-            if not _has_priced_rows:
-                computed_groups = ()
+        if fund:
+            # 资金口径**只**提供方向层读数与集中度；方向层名单不用它。
+            fund_heat_dirs = DeepSeekAnalyzer.engine_direction_set(
+                fund.get('market_heat_dirs') or [])
+            fund_short_dirs = DeepSeekAnalyzer.engine_direction_set(
+                fund.get('market_short_dirs') or [])
+            if concentration is None:
+                concentration = fund.get('heat_concentration_ratio')
+            # 资金口径的**比分层**恒为空（逐项波胆的成交量/挂牌量/盈亏全仓没有
+            # 来源，见 `build_fund_snapshots_from_exchange`），所以比分层一律走
+            # `split_hot_short`——那不是「回落」，是**唯一来源**。
+
+        # 方向层与比分层：唯一来源都是 31 表比分归因（`split_hot_short`）。
+        # 「整张表一项有价行都没有」与「有价行切完之后某一侧为空」是两件事：
+        # 前者是**没数据**（31 表没建成 / 市均竞彩都没给），后者是**算了就是空**
+        # 这一场的真实结论。判据用 `split_hot_short` 自己报的 `missing`：
+        # 只要有一行同时拿到市均与竞彩，这张表就是算得出来的。
+        _raw = DeepSeekAnalyzer._raw_odds_rows(p)
+        parts = DeepSeekAnalyzer.split_hot_short(_raw)
+        _has_priced_rows = len(parts['missing']) < len(_raw)
+        if heat_dirs is None:
+            heat_dirs = [_score_wdl(r['score']) for r in parts['hot']]
+        if heat_scores is None:
+            # 第二刀的目标名单按**去水概率差幅度降序**取前 `SECOND_KNIFE_HEAT_CAP`
+            # 项（见 `_second_knife_heat_scores` 的标定依据），不是按 31 表行序取前 4：
+            # 新口径下市热有 13~23 项，行序前 4 与「最热的 4 项」完全不同。
+            heat_scores = DeepSeekAnalyzer._second_knife_heat_scores(parts['hot'])
+        if short_dirs is None:
+            short_dirs = [_score_wdl(r['score']) for r in parts['short']]
+        if short_scores is None:
+            short_scores = [str(r['score']) for r in parts['short']]
+        for name in ('market_heat_dirs', 'market_heat_scores',
+                     'market_short_dirs', 'market_short_scores'):
+            score_funding[name] = '赔率差'
+        # 集中度自己算不出：没显式给（且资金口径也没给）就**不放这个键**，
+        # 也不放 0.0——0.0 会被读成「确实不热」，而真相是「没这个数」。
+        # 它只喂引擎的「极度过热全向熔断」，**不参与方向判定**。
+        concentration = concentration if concentration is not None else None
+        # 整表没有任何有价行：空名单就是「没取到」，四个键都退回 `missing`。
+        if not _has_priced_rows:
+            computed_groups = ()
 
         # ---- 3b. 并入 31 表识别结果（市热·市短）-------------------------
         # 五条硬规则见 `merge_cs31_hot_short`：31 表在前、`dict.fromkeys` 去重保序、
@@ -6470,11 +6601,12 @@ class DeepSeekAnalyzer:
             else:
                 missing.append(name)
 
+        # 集中度只喂引擎的「极度过热全向熔断」，**不参与方向判定**。
+        # 它唯一的合法来源是资金口径；没有就是缺，不填 0.0（0.0 = 确实不热）。
         ratio = _num(concentration)
         if ratio is not None:
             ctx['heat_concentration_ratio'] = ratio
-        elif effective_funding == '成交量盈亏':
-            # 资金口径下集中度必须算得出来；算不出就是缺，交给下游如实标。
+        elif fund:
             missing.append('heat_concentration_ratio')
 
         # ---- 4. 盘口与陷阱信号（缺就是缺，不填 2.5 / 1.90）--------------
@@ -6519,10 +6651,15 @@ class DeepSeekAnalyzer:
             'ctx': ctx,
             'missing': missing,
             'dropped_buckets': dropped,
-            'funding_source': effective_funding or '赔率差',
-            # 四个集合各自的实际口径：资金口径只有方向层数据，比分层在缺资金数据时
-            # 回落赔率差口径。报告要能就这一点说清楚，而不是让读者以为
-            # 「资金来源=成交量盈亏」就代表每个集合都来自成交额。
+            # `funding_source` 现在只表达「本场**有没有资金侧读数**」，
+            # 不表达「方向来自哪个口径」——方向永远来自比分归因（见上）。
+            'funding_source': effective_funding,
+            'has_fund_reading': bool(fund),
+            # 资金侧的方向层读数（独立键，不参与方向判定、不参与候选收窄）。
+            'fund_heat_dirs': list(fund_heat_dirs),
+            'fund_short_dirs': list(fund_short_dirs),
+            # 四个集合各自的来源。现在只有一个可能值 `赔率差`（比分归因）：
+            # 资金口径不再覆盖任何一格。
             'score_funding': dict(score_funding),
             # 算出来就是空的集合（不是没取到）。报告层据此写「本场无此类比分」。
             'empty_groups': list(empty_groups),
@@ -6675,6 +6812,40 @@ class DeepSeekAnalyzer:
         }
 
     @staticmethod
+    def assert_context_fields_known(run_ctx: Any, context_cls: Any = None) -> None:
+        """构造 `MatchContextV2` 前断言 `run_ctx` 的键**全部**是它的 dataclass 字段。
+
+        ## 为什么要有这一条
+
+        2026-12-10 的真缺陷：`ctx_dict['draw_sub_pool'] = ...` 被
+        `MatchContextV2(**run_ctx)` 展开成关键字参数，而该 dataclass 没有这个字段，
+        于是抛 `TypeError`，被 `except TypeError: return _empty('ctx_build_failed:...')`
+        吞成「引擎不可用」。**凡 v3 判平（给出 draw_sub_pool）的场次 100% 崩**，
+        报告出不来，而所有门禁全绿。
+
+        当时的修法是「把那一个键挪出去」——那是补丁。真正的洞是「**多塞字段会被
+        静默吞掉**」：下次谁再往 `run_ctx` 加一个字段，同样的静默崩溃会重演，
+        仍然表现为 `ctx_build_failed`，仍然与「本场缺赔」分不开。
+
+        所以这里把洞堵在入口：未知键**直接抛 `ValueError`**，不降级、不剔除。
+        抛错而不是静默剔除，是因为它属于**编程错误**（字段名写错/契约漂移），
+        不是运行时数据问题——数据问题已经由 `s5_missing` 那套显式停刀处理了。
+        """
+        if context_cls is None:
+            from critical_matrix_engine import MatchContextV2 as context_cls  # type: ignore[no-redef]
+        from dataclasses import fields as _dc_fields
+
+        allowed = {f.name for f in _dc_fields(context_cls)}
+        extra = set(run_ctx or {}) - allowed
+        if extra:
+            raise ValueError(
+                f'run_ctx 含 {context_cls.__name__} 不认识的字段: {sorted(extra)}；'
+                f'已知字段 {sorted(allowed)}。'
+                '多塞字段会被 MatchContextV2(**run_ctx) 静默吞成 ctx_build_failed，'
+                '所以这里直接失败——请把该键放在 ctx_dict 之外单独传给消费者。'
+            )
+
+    @staticmethod
     def run_critical_matrix(ctx_kwargs: Any = None, **kwargs: Any) -> dict[str, Any]:
         """调五阶绞杀引擎，返回它自己那份结果（**不改写任何比分**）。
 
@@ -6752,6 +6923,106 @@ class DeepSeekAnalyzer:
         attribution = DeepSeekAnalyzer.count_attribution(
             _hot_counts, _short_counts, priced=_counts_priced,
         )
+
+        # ---- v3 核心判别（用户 2026-12-10 14:24 逐字实现）------------------
+        # 三层数据流，缺一层就退化：
+        #   1. 本场分组矩阵：`per_match_matrices(_full_rows)`，来自 `split_hot_short`；
+        #   2. 本场方向级指标：`per_match_dir_metrics(_full_rows)`，
+        #      `Δ = 市均赔率 − 竞彩官方赔率`（原始赔率量纲，与分组判据不同量纲）；
+        #   3. 平局专项保护（`C_draw` / `W_balance` / `S_draw,prot` / `P_hot|draw`），
+        #      参数全部由本场数据算，**不读任何写死的 hint 布尔**。
+        #
+        # 任何一层拿不到就让 `identify_direction_and_matrix` 返回「未定」+
+        # `degraded=True`，**不回落**任何默认指标或静态 9/4/9。
+        #
+        # ## 失败必须可区分（2026-12-10 第六条阻断）
+        #
+        # 这里原来是一个 `except Exception` 把所有失败压成
+        # `available: False`，于是**缺模块**（`ModuleNotFoundError`：部署/打包缺陷，
+        # 全功能失效）与本场**缺赔**（合法降级，只影响这一场）在报告里长一个样。
+        # 那正是它能同时躲过 ruff / pytest / full_audit 三道门禁的机制：写代码的人
+        # 从 payload 里看得见 `类型名: 消息`，而读 TG 报告的人和门禁看不见。
+        #
+        # 现在分开记两件事：
+        #   * `import_ok` / `failure_kind`：`missing_module` 还是 `runtime_error`；
+        #   * `fatal`：`missing_module` 时为 True —— 它不是「本场没数据」，
+        #     而是「这个功能根本没装进分发包」，必须与缺赔区分并上报。
+        _v3: dict[str, Any] = {}
+        _v3_result = None
+        _v3_profile: dict[str, Any] = {}
+        _v3_import_ok = False
+        _v3_failure_kind = ''
+        _v3_fatal = False
+        # λ 解析：先看调用方显式传的 kwargs，再退回 pack 里存的冻结 λ。
+        # 只认 kwargs 是这条断链的成因（调用方只传 pack，于是 λ 恒为 None）。
+        _v3_lam_home = kwargs.get('lam_home')
+        _v3_lam_away = kwargs.get('lam_away')
+        if _v3_lam_home is None and isinstance(_pack, dict):
+            _v3_lam_home = _pack.get('lam_home')
+        if _v3_lam_away is None and isinstance(_pack, dict):
+            _v3_lam_away = _pack.get('lam_away')
+        try:
+            import score_direction_v3 as _v3mod
+
+            _v3_import_ok = True
+            _v3_mats = _v3mod.per_match_matrices(_full_rows)
+            _v3_dm = _v3mod.per_match_dir_metrics(_full_rows)
+            if _v3_mats['available']:
+                _v3_result = _v3mod.identify_direction_and_matrix(
+                    dir_metrics=_v3_dm['metrics'],
+                    short_matrix=_v3_mats['short'],
+                    hot_matrix=_v3_mats['hot'],
+                    lam_home=_v3_lam_home,
+                    lam_away=_v3_lam_away,
+                )
+            _v3 = {
+                'available': bool(_v3_result),
+                'reason': '' if _v3_result else str(_v3_mats.get('reason') or 'no_priced_rows'),
+                'result': _v3_result,
+                'matrix_comparison': _v3_mats['short'] and _v3mod.compare_short_vs_hot_counts(
+                    _v3_mats['short'], _v3_mats['hot']) or {},
+                'static_baseline': _v3_mats.get('static_baseline') or {},
+                'dir_metrics': _v3_dm,
+                'per_match_matrices': _v3_mats,
+            }
+        except Exception as _v3_err:  # noqa: BLE001 - 判别层失败不许打崩主链路，但必须留痕
+            _v3_failure_kind = (
+                'missing_module' if isinstance(_v3_err, ImportError) else 'runtime_error')
+            _v3_fatal = (_v3_failure_kind == 'missing_module')
+            _v3 = {'available': False,
+                   'reason': f'{type(_v3_err).__name__}: {_v3_err}',
+                   'failure_kind': _v3_failure_kind,
+                   'fatal': _v3_fatal,
+                   'import_ok': _v3_import_ok,
+                   'result': None, 'matrix_comparison': {}, 'static_baseline': {},
+                   'dir_metrics': {}, 'per_match_matrices': {}}
+        _v3['import_ok'] = _v3_import_ok
+        _v3['failure_kind'] = _v3_failure_kind
+        _v3['fatal'] = _v3_fatal
+        if _v3_fatal:
+            # 缺模块是**部署缺陷**，不是本场数据问题。留一条显眼的 flag，
+            # 报告层据此单独印一行，门禁据此判红。
+            _v3['deploy_defect'] = (
+                f'打包缺陷：score_direction_v3 未打进分发包（{_v3.get("reason")}）'
+                f' —— 方向判别整个失效，这不是缺赔降级'
+            )
+
+        _v3_dir = ''
+        if _v3_result is not None:
+            _v3_dir = str(_v3_result.predicted_direction or '')
+            if _v3_dir == getattr(_v3mod, 'DIRECTION_UNDECIDED', '未定'):
+                _v3_dir = ''
+        # 平局分组（整组二元组）交给规则层消费，**不缩成单点**。
+        #
+        # **不许写进 `ctx_dict`**：`ctx_dict` 会被 `MatchContextV2(**run_ctx)` 展开成
+        # 关键字参数，而 dataclass 没有 `draw_sub_pool` 字段——实测直接
+        # `TypeError: MatchContextV2.__init__() got an unexpected keyword argument`，
+        # 整场引擎结果变成 `ctx_build_failed`。所以只留在局部，稍后经
+        # `odds_ctx` 传给规则层。
+        _draw_sub_pool: list[str] = (
+            list(_v3_result.draw_sub_pool)
+            if _v3_result is not None and _v3_result.draw_sub_pool else []
+        )
         # 方向一律走既有 `attribution_direction`：归因侧头向 → 只数相抵时按
         # `pool_direction_mass` 的确定性兜底 → 缺源/都给不出时**不指定方向**。
         # 这里不另造一套方向判据（两套判据迟早给出两个方向）。
@@ -6804,15 +7075,26 @@ class DeepSeekAnalyzer:
         _operator_lock = _lock_dir if _lock_source == 'operator' else ''
         _missing_source = str(attribution.get('side') or '') == DeepSeekAnalyzer.MARKET_SIDE_MISSING
         if _operator_lock:
-            # 人工锁：唯一的合法覆盖来源。
+            # 人工锁：唯一的合法覆盖来源（O-1）。
             _direction = _operator_lock
             _direction_source = DeepSeekAnalyzer.DIRECTION_SOURCE_OPERATOR
-        elif _count_dir:
-            # 常规路径：方向 = 归因侧头向。只数说了算，锁不参与。
-            _direction = _count_dir
+            if _v3_dir and _v3_dir != _operator_lock:
+                _lock_downgraded = f'v3={_v3_dir}→operator={_operator_lock}'
+        elif _v3_dir:
+            # **v3 常规路径**：方向由 `identify_direction_and_matrix` 产出
+            # （两侧同向和 + 本场 Δ 均值/偏离度 + 本场导出的 hint）。
+            # C-1 已删「先选市热/市短一侧、再在侧内比只数」那条路径：
+            # `_count_dir` / `_fallback_dir` 不再参与方向。
+            _direction = _v3_dir
             _direction_source = DeepSeekAnalyzer.DIRECTION_SOURCE_ATTRIBUTION
+            if _lock_dir and _lock_dir != _v3_dir:
+                _lock_downgraded = f'{_lock_dir}→{_v3_dir}'
+        elif _count_dir:
+            # **兜底**（v3 未给出方向时）：C-1 删除前的旧归因头向。
+            # 只在本场 31 表拿不到 / v3 指标缺失时走到，报告标 fallback。
+            _direction = _count_dir
+            _direction_source = DeepSeekAnalyzer.DIRECTION_SOURCE_FALLBACK
             if _lock_dir and _lock_dir != _count_dir:
-                # 非操作员来源的锁被归因压过：留痕，不静默。
                 _lock_downgraded = f'{_lock_dir}→{_count_dir}'
         elif _missing_source:
             # **缺源不猜方向**：31 项一只都取不到时池内概率质量只反映 λ，不是市场
@@ -6917,6 +7199,31 @@ class DeepSeekAnalyzer:
                     f"   ⬆️ [高总球入池] 补入 {'、'.join(_aug['added'])}"
                     f"（{'；'.join(_aug['reasons'])}）"
                 )
+        # ---- 市热/市短头部项强制进候选核对（用户 2026-12-10 第 3 条）---------
+        # 001 的实际比分 2-1 是**市短第 1 位**，两个候选都不含它；009 的 2-1 是
+        # 市短第 3 位，第一候选只取了市短第 1 位。根因在池子而不是在排序：
+        # `recognize_cs31_hot_short` 的 `candidates_15` 按**市均占比**取前 15，
+        # 市热/市短是拿赔率差切的另一条轴，两者可以完全不重叠——头部项在进入
+        # 五刀之前就已经不在池里了，后面再怎么排序也选不到它。
+        #
+        # 所以这里**补池**（与「高总球入池」同一形态）：两侧各自前
+        # `HEAD_FORCE_HOT_N` / `HEAD_FORCE_SHORT_N` 位里、属于已定方向且有价的
+        # 比分，若不在池内就补进来。补池不改方向、不改分数、不删任何项。
+        _force = DeepSeekAnalyzer.head_force_scores(
+            rows=_full_rows,
+            direction=_direction,
+            hot_full=_full_hot,
+            short_full=_full_short,
+        )
+        if _force:
+            _pool_set = [str(s) for s in (ctx_dict.get('candidates_15') or [])]
+            _added = [s for s in _force if s not in set(_pool_set)]
+            if _added:
+                ctx_dict['candidates_15'] = _pool_set + _added
+                print(
+                    f"   ➕ [头部强制入池] 补入 {'、'.join(_added)}"
+                    f"（市热前{HEAD_FORCE_HOT_N}／市短前{HEAD_FORCE_SHORT_N} 位，方向={_direction or '未形成'}）"
+                )
         if three_counts.get('trigger_review_alert'):
             # 只在**触发了复核提示**时留一行日志：没触发就不该在推演日志里多一条
             # 与结论无关的行（用户样例的日志是四行）。这里只复述用户函数的原句，
@@ -6984,6 +7291,11 @@ class DeepSeekAnalyzer:
                 run_ctx['market_short_scores'] = []
             if 'defense_focus' in s5_missing:
                 run_ctx['defense_focus'] = 'neutral'
+
+        # 构造前先挡未知字段：多塞一个键会被 `MatchContextV2(**run_ctx)` 展开成
+        # 关键字参数，抛 TypeError 后被下面的 except 静默吞成 `ctx_build_failed`
+        # ——那是 2026-12-10 「v3 判平则整场引擎不可用」的成因。这里让它直接失败。
+        DeepSeekAnalyzer.assert_context_fields_known(run_ctx, MatchContextV2)
 
         try:
             ctx = MatchContextV2(**run_ctx)
@@ -7200,8 +7512,8 @@ class DeepSeekAnalyzer:
             lam_h=kwargs.get('lam_home'),
             lam_a=kwargs.get('lam_away'),
             ou_line=kwargs.get('ou_line'),
-            # 均差与 IBI 取自 31 全表的**判据值**（`_row_diff` 优先未取整），
-            # 用于「均差 ≥ +1.00 直接进第一候选」这一条；缺表时为空，规则自然不触发。
+            # 均差、IBI 与 Δ(理论) 取自 31 全表：`|Δ|`（原始赔率差）只用展示，
+            # 定序用 IBI + Δ(理论) 与头部顺位（见 `IBI_PRIMARY_MIN` 的标定依据）。
             diffs={
                 str(r['score']): DeepSeekAnalyzer._row_diff(r)
                 for r in _full_rows if r.get('score')
@@ -7210,6 +7522,14 @@ class DeepSeekAnalyzer:
                 str(r['score']): r.get('ibi')
                 for r in _full_rows if r.get('score') and r.get('ibi') is not None
             } if _full_rows else None,
+            delta_theory={
+                str(r['score']): r.get('delta_theory')
+                for r in _full_rows if r.get('score') and r.get('delta_theory') is not None
+            } if _full_rows else None,
+            # 头部强制入池的那几个比分（两侧各自前 N 位、且方向内），在选号层
+            # 作为二级判据；它们已经在上面补进 `candidates_15`，这里只是让
+            # 排序也认得它们，免得补进池却排在末尾。
+            force_scores=_force,
             # 方向（无论来源是归因还是人工锁）都是**硬约束**：席位与正差规则
             # 都不得选出方向外比分。上游已按同一方向收窄过候选池，这里把
             # 同一方向传到选号层，两处不会给出两个方向。
@@ -7236,18 +7556,17 @@ class DeepSeekAnalyzer:
                 + (f"（首位 {_before} → {selection['primary']}）"
                    if _before and _before != selection['primary'] else '')
             )
-            gated['完整推演排序'] = list(selection['ranked'])
-            gated['首选波胆'] = selection['primary']
-            gated['次选波胆'] = selection['secondary']
+            # ---- 选号层**降级为只读诊断**（用户 2026-12-10）---------------
+            # 定序权已经从这一层移交规则层（`order_engine_survivors`）。两层
+            # 同时写 `完整推演排序` / 三格，等于同一场比赛有两个结论源：实测
+            # 200 组 sweep 里 50 组（25%）的 `完整推演排序` 与 `完整推演排序_raw`
+            # 不一致，其中大部分就是这一层写的。
+            #
+            # 现在只保留它的**读数**（归因侧、两侧只数、池标签、取号说明），
+            # 不再写排序、不再写三格。方向本身由上游 `direction_decision` 定，
+            # 排序与三格由规则层定——各写各的，不重叠。
             _tags = selection.get('pool_tags') or {}
-            _tagged = next((r for r in selection['ranked']
-                            if str(r[0]) == selection['primary']), None)
-            gated['首选博弈定性'] = str(_tagged[2]) if _tagged else gated.get('首选博弈定性', '')
-            _tagged2 = next((r for r in selection['ranked']
-                             if str(r[0]) == selection['secondary']), None)
-            gated['次选博弈定性'] = str(_tagged2[2]) if _tagged2 else ''
-            # 主推赛果由**最终**首选反推（与闸门同一契约）。
-            gated['主推赛果'] = _score_wdl(gated['首选波胆']) or gated.get('主推赛果') or ''
+            selection['read_only'] = True
             gated['market_selection'] = {
                 'applied': True,
                 'attribution': _attr,
@@ -7292,9 +7611,214 @@ class DeepSeekAnalyzer:
                 'missing_source': str((selection.get('attribution') or {}).get('missing_reason') or ''),
             }
 
+        # ---- 31 项归因规则层：在**引擎存活集之内**定序（用户 2026-12-10）----
+        # 引擎五刀与 `critical_matrix_engine.py` 一字不动：存活集由引擎给出，
+        # 规则层只在它之内决定「方向 → 候选 → 第一/第二候选归属与矩阵标签」。
+        # 唯一允许越过存活集的入口是 D-3（平局分流），且它
+        # 也只从存活集里取已有比分，取不到就不越过并留痕。
+        #
+        # 这里**不改** `主推赛果`/`首选波胆` 之外的任何字段；替换掉引擎原首位时
+        # 逐条写进 `decide_trace`（没有 trace 的替换等于没发生）。
+        _rule_layer: dict[str, Any] = {}
+        try:
+            import score_attribution_rules as _rules
+
+            _survivors = [str(r[0]) for r in (result.get('完整推演排序') or [])]
+            _engine_ranked = list(result.get('完整推演排序') or [])
+            # **方向没定下来就不接管**：上游（`direction_decision`）明确说了
+            # 「缺源不猜方向」或「只数不指定方向」时，规则层退回 WL-2 自己从
+            # 第一候选反推一个方向，等于把「没有结论」变成「有结论」——
+            # 那是越权，也会让 005/前进之鹰这类缺源场次被凭空改成平局。
+            # 规则层只在**已定方向**上定序；方向为空时原样交回引擎结论。
+            if _survivors and not _direction:
+                _rule_layer = {
+                    'skipped': True,
+                    'skip_reason': '方向未形成（缺源或只数不指定方向），规则层不接管',
+                    'decide_trace': [],
+                }
+            elif _survivors:
+                _rule_layer = _rules.order_engine_survivors(
+                    _survivors,
+                    head_direction=_direction,
+                    operator_lock=kwargs.get('direction_lock'),
+                    odds_ctx={
+                        'attribution': attribution,
+                        'pool_by_score': {
+                            str(sc): DeepSeekAnalyzer.pool_tag(
+                                str(sc), _full_hot, _full_short, priced=_counts_priced)
+                            for sc in _survivors
+                        },
+                        'probs': run_ctx.get('poisson_probs') or {},
+                        # 平局分组（整组二元组）：由 v3 产出、经此传给规则层。
+                        # 不进 `ctx_dict`，否则会让 `MatchContextV2(**run_ctx)` 抛 TypeError。
+                        'draw_sub_pool': list(_draw_sub_pool) or None,
+                        'expected_total_goals': (
+                            float(kwargs['lam_home']) + float(kwargs['lam_away'])
+                            if kwargs.get('lam_home') is not None
+                            and kwargs.get('lam_away') is not None else None
+                        ),
+                    },
+                    engine_ranked=_engine_ranked,
+                )
+        except Exception as _rules_err:  # noqa: BLE001 - 规则层失败不许打崩主链路，但必须留痕
+            _rule_layer = {
+                'error': f'{type(_rules_err).__name__}: {_rules_err}',
+                'decide_trace': [],
+            }
+
+        # ---- 规则层产出：`rule_layer.ranked` 是**最终决策序**，另一份字段 ----
+        # 口径分离（用户 2026-12-10 约束 2）：
+        #   * `完整推演排序` / `完整推演排序_raw`：**引擎原始推演**，审计用，永不改；
+        #   * `rule_layer.ranked`：规则层的最终决策序，带完整分数与标签。
+        # 两者不许同名、也不许让读者把引擎序当结论。所以这里**不动**
+        # `完整推演排序`，只把规则层的顺序单独落一份。
+        _rule_ranked_rows: list[tuple] = []
+        if _rule_layer.get('ranked'):
+            _row_by_score = {str(r[0]): r for r in (gated.get('完整推演排序') or [])}
+            for _score in _rule_layer['ranked']:
+                _score = str(_score)
+                _row = _row_by_score.get(_score)
+                if _row is not None:
+                    _rule_ranked_rows.append(_row)
+            # 规则层只重排、不删项：万一有项不在引擎序里（不该发生），补在尾部
+            # 并留痕，绝不静默丢项。
+            _missing_rows = [r for r in (gated.get('完整推演排序') or [])
+                             if str(r[0]) not in {str(x[0]) for x in _rule_ranked_rows}]
+            if _missing_rows:
+                _rule_ranked_rows.extend(_missing_rows)
+                logs.append(
+                    f"[归因规则] {len(_missing_rows)} 项不在规则层排序内，按引擎序补在尾部"
+                )
+
+        if _rule_layer.get('primary') and _rule_ranked_rows:
+            # ---- 概率界是**硬约束**，规则层不得撤销 ----------------------
+            # 合理性闸门因「池内概率低于 65% 界」换下过某个比分时，规则层不能
+            # 把它再顶回首位——那等于用排序撤销一条概率判据（实测：
+            # test_the_engine_pair_is_not_shrunk_by_a_narrow_lock_list 里
+            # 0-1 概率 0.05、池顶 0.20，闸门已换下，规则层又顶回去）。
+            # 只约束**首位**：被闸门换下的比分仍留在排序里，只是不当第一候选。
+            _floor_demoted = set()
+            if isinstance(gate, dict):
+                _reasons = list(gate.get('demote_reasons') or [])
+                if 'below_floor' in _reasons and gate.get('demoted'):
+                    _floor_demoted.add(str(gate['demoted']))
+            if _floor_demoted and str(_rule_ranked_rows[0][0]) in _floor_demoted:
+                _head_score = str(_rule_ranked_rows[0][0])
+                _rest = _rule_ranked_rows[1:]
+                # 替代者优先用闸门自己算好的那个（它已按「池内概率达标」筛过）。
+                # 自己去挑「不在 _floor_demoted 里」的下一项是不够的：那只能避开
+                # 被换下的那一个，仍可能挑到同样低于概率界的比分（实测 1-2 就是
+                # 0.12 < 0.13 界，却被当成了替代者）。
+                _gate_promoted = str(gate.get('promoted') or '')
+                _promote_idx = next(
+                    (i for i, row in enumerate(_rest) if str(row[0]) == _gate_promoted),
+                    None,
+                )
+                if _promote_idx is None:
+                    _probs_now = run_ctx.get('poisson_probs') or {}
+                    _ok_scores = {
+                        str(s_) for s_ in (gate.get('eligible') or [])
+                    }
+                    _promote_idx = next(
+                        (i for i, row in enumerate(_rest)
+                         if str(row[0]) not in _floor_demoted
+                         and (not _ok_scores or str(row[0]) in _ok_scores)),
+                        None,
+                    )
+                if _promote_idx is not None:
+                    _promoted = _rest.pop(_promote_idx)
+                    _rule_ranked_rows = [_promoted, _rule_ranked_rows[0]] + _rest
+                    logs.append(
+                        f'[归因规则] {_head_score} 被概率界换下，规则层不撤销：'
+                        f'首位改由 {_promoted[0]} 担任（规则层排序其余不变）'
+                    )
+                else:
+                    logs.append(
+                        f'[归因规则] {_head_score} 被概率界换下且规则层无替代者，'
+                        '首位保持闸门结论'
+                    )
+            _new_first = str(_rule_ranked_rows[0][0])
+            _old_first = str(gated.get('首选波胆') or '')
+            if _new_first != _old_first:
+                logs.append(
+                    f"[归因规则] 第一候选 {_old_first or '未形成'} → {_new_first}"
+                    f"（{_rule_layer.get('rank1_matrix_type') or '-'}"
+                    f"／方向={_rule_layer.get('effective_direction') or '未形成'}）"
+                )
+            # 三格**严格由 `rule_layer.ranked` 前两位派生**（约束 1）。
+            _new_second = str(_rule_ranked_rows[1][0]) if len(_rule_ranked_rows) >= 2 else ''
+            gated['首选波胆'] = _new_first
+            # 次选与首选相同时必须置空（同一比分印两行等于只给了一个）；
+            # 置空的事实写进 `rule_layer.secondary_cleared` 留痕。
+            _secondary_cleared = bool(_new_second) and _new_second == _new_first
+            gated['次选波胆'] = '' if _secondary_cleared else _new_second
+            gated['主推赛果'] = (
+                _score_wdl(_new_first) or gated.get('主推赛果') or ''
+            )
+            _tagged_rule = _rule_ranked_rows[0]
+            gated['首选博弈定性'] = str(_tagged_rule[2])
+            gated['次选博弈定性'] = (
+                str(_rule_ranked_rows[1][2])
+                if len(_rule_ranked_rows) >= 2 and not _secondary_cleared else ''
+            )
+            _rule_layer['secondary_cleared'] = _secondary_cleared
+
+            # ---- 闸门重算（约束 3）---------------------------------------
+            # 首位换过之后，`plausibility_gate` 里那套 head/head_prob 必须与
+            # **规则层首位**一致，否则日志会印「首位 0-0 只有 2.54%」而实际
+            # 首选已经换了别的比分——数字与结论脱节正是 2026-12-10 那 5 条
+            # 失败测试的根因。引擎原首位与原始概率保留为追溯字段
+            # （`engine_head` / `engine_head_prob` / `engine_demoted`），
+            # 与现行字段名不冲突。
+            if isinstance(gate, dict) and gate:
+                _probs_for_gate = run_ctx.get('poisson_probs') or {}
+                try:
+                    _new_head_prob = float(_probs_for_gate.get(_new_first, 0.0) or 0.0)
+                except (TypeError, ValueError, OverflowError):
+                    _new_head_prob = 0.0
+                gate.setdefault('engine_head', gate.get('head') or _old_first)
+                gate.setdefault('engine_head_prob', gate.get('head_prob'))
+                gate.setdefault('engine_demoted', gate.get('demoted'))
+                gate['head'] = _new_first
+                gate['head_prob'] = _new_head_prob
+                # **`demoted` / `demote_reasons` 的语义不许被污染**：它们只表达
+                # 「被这条**闸门**换下的引擎首位」。规则层另换一次首位是另一件
+                # 事，写进 `rule_layer_replaced` / `rule_layer_demoted`。
+                # 混用会让「闸门换位」这条判据对规则层换位也成立，进而让
+                # `完整推演排序 != _raw` 的合法与非法两种情形无法区分。
+                if _new_first != _old_first:
+                    gate['rule_layer_replaced'] = _old_first
+                    gate['rule_layer_demoted'] = _old_first
+                gate['rule_layer_head'] = _new_first
+                gate['rule_layer_head_prob'] = _new_head_prob
+
         return {
             'available': True,
             'reason': '',
+            # 31 项归因规则层的完整留痕：命中的规则编号（W-1/L-1/WL-2/D-1/D-2/
+            # D-3/O-1/O-2）、被替换掉的引擎原首位、以及每条的判定理由。
+            'decide_trace': list(_rule_layer.get('decide_trace') or []),
+            'rule_layer': {
+                # **最终决策序**（含分数与博弈定性标签），与 `完整推演排序`
+                # （引擎原始推演，审计用）分名并存、互不覆盖。
+                'ranked': list(_rule_ranked_rows),
+                'ranked_scores': [str(r[0]) for r in _rule_ranked_rows],
+                'secondary_cleared': bool(_rule_layer.get('secondary_cleared')),
+                'effective_direction': _rule_layer.get('effective_direction') or '',
+                'parallel_directions': list(_rule_layer.get('parallel_directions') or []),
+                'rank1_score': _rule_layer.get('rank1_score') or '',
+                'rank1_matrix_type': _rule_layer.get('rank1_matrix_type') or '',
+                'rank2_score': _rule_layer.get('rank2_score') or '',
+                'rank2_matrix_type': _rule_layer.get('rank2_matrix_type') or '',
+                'locked_by_operator': bool(_rule_layer.get('locked_by_operator')),
+                'lock_source': _rule_layer.get('lock_source') or '',
+                'replaced_engine_primary': _rule_layer.get('replaced_engine_primary') or '',
+                'error': _rule_layer.get('error') or '',
+            },
+            # ---- v3 §5：只读剖析块 --------------------------------------
+            # per-direction 只数 / hot / short / 和 / signed_mean / abs_mean /
+            # 结构标签 + side_tendency。**只读**：不进候选、不进权重、不做 veto。
+            'attribution_profile': _build_attribution_profile(_v3_result, _v3),
             'missing': missing,
             'empty_groups': list(built.get('empty_groups') or []),
             'disabled_stages': disabled,
@@ -7328,8 +7852,57 @@ class DeepSeekAnalyzer:
                 'per_direction': dict(attribution.get('per_direction') or {}),
                 'short_counts': dict(_short_counts),
                 'hot_counts': dict(_hot_counts),
+                # `head_count` / `head_tied` 只属于 **C-1 旧路径**
+                # （`attribution_direction` 的「归因侧头向」）。v3 下方向不再来自
+                # 那条路径，所以这里保留原始读数但在报告里**只在旧路径生效时**使用。
                 'head_count': int(_counted.get('head_count') or 0),
                 'head_tied': bool(_counted.get('head_tied')),
+                # v3 评估快照：三向得分、combined_sum、signed_diff、deviation、
+                # 判出的方向与侧别、平局分组、两个 hint 的导出依据。
+                'v3': {
+                    'available': bool(_v3.get('available')),
+                    'reason': str(_v3.get('reason') or ''),
+                    'predicted_direction': (
+                        str(_v3_result.predicted_direction) if _v3_result is not None else ''),
+                    'degraded': bool(getattr(_v3_result, 'degraded', True)
+                                     if _v3_result is not None else True),
+                    'likely_matrix': (
+                        str(_v3_result.likely_matrix) if _v3_result is not None else '未定'),
+                    'likely_reason': (
+                        str(_v3_result.matrix_reason) if _v3_result is not None else ''),
+                    'draw_sub_pool': (
+                        list(_v3_result.draw_sub_pool)
+                        if _v3_result is not None and _v3_result.draw_sub_pool else None),
+                    'combined_sum': {
+                        d: int((_v3.get('matrix_comparison') or {}).get(d, {}).get(
+                            'combined_sum', 0) or 0)
+                        for d in ('胜', '平', '负')
+                    },
+                    'scores': {
+                        d: float(((_v3_result.direction_assessments or {}).get(d) or {}).get(
+                            'score_for_direction', 0.0) or 0.0)
+                        for d in ('胜', '平', '负')
+                    } if _v3_result is not None else {},
+                    'signed_diff': {
+                        d: float(((_v3_result.direction_assessments or {}).get(d) or {}).get(
+                            'signed_diff', 0.0) or 0.0)
+                        for d in ('胜', '平', '负')
+                    } if _v3_result is not None else {},
+                    'deviation': {
+                        d: float(((_v3_result.direction_assessments or {}).get(d) or {}).get(
+                            'deviation', 0.0) or 0.0)
+                        for d in ('胜', '平', '负')
+                    } if _v3_result is not None else {},
+                    # 平局专项保护读数（规范第 6 条要求逐场给全量）。
+                    'draw_protection': dict(
+                        (_v3_result.hints or {}).get('draw_protection') or {}
+                    ) if _v3_result is not None else {},
+                    # 部署缺陷（缺模块）与「本场数据缺失」必须可区分地进报告。
+                    # 空串 = 无部署缺陷；非空 = 打包层坏了，不是这一场没数据。
+                    'deploy_defect': str(_v3.get('deploy_defect') or ''),
+                    'failure_kind': str(_v3.get('failure_kind') or ''),
+                    'import_ok': bool(_v3.get('import_ok', True)),
+                },
                 'thin': bool(attribution.get('thin')),
                 'missing_reason': str(attribution.get('missing_reason') or ''),
                 'lock': {
@@ -7441,6 +8014,21 @@ class DeepSeekAnalyzer:
         # 只数差为 1 是临界：**必须印出来**，不能只活在数据结构里。
         # 两处（接管 / 未接管）都要印，否则「没接管」的场次读者就看不到它是临界。
         thin = '（仅差 1 只，临界，不改判据）' if attr.get('thin') else ''
+        # `direction_basis` 是 C-1 的「归因侧头向 X（N 只）」——v3 下方向不来自头向，
+        # 印它会产生自相矛盾（实测曾印「市短头向 胜（4 只）」而方向是「负」）。
+        # v3 生效时改用 v3 的依据串。
+        _dec = r.get('direction_decision') if isinstance(r.get('direction_decision'), dict) else {}
+        _v3s = _dec.get('v3') if isinstance(_dec.get('v3'), dict) else {}
+        _basis_txt = str(ms.get('direction_basis') or '未指定方向')
+        if _dec.get('source') == DeepSeekAnalyzer.DIRECTION_SOURCE_ATTRIBUTION and _v3s:
+            _sc = _v3s.get('scores') if isinstance(_v3s.get('scores'), dict) else {}
+            _cs = _v3s.get('combined_sum') if isinstance(_v3s.get('combined_sum'), dict) else {}
+            if _sc:
+                _basis_txt = (
+                    'v3 三向得分 胜/平/负 = '
+                    + '／'.join(f'{float(_sc.get(k, 0.0) or 0.0):+.4f}' for k in ('胜', '平', '负'))
+                    + f'（同向和 {_cs.get("胜")}/{_cs.get("平")}/{_cs.get("负")}）'
+                )
         waived = [str(s) for s in (ms.get('stage2_waived') or [])]
         waived_txt = (f'｜第二刀让路 {"、".join(waived)}' if waived else '')
         if ms.get('fully_waived'):
@@ -7454,7 +8042,7 @@ class DeepSeekAnalyzer:
                 (
                     f' 🔎【只数归因】市短 {_fmt(short)}｜市热 {_fmt(hot)}'
                     f'｜归因={side or "未形成"}{thin}'
-                    f'｜{ms.get("direction_basis") or "未指定方向"}'
+                    f'｜{_basis_txt}'
                 ),
                 (
                     f'   → 预判方向={ms.get("direction") or "未形成"}，{tail}'
@@ -7470,7 +8058,7 @@ class DeepSeekAnalyzer:
             ),
             (
                 f'   → 预判方向={ms.get("direction") or "未形成"}'
-                f'（{ms.get("direction_basis") or "未指定"}）'
+                f'（{_basis_txt}）'
                 f'｜取号={ms.get("pick_basis") or "未取号"}{waived_txt}'
             ),
         ]
@@ -7510,12 +8098,64 @@ class DeepSeekAnalyzer:
             + ('｜方向来源=人工锁' if source == DeepSeekAnalyzer.DIRECTION_SOURCE_OPERATOR else '')
         ]
         # 三向只数**不在这里重复**：紧跟其后的 🔎【只数归因】那一行就是它的唯一出处
-        # （缺源时那一行只印原因码，这里同样不印 0/0/0）。这里只补「归因侧是哪一侧、
-        # 头向多少只」——那是「方向从哪来」的最后一跳，别处没有。
-        if side in (DeepSeekAnalyzer.MARKET_SIDE_SHORT, DeepSeekAnalyzer.MARKET_SIDE_HOT):
+        # （缺源时那一行只印原因码，这里同样不印 0/0/0）。这里只补「方向从哪来」
+        # 的最后一跳。
+        #
+        # **v3 与 C-1 旧路径必须分开说**：`head_count` 是 `attribution_direction`
+        # 的「归因侧头向只数」，只属于 C-1。v3 的方向来自三向得分，与那个头向无关。
+        # 两者拼在一行会印出自相矛盾的读数（实测：「归因侧=市短，市短头向 负 4 只」
+        # 而市短项里负是 0 只）。
+        _v3 = d.get('v3') if isinstance(d.get('v3'), dict) else {}
+        _v3_scores = _v3.get('scores') if isinstance(_v3.get('scores'), dict) else {}
+        # ---- 部署缺陷：必须与「本场缺赔」区分开（第六条阻断第 2 项） ----
+        #
+        # 判据是「读报告的人能不能看出这是部署缺陷而不是数据缺失」。
+        # 缺模块时方向判别整个没跑，任何「本场缺赔/指标缺失」的说法都是误导，
+        # 所以这里单起一段、点名模块与异常类型，并且不写进缺赔那类降级文案。
+        _deploy_defect = str(_v3.get('deploy_defect') or '')
+        if _deploy_defect:
+            rows.append('   ⛔【部署缺陷｜非本场数据问题】' + _deploy_defect)
+            rows.append(
+                '   ⛔ 说明：方向判别模块没打进分发包，本场方向未经 v3 判别；'
+                '这不是「缺赔降级」，请检查打包（scripts/build_single_file.py）。'
+            )
+        if source == DeepSeekAnalyzer.DIRECTION_SOURCE_ATTRIBUTION and _v3_scores:
+            def _sc(x: Any) -> str:
+                try:
+                    return f'{float(x):+.4f}'
+                except (TypeError, ValueError):
+                    return '-'
+            _cs = _v3.get('combined_sum') if isinstance(_v3.get('combined_sum'), dict) else {}
+            _dp = _v3.get('draw_protection') if isinstance(_v3.get('draw_protection'), dict) else {}
+            _pt = _dp.get('protected') if isinstance(_dp.get('protected'), dict) else {}
+            _sc2 = _dp.get('scarcity') if isinstance(_dp.get('scarcity'), dict) else {}
+            _ba = _dp.get('balance') if isinstance(_dp.get('balance'), dict) else {}
+            _sp = _dp.get('split') if isinstance(_dp.get('split'), dict) else {}
+            _prot_txt = ''
+            if _pt.get('available'):
+                _prot_txt = (
+                    f'｜平局保护 raw×C_draw={_pt.get("base_term")}'
+                    f' +β·W={_pt.get("gain_term")} +B={_pt.get("b_draw")}'
+                    f' ⇒ S_draw,prot={_pt.get("s_draw_prot")}'
+                    f'（C_draw={_sc2.get("c_draw")}, W_balance={_ba.get("w_balance")},'
+                    f' Δ_wl={_ba.get("delta_wl")}）'
+                )
+                if _sp.get('available'):
+                    _prot_txt += (
+                        f'｜P_hot|draw={_sp.get("p_hot_draw")}'
+                        f'（P_short={_sp.get("p_short_draw")}）⇒ {_sp.get("prefer")}'
+                    )
+            rows.append(
+                '   v3 三向得分 胜/平/负 = '
+                + '／'.join(_sc(_v3_scores.get(k)) for k in ('胜', '平', '负'))
+                + f'（同向和 {_cs.get("胜")}/{_cs.get("平")}/{_cs.get("负")}）'
+                + _prot_txt
+            )
+        elif side in (DeepSeekAnalyzer.MARKET_SIDE_SHORT, DeepSeekAnalyzer.MARKET_SIDE_HOT):
             rows.append(
                 f'   归因侧={side}，{side}头向 {direction or "未形成"} {head_count} 只'
                 + ('（并列，按 胜>平>负 取一）' if d.get('head_tied') else '')
+                + '（C-1 旧路径兜底：本场 v3 指标缺失）'
             )
         elif side == DeepSeekAnalyzer.MARKET_SIDE_MISSING:
             rows.append(
@@ -7690,6 +8330,29 @@ class DeepSeekAnalyzer:
             + (f'（{_second_tag}）' if _second_tag else '')
             + f' -> [{r.get("次选博弈定性") or "常规博弈留存"}]'
         )
+        # ---- 两个排序的名字必须分开写（用户 2026-12-10 约束 2）------------
+        # `完整推演排序` 是**引擎原始推演**（审计用、永不改）；结论三格取自
+        # `rule_layer.ranked`（最终决策序）。这里把两者的差异显式说出来，
+        # 免得读者把引擎排序误读成最终结论；同时也不删、不改名引擎那一份。
+        _layer = r.get('rule_layer') if isinstance(r.get('rule_layer'), dict) else {}
+        _layer_scores = [str(x) for x in (_layer.get('ranked_scores') or [])]
+        _engine_scores = [str(x[0]) for x in (r.get('完整推演排序') or [])]
+        if _layer_scores:
+            lines.append(
+                f' 🧮 规则层排序（最终决策序）: {"、".join(_layer_scores[:5])}'
+                + ('…' if len(_layer_scores) > 5 else '')
+                + f'｜方向={_layer.get("effective_direction") or "未形成"}'
+                + (f'｜并行={"、".join(_layer.get("parallel_directions") or [])}'
+                   if _layer.get('parallel_directions') else '')
+            )
+            if _engine_scores and _engine_scores != _layer_scores:
+                lines.append(
+                    f' 🔍 引擎原始推演（审计用，未改动）: {"、".join(_engine_scores[:5])}'
+                    + ('…' if len(_engine_scores) > 5 else '')
+                    + '｜与规则层顺序不同属正常：结论取自规则层'
+                )
+            if _layer.get('secondary_cleared'):
+                lines.append(' 规则层次选与首选撞车，次选已置空（不印两个相同比分）')
         lines.extend(DeepSeekAnalyzer.format_market_attribution_lines(r))
         lines.append(f' 资金来源={funding}')
         # 方向层走资金口径、比分层回落赔率差口径时，必须当场说清楚是哪一格。
@@ -8374,6 +9037,93 @@ class DeepSeekAnalyzer:
         return out
 
     @staticmethod
+    def market_head_bands(rows: Any = None) -> dict[str, list[str]]:
+        """市热 / 市短两侧各自按判据排序后的**完整**名单（头部即前几位）。
+
+        判据与 `split_hot_short` 同一份（`_row_prob_diff`，去水隐含概率差）：
+        市热按差降序、市短按差升序。只排不筛，调用方自己截前 N 位。
+        """
+        clean = [r for r in (rows or []) if isinstance(r, dict) and r.get('score')]
+        if not clean:
+            return {'hot': [], 'short': []}
+        parts = DeepSeekAnalyzer.split_hot_short(clean)
+        hot = sorted((r for r in parts['hot']),
+                     key=lambda r: (-(DeepSeekAnalyzer._row_prob_diff(r) or 0.0),
+                                    score_sort_key(str(r.get('score')))))
+        short = sorted((r for r in parts['short']),
+                       key=lambda r: ((DeepSeekAnalyzer._row_prob_diff(r) or 0.0),
+                                      score_sort_key(str(r.get('score')))))
+        return {
+            'hot': [str(r['score']) for r in hot],
+            'short': [str(r['score']) for r in short],
+        }
+
+    @staticmethod
+    def head_force_scores(*, rows: Any = None, direction: Any = '',
+                         hot_full: Any = None, short_full: Any = None,
+                         hot_n: int | None = None,
+                         short_n: int | None = None) -> list[str]:
+        """市热/市短头部里、**属于已定方向且有价**的比分（用户 2026-12-10 第 3 条）。
+
+        ## 要解决的是哪一件事
+
+        候选池 `candidates_15` 是按**市均占比**取前 15 建的，而市热/市短是按
+        「市均占比 − 竞彩占比」切的另一条轴。两者可以完全不重叠：一个比分可以
+        在某一侧头部第 1 位，市均占比却排在池外。头部项在进五刀之前就不在池里，
+        之后无论怎么排序都选不到——所以这一层必须**补池**，只在排序层调权重
+        是治不好的。
+
+        早期版本在这里写「001 的 2-1 是市短第 1 位、池外前 8 之后」。那个断言
+        **已撤回**：实测 001 的 2-1 就在 `candidates_15` **第 4 位**，它没进候选
+        的原因是台账锁（负）把池收窄掉了 → 属方向问题，不是池构成问题。同理
+        009 也在池第 2 位。这两场不能当这一层的证据；这一层现在的依据是
+        sweep 标定的触发率（见 `HEAD_FORCE_HOT_N`），不是实盘个例。
+
+        ## 阈值
+
+        见 `HEAD_FORCE_HOT_N` 的标定块（sweep_1000，**取前 4 位，触发率 26.20%**）。
+        **如实记录：该族没有任何取值落在 5%~20% 目标带内**，前 4 是裁决值。
+
+        ## 边界
+
+        * 只返回**具体比分**（`int-int`）：三个「其它」聚合桶交给引擎会抛
+          `ValueError`（`_parse_score` 的契约），且它们不是「某一比分」维度；
+        * `direction` 给了就只返回该方向的项——补池不许把方向外比分塞回来；
+        * 没有 31 表（`hot_full` / `short_full` 都空）时返回空列表，不猜。
+        """
+        _dir = str(direction or '').strip()
+        _dir = _dir if _dir in ('胜', '平', '负') else ''
+
+        def _clean(values: Any, limit: int) -> list[str]:
+            out: list[str] = []
+            for item in (values or []):
+                score = str(item or '').strip()
+                if not re.fullmatch(r'\d+-\d+', score):
+                    continue
+                if _dir and _score_wdl(score) != _dir:
+                    continue
+                if score not in out:
+                    out.append(score)
+                if len(out) >= limit:
+                    break
+            return out
+
+        hot = _clean(hot_full, HEAD_FORCE_HOT_N if hot_n is None else int(hot_n))
+        short = _clean(short_full, HEAD_FORCE_SHORT_N if short_n is None else int(short_n))
+
+        # 有 31 表就用它自己的有序名单（`market_head_bands`），否则用调用方给的两份。
+        if rows:
+            bands = DeepSeekAnalyzer.market_head_bands(rows)
+            hot = _clean(bands['hot'], HEAD_FORCE_HOT_N if hot_n is None else int(hot_n))
+            short = _clean(bands['short'], HEAD_FORCE_SHORT_N if short_n is None else int(short_n))
+
+        merged: list[str] = []
+        for score in hot + short:
+            if score not in merged:
+                merged.append(score)
+        return merged
+
+    @staticmethod
     def verify_direction(attribution: Any, pool: Any = None, probs: Any = None, *,
                          strength_top_score: Any = '',
                          strength_value: Any = None,
@@ -8499,6 +9249,8 @@ class DeepSeekAnalyzer:
                                      ou_line: Any = None,
                                      diffs: Any = None,
                                      ibi: Any = None,
+                                     delta_theory: Any = None,
+                                     force_scores: Any = None,
                                      lock_direction: Any = '',
                                      direction_override: Any = '') -> dict[str, Any]:
         """按「只数归因 → 方向 → 池优先」重排候选（用户规则第 5 步的后半句）。
@@ -8607,6 +9359,25 @@ class DeepSeekAnalyzer:
                 return bucket
             return [r for r in bucket if str(r[0]) in allowed]
 
+        # ---- 一级判据的取数（IBI / Δ(理论) / 头部顺位）---------------------
+        # 三个映射都由调用方从 31 全表带来（`_raw_odds_rows` 的 `ibi` /
+        # `delta_theory` 列）。缺表时为空，判据自然不触发——不拿 0 当读数。
+        def _ibi_of(score: str) -> float:
+            try:
+                value = (ibi or {}).get(score) if isinstance(ibi, dict) else None
+                return float(value) if value is not None and not isinstance(value, bool) else 0.0
+            except (TypeError, ValueError, OverflowError):
+                return 0.0
+
+        def _delta_of(score: str) -> float | None:
+            try:
+                value = (delta_theory or {}).get(score) if isinstance(delta_theory, dict) else None
+                return float(value) if value is not None and not isinstance(value, bool) else None
+            except (TypeError, ValueError, OverflowError):
+                return None
+
+        _head_force = {str(s) for s in (force_scores or []) if str(s or '').strip()}
+
         # 取号只归因侧成立时进行：`均衡` / `缺源` 都是「只数不指定归因」，
         # 那时没有任何「优先选市短/市热」的依据，硬选一个方向等于把「没有结论」
         # 说成「有结论」。这种场次**不接管**，候选与结论原样交回引擎/闸门。
@@ -8663,29 +9434,36 @@ class DeepSeekAnalyzer:
                 [s for s in _pool_scores if s in {str(x) for x in (hot_scores or [])}]),
         }
 
-        # ---- 方向锁是**硬约束**：席位与正差规则都不得选出锁外比分 ----------
-        # 用户 2026-12-06 / 2026-12-09 反复要求「方向锁只收窄、不被改写」。
-        # A6 守卫（`sweep_1000_regression`）逐组检查「引擎主推是否违反已生效的锁」；
-        # 席位与正差规则若绕过锁，就会把锁外比分顶成主推，实测 60/1000 组红。
-        # 这里把**新规则可用的比分集合**收窄到锁内；收窄后为空（锁内没有留存比分）
-        # 时退回全集——那时锁本来就没收窄，改由既有路径交代。
-        _lock_ok = str(lock_direction or '').strip()
-        if '未收窄' in _lock_ok:
-            _lock_ok = _lock_ok.split('(', 1)[0].strip()
-        _lock_ok = _lock_ok if _lock_ok in ('胜', '平', '负') else ''
-        _locked_rows = (
-            [r for r in rows if _score_wdl(str(r[0])) == _lock_ok] if _lock_ok else list(rows)
+        # ---- 方向来自归因头向；operator 锁是唯一覆盖 ----------------------
+        # 用户 2026-12-10：方向唯一来源是市热/市短只数归因，只有操作员 `/方向`
+        # 写下的锁是显式覆盖。旧注释说「方向锁是硬约束、席位与正差规则都不得选出
+        # 锁外比分」，那条裁决已被上面的口径取代，这里不再按「锁」建集合。
+        #
+        # `lock_direction` 这个形参名保留给既有调用点，但传进来的值在上游
+        # （`run_critical_matrix`）已经过 operator 判据：非 operator 来源的锁在
+        # 那里就被归因压过，**到不了这一层**。所以这里收到的永远是「有效方向」，
+        # 不是「台账锁方向」。为免读者误解，下面的集合改名为 `_direction_rows`。
+        #
+        # 为什么不干脆取消方向过滤：候选若跨方向，第一候选就可能落进另一个
+        # 方向，而报告与落盘的胜平负由第一候选反推——那会印出「预判方向=胜 /
+        # 主推=负」。方向过滤保留，但它的依据是**已定的方向**，不是锁。
+        _dir_ok = str(lock_direction or '').strip()
+        if '未收窄' in _dir_ok:
+            _dir_ok = _dir_ok.split('(', 1)[0].strip()
+        _dir_ok = _dir_ok if _dir_ok in ('胜', '平', '负') else ''
+        _direction_rows = (
+            [r for r in rows if _score_wdl(str(r[0])) == _dir_ok] if _dir_ok else list(rows)
         )
-        if not _locked_rows:
-            _locked_rows = list(rows)
-            _lock_ok = ''
+        if not _direction_rows:
+            _direction_rows = list(rows)
+            _dir_ok = ''
 
         # 三条保底席位（A 主队进球上沿 / B 客胜 / C 总进球上沿）各自独立判定，
         # 各自在排序里占一个位置。**先算席位再判「取号是否成功」**：只数归因相抵
         # 的场次取号层不接管，但席位仍须独立生效（08 女王巡游正是这种场次：
         # 只数相抵、方向由池内概率质量为负，B 路径必须留下客胜候选）。
         seats = DeepSeekAnalyzer.market_heat_premium_seats(
-            _locked_rows, probs=p, hot_scores=hot_scores, short_scores=short_scores,
+            _direction_rows, probs=p, hot_scores=hot_scores, short_scores=short_scores,
             attribution=attribution, direction=direction,
             exposure_dir=exposure_dir, profit_bias=profit_bias,
             dti=dti, dti_is_group_max=bool(dti_is_group_max),
@@ -8719,7 +9497,7 @@ class DeepSeekAnalyzer:
             _sec = seat_scores[0] if seat_scores else ''
             _sec_source = CANDIDATE_SOURCE_SEAT if _sec else ''
             if not _sec:
-                for _score in poisson_top2_scores([str(r[0]) for r in _locked_rows], p):
+                for _score in poisson_top2_scores([str(r[0]) for r in _direction_rows], p):
                     if _score:
                         _sec = _score
                         _sec_source = CANDIDATE_SOURCE_POISSON_TOP2
@@ -8741,54 +9519,43 @@ class DeepSeekAnalyzer:
             }
 
         primary = str(head[0][0])
-        # ---- 方向锁是**硬约束**：席位与正差规则都不得选出锁外比分 ----------
-        # 用户 2026-12-06 / 2026-12-09 反复要求「方向锁只收窄、不被改写」。
-        # A6 守卫（`sweep_1000_regression`）逐组检查「引擎主推是否违反已生效的锁」；
-        # ---- 市热正差直接进第一候选（用户 2026-12-09 深审 002 §3 ①）--------
-        # 8 场回代：市热 1/4 → 3/4，市短 3/4 全保留、零回退。
-        # **取法写死**：候选里均差 ≥ `POSITIVE_DIFF_PRIMARY_MIN` 的，按差值降序取最大，
-        # 同差按 IBI 降序，再同按固定次序。这条只改「谁是第一候选」，不改分数、
-        # 不新造比分、不动方向锁。
-        # **未经验证的限制**：每场只有 3 个比分的均差可用，全 31 项里有几个满足
-        # 阈值、以及该取法在全表上是否最优，本批数据无法验证 —— 记在
-        # `positive_diff_rule_unvalidated=True` 里带出去。
-        positive_diff_primary = ''
-        if isinstance(diffs, dict) and diffs:
-            def _diff_of(score: str) -> float | None:
-                try:
-                    value = diffs.get(score)
-                    return float(value) if value is not None and not isinstance(value, bool) else None
-                except (TypeError, ValueError, OverflowError):
-                    return None
+        # ---- 一级判据：IBI + Δ(理论) 与组内顺位，|Δ| 不再参与定序 ------------
+        # 用户 2026-12-10 十场复盘点名的第 2、4 条缺陷：
+        #   * 007 的第一候选是 0-2（|Δ| 4.73），压过了 0-1（|Δ| 1.55、IBI 1.30）；
+        #   * 002 的 0-0（IBI 1.26、Δ +1.26 为池内最高正偏）根本没进候选核对。
+        # 旧实现在这里有一条「市热正差 ≥ +1.00 直接进第一候选」，排序键就是 |Δ|，
+        # 那正是「|Δ| 大者优先」的落点。现在改成：
+        #   一级候选 = IBI ≥ `IBI_PRIMARY_MIN` 且 Δ ≥ `IBI_PRIMARY_DELTA_MIN`
+        #   二级候选 = 落在市热/市短头部（各自前 `HEAD_FORCE_*_N` 位）
+        # 同档内按池内理论概率降序，再按固定次序；`|Δ|` 只作展示值带出去。
+        # 这条只改「谁是第一候选」，不改分数、不新造比分、不动方向锁。
+        primary_tier = ''
 
-            def _ibi_of(score: str) -> float:
-                try:
-                    value = (ibi or {}).get(score) if isinstance(ibi, dict) else None
-                    return float(value) if value is not None and not isinstance(value, bool) else 0.0
-                except (TypeError, ValueError, OverflowError):
-                    return 0.0
+        def _tier_of(score: str) -> int:
+            if (_ibi_of(score) >= IBI_PRIMARY_MIN
+                    and (_delta_of(score) or 0.0) >= IBI_PRIMARY_DELTA_MIN):
+                return 0
+            if score in _head_force:
+                return 1
+            return 2
 
-            qualifiers = [
-                r for r in _locked_rows
-                if (_diff_of(str(r[0])) is not None
-                    and float(_diff_of(str(r[0]))) >= POSITIVE_DIFF_PRIMARY_MIN)
-            ]
-            if qualifiers:
-                # 取「差值最大」：`min` 配取负的键 = 最大的差在前；同差按 IBI 降序。
-                best = min(
-                    qualifiers,
-                    key=lambda r: (-float(_diff_of(str(r[0]))), -_ibi_of(str(r[0])),
-                                   score_sort_key(str(r[0]))),
+        if _direction_rows:
+            best = min(
+                _direction_rows,
+                key=lambda r: (_tier_of(str(r[0])), -_prob(str(r[0])),
+                               score_sort_key(str(r[0]))),
+            )
+            best_tier = _tier_of(str(best[0]))
+            if str(best[0]) != primary and best_tier < _tier_of(primary):
+                head = [best] + [r for r in head if str(r[0]) != str(best[0])]
+                primary = str(best[0])
+                primary_tier = (
+                    f'IBI ≥{IBI_PRIMARY_MIN:.2f} 且 Δ ≥{IBI_PRIMARY_DELTA_MIN:+.2f}'
+                    f'（IBI {_ibi_of(primary):.2f}／Δ {_delta_of(primary) or 0.0:+.2f}）'
+                    if best_tier == 0 else
+                    '市热/市短头部顺位强制进第一候选'
                 )
-                positive_diff_primary = str(best[0])
-                if positive_diff_primary != primary:
-                    _head_set0 = {str(r[0]) for r in head}
-                    head = [best] + [r for r in head if str(r[0]) != positive_diff_primary]
-                    primary = positive_diff_primary
-                    picked_tier = (
-                        f'市热正差 ≥{POSITIVE_DIFF_PRIMARY_MIN:+.2f} 直接进第一候选'
-                        f'（差 {float(_diff_of(primary)):+.2f}）'
-                    )
+                picked_tier = primary_tier
         _picked = [r for r in head if str(r[0]) == primary]
         if not _picked:
             _picked = [head[0]]
@@ -8806,7 +9573,7 @@ class DeepSeekAnalyzer:
         # 合并策略见 `MERGE_POLICY`：第一位永远由绞杀池 + 方向校验产出（不许用
         # λ argmax 定方向），top2 只补**第二候选位**、且只在席位没占位时补。
         # 只取尚未出现过的比分，不重复占位、不新造比分。
-        top2 = poisson_top2_scores([str(r[0]) for r in _locked_rows], p)
+        top2 = poisson_top2_scores([str(r[0]) for r in _direction_rows], p)
         top2_used = ''
         if not secondary:
             for score in top2:
@@ -8860,9 +9627,13 @@ class DeepSeekAnalyzer:
             'direction_basis': decided['basis'],
             'direction_from_counts': decided['from_counts'],
             'pick_basis': picked_tier,
-            'positive_diff_primary': positive_diff_primary,
-            # 这条规则的取法**未经全表验证**（每场只有 3 个比分的均差可用）。
-            'positive_diff_rule_unvalidated': bool(positive_diff_primary),
+            # 第一候选落在哪一档（0 = IBI+Δ 一级判据；1 = 头部顺位；2 = 其余）。
+            # `primary_tier` 是**新口径**的留痕；旧口径的 `positive_diff_primary`
+            # 与 `positive_diff_rule_unvalidated` 已删除——那两格记的是「按 |Δ|
+            # 最大取第一候选」的规则，正是 2026-12-10 复盘要废除的那条。
+            'primary_tier': (0 if primary_tier else None),
+            'primary_tier_reason': primary_tier,
+            'head_force_scores': sorted(_head_force),
             # 候选来源分开记：任何单一来源的命中数都不能代表整体命中率。
             'primary_source': CANDIDATE_SOURCE_KNOCKOUT,
             'secondary_source': secondary_source,
@@ -10843,9 +11614,15 @@ class DeepSeekAnalyzer:
                 'reason': '没有可判定的 31 全表（市均−竞彩 全缺）',
             }
         parts = DeepSeekAnalyzer.split_hot_short(rows)
+        # 组内名次与 `attribute_actual_score` / `_attribution_groups` **同一把尺子**：
+        # 一律按 `_row_prob_diff`（去水隐含概率差）。此前这里读的是展示值
+        # `diff`（原始赔率差），于是同一个比分在同一份 31 表上有两个位次——
+        # 2026-12-10 复盘的 003 就是「全列第 14 热、归因第 4 位」，010 是
+        # 「全列第 2 热、归因第 12 位」。同一比分只允许一个归属与一个位次。
         hot_rows = sorted(
             parts['hot'],
-            key=lambda r: (-float(r.get('diff') or 0.0), score_sort_key(r.get('score'))),
+            key=lambda r: (-(DeepSeekAnalyzer._row_prob_diff(r) or 0.0),
+                           score_sort_key(r.get('score'))),
         )
         hot_scores = [str(r.get('score') or '') for r in hot_rows]
         if not actual:
@@ -11895,8 +12672,8 @@ class DeepSeekAnalyzer:
     def attribute_actual_score(pack: Any, actual_score: Any = None) -> dict[str, Any]:
         """实际比分出自市短还是市热——**全仓唯一**的归因入口。
 
-        判据复用 `split_hot_short`（差 = 市均原始赔率 − 竞彩原始赔率；< 0 市短，
-        > 0 市热，= 0 边界，缺赔 missing）。这里不写第二份 `diff > 0` 判断：
+        判据复用 `split_hot_short`（去水隐含概率差；市均占比低于竞彩为市短、
+        高于为市热、相等为边界、缺赔 missing）。这里不写第二份符号判断：
         组由 `_attribution_groups` 从 `split_hot_short` 取，差由 `_raw_odds_rows`
         取，两处都是既有实现。
 

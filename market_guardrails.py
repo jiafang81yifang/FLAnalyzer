@@ -996,8 +996,38 @@ def overkill_protocol(score_deltas: Any = None, direction: str | None = None) ->
 
 
 # --------------------------------------------------------------------------- #
-# 方向契约：任何推荐集合里都不许出现第二个胜平负方向
+# 方向契约：头向唯一，允许至多一个**并行平向**
 # --------------------------------------------------------------------------- #
+#: 唯一允许作为「并行」方向的方向：平。
+#:
+#: ## 这条例外是**本项目口径**，理由如下
+#:
+#: 原注释写「理由就是规则 D-2」。D-2 已按独立复核裁决整条删除
+#: （48 组触发 / 0 组结论变化，触发条件与作用面互斥，属不可达分支），
+#: 那个理由不再成立。
+#:
+#: 现依据只有用户 v3 实现代码块里的**两行注释**（`internal/2026-12-10-attribution-rules-v3.md`
+#: 第 103 行与第 108 行，原文逐字）：
+#:
+#:     103:        # 平局具体比分少（4项具体 + 平其它），偏离度与数量需做专项平衡
+#:     108:        # 给予平局适度专项权重，防止被高项数胜/负完全淹没
+#:
+#: 从这两行出发，**本项目**得出：平在结构上只有 4 个具体比分（31 项里占 5 项，
+#: 含「平其它」），与胜/负各 13 项不可比；因此允许平在主方向之外并存，防止它
+#: 被项数压制。
+#:
+#: 「允许至多一个并行平向」是**本项目据此设计的契约**，不是用户原文的措辞。
+#: v3 规格里没有定义「并行方向」这个概念（其实现是 `draw_balance_hint` 直接把
+#: 方向判成「平」，而不是并列两个方向）。这一点必须写清，不许伪装成原文。
+#:
+#: 胜与负**不得**同时出现在推荐集里——那才是这条契约真正要拦的东西。
+PARALLEL_DIRECTION_ALLOWED = ('D',)
+
+#: 并行方向上限。**本项目口径**（见上）：平是唯一有此依据的例外，
+#: 且它是「一个方向」而非「一组方向」，所以上限是 1。
+PARALLEL_DIRECTION_MAX = 1
+
+
 def _recommendation_sets(result: dict[str, Any]) -> dict[str, list[Any]]:
     """收集结果里所有「会被下游当成可选比分池」的集合。"""
     protection = result.get('stage2_true_protection') or {}
@@ -1009,51 +1039,104 @@ def _recommendation_sets(result: dict[str, Any]) -> dict[str, list[Any]]:
     }
 
 
-def check_single_direction(
-    direction: str | None,
-    locked_scores: Any = None,
+def check_direction_contract(
+    head_direction: str | None,
+    parallel_directions: Any = None,
+    scores: Any = None,
 ) -> dict[str, Any]:
-    """校验「恰 2 条、互不相同、与 ``direction`` 同向」。
+    """校验方向契约：**头向唯一**，允许至多一个并行平向。
 
-    与引擎 ``assert_locked_contract`` 同义，但这里**返回报告**而不是抛错：
-    护栏是旁路判定，不应该把主流水线打崩；调用方读 ``ok`` 自己决定怎么处置。
-    任何越界都不静默裁剪——原样留在 ``offending`` 里。
+    ## 为什么不是「任何推荐集合里都不许出现第二个胜平负方向」
+
+    那条是用户 2026-11-26 的旧裁决。它的问题不是「过严」，而是与 31 项盘的
+    结构冲突：平只有 4 个具体比分（胜/负各 13 项），一律禁止第二方向等于让
+    项数少的平永远没有并存机会。
+
+    现依据是 v3 实现代码块第 103/108 行那两行注释（平只有 4 个具体比分、
+    需专项平衡），**本项目**据此设计出「允许至多一个并行平向」这条契约。
+    v3 规格本身没有「并行方向」这个概念（它用 `draw_balance_hint` 直接把方向
+    判成「平」），所以这里的并行语义是本项目口径，不是用户原文措辞。
+
+    **不是**已删除的规则 D-2（D-2 已整条删除，见 `TRACE_RULE_IDS`）。
+
+    这条契约本身有独立生产调用者（`evaluate_market_guardrails` → 
+    `scripts/market_guardrails_revert_control.py` 与 `scripts/full_audit.py`），
+    所以保留；但它的依据必须写成 v3 平局专项，不能留一条无出处的例外。
+
+    ## 这条契约现在拦什么
+
+    1. `head_direction` 必须恰是一个（本模块用 ``H`` / ``D`` / ``A``）；
+    2. `parallel_directions` 至多一个，且只能是 ``D``（平，
+       `PARALLEL_DIRECTION_ALLOWED`）；``H`` 与 ``A`` 同时出现即为违规——
+       那才是真正的「跨方向推荐」；
+    3. **并行平向不改 `head_direction`**：返回值里 `head_direction` 原样带出，
+       本函数从不改写它；
+    4. `scores`（若有）里每一项的方向必须落在 `{head_direction} ∪ 并行方向` 内。
+
+    与引擎 `assert_locked_contract` 同义的部分（返回报告而非抛错、越界不静默
+    裁剪）保持不变：护栏是旁路判定，不该把主流水线打崩。
     """
-    direction_text = str(direction or '')
+    head_text = str(head_direction or '')
+    parallels = [str(d) for d in (parallel_directions or []) if str(d or '').strip()]
     report: dict[str, Any] = {
         'ok': False,
-        'direction': direction_text,
-        'expected_bucket': BUCKET_OF_DIRECTION.get(direction_text, ''),
+        'head_direction': head_text,
+        'parallel_directions': parallels,
+        'expected_bucket': BUCKET_OF_DIRECTION.get(head_text, ''),
         'count': 0,
         'scores': [],
         'offending': [],
         'reasons': [],
     }
-    items = [item for item in (locked_scores or []) if isinstance(item, dict)]
+
+    if head_text not in DIRECTIONS:
+        report['reasons'].append(f'head_direction 非法: {head_text!r}')
+        return report
+
+    # ---- 并行方向：数量与取值 -------------------------------------------
+    if len(parallels) > PARALLEL_DIRECTION_MAX:
+        report['reasons'].append(
+            f'并行方向至多 {PARALLEL_DIRECTION_MAX} 个，实际 {len(parallels)} 个：{parallels}'
+        )
+    illegal = [d for d in parallels if d not in PARALLEL_DIRECTION_ALLOWED]
+    if illegal:
+        report['reasons'].append(
+            f'并行方向只允许 {list(PARALLEL_DIRECTION_ALLOWED)}，出现 {illegal}'
+        )
+    if head_text in parallels:
+        report['reasons'].append(f'并行方向 {head_text!r} 与头向相同，不应重复列出')
+
+    # ---- 推荐集合：每一项的方向必须落在允许集合内 -----------------------
+    allowed = {head_text} | set(parallels)
+    # `_score_bucket` 给的是 home/draw/away，而 `DIRECTIONS` 是 H/D/A：
+    # 两者必须换算到同一套词汇再比，否则每一项都会被判成越界。
+    _bucket_to_dir = {v: k for k, v in BUCKET_OF_DIRECTION.items()}
+    items = [item for item in (scores or []) if isinstance(item, dict)]
     report['count'] = len(items)
     report['scores'] = [_cs_key(item.get('score') or '') for item in items]
-    if direction_text not in DIRECTIONS:
-        report['reasons'].append(f'direction 非法: {direction_text!r}')
-        return report
-    if len(items) != 2:
-        report['reasons'].append(f'locked_scores 必须恰 2 条，实际 {len(items)} 条')
-    expected = BUCKET_OF_DIRECTION[direction_text]
-    seen: set[str] = set()
     for item in items:
         score = _cs_key(item.get('score') or '')
-        if score in seen:
-            report['reasons'].append(f'locked_scores 出现重复比分 {score}')
-        seen.add(score)
         bucket = _score_bucket(score)
-        if bucket != expected:
+        direction = _bucket_to_dir.get(bucket, '')
+        if not direction:
             report['offending'].append({
-                'score': score,
-                'bucket': bucket,
-                'reason': 'hedge_direction_in_locked' if bucket else 'unparsable_score',
+                'score': score, 'bucket': bucket, 'reason': 'unparsable_score',
+            })
+            continue
+        if direction not in allowed:
+            report['offending'].append({
+                'score': score, 'bucket': bucket, 'direction': direction,
+                'reason': 'cross_direction_in_recommendation',
             })
     if report['offending']:
-        report['reasons'].append('locked_scores 与 direction 不同向（禁止对冲/跨方向）')
+        report['reasons'].append(
+            f'推荐集合出现头向与并行方向之外的方向（允许 {sorted(allowed)}）'
+        )
+
     report['ok'] = not report['reasons']
+    # 契约明确：并行平向只进候选核对，不改 head_direction。这里把这句话
+    # 做成字段，供调用方与守卫直接断言。
+    report['head_direction_unchanged'] = head_text
     return report
 
 
@@ -1090,6 +1173,7 @@ def evaluate_market_guardrails(payload: Any = None) -> dict[str, Any]:
         'direction_source': '',
         'direction_changed_by': '',
         'locked_scores': [],
+        'parallel_directions': [],
         'locked_contract': {},
         'self_check': {'ok': True, 'violations': [], 'checked_notes': 0},
         'risk_flags': [],
@@ -1195,7 +1279,14 @@ def evaluate_market_guardrails(payload: Any = None) -> dict[str, Any]:
     if result['missing']:
         result['status'] = 'degraded'
 
-    contract = check_single_direction(direction, result['locked_scores'])
+    # 方向契约：头向唯一，允许至多一个并行平向（本项目口径，依据见下方常量注释）。
+    # 并行方向由调用方显式给出（`payload['parallel_directions']`），本模块
+    # 不自行推导——那是归因层的事；这里只校验它没越界。
+    _parallel = data.get('parallel_directions')
+    if not isinstance(_parallel, (list, tuple)):
+        _parallel = []
+    contract = check_direction_contract(direction, _parallel, result['locked_scores'])
+    result['parallel_directions'] = [str(d) for d in _parallel if str(d or '').strip()]
     result['locked_contract'] = contract
     # locked_scores 为空不是违规：本模块只回显并校验上游 Step6 的锁定，
     # 没有任何待校验集合时标 not_applicable，而不是给一个看起来像违规的 ok=false。
@@ -1206,7 +1297,7 @@ def evaluate_market_guardrails(payload: Any = None) -> dict[str, Any]:
     elif not contract['ok']:
         result['locked_contract']['status'] = 'violated'
         result['status'] = 'invalid'
-        result['invalid'].append({'guardrail': 'SINGLE_DIRECTION_CONTRACT', 'reason': '; '.join(contract['reasons'])})
+        result['invalid'].append({'guardrail': 'DIRECTION_CONTRACT', 'reason': '; '.join(contract['reasons'])})
     else:
         result['locked_contract']['status'] = 'ok'
 
