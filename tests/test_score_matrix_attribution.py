@@ -17,9 +17,10 @@
 ## 两把尺子分名（本文件也钉这一条）
 
 本模块的「市短/市热/缺赔」是**固定目录归属**（不看赔率）；本场「市热/市短」
-的唯一判据是 `DeepSeekAnalyzer.split_hot_short`（市均−竞彩的符号）。下面
+的唯一判据是 `DeepSeekAnalyzer.split_hot_short`（去水隐含概率差）。下面
 `test_catalog_ownership_is_not_the_odds_diff_caliber` 用一份真实的 31 表现场
-证明两者给出**不同**的分组——这不是 bug，正是它们必须分名的原因。
+证明两者给出**不同**的分组——这不是 bug，正是它们必须分名的原因：静态层负责
+矩阵分类与按矩阵过滤，动态层负责本场归属，两层并存、各司其职、互不顶替。
 """
 from __future__ import annotations
 
@@ -178,11 +179,13 @@ def test_exclude_missing_true_drops_exactly_the_nine_catalog_gaps() -> None:
     assert set(kept) == set(sma.SHORT_SCORE_TO_DIR) | set(sma.HOT_SCORE_TO_DIR)
 
 
-def test_exclude_missing_false_keeps_all_31_for_a_jingcai_pool() -> None:
-    """`exclude_missing=False` 保留全部 31 项——**竞彩候选池必须走这一支**。
+def test_exclude_missing_false_keeps_all_31_for_a_full_catalog_audit() -> None:
+    """`exclude_missing=False` 保留全部 31 项——用于**31 项全量核对**。
 
-    `胜其它 / 平其它 / 负其它` 与 6 个竞彩独有 5 球格在竞彩选号里都是合法可
-    选项，剔掉等于把 31 项砍成 22 项。
+    用户 2026-12-10 规则把默认口径定为「候选池默认排除缺赔」，所以这一支不再
+    是「竞彩候选池必须走」的路，而是「复盘逐项对账 / 排查缺赔本身」时才显式
+    放开的口径：`胜其它 / 平其它 / 负其它` 与 6 个竞彩独有 5 球格仍在返回里，
+    但那 9 项没有市场独立报价，报告必须标注是全量口径。
     """
     kept = sma.filter_scores(list(sm.THIRTY_ONE_SCORES), exclude_missing=False)
     assert len(kept) == 31
@@ -191,9 +194,9 @@ def test_exclude_missing_false_keeps_all_31_for_a_jingcai_pool() -> None:
 
 
 def test_exclude_missing_default_is_true_and_documented() -> None:
-    """默认值仍是用户原文的 `True`（不改签名），但 docstring 必须写清适用边界。"""
+    """默认排除缺赔（用户 2026-12-10 规则），docstring 必须写清放开方式。"""
     doc = sma.filter_scores.__doc__ or ''
-    assert '竞彩候选池' in doc
+    assert '默认排除缺赔' in doc
     assert 'False' in doc
     # 默认行为可观测：不传参数时那 9 项确实被剔掉。
     assert len(sma.filter_scores(list(sm.THIRTY_ONE_SCORES))) == 22

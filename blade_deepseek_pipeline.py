@@ -5188,8 +5188,9 @@ class DeepSeekAnalyzer:
     def _raw_odds_rows(pack: Any) -> list[dict[str, Any]]:
         """31 项按用户给定顺序取出 `(比分, 市均, 竞彩, 差)`。
 
-        **口径**：差 = 市均原始赔率 − 竞彩原始赔率。这是全仓唯一的「市短」
-        口径（差 < 0 即市短），`split_hot_short` 在它上面切组。
+        **口径**：差 = 市均原始赔率 − 竞彩原始赔率，**展示值口径，不参与分桶**。
+        市热/市短的判据是 `prob_diff`（去水隐含概率差，见 `_row_prob_diff`）；
+        `diff` 只用于报告里的「差 +x.xx」与既有赔率量纲阈值。
 
         取数入口就是 31 全表本身（`build_theo_mkt_31_pack` 的行），不另找一份：
         行的 `market` / `jc_odds_pct` 是概率，不能拿来相减；原始赔率由
@@ -5355,9 +5356,10 @@ class DeepSeekAnalyzer:
     def hot_short_diagnostic(pack: Any) -> dict[str, Any]:
         """市热/市短两组口径的分布读数。**只读，不改任何判据。**
 
-        为什么要有第二组：`split_hot_short` 的判据是 `市均原始赔率 − 竞彩原始赔率`，
-        而竞彩比分盘返奖率（约 65%）系统性低于境外公司（90-95%），同一项竞彩赔率
-        天然更低。只打这一组，就分不清「某项被资金压热」与「整个竞彩市场的水位差」。
+        两组的关系是「历史对照 / 现行判据」，不是「两个候选判据」：
+        `raw` 组按原始赔率差切（旧口径，仅作历史对照），`prob` 组按去水隐含
+        概率差切（**现行唯一判据**，与 `split_hot_short` 同一份）。打两组是为了
+        看出「换口径之后哪几项被判到另一侧」，不是让读者挑一个用。
 
         第二组取 31 全表里已经归一好的两列：`market`（市均，已去水归一到 100）
         与 `jc_odds_pct`（竞彩，同样归一到 100 基准）——这两列在
@@ -11895,8 +11897,8 @@ class DeepSeekAnalyzer:
     def attribute_actual_score(pack: Any, actual_score: Any = None) -> dict[str, Any]:
         """实际比分出自市短还是市热——**全仓唯一**的归因入口。
 
-        判据复用 `split_hot_short`（差 = 市均原始赔率 − 竞彩原始赔率；< 0 市短，
-        > 0 市热，= 0 边界，缺赔 missing）。这里不写第二份 `diff > 0` 判断：
+        判据复用 `split_hot_short`（去水隐含概率差；市均占比低于竞彩为市短、
+        高于为市热、相等为边界、缺赔 missing）。这里不写第二份符号判断：
         组由 `_attribution_groups` 从 `split_hot_short` 取，差由 `_raw_odds_rows`
         取，两处都是既有实现。
 
