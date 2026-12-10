@@ -43,6 +43,9 @@ MODULES = [
     # `D3_ATTACK_TOTAL_GOALS_MIN` 导 `high_scoring_hint`；不内嵌时单文件版
     # 这一路 import 直接 ModuleNotFoundError（历史上漏打包过，且被静默吞掉）。
     'score_attribution_rules',
+    # 核心判别逻辑 v3 的判别本体（方向 / 平局保护 / 分流）。渲染层按契约
+    # `import score_direction_v3` 取它；不内嵌则单文件版这一段永远「未定」。
+    'score_direction_v3',
     'market_guardrails',
     'okooo_analysis_tabs',
     'live500_board',

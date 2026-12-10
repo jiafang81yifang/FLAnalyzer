@@ -91,42 +91,49 @@ REQUIRED_V3_NAMES: tuple[str, ...] = (
     'IdentificationResult',
 )
 
-#: 胶着判定的偏离度容差。
+#: 平局保护那一节必须逐场给全的量（规范 §E 逐字）：(键名, 中文标签, v3 落点路径)。
 #:
-#: **本项目口径**：v3 原文只把 `draw_balance_hint` / `high_scoring_hint` 当入参，
-#: 没给导出规则；两处都禁止写死成常量布尔，必须由本场数据导出。这里取 `0.35`，
-#: 与 v3 判平用的 `0.35` 同一个数，不另立第二个阈值。
-DRAW_HINT_DEVIATION_TOL = 0.35
-
-#: 平局保护那一节必须逐场给全的量（规范 §E 逐字）：(键名, 中文标签)。
+#: 键名只作**内部取值标识**；真正的取值路径是第三列——它是判别模块
+#: `score_direction_v3` 在 `IdentificationResult.hints['draw_protection']` 里的真实
+#: 结构（`scarcity.N_draw` 这种写法）。本模块一个数都不算，只按表取值、渲染、
+#: 缺就写「未定」并点名。
 #:
-#: 键名是**取值契约**，与判别模块的落点逐字一致；本模块一个数都不算，
-#: 只按这张表取值、渲染、缺就写「未定」并点名。
-DRAW_PROTECTION_FIELDS: tuple[tuple[str, str], ...] = (
-    ('N_draw', 'N_draw（平局有效具体比分数）'),
-    ('N_non_draw_mean', 'N̄_non-draw（胜/负两向平均项数）'),
-    ('C_draw', 'C_draw（稀疏度补偿系数）'),
-    ('delta_wl', 'Δ_wl（胜负分歧度）'),
-    ('W_balance', 'W_balance（胶着权重）'),
-    ('S_draw_raw', 'S_draw,raw（平局原始得分）'),
-    ('B_draw', 'B_draw（均差/偏离度调整项）'),
-    ('S_draw_prot', 'S_draw,prot（受保护得分）'),
-    ('S_win', 'S_win（竞争方向·胜 得分）'),
-    ('S_loss', 'S_loss（竞争方向·负 得分）'),
-    ('G_attack', 'G_attack（进球/对攻倾向指数）'),
-    ('delta_M_draw', 'ΔM_draw（平向 hot−short 差）'),
-    ('P_hot_draw', 'P_hot｜draw（倾市热高平概率）'),
-    ('P_short_draw', 'P_short｜draw（倾市短低平概率）'),
+#: 本模块**不定义**任何阈值：C_draw / W_balance / S_draw,prot / P_hot|draw 的
+#: 全部参数与判定都在 v3 里（`ALPHA_DRAW_SCARCITY` / `TAU_BALANCE` /
+#: `BETA_DRAW_PROTECT` / `GAMMA1_ATTACK` / `GAMMA2_DM_DRAW`），
+#: 渲染层只回显 `hints['draw_protection']['params']`。
+DRAW_PROTECTION_FIELDS: tuple[tuple[str, str, str], ...] = (
+    ('N_draw', 'N_draw（平局有效具体比分数）', 'scarcity.n_draw'),
+    ('N_non_draw_mean', 'N̄_non-draw（胜/负两向平均项数）', 'scarcity.n_bar_non_draw'),
+    ('C_draw', 'C_draw（稀疏度补偿系数）', 'scarcity.c_draw'),
+    ('delta_wl', 'Δ_wl（胜负分歧度）', 'balance.delta_wl'),
+    ('W_balance', 'W_balance（胶着权重）', 'balance.w_balance'),
+    ('S_draw_raw', 'S_draw,raw（平局原始得分）', 'protected.s_draw_raw'),
+    ('B_draw', 'B_draw（均差/偏离度调整项）', 'protected.b_draw'),
+    ('S_draw_prot', 'S_draw,prot（受保护得分）', 'protected.s_draw_prot'),
+    ('S_win', 'S_win（竞争方向·胜 得分）', 'competing.s_win'),
+    ('S_loss', 'S_loss（竞争方向·负 得分）', 'competing.s_loss'),
+    ('G_attack', 'G_attack（进球/对攻倾向指数）', 'g_attack.g_attack'),
+    ('delta_M_draw', 'ΔM_draw（平向 hot−short 差）', 'split.d_m_draw'),
+    ('P_hot_draw', 'P_hot｜draw（倾市热高平概率）', 'split.p_hot_draw'),
+    ('P_short_draw', 'P_short｜draw（倾市短低平概率）', 'split.p_short_draw'),
 )
 
-#: 四个标定参数：(键名, 中文标签)。**本模块不写死任何数值**——
-#: α/τ/β/γ1/γ2 由标定脚本产出并由判别模块带出，缺就写「未定」。
+#: 标定参数：(键名, 中文标签)。**本模块不写死任何数值**——
+#: α/τ/β/γ1/γ2 由 v3 的标定脚本产出，经 `hints['draw_protection']['params']`
+#: 带出；缺就写「未定」。
 DRAW_PARAM_FIELDS: tuple[tuple[str, str], ...] = (
     ('alpha', 'α（稀疏度补偿强度）'),
     ('tau', 'τ（胶着带宽）'),
     ('beta', 'β（保护增益）'),
     ('gamma1', 'γ1（G_attack 敏感度）'),
     ('gamma2', 'γ2（ΔM_draw 敏感度）'),
+)
+
+#: `identify_direction_and_matrix` 的**必填入参**（v3 签名，无默认值）。
+#: 渲染层按这个顺序与名字调用；任何一项缺失就不调用，整段标未定。
+V3_CALL_ARGS: tuple[str, ...] = (
+    'dir_metrics', 'short_matrix', 'hot_matrix', 'lam_home', 'lam_away',
 )
 
 
@@ -217,41 +224,20 @@ def direction_metrics(rows: Any) -> dict[str, Any]:
     return {'metrics': metrics, 'priced': priced, 'unpriced': unpriced, 'missing': missing}
 
 
-def draw_balance_hint(metrics: dict[str, dict[str, float]]) -> bool:
-    """由本场数据导出 `draw_balance_hint`（本项目口径，见 `DRAW_HINT_DEVIATION_TOL`）。
-
-    胜负两侧偏离度之差不超过容差 ⇒ 视为胶着。任一方向缺失返回 False：
-    缺数据不是「胶着」的证据。
-    """
-    win = metrics.get('胜')
-    lose = metrics.get('负')
-    if not isinstance(win, dict) or not isinstance(lose, dict):
-        return False
-    return abs(float(win['deviation']) - float(lose['deviation'])) <= DRAW_HINT_DEVIATION_TOL
-
-
-def high_scoring_hint(lam_home: Any, lam_away: Any) -> bool | None:
-    """由本场期望总进球导出 `high_scoring_hint`（本项目口径）。
-
-    阈值复用 `score_attribution_rules.D3_ATTACK_TOTAL_GOALS_MIN`，不新造一个数；
-    λ 缺失返回 False（没有 λ 就没有「高进攻」的证据）。
-
-    **返回 None 表示「算不出来」，不是 False**：阈值来源模块不在（单文件版漏打包
-    过 `score_attribution_rules`）时，这里不猜、不回落任何数字，由调用方把整段
-    标成未定并点名缺件。
-    """
-    home = _finite(lam_home)
-    away = _finite(lam_away)
-    if home is None or away is None:
-        return False
-    try:
-        import score_attribution_rules as rules
-    except ModuleNotFoundError:
-        return None
-    threshold = _finite(getattr(rules, 'D3_ATTACK_TOTAL_GOALS_MIN', None))
-    if threshold is None:
-        return None
-    return (home + away) >= threshold
+#: 本渲染层**不导出**任何 hint，也不持有任何阈值。
+#:
+#: 曾经这里有两个函数 `draw_balance_hint()` / `high_scoring_hint()`，各自带一个
+#: 写死的阈值。那是渲染层自己造的第二套口径，与「不许写死成常量布尔，必须由本场
+#: 数据导出」直接冲突，已整体删除（含那个 0.35 常量与「与 v3 同一个数」的注解——
+#: 渲染层不该有自己对阈值的判断依据）。
+#:
+#: 现在的唯一来源是判别模块自己：
+#: `score_direction_v3.derive_draw_balance_hint()` / `derive_high_scoring_hint()`，
+#: 两条阈值的取值与标定分布都写在该模块的常量注释里；`identify_direction_and_matrix()`
+#: 也**不再收这两个布尔**，改收 `lam_home` / `lam_away`，由模块内部算 `G_attack`
+#: 与 `P_hot|draw`。
+#:
+#: 渲染层只读 `res.hints['draw_protection']` 里模块算好的数，一个阈值都不重复定义。
 
 
 def _draw_rows(rows: Any) -> dict[str, dict[str, Any]]:
@@ -276,40 +262,54 @@ def _draw_rows(rows: Any) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _dig(block: Any, path: str) -> Any:
+    """按 `'scarcity.c_draw'` 这种点路径取值；任一层缺失返回 None。"""
+    node: Any = block
+    for part in path.split('.'):
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    return node
+
+
 def _draw_protection(res: Any) -> dict[str, Any]:
-    """平局保护的 14 个量：**只读判别模块的返回值**，本层不实现这套数学。
+    """平局保护的 14 个量：**全部从 v3 的返回值里取**，本层不实现这套数学。
 
-    取值口的契约（优先级自上而下）：
+    取值口是 `res.hints['draw_protection']`——`score_direction_v3._compute_draw_protection`
+    的真实落点。逐项路径见 `DRAW_PROTECTION_FIELDS` 第三列。
 
-    1. `res.draw_protection` 字典（判别模块的落点），键名与
-       `DRAW_PROTECTION_FIELDS` 逐字一致；参数 α/τ/β/γ1/γ2 放在同一个字典的
-       `params` 子字典里；
-    2. `res` 上的同名属性（模块直接把量铺在结果对象上时的形状）。
+    两个例外（v3 没把它们放进 `hints`）：
+        * `S_win` / `S_loss` 取自 `res.direction_assessments[方向]['score_for_direction']`，
+          那是 v3 `_build_direction_profile` 的产出，正是竞争方向得分。
 
-    两处都没有、或某个量不是有限数（NaN / inf / 非数）→ 该量记 `None`，
-    报告渲染「未定」并点名缺哪一个。**不补 0、不猜、不写默认值**，
-    也不在本层定义 α/τ/β/γ1/γ2 的任何数值——四个参数由标定脚本产出。
+    缺项或非有限数（NaN / inf / 非数）→ 该量记 `None`，报告渲染「未定」并点名。
+    **不补 0、不猜、不写默认值**；α/τ/β/γ1/γ2 只从 `hints['draw_protection']['params']`
+    回显，本模块不定义任何数值。
 
-    返回 `{values, params, missing, split, split_basis}`。
+    返回 `{values, params, missing, param_missing, split, split_basis, formulas}`。
     """
-    block: dict[str, Any] = {}
-    raw_block = getattr(res, 'draw_protection', None)
-    if isinstance(raw_block, dict):
-        block = dict(raw_block)
-    # 两种落点都认：量直接铺在 `draw_protection` 上，或包一层 `values` 子字典。
-    # 判别模块的落点形状在本条分支里还没定稿，渲染层按两种读，避免形状一变
-    # 整节塌成「未定」。
-    nested = block.get('values')
-    if isinstance(nested, dict):
-        block = {**block, **nested}
+    hints = getattr(res, 'hints', None)
+    block = hints.get('draw_protection') if isinstance(hints, dict) else {}
+    if not isinstance(block, dict):
+        block = {}
     params = block.get('params') if isinstance(block.get('params'), dict) else {}
+    assessments = getattr(res, 'direction_assessments', None)
+    if not isinstance(assessments, dict):
+        assessments = {}
+
+    def _competing(direction: str) -> Any:
+        entry = assessments.get(direction)
+        return entry.get('score_for_direction') if isinstance(entry, dict) else None
 
     values: dict[str, float | None] = {}
     missing: list[str] = []
-    for key, label in DRAW_PROTECTION_FIELDS:
-        raw = block.get(key)
-        if raw is None:
-            raw = getattr(res, key, None)
+    for key, label, path in DRAW_PROTECTION_FIELDS:
+        if path == 'competing.s_win':
+            raw = _competing('胜')
+        elif path == 'competing.s_loss':
+            raw = _competing('负')
+        else:
+            raw = _dig(block, path)
         number = _finite(raw)
         values[key] = number
         if number is None:
@@ -331,33 +331,44 @@ def _draw_protection(res: Any) -> dict[str, Any]:
         'param_missing': param_missing,
         'split': split,
         'split_basis': split_basis,
+        # 口径说明由 v3 带出（B_draw 是本项目口径，不是原文）；渲染层只转述。
+        'formulas': {k: block.get(k) for k in ('b_draw_formula',) if block.get(k)},
     }
 
 
 def _split_from_probability(p_hot: float | None, res: Any) -> tuple[dict[str, Any], str]:
-    """`P_hot|draw` → 分流结论。阈值 0.5 是规范原文（`≥ 0.5` 取市热高平）。
+    """分流结论**直接读 v3 的判定**（`split.prefer` / `split.high_draw`），不自己比阈值。
 
-    概率缺失时**不猜**：若判别模块另给了 `draw_sub_pool`，如实转述它并标明
-    「概率未形成，按模块给的分组转述」；两者都没有就写未定。
+    `P_hot|draw ≥ 0.5` 这条界线在 v3 的 `derive_draw_split` 里，渲染层只转述它的
+    `prefer` 字符串。自己再比一次 0.5 就是第二套阈值判断——两边一旦分叉，同一场
+    会出现两个分流结论。
+
+    概率与 v3 判定都缺失时**不猜**：模块给了 `draw_sub_pool` 就转述并标明
+    「概率未形成」，两者都没有写未定。
     """
+    hints = getattr(res, 'hints', None)
+    block = hints.get('draw_protection') if isinstance(hints, dict) else {}
+    split_block = block.get('split') if isinstance(block, dict) else {}
+    split_block = split_block if isinstance(split_block, dict) else {}
+    prefer = str(split_block.get('prefer') or '')
+    high = split_block.get('high_draw')
     pool = getattr(res, 'draw_sub_pool', None)
     pool_list = [str(s) for s in pool] if isinstance(pool, (list, tuple)) else []
-    if p_hot is not None:
-        if p_hot >= 0.5:
-            label = '市热高平'
-            scores = ['2-2', '3-3']
-            basis = f'P_hot｜draw={p_hot:.4f} ≥ 0.5（规范阈值），倾向市热高平'
-        else:
-            label = '市短低平'
-            scores = ['0-0', '1-1']
-            basis = f'P_hot｜draw={p_hot:.4f} < 0.5（规范阈值），倾向市短低平'
+
+    if p_hot is not None and isinstance(high, bool):
+        scores = ['2-2', '3-3'] if high else ['0-0', '1-1']
+        label = '市热高平' if high else '市短低平'
+        basis = (
+            f'P_hot｜draw={p_hot:.4f} → {"≥" if high else "<"} 0.5'
+            f'（v3 derive_draw_split 判定：{prefer or label}）'
+        )
         if pool_list and set(pool_list) != set(scores):
-            basis += f'｜注意：模块 draw_sub_pool={pool_list} 与概率结论不一致，按概率口径出结论'
+            basis += f'｜注意：模块 draw_sub_pool={pool_list} 与 v3 分流判定不一致'
         return {'pool': scores, 'label': label}, basis
     if pool_list:
         low = set(pool_list) == {'0-0', '1-1'}
-        high = set(pool_list) == {'2-2', '3-3'}
-        label = '市短低平' if low else ('市热高平' if high else '未定')
+        high_pool = set(pool_list) == {'2-2', '3-3'}
+        label = '市短低平' if low else ('市热高平' if high_pool else '未定')
         return (
             {'pool': pool_list, 'label': label},
             f'P_hot｜draw 未形成，按模块 draw_sub_pool={pool_list} 转述',
@@ -510,7 +521,7 @@ def _protection_rows(protection: dict[str, Any]) -> list[list[str]]:
     values = protection['values']
     missing = set(protection['missing'])
     rows: list[list[str]] = []
-    for key, label in DRAW_PROTECTION_FIELDS:
+    for key, label, _path in DRAW_PROTECTION_FIELDS:
         if key in ('G_attack', 'delta_M_draw', 'P_hot_draw', 'P_short_draw'):
             continue
         rows.append([label, _cell(values.get(key), label in missing), _unit_of(key)])
@@ -550,21 +561,30 @@ def _draw_split_table(protection: dict[str, Any], direction: str) -> list[str]:
     values = protection['values']
     missing = set(protection['missing'])
     rows: list[list[str]] = []
-    for key, label in DRAW_PROTECTION_FIELDS:
+    for key, label, _path in DRAW_PROTECTION_FIELDS:
         if key not in ('G_attack', 'delta_M_draw', 'P_hot_draw', 'P_short_draw'):
             continue
         rows.append([label, _cell(values.get(key), label in missing), _unit_of(key)])
     split = protection['split']
-    if direction != '平':
-        conclusion = f'不启动（本场方向={direction or "未定"}，平局分流只在方向=平时启动）'
+    # v3 无论方向是不是平都会算 `P_hot|draw`（它在定方向之后、落比分之前）。
+    # 所以概率**照实输出**；只在方向上说明「这一档不用于落比分」——写「不启动」
+    # 却同时印着概率，是同一条消息里自相矛盾。
+    #
+    # 结论格只放**结论本身**（用户点名要的那一格），依据与推导放表外一行：
+    # 长句塞进表格会把整张表撑到两倍宽，读者反而看不出哪一格是结论。
+    if direction in ('未定', ''):
+        conclusion = '未定（本场方向未定）'
     else:
         conclusion = (
-            f"{split['label']}｜候选 "
-            + (' / '.join(split['pool']) if split['pool'] else '未定')
-            + f"｜依据 {protection['split_basis']}"
+            split['label']
+            + '｜' + (' / '.join(split['pool']) if split['pool'] else '未定')
         )
+        if direction != '平':
+            conclusion += f'（本场方向={direction}，不用于落比分）'
     rows.append(['分流结论', conclusion, '—'])
-    return _grid(['量', '取值', '单位'], rows, ['left', 'left', 'left'])
+    lines = _grid(['量', '取值', '单位'], rows, ['left', 'left', 'left'])
+    lines.append(' 分流依据：' + protection['split_basis'])
+    return lines
 
 
 def _cell(value: float | None, missing: bool) -> str:
@@ -622,20 +642,23 @@ def _overtake_verdict(direction: str, prot: float | None,
 def _structure_label(profile: Any, deviation: float | None) -> str:
     """规则一的结构标签：**直接读 v3 的 `direction_profile`**，不另判一遍。
 
-    v3 的 `_build_direction_profile` 已经把「偏离度低于/高于三向均值」写进
-    `direction_profile`（`偏离度低于均值(定价相对稳健)` /
-    `偏离度高于均值(折让/分歧更强)`）。报告只做词面映射：
+    v3 的 `_build_direction_profile` 对胜/负分支把「偏离度低于/高于三向均值」写进
+    `direction_profile`，平分支走的是另一条支路（少比分专项，不参与偏离度分档）。
+    所以这里按方向分开映射：
 
-        低于均值 → 偏离小、结构稳
-        高于均值 → 折让/偏离大、结构分化
-        居中     → 偏离居中、结构中性
+        胜/负 · 低于均值 → 偏离小、结构稳
+        胜/负 · 高于均值 → 折让/偏离大、结构分化
+        胜/负 · 居中     → 偏离居中、结构中性
+        平               → 平局少比分专项（v3 平向独立分支，不做偏离度分档）
 
-    理由：阈值与比较对象都在 v3 里，渲染层再算一遍就是第二套判别逻辑——两边
-    一旦分叉，同一场比赛的「结构稳/分化」会有两个答案。
+    阈值与比较对象都在 v3 里，渲染层再算一遍就是第二套判别逻辑——两边一旦分叉，
+    同一场比赛的「结构稳/分化」会有两个答案。
     """
     if deviation is None:
         return '未定（该方向无有价项）'
     text = str(profile or '')
+    if '平局少比分专项' in text:
+        return '平局少比分专项（v3 平向独立分支，不做偏离度分档）'
     if '偏离度低于均值' in text:
         return '偏离小、结构稳'
     if '偏离度高于均值' in text:
@@ -799,7 +822,9 @@ def _final_lines(res: Any, facts: dict[str, Any], landed: dict[str, Any],
         ['静态基线层名',
          f'{matrix}（本场归属矩阵）' if matrix in ('市短', '市热') else '未定',
          '静态目录归属，与本场归属分列'],
-        ['方向判定', direction, str(getattr(res, 'direction_reason', '') or '')[:60]],
+        # 方向理由已经在「联合规则一后定方向」那一行给过全文（同一信息只出现一次），
+        # 这里只留结论本身——长句塞进表格会把整张表撑宽。
+        ['方向判定', direction, '见上「联合规则一后定方向」'],
         ['矩阵覆盖率', f'{covered}/{TOTAL_DIRECTORY_SCORES} = {coverage:.4f}',
          '市短{}/市热{}/同价{}/缺赔{}'.format(
              len(short_set), len(hot_set), len(facts['parts']['edge']), missing_n)],
@@ -866,33 +891,39 @@ def build_match_discrimination_block(
         degraded.append(str(exc))
 
     res: Any = None
-    scoring: bool | None = None
-    if v3 is not None and not facts['missing']:
-        scoring = high_scoring_hint(facts['lam_home'], facts['lam_away'])
-        if scoring is None:
-            # 阈值来源模块不在（单文件版曾漏打包 `score_attribution_rules`）。
-            # 这个 hint 是 v3 的入参，缺它就不能假装算过——整段标未定并点名。
-            degraded.append(
-                'high_scoring_hint 无法导出：缺 score_attribution_rules 的 '
-                'D3_ATTACK_TOTAL_GOALS_MIN（阈值不在这里写默认值）'
-            )
-            v3 = None
     if v3 is not None and not facts['missing']:
         try:
+            # v3 的签名是**五个必填位置参数**：dir_metrics / short_matrix /
+            # hot_matrix / lam_home / lam_away。两个布尔 hint 参数已被 v3 删除
+            # （平局保护改连续数学），渲染层不再导出任何 hint。
+            #
+            # λ 缺失时**照样调用**：v3 会把「平局这一臂」判为不可评估，方向仍由
+            # 胜/负两臂定出并标 degraded（见 v3 `identify_direction_and_matrix`
+            # 的注释）。在这里提前短路会让 λ 缺失的场次连胜负方向都拿不到。
             res = v3.identify_direction_and_matrix(
-                dir_metrics=facts['metrics'],
-                short_matrix=facts['short_by_dir'],
-                hot_matrix=facts['hot_by_dir'],
-                draw_balance_hint=draw_balance_hint(facts['metrics']),
-                high_scoring_hint=bool(scoring),
+                facts['metrics'],
+                facts['short_by_dir'],
+                facts['hot_by_dir'],
+                facts['lam_home'],
+                facts['lam_away'],
             )
         except (KeyError, TypeError, ValueError) as exc:  # v3 显式拒绝这组输入
             degraded.append(f'v3 拒绝本场输入：{type(exc).__name__}: {exc}')
             res = None
         else:
             if str(getattr(res, 'predicted_direction', '') or '') not in DIRECTIONS:
-                degraded.append('v3 判定为未定（本场分组或指标不满足判别条件）')
+                # v3 给了明确理由（指标缺失 / 零信息短路），逐条转述，不自己编一句。
+                reason = str(getattr(res, 'direction_reason', '') or '').strip()
+                if reason:
+                    degraded.append(reason)
+                for item in (getattr(res, 'missing', None) or []):
+                    degraded.append(str(item))
                 res = None
+            elif getattr(res, 'degraded', False):
+                # 方向给出来了，但某一条臂没参与比较（例如 λ 缺失 → 平局臂不可评估）。
+                # 照样出数，同时把 v3 的 missing 如实带到段里。
+                for item in (getattr(res, 'missing', None) or []):
+                    degraded.append(f'v3 标注未参与：{item}')
 
     if res is None:
         degraded.extend(facts['missing'])
@@ -917,6 +948,9 @@ def build_match_discrimination_block(
         body.extend(_rule_two_lines(comparison, res))
         body.extend(_reverse_lines(res))
         body.extend(_final_lines(res, facts, landed, actual))
+        if degraded:
+            # v3 判出的方向可用，但它的 missing 必须如实到段（不许静默吞掉）。
+            body.append(' 未参与项：' + '；'.join(dict.fromkeys(degraded)))
 
     lines.extend(body)
     if indent:
