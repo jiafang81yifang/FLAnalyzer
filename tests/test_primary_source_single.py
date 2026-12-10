@@ -49,8 +49,63 @@ FID = '1328189'
 # --------------------------------------------------------------------------- #
 # 共用夹具：一条带完整六盘口/31 表的记录 + 真实 emit 入口
 # --------------------------------------------------------------------------- #
-def _record(*, lam: bool = True) -> dict[str, Any]:
-    """一条能走完阶段2的记录。字段形状照 `tests/test_always_send_policy.py`。"""
+def _record(*, lam: bool = True, attribution_head: str = '') -> dict[str, Any]:
+    """一条能走完阶段2的记录。字段形状照 `tests/test_always_send_policy.py`。
+
+    ## `attribution_head`
+
+    2026-12-09 起候选池**先按只数归因方向收窄、再跑五刀**，而第一刀是「斩杀
+    `max_exposure_dir` 那一向的全部比分」。本文的敞口固定为 `home`（那条
+    反例用例 `test_predicted_result_comes_from_the_engine_not_from_poisson` 依赖它
+    把引擎压到「平」），而原始 `jc_score_odds` 在去水口径下把归因头向算成「胜」
+    —— 两者同向，收窄后的池会被第一刀整批斩掉，引擎给不出结论（收成「未形成」），
+    端到端断言因此失去可观察对象。
+
+    传 `attribution_head='负'` 时用 #133 的 `devig_fixtures` 在**概率空间**里重算
+    竞彩列（市热点名项 = 负向、市短点名项 = 正向），于是归因头向落在「负」、
+    与敞口 `home` 不撞车，池能活到五刀之后。**必须传全精度赔率**：取整会破坏
+    「边界项两侧概率逐位相等」这条性质，20 个边界项会被划到某一侧。
+    """
+    jc_scores = {
+        '1-0': 16.0, '2-0': 19.0, '2-1': 10.5, '3-0': 28.0, '3-1': 16.5,
+        '3-2': 17.5, '4-0': 55.0, '4-1': 33.0, '4-2': 34.0, '5-0': 81.0,
+        '5-1': 71.0, '5-2': 89.0, '胜其它': 46.0,
+        '0-0': 19.0, '1-1': 8.5, '2-2': 10.0, '3-3': 22.0, '平其它': 73.0,
+        '0-1': 13.0, '0-2': 15.0, '0-3': 22.0, '0-4': 38.0, '0-5': 61.0,
+        '1-2': 9.5, '1-3': 13.8, '1-4': 25.0, '1-5': 45.0, '2-3': 15.2,
+        '2-4': 27.5, '2-5': 53.0, '负其它': 42.0,
+    }
+    if attribution_head:
+        import devig_fixtures
+
+        market = {
+            '1-0': 15.0, '2-0': 18.0, '2-1': 10.0, '3-0': 27.0, '3-1': 16.0,
+            '3-2': 17.0, '4-0': 54.0, '4-1': 32.0, '4-2': 33.0, '5-0': 80.0,
+            '5-1': 70.0, '5-2': 88.0, '胜其它': 47.0,
+            '0-0': 18.0, '1-1': 8.0, '2-2': 9.7, '3-3': 21.0, '平其它': 72.0,
+            '0-1': 12.8, '0-2': 14.6, '0-3': 21.0, '0-4': 37.0, '0-5': 60.0,
+            '1-2': 9.1, '1-3': 13.3, '1-4': 24.0, '1-5': 44.0, '2-3': 14.8,
+            '2-4': 26.9, '2-5': 52.0, '负其它': 41.0,
+        }
+        assert attribution_head == '负', '本夹具只备了「负」这一档的市热/市短点名项'
+        built = devig_fixtures.build(
+            DSA, list(pipe_mod.JCZQ_ALL_OPTIONS),
+            hot=['0-1', '0-2', '1-2', '0-3', '1-3', '2-3'],
+            short=['1-0', '2-0', '2-1', '3-1', '3-0'],
+            market=market,
+        )
+        jc_scores = {r['score']: float(r['jc_odds_raw']) for r in built['rows']}
+        # 构造完就断言归因头向：口径再变时在这里响亮失败，而不是让端到端断言
+        # 红成「引擎没给结论」这种误导形态。
+        parts = DSA.split_hot_short(DSA._raw_odds_rows(built))
+        attr = DSA.count_attribution(
+            DSA.three_way_counts([str(r['score']) for r in parts['hot']]),
+            DSA.three_way_counts([str(r['score']) for r in parts['short']]),
+        )
+        decided = DSA.attribution_direction(attr, [str(r['score']) for r in parts['hot']], None)
+        assert decided['direction'] == attribution_head, (
+            f'夹具归因头向 {decided["direction"]!r} ≠ 本意 {attribution_head!r}；判据或夹具口径变了'
+        )
     rec: dict[str, Any] = {
         'id': FID,
         'okooo_match_id': FID,
@@ -84,15 +139,7 @@ def _record(*, lam: bool = True) -> dict[str, Any]:
             '1-2': 9.1, '1-3': 13.3, '1-4': 24.0, '1-5': 44.0, '2-3': 14.8,
             '2-4': 26.9, '2-5': 52.0, '负其它': 41.0,
         },
-        'jc_score_odds': {
-            '1-0': 16.0, '2-0': 19.0, '2-1': 10.5, '3-0': 28.0, '3-1': 16.5,
-            '3-2': 17.5, '4-0': 55.0, '4-1': 33.0, '4-2': 34.0, '5-0': 81.0,
-            '5-1': 71.0, '5-2': 89.0, '胜其它': 46.0,
-            '0-0': 19.0, '1-1': 8.5, '2-2': 10.0, '3-3': 22.0, '平其它': 73.0,
-            '0-1': 13.0, '0-2': 15.0, '0-3': 22.0, '0-4': 38.0, '0-5': 61.0,
-            '1-2': 9.5, '1-3': 13.8, '1-4': 25.0, '1-5': 45.0, '2-3': 15.2,
-            '2-4': 27.5, '2-5': 53.0, '负其它': 42.0,
-        },
+        'jc_score_odds': jc_scores,
         'six_market_mobile': {
             'asian_handicap': -0.5,
             'ou_line': 2.5,
@@ -185,7 +232,10 @@ POISONED_BODY = (
 
 def test_fake_scores_in_model_body_never_reach_the_record(monkeypatch, tmp_path) -> None:
     """引擎给 0-0 / 次选，正文写 `①1.18-4.50 ②2026-12-07` → 落盘仍是引擎那份。"""
-    rec = _record()
+    # `attribution_head='负'`：见 `_record` 的同名参数。本文的敞口是 `home`，
+    # 而归因方向若也是「胜」，第一刀会把收窄后的池整批斩掉、引擎给不出比分，
+    # 「落盘 = 引擎那份」就没有可观察对象。改用「负」头向的 31 表后两者不撞车。
+    rec = _record(attribution_head='负')
     # emit 会从 history 重建 bundle（重建路径自己跑引擎），所以「引擎结论」
     # 以**落盘 bundle 里那一份**为准，不以这里手工跑的那份为准。
     saved, _lines, _sent = _run_emit(monkeypatch, tmp_path, rec, POISONED_BODY)
@@ -361,7 +411,10 @@ def test_emit_writes_predicted_result_from_the_engine(monkeypatch, tmp_path) -> 
       2. 它**不得**等于泊松 argmax「胜」（否则就是被泊松顶替了）；
       3. 正文「终极主推赛果」与「赛果方向」必须同向（r16 三格同源）。
     """
-    rec = _record()
+    # `attribution_head='负'`：同上一条，避免归因方向与敞口 `home` 撞车。
+    # 这条用例的关键判据是「`predicted_result` ≠ 泊松 argmax 胜」，方向取「负」
+    # 反而更贴题（负 ≠ 胜）。
+    rec = _record(attribution_head='负')
     rec['prob_dict'] = dict(DIRECTION_REPRO_PROBS)
     # 只留一个空的方向字段，确保落盘值必须由本流程算出。
     rec['predicted_result'] = ''

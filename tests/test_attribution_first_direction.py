@@ -70,32 +70,112 @@ MARKET = {
 }
 
 
-def _pack(hot: list[str], short: list[str], *,
-          hot_step: float = 0.4, short_step: float = 0.4,
-          priced: bool = True) -> dict[str, Any]:
-    """按「哪些项市热 / 哪些项市短」反算竞彩，走生产同一个 31 全表构建器。
+#: 市热/市短判据的**质量转移比例**：把 `ratio × min(市热质量, 市短质量)` 从市热侧
+#: 搬到市短侧。取 0.3 时两侧概率系数都在 [0.7, 1.3] 内，既够大到远超 `_DIFF_EPS`
+#: （1e-9），又不会把任何一项推到赔率 ≤ 1。
+_SHIFT_RATIO = 0.3
 
-    判据只有一份：市热 = 市均 − 竞彩 > 0，市短 = < 0（`split_hot_short`）。
+
+def _pack(hot: list[str], short: list[str], *,
+          priced: bool = True,
+          market: dict[str, float] | None = None) -> dict[str, Any]:
+    """在**隐含概率空间**里构造 31 全表，使 `split_hot_short` 恰好给出本意的三组。
+
+    ## 为什么不能按赔率加减
+
+    #133 起市热/市短的唯一判据是**去水隐含概率差**（`_row_prob_diff`）：两侧各自
+    把 `1/odds` 按同一批有价行归一到 100 再相减。于是「竞彩 = 市均 − 0.4×序号」
+    这种原始赔率差的写法**不守恒**：只要有一项被扰动，两个归一总量就不相等，
+    没被点名的那批会整体偏向同一侧（实测本意 3 只市热 / 5 只市短，被划成
+    3 只市热 / 26 只市短，归因侧因此翻转）。
+
+    ## 正确的造法：按概率质量做**零和**转移
+
+    设市均侧归一概率 `p`，把 `k = ratio × min(Σp_热, Σp_短)` 的质量从市热侧搬到
+    市短侧：
+
+        q_i = p_i · (1 − k/Σp_热)   对市热点名项
+        q_i = p_i · (1 + k/Σp_短)   对市短点名项
+        q_i = p_i                   其余项
+
+    于是 `Σq = Σp = 1`，**没点名**的项两侧概率逐位相等 ⇒ 边界；市热点名项
+    `p_i > q_i` ⇒ 市热；市短点名项 `p_i < q_i` ⇒ 市短。三方同时精确成立。
+
+    ## 构造完必须断言
+
+    这里直接比对 `split_hot_short` 的实际分组与本意。将来判据再变（例如改成
+    去水前的原始赔率差、或换一种归一），**夹具会先响**，而不是让下游断言红成
+    「方向不对」这种误导性形态。
+
     `priced=False` 时不给竞彩报价 —— 那是**缺源**（一只都算不出来），
-    与「算了就是空」是两件事。
+    与「算出来就是空」是两件事。
     """
-    market = dict(MARKET)
-    edge = [s for s in market if s not in set(hot) | set(short)]
+    market = dict(market or MARKET)
+    assert set(market) == set(pipe.JCZQ_ALL_OPTIONS), (
+        f'市均表必须覆盖全部 31 项；缺 {sorted(set(pipe.JCZQ_ALL_OPTIONS) - set(market))}'
+    )
     assert not (set(hot) & set(short)), '同一项不能既是市热又是市短'
+    hot = list(hot)
+    short = list(short)
+    named = set(hot) | set(short)
+    edge = [s for s in market if s not in named]
+
     jc: dict[str, float] = {}
     if priced:
-        jc = dict(market)
-        for index, score in enumerate(hot):
-            jc[score] = round(market[score] - hot_step * (index + 1), 2)
-        for index, score in enumerate(short):
-            jc[score] = round(market[score] + short_step * (index + 1), 2)
-        for score in edge:
-            jc[score] = market[score]
-    return DSA.build_theo_mkt_31_pack(
+        p = {s: 1.0 / market[s] for s in market}
+        total = sum(p.values())
+        p = {s: v / total for s, v in p.items()}
+        if hot and short:
+            mass_hot = sum(p[s] for s in hot)
+            mass_short = sum(p[s] for s in short)
+            k = _SHIFT_RATIO * min(mass_hot, mass_short)
+            alpha = k / mass_hot
+            beta = k / mass_short
+            q = dict(p)
+            for s in hot:
+                q[s] = p[s] * (1.0 - alpha)
+            for s in short:
+                q[s] = p[s] * (1.0 + beta)
+        elif hot or short:
+            # 去水口径下这是**数学上不可达**的输入：两侧分别归一到 1，故
+            # `Σ(a_i − b_i) = 0`，不可能一侧全为正而另一侧为空。真要走这条分支，
+            # 必须由调用方直接给 `split_hot_short` 的结果（见
+            # `test_short_side_empty_falls_to_hot_attribution_and_hot_head`）。
+            raise AssertionError(
+                '去水口径下「只有市热」或「只有市短」的 31 表不存在：'
+                f'本调用给出 市热 {len(hot)} 项 / 市短 {len(short)} 项'
+            )
+        else:
+            # 两侧都空 = 整列同价（31 项全边界）。这是去水口径下**唯一**合法的
+            # 「两套分布全空」构造，对应「这一场两家报价形状完全相同」。
+            q = dict(p)
+        assert abs(sum(q.values()) - 1.0) < 1e-12, sum(q.values())
+        assert all(0.0 < v < 1.0 for v in q.values()), q
+        jc = {s: 1.0 / q[s] for s in market}
+
+    pack = DSA.build_theo_mkt_31_pack(
         [], jc_score_odds=jc, extra_market_odds=market,
         lam_home=1.45, lam_away=1.10,
         market_provenance={k: 'desktop_cs' for k in market},
     )
+    if priced:
+        # **响亮失败点**：口径一变，这里先红，而不是让下游的「方向不对」误导排查。
+        parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
+        got_hot = sorted(str(r['score']) for r in parts['hot'])
+        got_short = sorted(str(r['score']) for r in parts['short'])
+        got_edge = sorted(str(r['score']) for r in parts['edge'])
+        assert got_hot == sorted(hot), (
+            f'split_hot_short 的市热分组与本意不符：本意 {sorted(hot)}，实测 {got_hot}；'
+            '判据或夹具口径变了'
+        )
+        assert got_short == sorted(short), (
+            f'split_hot_short 的市短分组与本意不符：本意 {sorted(short)}，实测 {got_short}；'
+            '判据或夹具口径变了'
+        )
+        assert got_edge == sorted(edge), (
+            f'split_hot_short 的边界分组与本意不符：本意 {len(edge)} 项，实测 {got_edge}'
+        )
+    return pack
 
 
 def _probs(*strong: str, base: float = 0.01) -> dict[str, float]:
@@ -265,29 +345,69 @@ def test_missing_source_does_not_guess_a_direction() -> None:
 # 5. 两种极端：市短为空 / 两套都空
 # --------------------------------------------------------------------------- #
 def test_short_side_empty_falls_to_hot_attribution_and_hot_head() -> None:
-    """市短一只都没有（全是市热）→ 归因落市热、方向取市热头向。"""
-    hot = ['1-0', '2-0', '2-1', '0-0']      # 市热 4 只：胜 3 / 平 1
-    pack = _pack(hot, [])                    # 市短为空
-    out = _run(pack, _probs('0-1', '0-2'))
+    """市短为空（全是市热）→ 归因落市热、方向取市热头向。
 
+    ## 为什么这条测在决策层，而不是 31 表层
+
+    #133 把判据换成去水隐含概率差之后，**「只有市热」的 31 表在数学上不存在**：
+    两侧各自把 `1/odds` 在同一批有价行上归一到 1，于是
+
+        Σ(市均概率 − 竞彩概率) = 1 − 1 = 0
+
+    只要每一项的差都不为负，每一项的差就都只能为 0（那是「两套都空」）。所以
+    真实 31 表**不可能**给出「市热 N 项 / 市短 0 项」。这条边界只能出现在
+    **只数本身**这一层（调用方直接给两套比分集合的场景），而方向决策要的正是
+    这一层：归因侧 = 市热、方向 = 市热头向。
+
+    下一节的 `test_short_side_empty_at_table_level_does_not_guess` 补整表层：
+    无 31 表时只数不采信，方向诚实落「未形成」而不是崩。
+    """
+    hot_scores = ['1-0', '2-0', '2-1', '0-0']      # 市热 4 只：胜 3 / 平 1
+    attr = DSA.count_attribution(
+        DSA.three_way_counts(hot_scores),
+        DSA.three_way_counts([]),
+        priced=True,
+    )
+    assert attr['side'] == DSA.MARKET_SIDE_HOT, attr
+    assert attr['per_direction']['胜'] == {'hot': 3, 'short': 0, 'diff': -3}, attr
+
+    decided = DSA.attribution_direction(attr, list(_probs('1-0', '2-0')), _probs('1-0'))
+    assert decided['direction'] == '胜', decided
+    assert decided['from_counts'] is True, decided
+    assert decided['head_count'] == 3, decided
+
+
+def test_short_side_empty_at_table_level_does_not_guess() -> None:
+    """没有 31 表可数时（只数不采信），「只有市热」的输入**不猜方向**、也不崩。
+
+    这是同一条边界的整表层：调用方直接给两套比分集合、却没有 31 表可核算时，
+    `run_critical_matrix` 把 `priced` 置 False，归因落「缺源」，方向留空、
+    池不收窄。宁可不给方向，也不拿一份可能被截断的名单当读数。
+    """
+    hot_scores = ['1-0', '2-0', '2-1', '0-0']
+    out = _run(
+        {}, _probs('1-0', '2-0'),
+        candidates_15=['1-0', '2-0', '2-1', '0-0', '1-1'],
+        market_heat_scores=list(hot_scores),
+        market_short_scores=[],
+    )
     decision = _decision(out)
     assert decision['short_counts'] == {'胜': 0, '平': 0, '负': 0}, decision['short_counts']
-    assert decision['hot_counts'] == {'胜': 3, '平': 1, '负': 0}, decision['hot_counts']
-    assert decision['side'] == DSA.MARKET_SIDE_HOT, decision
-    assert decision['direction'] == '胜', decision
-    assert decision['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, decision
-    assert all(pipe._score_wdl(s) == '胜' for s in out['ctx']['candidates_15'])
+    assert decision['side'] == DSA.MARKET_SIDE_MISSING, decision
+    assert decision['missing_reason'] == 'no_priced_rows', decision
+    assert decision['direction'] == '', decision
+    assert decision['pool_narrowed_by'] == '', decision
 
 
 def test_both_distributions_empty_falls_to_missing_source() -> None:
-    """31 表有价、但市热与市短都算成空（全部边界项）→ 缺源，不猜方向。"""
-    # 全部同价 → 每一项 diff 都是 0，市热与市短都为空。
-    market = dict(MARKET)
-    pack = DSA.build_theo_mkt_31_pack(
-        [], jc_score_odds=dict(market), extra_market_odds=market,
-        lam_home=1.45, lam_away=1.10,
-        market_provenance={k: 'desktop_cs' for k in market},
-    )
+    """31 表有价、但市热与市短都算成空（全部边界项）→ 缺源，不猜方向。
+
+    整列同价是去水口径下**唯一**合法的「两套都空」构造（见 `_pack` 的推导）。
+    """
+    pack = _pack([], [])
+    parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
+    assert parts['hot'] == [] and parts['short'] == [], parts
+    assert len(parts['edge']) == len(pipe.JCZQ_ALL_OPTIONS), len(parts['edge'])
     out = _run(pack, _probs('1-0'))
     decision = _decision(out)
     assert decision['side'] == DSA.MARKET_SIDE_MISSING, decision
