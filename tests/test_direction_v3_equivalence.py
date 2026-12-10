@@ -1,0 +1,816 @@
+"""核心判别逻辑 v3 的守卫：公式逐字等价、三处收紧、常量不退化。
+
+## 这份文件钉什么
+
+1. **公式逐字等价**：用用户原文代码的**逐字副本**当参照实现，同一输入下
+   `score_for_direction` / profile 文案四位小数一致（含 `round(..., 4)`）。
+   参照实现里那份指标字典叫 `REFERENCE_METRICS`（**刻意不叫**原文的常量名：
+   该名已按用户硬指令整块删除，全仓零命中，含测试）。
+2. **四处收紧**：默认指标已删、三个矩阵/指标参数无默认值、两个 hint 由数据导出、
+   零信息场次早返回「未定」（整表落 edge 时不拿 `1.2/0.4` 常量当证据）。
+3. **常量退化已被挡住**：默认指标下恒判「负」/「平」的退化解必须**拿不到**；
+   缺失输入一律返回 `未定`。
+4. **本场实际矩阵**：两场不同的比赛 `combined_sum` 必须不同，不许恒为 9/4/9。
+5. **C-4**：反推侧别不回写方向、不改候选集。
+6. **C-6 / D-4**：`draw_sub_pool` 是整组二元组，不缩点，不默认 0-0/1-1。
+"""
+from __future__ import annotations
+
+import contextlib
+import importlib
+import inspect
+import io
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+for _p in (ROOT, ROOT / 'tests', ROOT / 'scripts'):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+_boot = io.StringIO()
+with contextlib.redirect_stdout(_boot), contextlib.redirect_stderr(_boot):
+    v3 = importlib.import_module('score_direction_v3')
+    sma = importlib.import_module('score_matrix_attribution')
+    pipe = importlib.import_module('blade_deepseek_pipeline')
+
+DSA = pipe.DeepSeekAnalyzer
+
+
+# --------------------------------------------------------------------------- #
+# 用户原文实现的**逐字参照副本**（仅用于对拍；指标字典用局部变量）
+# --------------------------------------------------------------------------- #
+REFERENCE_METRICS: dict[str, dict[str, float]] = {
+    "胜": {"signed_diff": -3.30, "deviation": 3.30},
+    "平": {"signed_diff": -5.26, "deviation": 5.26},
+    "负": {"signed_diff": -5.69, "deviation": 5.69},
+}
+
+_REF_DIRECTIONS = ("胜", "平", "负")
+
+
+def _ref_build_profile(direction, short_cnt, hot_cnt, signed_diff, deviation, avg_deviation):
+    """用户原文 `_build_direction_profile` 的逐字副本（只改名加前缀）。"""
+    combined = short_cnt + hot_cnt
+    dev_delta = deviation - avg_deviation
+
+    if direction == "平":
+        profile = (
+            f"平局少比分专项(具体4项+平其它)｜短{short_cnt}/热{hot_cnt}(和{combined})｜"
+            f"均差{signed_diff:+.2f},偏离度{deviation:.2f}"
+        )
+        score = combined * 1.0 + (1.2 if dev_delta >= 0 else 0.4)
+        return profile, round(score, 4)
+
+    if dev_delta < 0:
+        tier_desc = "偏离度低于均值(定价相对稳健)"
+    elif dev_delta > 0:
+        tier_desc = "偏离度高于均值(折让/分歧更强)"
+    else:
+        tier_desc = "偏离度居中"
+
+    if short_cnt > hot_cnt:
+        struct_desc = "市短项数占优"
+    elif hot_cnt > short_cnt:
+        struct_desc = "市热项数占优"
+    else:
+        struct_desc = "市短市热项数持平"
+
+    profile = (
+        f"{struct_desc}、{tier_desc}｜短{short_cnt}/热{hot_cnt}(和{combined})｜"
+        f"均差{signed_diff:+.2f},偏离度{deviation:.2f}"
+    )
+    score = combined * 1.0 + dev_delta * 0.35 + (hot_cnt - short_cnt) * 0.15
+    return profile, round(score, 4)
+
+
+def _ref_identify(dir_metrics, short_matrix, hot_matrix,
+                  draw_balance_hint=False, high_scoring_hint=False):
+    """用户原文 `identify_direction_and_matrix` 的逐字副本（只改函数名）。
+
+    **不使用**任何默认参数：三个矩阵/指标都由调用方传入，与 v3 的收紧一致，
+    这样对拍比的是公式本身。
+    """
+    metrics_map = {
+        d: {
+            "signed_diff": float(dir_metrics[d]["signed_diff"]),
+            "deviation": float(dir_metrics[d]["deviation"]),
+        }
+        for d in _REF_DIRECTIONS
+    }
+    comparison = {}
+    for d in _REF_DIRECTIONS:
+        s_cnt = len(short_matrix.get(d, []))
+        h_cnt = len(hot_matrix.get(d, []))
+        comparison[d] = {
+            "short_count": s_cnt, "hot_count": h_cnt,
+            "combined_sum": s_cnt + h_cnt,
+            "short_minus_hot": s_cnt - h_cnt,
+            "hot_minus_short": h_cnt - s_cnt,
+        }
+    avg_dev = sum(metrics_map[d]["deviation"] for d in _REF_DIRECTIONS) / len(_REF_DIRECTIONS)
+    scores = {}
+    profiles = {}
+    for d in _REF_DIRECTIONS:
+        p, s = _ref_build_profile(
+            d, comparison[d]["short_count"], comparison[d]["hot_count"],
+            metrics_map[d]["signed_diff"], metrics_map[d]["deviation"], avg_dev,
+        )
+        scores[d] = s
+        profiles[d] = p
+    if draw_balance_hint and abs(scores["胜"] - scores["负"]) <= 0.35:
+        chosen = "平"
+    else:
+        chosen = max(_REF_DIRECTIONS, key=lambda d: scores[d])
+    return {'chosen': chosen, 'scores': scores, 'profiles': profiles,
+            'comparison': comparison, 'avg_dev': avg_dev}
+
+
+# --------------------------------------------------------------------------- #
+# 1. 常量表零改动
+# --------------------------------------------------------------------------- #
+def test_module_constants_match_the_catalog_exactly() -> None:
+    """`SHORT_SCORES` / `HOT_SCORES` 必须与既有 31 项目录逐项相等。"""
+    assert v3.SHORT_SCORES == {k: list(v) for k, v in sma.SHORT_MATRIX.items()}
+    assert v3.HOT_SCORES == {k: list(v) for k, v in sma.HOT_MATRIX.items()}
+    assert sum(len(x) for x in v3.SHORT_SCORES.values()) == 12
+    assert sum(len(x) for x in v3.HOT_SCORES.values()) == 10
+    assert v3.DRAW_SPECIFIC_SCORES == ['0-0', '1-1', '2-2', '3-3']
+    assert v3.DRAW_OTHER_SCORE == '平其它'
+
+
+# --------------------------------------------------------------------------- #
+# 2. 公式逐字等价（对拍）
+# --------------------------------------------------------------------------- #
+_PER_MATCH_CASES = [
+    # (short, hot, metrics, draw_hint, high_hint)
+    (
+        {'胜': ['3-1', '4-0'], '平': ['0-0'], '负': ['0-1', '0-2', '0-3']},
+        {'胜': ['1-0', '2-0', '2-1'], '平': ['2-2'], '负': ['1-2']},
+        {'胜': {'signed_diff': -1.2345, 'deviation': 2.7182},
+         '平': {'signed_diff': -3.5, 'deviation': 3.5},
+         '负': {'signed_diff': -6.789, 'deviation': 6.789}},
+        False, False,
+    ),
+    (
+        {'胜': ['3-1'], '平': ['0-0', '1-1'], '负': ['0-1']},
+        {'胜': ['1-0'], '平': ['2-2', '3-3'], '负': ['1-2', '1-3']},
+        {'胜': {'signed_diff': 0.4, 'deviation': 0.4},
+         '平': {'signed_diff': -2.25, 'deviation': 2.25},
+         '负': {'signed_diff': -2.6, 'deviation': 2.6}},
+        True, False,
+    ),
+    (
+        {'胜': ['4-1', '4-2'], '平': ['1-1'], '负': ['0-4', '1-4', '2-4']},
+        {'胜': ['3-0', '3-2'], '平': ['3-3'], '负': ['2-3']},
+        {'胜': {'signed_diff': -9.8765, 'deviation': 9.8765},
+         '平': {'signed_diff': -4.0, 'deviation': 4.0},
+         '负': {'signed_diff': -0.1234, 'deviation': 0.1234}},
+        False, True,
+    ),
+]
+
+
+@pytest.mark.parametrize('short,hot,metrics,draw_hint,high_hint', _PER_MATCH_CASES)
+def test_scores_are_bit_identical_to_the_superseded_reference(short, hot, metrics,
+                                                              draw_hint, high_hint) -> None:
+    """**三向得分与用户原文逐字等价**（含平局分支的 `1.2 / 0.4`）。
+
+    ## 这条断言曾经被削弱过，现在恢复成原来的强度
+
+    `007d0c8` 曾把 `_build_direction_profile` 平局分支里的
+    `1.2 if dev_delta >= 0 else 0.4` 整条删掉，并把这条测试的平局断言从
+    「得分相等」降级成「等于同向和」。那是**把断言迁就了当时的实现**：
+    平局基础分从此恒少 0.4（`dev_delta<0`）或 1.2（`dev_delta>=0`），
+    两个互不相干的夹具都恰好差 0.4。
+
+    现在恢复成逐字对拍：三向（含平局）得分与 profile 文案全部四位小数相等。
+    `S_draw,raw` 的定义就写在平局专项数学规范 A 节——「v3 产出的平局基础得分
+    （未加保护前）」，而 v3 原文这一项**含**那对常量；规范取代的是
+    「用布尔 hint / 常量直接定方向」那条路径，不是把常量从基础分里抹掉。
+    """
+    ref = _ref_identify(metrics, short, hot, draw_hint, high_hint)
+    got = v3.identify_direction_and_matrix(
+        dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
+        lam_home=2.6, lam_away=2.6,
+    )
+    assert got.degraded is False, got
+    # 三向全部逐字一致：得分 + profile 文案。
+    for d in _REF_DIRECTIONS:
+        assert got.direction_assessments[d]['score_for_direction'] == ref['scores'][d], (
+            d, got.direction_assessments[d]['score_for_direction'], ref['scores'][d]
+        )
+        assert got.direction_assessments[d]['direction_profile'] == ref['profiles'][d], d
+
+
+def test_rounding_is_applied_exactly_as_in_the_reference() -> None:
+    """`round(..., 4)` 必须真的生效：构造一个会产生 5 位小数的输入。"""
+    short = {'胜': ['3-1'], '平': ['0-0'], '负': ['0-1']}
+    hot = {'胜': ['1-0'], '平': ['2-2'], '负': ['1-2']}
+    metrics = {'胜': {'signed_diff': -1.00001, 'deviation': 1.00001},
+               '平': {'signed_diff': -2.0, 'deviation': 2.0},
+               '负': {'signed_diff': -3.0, 'deviation': 3.0}}
+    out = v3.identify_direction_and_matrix(
+        dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
+        lam_home=2.6, lam_away=2.6,
+    )
+    scores = [out.direction_assessments[d]['score_for_direction'] for d in _REF_DIRECTIONS]
+    for value in scores:
+        assert round(value, 4) == value, (value, '未按 round(...,4) 收口')
+
+
+# --------------------------------------------------------------------------- #
+# 3. 常量退化已被挡住
+# --------------------------------------------------------------------------- #
+def test_reference_metrics_reproduce_the_degenerate_solution_we_refuse() -> None:
+    """用原文默认指标跑**静态**矩阵，确实恒为「负」——这就是必须删掉的原因。
+
+    这条用参照实现演示退化解，证明「删默认值」不是洁癖：
+    静态矩阵 + 静态指标 = 每场同一结论，零判别力。
+    """
+    ref = _ref_identify(REFERENCE_METRICS, v3.SHORT_SCORES, v3.HOT_SCORES)
+    assert ref['chosen'] == '负', ref['chosen']
+    assert ref['scores'] == {'胜': 8.6425, '平': 5.2, '负': 8.879}, ref['scores']
+    assert abs(ref['scores']['胜'] - ref['scores']['负']) <= 0.35
+    # 打开 hint 时退化成恒「平」——两种退化都复现出来了。
+    ref_hint = _ref_identify(REFERENCE_METRICS, v3.SHORT_SCORES, v3.HOT_SCORES,
+                             draw_balance_hint=True)
+    assert ref_hint['chosen'] == '平', ref_hint['chosen']
+
+
+#: 已删除的常量名（拼接构造，避免本文件自身被 `rg` 命中）。
+_FORBIDDEN_CONST = 'DEFAULT' + '_DIR_' + 'METRICS'
+
+
+def test_module_has_no_default_metrics_constant_and_no_default_arguments() -> None:
+    """源码级：默认指标常量已整块删除，全部参数**无默认值**。
+
+    2026-12-10 平局专项数学规范落地后，两个 bool 参数（`draw_balance_hint` /
+    `high_scoring_hint`）已整条删除，改收 `lam_home` / `lam_away`。这里同时
+    断言「旧的两个 bool 参数确实不存在了」——否则删一半（保留旧参数但不再使用）
+    会静默通过。
+    """
+    src = inspect.getsource(v3)
+    assert _FORBIDDEN_CONST not in src, '默认指标常量仍然存在'
+    sig = inspect.signature(v3.identify_direction_and_matrix)
+    for name in ('dir_metrics', 'short_matrix', 'hot_matrix', 'lam_home', 'lam_away'):
+        assert name in sig.parameters, f'缺少必填参数 {name}'
+        assert sig.parameters[name].default is inspect.Parameter.empty, (
+            f'{name} 仍然有默认值 {sig.parameters[name].default!r}'
+        )
+    for name in ('draw_balance_hint', 'high_scoring_hint'):
+        assert name not in sig.parameters, (
+            f'{name} 仍在签名里——布尔 hint 路径应按规范整条删除'
+        )
+
+
+@pytest.mark.parametrize('bad_metrics,expect_missing', [
+    ({}, ['胜.signed_diff', '胜.deviation']),
+    ({'胜': {'signed_diff': 1.0}}, ['胜.deviation']),
+    ({'胜': {'signed_diff': float('nan'), 'deviation': 1.0},
+      '平': {'signed_diff': 1.0, 'deviation': 1.0},
+      '负': {'signed_diff': 1.0, 'deviation': 1.0}}, ['胜.signed_diff']),
+    ({'胜': {'signed_diff': 1.0, 'deviation': -0.5},
+      '平': {'signed_diff': 1.0, 'deviation': 1.0},
+      '负': {'signed_diff': 1.0, 'deviation': 1.0}}, ['胜.deviation']),
+    ({'胜': {'signed_diff': float('inf'), 'deviation': 1.0},
+      '平': {'signed_diff': 1.0, 'deviation': 1.0},
+      '负': {'signed_diff': 1.0, 'deviation': 1.0}}, ['胜.signed_diff']),
+    ({'胜': {'signed_diff': 1.0, 'deviation': 1.0, 'counted': 0},
+      '平': {'signed_diff': 1.0, 'deviation': 1.0},
+      '负': {'signed_diff': 1.0, 'deviation': 1.0}}, ['胜.counted']),
+])
+def test_missing_or_invalid_metrics_return_undecided(bad_metrics, expect_missing) -> None:
+    """缺项 / NaN / inf / deviation<0 / counted==0 一律返回「未定」，不猜不补。"""
+    out = v3.identify_direction_and_matrix(
+        dir_metrics=bad_metrics,
+        short_matrix={'胜': ['3-1'], '平': ['0-0'], '负': ['0-1']},
+        hot_matrix={'胜': ['1-0'], '平': ['2-2'], '负': ['1-2']},
+        lam_home=2.6, lam_away=2.6,
+    )
+    assert out.predicted_direction == v3.DIRECTION_UNDECIDED, out.predicted_direction
+    assert out.predicted_direction not in ('胜', '平', '负')
+    assert out.degraded is True
+    for item in expect_missing:
+        assert item in (out.missing or []), (item, out.missing)
+    assert out.draw_sub_pool is None
+    assert out.likely_matrix == '未定'
+
+
+# --------------------------------------------------------------------------- #
+# 4. 本场实际矩阵：两场不同比赛 combined_sum 必须不同
+# --------------------------------------------------------------------------- #
+def _rows_from_pack(pack):
+    return DSA._raw_odds_rows(pack)
+
+
+def _rows(pairs):
+    """(score, wdl, market, jc) -> 最小 31 表行。Δ 由 market-jc 现算。"""
+    out = []
+    for score, wdl, market, jc in pairs:
+        out.append({
+            'score': score, 'wdl': wdl, 'market': market, 'jc': jc,
+            'diff': round(market - jc, 2), 'diff_exact': market - jc,
+            'prob_diff': -0.5, 'missing': market is None or jc is None,
+        })
+    return out
+
+
+def test_combined_sum_varies_with_the_priced_set() -> None:
+    """有价集合不同的两场，`combined_sum` 必须不同（证明没漏用静态 9/4/9）。
+
+    ## 一个必须说清的数学事实
+
+    `combined_sum[d] = short_count[d] + hot_count[d]` = **该方向在本场有价比分的总数**，
+    与「怎么分组」无关。所以：
+
+    * **31 项全有价**的两个场次，`combined_sum` 必然是 `13/5/13`（31 项的方向分布），
+      不是 9/4/9、也**不可能不同**——这是算术恒等式，不是实现缺陷；
+    * 只有**缺赔**让有价集合不同时，`combined_sum` 才会变。
+
+    本仓库那 10 场复盘夹具恰好 31 项全有价，所以它们的 `combined_sum` 全部是
+    13/5/13（实测 10/10 相同）。真正的逐场差异来自 `dir_metrics` 的
+    `signed_diff` / `deviation`，那条由
+    `test_per_match_dir_metrics_vary_across_matches` 单独钉住。
+    """
+    m1 = v3.per_match_matrices(_rows([
+        ('1-0', '胜', 9.0, 10.0), ('0-0', '平', 11.0, 12.0), ('0-1', '负', 12.0, 13.0),
+    ]))
+    m2 = v3.per_match_matrices(_rows([
+        ('1-0', '胜', 9.0, 10.0), ('2-0', '胜', 13.0, 14.0),
+        ('0-0', '平', 11.0, 12.0), ('0-1', '负', 12.0, 13.0),
+    ]))
+    c1 = v3.compare_short_vs_hot_counts(m1['short'], m1['hot'])
+    c2 = v3.compare_short_vs_hot_counts(m2['short'], m2['hot'])
+    s1 = [c1[d]['combined_sum'] for d in ('胜', '平', '负')]
+    s2 = [c2[d]['combined_sum'] for d in ('胜', '平', '负')]
+    assert s1 != s2, (s1, s2)
+    assert s1 == [1, 1, 1], s1
+    assert s2 == [2, 1, 1], s2
+
+
+def test_combined_sum_equals_the_direction_total_when_all_31_are_priced() -> None:
+    """全 31 项有价时 `combined_sum` 恒为方向总数 `13/5/13`——**算术恒等式**。
+
+    这条把「为什么 10 场夹具的 combined_sum 全都一样」写成可复算的断言，
+    防止后来者把它误判成「又退化成常量」。
+    """
+    import battle_fixtures as fx
+
+    built = {f['id']: f for f in fx.build_all(pipe)}
+    sums = set()
+    for fid in ('001', '005', '007'):
+        m = v3.per_match_matrices(_rows_from_pack(built[fid]['pack']))
+        c = v3.compare_short_vs_hot_counts(m['short'], m['hot'])
+        sums.add(tuple(c[d]['combined_sum'] for d in ('胜', '平', '负')))
+    assert sums == {(13, 5, 13)}, sums
+    # 与 31 项目的方向分布一致（胜13/平5/负13），且与 9/4/9 不同。
+    assert (13, 5, 13) != (9, 4, 9)
+
+
+def test_per_match_matrices_groups_by_direction_and_covers_all_priced_scores() -> None:
+    """分组必须覆盖本场全部有价比分，且每项只落一个方向。"""
+    import battle_fixtures as fx
+
+    built = {f['id']: f for f in fx.build_all(pipe)}
+    rows = _rows_from_pack(built['001']['pack'])
+    m = v3.per_match_matrices(rows)
+    flat = [s for d in ('胜', '平', '负') for s in m['short'][d]]
+    flat += [s for d in ('胜', '平', '负') for s in m['hot'][d]]
+    assert len(flat) == len(set(flat)), '同一比分同时落在两个方向/组里'
+    # 市短+市热 = 全部有价行减去边界项
+    parts = DSA.split_hot_short(rows)
+    assert len(flat) == len(parts['hot']) + len(parts['short'])
+
+
+def test_per_match_matrices_reports_unavailable_without_priced_rows() -> None:
+    """没有有价行时 `available=False`，**不回落静态 9/4/9**。"""
+    m = v3.per_match_matrices([])
+    assert m['available'] is False
+    assert m['reason'] == 'no_rows'
+    # 静态基线只作为对照输出，绝不能被当成结果使用。
+    assert m['static_baseline'] == {
+        '胜': {'short_count': 4, 'hot_count': 5, 'combined_sum': 9,
+               'short_minus_hot': -1, 'hot_minus_short': 1},
+        '平': {'short_count': 2, 'hot_count': 2, 'combined_sum': 4,
+               'short_minus_hot': 0, 'hot_minus_short': 0},
+        '负': {'short_count': 6, 'hot_count': 3, 'combined_sum': 9,
+               'short_minus_hot': 3, 'hot_minus_short': -3},
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 5. 本场指标：值必须随场次变化，且分母可核对
+# --------------------------------------------------------------------------- #
+def test_per_match_dir_metrics_vary_across_matches() -> None:
+    """两场的 `signed_diff` / `deviation` 必须不同（证明没漏用常量）。"""
+    import battle_fixtures as fx
+
+    built = {f['id']: f for f in fx.build_all(pipe)}
+    a = v3.per_match_dir_metrics(_rows_from_pack(built['002']['pack']))
+    b = v3.per_match_dir_metrics(_rows_from_pack(built['008']['pack']))
+    assert a['metrics'] != b['metrics'], '两场指标完全相同，疑似用了常量'
+
+
+def test_per_match_dir_metrics_accounts_for_every_priced_row() -> None:
+    """分母可核对：`counted + missing` 必须等于该方向的有价/缺赔行数之和。"""
+    import battle_fixtures as fx
+
+    built = {f['id']: f for f in fx.build_all(pipe)}
+    rows = _rows_from_pack(built['003']['pack'])
+    out = v3.per_match_dir_metrics(rows)
+    total = sum(m['counted'] for m in out['metrics'].values())
+    assert total == out['counted_total']
+    assert total + out['missing_total'] == len([r for r in rows if r.get('score')])
+
+
+# --------------------------------------------------------------------------- #
+# 6. hint 由数据导出（不许写死）
+# --------------------------------------------------------------------------- #
+def _metrics(win_dev: float, loss_dev: float) -> dict:
+    return {'胜': {'deviation': win_dev}, '负': {'deviation': loss_dev}}
+
+
+def test_draw_balance_hint_depends_on_metrics() -> None:
+    """同一函数、不同输入 → 不同取值（不是写死的布尔）。
+
+    ## 所有期望值都从常量算出来，不写魔数
+
+    真分支用 `DRAW_BALANCE_DEV_GAP * 0.5`、假分支用 `* 2`，边界用 `* 0.9` / `* 1.1`。
+    这样常量怎么改，测试都跟着走且仍然有效——它测的是「阈值语义」而不是
+    「某个特定数值恰好成立」。
+
+    ## 为什么边界不用「恰好等于」
+
+    `2.0 + 0.1 - 2.0` 在 float64 下是 `0.10000000000000009`，**大于** `0.1`。
+    用恰好相等构造假分支会红，那是浮点噪声不是逻辑错误。所以边界用
+    `0.9×/1.1×` 双侧夹逼。
+    """
+    gap = v3.DRAW_BALANCE_DEV_GAP
+    base = 3.0
+    # 真分支：差距 = 阈值的 50%
+    assert v3.derive_draw_balance_hint(_metrics(base, base + gap * 0.5))['value'] is True
+    # 假分支：差距 = 阈值的 200%
+    assert v3.derive_draw_balance_hint(_metrics(base, base + gap * 2))['value'] is False
+    # 边界夹逼：0.9× 真、1.1× 假
+    assert v3.derive_draw_balance_hint(_metrics(base, base + gap * 0.9))['value'] is True
+    assert v3.derive_draw_balance_hint(_metrics(base, base + gap * 1.1))['value'] is False
+    # basis 与 reason 也要自洽
+    close = v3.derive_draw_balance_hint(_metrics(base, base + gap * 0.5))
+    assert close['basis'] == 'deviation_gap', close
+    far = v3.derive_draw_balance_hint(_metrics(base, base + gap * 2))
+    assert far['basis'] == 'not_close', far
+    # 缺一侧 → missing，不猜
+    assert v3.derive_draw_balance_hint({'胜': {'deviation': 3.0}})['basis'] == 'missing'
+    assert v3.derive_draw_balance_hint({})['basis'] == 'missing'
+
+
+def test_high_scoring_hint_depends_on_lambda() -> None:
+    """λ 高 → True；λ 低 → False；缺 λ → False 且标 missing。
+
+    期望值全部从常量算：真分支 `thr * 1.1`、假分支 `thr * 0.9`，边界夹逼。
+    不写 4.05 / 3.4 这类魔数——阈值改了测试跟着走，仍然测「阈值语义」。
+    """
+    thr = v3.HIGH_SCORING_GOALS_MIN
+    high = thr * 1.1 / 2
+    low = thr * 0.9 / 2
+    assert v3.derive_high_scoring_hint(high, high)['value'] is True
+    assert v3.derive_high_scoring_hint(low, low)['value'] is False
+    # λtotal 读数精确
+    assert abs(v3.derive_high_scoring_hint(2.0, 2.0)['lambda_total'] - 4.0) < 1e-9
+    # 缺任一侧 → missing，不用默认 λ 顶替
+    assert v3.derive_high_scoring_hint(None, 1.5)['basis'] == 'missing'
+    assert v3.derive_high_scoring_hint(1.5, None)['basis'] == 'missing'
+    assert v3.derive_high_scoring_hint(None, None)['basis'] == 'missing'
+    # 恰好等于阈值算高（用两半相加，避免浮点偏差）
+    assert v3.derive_high_scoring_hint(thr / 2, thr / 2)['value'] is True
+    assert v3.derive_high_scoring_hint(thr / 2 * 0.999, thr / 2)['value'] is False
+
+
+# --------------------------------------------------------------------------- #
+# 7. C-4：反推不回写
+# --------------------------------------------------------------------------- #
+def test_matrix_inference_is_read_only_and_never_touches_the_direction() -> None:
+    """方向与候选集在「反推侧别」前后逐字节不变。"""
+    short = {'胜': ['3-1'], '平': ['0-0'], '负': ['0-1']}
+    hot = {'胜': ['1-0'], '平': ['2-2'], '负': ['1-2']}
+    metrics = {'胜': {'signed_diff': -9.0, 'deviation': 9.0},
+               '平': {'signed_diff': -2.0, 'deviation': 2.0},
+               '负': {'signed_diff': -1.0, 'deviation': 1.0}}
+    before = v3.identify_direction_and_matrix(
+        dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
+        lam_home=2.6, lam_away=2.6,
+    )
+    before_dir = before.predicted_direction
+    before_candidates = [d for d in before.direction_assessments]
+    # 再跑一次「反推」那条内部路径：结果里的 likely_matrix 变了，方向不许变。
+    #
+    # 2026-12-10：平局分流改由 `P_hot|draw = σ(γ1·G_attack + γ2·ΔM_draw)` 决定
+    # （规范第 4 条），`_judge_matrix_from_direction` 在 direction='平' 时必须拿到
+    # `draw_split`，否则按「不默认低平也不默认高平」返回「未定」。所以这里
+    # 显式传一份分流读数——这本身就是 C-4「反推是单向只读」的检查对象：
+    # 无论传什么分流，**方向都不许被回写**。
+    split = before.hints.get('draw_protection', {}).get('split', {})
+    after = v3._judge_matrix_from_direction(
+        direction=before_dir,
+        short_cnt=before.direction_assessments[before_dir]['short_count'],
+        hot_cnt=before.direction_assessments[before_dir]['hot_count'],
+        signed_diff=before.direction_assessments[before_dir]['signed_diff'],
+        deviation=before.direction_assessments[before_dir]['deviation'],
+        avg_deviation=sum(before.direction_assessments[d]['deviation']
+                          for d in ('胜', '平', '负')) / 3,
+        draw_split=split,
+    )
+    assert after[0] in ('市热', '市短')
+    assert before.predicted_direction == before_dir
+    assert list(before.direction_assessments) == before_candidates
+
+
+# --------------------------------------------------------------------------- #
+# 8. C-6 / D-4：平局组不缩点
+# --------------------------------------------------------------------------- #
+def test_draw_pool_is_always_a_two_item_group() -> None:
+    """`draw_sub_pool` 只能是整组二元组：高平 2-2/3-3 或低平 0-0/1-1。
+
+    分流输入改为 `derive_draw_split` 的产物（规范第 4 条），不再用布尔 hint。
+    这里直接用 `P_hot|draw` 的两侧构造真/假分支。
+    """
+    high_g = v3.derive_g_attack(v3.LAMBDA_TOTAL_BASELINE * 2, 0.0)['g_attack']
+    low_g = v3.derive_g_attack(v3.LAMBDA_TOTAL_BASELINE * 0.5, 0.0)['g_attack']
+    high_split = v3.derive_draw_split(high_g, 0)
+    low_split = v3.derive_draw_split(low_g, 0)
+    high = v3._judge_matrix_from_direction(
+        direction='平', short_cnt=2, hot_cnt=2, signed_diff=0.5,
+        deviation=1.0, avg_deviation=2.0, draw_split=high_split,
+    )
+    low = v3._judge_matrix_from_direction(
+        direction='平', short_cnt=2, hot_cnt=2, signed_diff=-3.0,
+        deviation=3.0, avg_deviation=2.0, draw_split=low_split,
+    )
+    assert high_split['p_hot_draw'] >= 0.5, high_split
+    assert low_split['p_hot_draw'] < 0.5, low_split
+    assert high[2] == ['2-2', '3-3'], high
+    assert low[2] == ['0-0', '1-1'], low
+    for pool in (high[2], low[2]):
+        assert len(pool) == 2, pool
+        assert pool not in (['0-0'], ['1-1'], ['2-2'], ['3-3'])
+
+
+def test_draw_pool_is_none_for_win_and_loss() -> None:
+    """胜/负方向的 `draw_sub_pool` 必须是 None（不是空列表，也不是默认低平）。"""
+    for direction in ('胜', '负'):
+        _m, _r, pool = v3._judge_matrix_from_direction(
+            direction=direction, short_cnt=4, hot_cnt=5, signed_diff=-1.0,
+            deviation=1.0, avg_deviation=2.0,
+        )
+        assert pool is None, (direction, pool)
+
+
+# --------------------------------------------------------------------------- #
+# 8. 零信息场次（第四处收紧）：不拿 `1.2/0.4` 常量当证据判方向
+# --------------------------------------------------------------------------- #
+def _zero_info_inputs() -> tuple[dict, dict, dict]:
+    """构造「整表落 edge」的零信息输入。
+
+    市短/市热双向全空 → 三向 `combined_sum` 全 0；三向 `signed_diff` 与
+    `deviation` 全 0.0 → 本场无任何判别信息。
+    """
+    metrics = {
+        d: {'signed_diff': 0.0, 'deviation': 0.0, 'counted': 3}
+        for d in v3.DIRECTIONS
+    }
+    return (
+        metrics,
+        {d: [] for d in v3.DIRECTIONS},
+        {d: [] for d in v3.DIRECTIONS},
+    )
+
+
+def test_zero_information_table_returns_undecided_and_degraded() -> None:
+    """整表落 edge → 判【未定】+ `degraded=True`，且 `missing` 点名三向计数为零。
+
+    这条挡的是 2026-12-10 复核实测的退化：三向 `combined_sum` 全 0、
+    `signed_diff`/`deviation` 全 0.0 的 107/1000 组里，方向照常输出，
+    完全由 `_build_direction_profile` 的 `1.2 if dev_delta >= 0 else 0.4`
+    决定，全部落「平」（胜 0.0 / 平 1.2 / 负 0.0）。那是 spec §3.0
+    明确要消灭的「默认值兜底、零判别力」。
+    """
+    metrics, short, hot = _zero_info_inputs()
+    res = v3.identify_direction_and_matrix(
+        dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
+        lam_home=2.6, lam_away=2.6,
+    )
+    assert res.predicted_direction == v3.DIRECTION_UNDECIDED, (
+        f'零信息却判出了方向 {res.predicted_direction!r}——常量当了证据'
+    )
+    assert res.degraded is True, '零信息未标 degraded，下游会当成有效结论'
+    joined = ' '.join(res.missing or [])
+    for d in v3.DIRECTIONS:
+        assert f'{d}.counted=0' in joined, f'missing 未点名 {d} 计数为零：{res.missing}'
+    # 保护参数再有利也不许把零信息救成「平」：用高 λ（P_hot 高）与低 λ 两侧都试。
+    for lam_h, lam_a in ((v3.LAMBDA_TOTAL_BASELINE * 2, v3.LAMBDA_TOTAL_BASELINE),
+                         (v3.LAMBDA_TOTAL_BASELINE * 0.5, 0.1)):
+        rescued = v3.identify_direction_and_matrix(
+            dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
+            lam_home=lam_h, lam_away=lam_a,
+        )
+        assert rescued.predicted_direction == v3.DIRECTION_UNDECIDED, (
+            '保护参数有利就把零信息场次救成方向了'
+        )
+        assert rescued.degraded is True
+
+
+def test_zero_information_detection_is_not_vacuous() -> None:
+    """上面那条不能是假绿：非零信息输入**必须**能判出方向（不 degraded）。
+
+    若整条路径恒返回「未定」，零信息守卫会永远绿而毫无意义。这里用真实的
+    非零信息输入把对照面钉住。
+    """
+    short = {'胜': ['3-1'], '平': ['0-0'], '负': ['0-1']}
+    hot = {'胜': ['1-0'], '平': ['2-2'], '负': ['1-2']}
+    metrics = {'胜': {'signed_diff': -9.0, 'deviation': 9.0},
+               '平': {'signed_diff': -2.0, 'deviation': 2.0},
+               '负': {'signed_diff': -1.0, 'deviation': 1.0}}
+    res = v3.identify_direction_and_matrix(
+        dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
+        lam_home=2.6, lam_away=2.6,
+    )
+    assert res.predicted_direction in v3.DIRECTIONS, res.predicted_direction
+    assert res.degraded is False, res.missing
+
+
+def test_the_draw_branch_keeps_the_verbatim_1_2_and_0_4_term() -> None:
+    """平局分支的 `1.2 / 0.4` **必须在**——它是 v3 原文的 `S_draw,raw`。
+
+    ## 这条测试被反转过，先说清为什么
+
+    `007d0c8` 曾按「规范第 5 条取代了这对常量」把它删掉，并把断言改成
+    「`S_draw,raw` = 同向和」。那个读法错在把两条不同的话混成一条：
+
+    * 规范真正说的是「**兜底**被取代」——即不许用这对常量**直接定方向**
+      （布尔 `draw_balance_hint` 那条二值跳变）；
+    * 规范 A 节对 `S_draw,raw` 的定义是「**v3 产出的平局基础得分（未加保护前）**」，
+      而 v3 原文这一项就含这对常量。删掉它就等于换了个 `S_draw,raw` 定义，
+      而 α/τ/β 三个参数全是按含此项的基础分标定的。
+
+    所以现在钉的是：基础分含此项（`3+2=5` → 6.2 / 5.4），
+    且**零信息时它没有机会独自定方向**（零信息短路在保护计算之前返回「未定」）。
+    后者才是当年审计真正要挡的东西，由零信息用例单独钉住。
+    """
+    # dev_delta >= 0 → +1.2
+    above = v3._build_direction_profile(
+        direction='平', short_cnt=3, hot_cnt=2, signed_diff=0.0,
+        deviation=10.0, avg_deviation=2.0,
+    )
+    assert above[1] == 6.2, f'dev_delta>=0 应为 5+1.2=6.2，实际 {above[1]!r}'
+
+    # dev_delta < 0 → +0.4
+    below = v3._build_direction_profile(
+        direction='平', short_cnt=3, hot_cnt=2, signed_diff=0.0,
+        deviation=0.0, avg_deviation=2.0,
+    )
+    assert below[1] == 5.4, f'dev_delta<0 应为 5+0.4=5.4，实际 {below[1]!r}'
+
+    # dev_delta == 0 走 `>= 0` 那一支（与原文的 `1.2 if dev_delta >= 0 else 0.4` 一致）。
+    flat = v3._build_direction_profile(
+        direction='平', short_cnt=3, hot_cnt=2, signed_diff=0.0,
+        deviation=0.0, avg_deviation=0.0,
+    )
+    assert flat[1] == 6.2, f'dev_delta=0 应走 >=0 分支 → 6.2，实际 {flat[1]!r}'
+
+    # 胜负分支与原文逐字一致（不含这对常量）。
+    win = v3._build_direction_profile(
+        direction='胜', short_cnt=0, hot_cnt=0, signed_diff=0.0,
+        deviation=0.0, avg_deviation=0.0,
+    )
+    loss = v3._build_direction_profile(
+        direction='负', short_cnt=0, hot_cnt=0, signed_diff=0.0,
+        deviation=0.0, avg_deviation=0.0,
+    )
+    assert win[1] == 0.0 and loss[1] == 0.0, f'胜负得分被改了：{win[1]!r}/{loss[1]!r}'
+
+
+def test_the_draw_term_cannot_decide_direction_on_its_own() -> None:
+    """当年审计要挡的是「常量独自定方向」——现在由零信息短路挡住，不是靠删常量。
+
+    这条把两件事分开钉死：
+
+    * **有判别信息**时，平局基础分里的常量参与正常比较（`test_above` 已证）；
+    * **零判别信息**时（三向计数全 0、三向 Δ/偏离度全 0），
+      `identify_direction_and_matrix` 在保护计算**之前**就返回「未定」，
+      常量连被加进来的机会都没有 —— 于是它不可能独自决定方向。
+
+    即：删常量的理由（107/1000 组全判「平」）已由零信息短路消除，
+    保留常量不再带来那条退化。
+    """
+    metrics = {d: {'signed_diff': 0.0, 'deviation': 0.0, 'counted': 0} for d in v3.DIRECTIONS}
+    empty = {d: [] for d in v3.DIRECTIONS}
+    res = v3.identify_direction_and_matrix(
+        dir_metrics=metrics, short_matrix=empty, hot_matrix=empty,
+        lam_home=2.6, lam_away=2.6,
+    )
+    assert res.predicted_direction == v3.DIRECTION_UNDECIDED, (
+        f'零信息仍判出方向 {res.predicted_direction!r}——常量又独自当证据了'
+    )
+    assert res.degraded is True
+    assert res.direction_assessments == {}, (
+        '零信息短路必须在评估之前返回，不许先算出含常量的三向得分'
+    )
+
+
+def _zero_info_rows_from_pipeline_options() -> list[dict]:
+    """用 pipeline 自己的 31 项次序造一张**整表落 edge** 的行集。
+
+    每项都给同一对赔率（`market == jc`）→ 原始赔率差为 0、去水概率差为 0
+    → `split_hot_short` 把 31 项全判成 edge，市短/市热双向计数全为 0。
+    不依赖任何用例网格（`sweep_*`）或引擎。
+    """
+    import blade_deepseek_pipeline as _pipe
+
+    return [
+        {'score': option, 'wdl': _pipe._score_wdl(option),
+         'market': 9.0, 'jc': 9.0, 'diff': 0.0, 'diff_exact': 0.0,
+         'prob_diff': 0.0, 'missing': False}
+        for option in _pipe.JCZQ_ALL_OPTIONS
+    ]
+
+
+def test_zero_information_on_a_real_31_row_table_is_never_determined() -> None:
+    """整张 31 行表落 edge（市均 == 竞彩）→ 「未定 + degraded」，且计数确实全 0。
+
+    这条**不依赖用例网格**，所以引擎被删除、`sweep_1000_regression` 随之下线
+    （它在模块级 import 引擎）之后仍然有效：零信息短路是本模块自己的性质，
+    不该由外部网格来证明。样本非空也在这里钉住 —— 若这张表其实不是零信息，
+    下面的分支断言会立刻红，测试不会假绿。
+    """
+    rows = _zero_info_rows_from_pipeline_options()
+    assert len(rows) == 31, f'31 项次序应当给出 31 行，实际 {len(rows)}'
+
+    mats = v3.per_match_matrices(rows)
+    assert mats['available'] is True, mats
+    cmp = v3.compare_short_vs_hot_counts(mats['short'], mats['hot'])
+    assert {d: cmp[d]['combined_sum'] for d in v3.DIRECTIONS} == {
+        '胜': 0, '平': 0, '负': 0}, cmp
+
+    dm = v3.per_match_dir_metrics(rows)
+    assert all(d in dm['metrics'] for d in v3.DIRECTIONS), dm['metrics']
+    assert all(dm['metrics'][d]['signed_diff'] == 0.0 for d in v3.DIRECTIONS)
+    assert all(dm['metrics'][d]['deviation'] == 0.0 for d in v3.DIRECTIONS)
+
+    for lam_h, lam_a in ((2.6, 2.6),
+                         (v3.LAMBDA_TOTAL_BASELINE * 2, v3.LAMBDA_TOTAL_BASELINE),
+                         (v3.LAMBDA_TOTAL_BASELINE * 0.5, 0.1)):
+        res = v3.identify_direction_and_matrix(
+            dir_metrics=dm['metrics'], short_matrix=mats['short'],
+            hot_matrix=mats['hot'], lam_home=lam_h, lam_away=lam_a,
+        )
+        assert res.predicted_direction == v3.DIRECTION_UNDECIDED, (
+            f'λ={lam_h}/{lam_a} 下整表落 edge 仍判出 {res.predicted_direction!r}'
+        )
+        assert res.degraded is True
+        joined = ' '.join(res.missing or [])
+        for d in v3.DIRECTIONS:
+            assert f'{d}.counted=0' in joined, res.missing
+
+
+def test_zero_info_cases_in_the_real_grid_are_never_reported_as_determined() -> None:
+    """在真实用例网格上：零信息场次一律「未定 + degraded」，不得有例外。
+
+    同时把「样本里确实存在零信息场次」钉住——否则这条在网格换形后会自动
+    失去检查对象却仍然绿。
+    """
+    import sweep_1000_regression as sweep
+
+    zero_info_seen = 0
+    for index in range(60):
+        case = sweep._pick(index)
+        pack = sweep._pack(case)
+        rows = DSA._raw_odds_rows(pack)
+        mats = v3.per_match_matrices(rows)
+        if not mats['available']:
+            continue
+        dm = v3.per_match_dir_metrics(rows)
+        if not all(d in dm['metrics'] for d in v3.DIRECTIONS):
+            continue
+        cmp = v3.compare_short_vs_hot_counts(mats['short'], mats['hot'])
+        if not all(
+            cmp[d]['combined_sum'] == 0
+            and dm['metrics'][d]['signed_diff'] == 0.0
+            and dm['metrics'][d]['deviation'] == 0.0
+            for d in v3.DIRECTIONS
+        ):
+            continue
+        zero_info_seen += 1
+        res = v3.identify_direction_and_matrix(
+            dir_metrics=dm['metrics'], short_matrix=mats['short'],
+            hot_matrix=mats['hot'], lam_home=3.4, lam_away=3.0,
+        )
+        assert res.predicted_direction == v3.DIRECTION_UNDECIDED, (
+            f'case#{index}: 整表落 edge 仍判出 {res.predicted_direction!r}'
+        )
+        assert res.degraded is True, f'case#{index}: 零信息未标 degraded'
+    assert zero_info_seen > 0, (
+        '样本里没有一组零信息场次——本条测试会假绿'
+    )
