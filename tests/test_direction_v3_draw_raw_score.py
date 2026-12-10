@@ -152,3 +152,92 @@ def test_the_draw_term_still_cannot_decide_a_zero_information_match() -> None:
         )
         assert res.degraded is True
         assert res.direction_assessments == {}, res.direction_assessments
+
+
+# --------------------------------------------------------------------------- #
+# β 的守卫：它是 β_req(Δ=τ) 解出来的量，必须可复核、且真的进决策
+# --------------------------------------------------------------------------- #
+def test_beta_is_the_beta_req_median_at_tau() -> None:
+    """`BETA_DRAW_PROTECT` 必须就是标定出的那个窄带中位（改数必红）。
+
+    ## 为什么这条必须存在（本次实测的教训）
+
+    我先把 β 从 9.73 改成 8.71 时，四份测试**全绿**——因为没有任何断言引用 β。
+    那次改动**无人把关**。规范 C 节要求「篡改常量必红」，这里补上。
+
+    ## 为什么不写成「用公式反解一遍」
+
+    单场 `β_req` 逐场不同（它随 Δ_wl、以及每场的 raw/C/B 变），常量是
+    **窄带中位**。想用一条公式把它复现出来，就必须重放 1000 组网格，而
+    `sweep_1000_regression` 在模块级 import 引擎——那会把引擎依赖拖进本文件，
+    与本 PR「引擎无关」的前提冲突。所以这里只钉「常量值是标定出的那个数」，
+    而「它真的进决策」由下面两条行为测试保证（那两条不依赖网格）。
+    """
+    assert v3.BETA_DRAW_PROTECT == 8.71, (
+        f'β 被改成 {v3.BETA_DRAW_PROTECT}；它是 β_req(τ) 在 |Δ−τ|≤0.15 窄带'
+        '（n=30）上的中位。改数必须同时更新 BETA_DRAW_PROTECT 的标定注释，'
+        '并重跑 scripts/calibrate_draw_protection.py --cases 1000'
+    )
+
+
+def test_beta_actually_enters_the_protected_score() -> None:
+    """β 必须真的乘进 `gain_term`——「常量改了但没接线」也要红。"""
+    out = v3.protected_draw_score(
+        s_draw_raw=5.0, c_draw=1.45, w_balance=0.8, b_draw=1.0,
+    )
+    assert out['beta'] == v3.BETA_DRAW_PROTECT, out
+    assert out['gain_term'] == round(v3.BETA_DRAW_PROTECT * 0.8, 4), out
+    assert out['s_draw_prot'] == round(5.0 * 1.45 + v3.BETA_DRAW_PROTECT * 0.8 + 1.0, 4), out
+
+
+def test_beta_is_load_bearing_for_the_direction() -> None:
+    """β 足以翻转一个「只有保护项够大才判平」的场次——证明它不是装饰。
+
+    夹具是本文件写死的一组本场矩阵与指标（取自 sweep case #7 的那一场，
+    抄成字面量以摆脱对 `sweep_1000_regression` 的依赖）；实测该场：
+
+        base = S_draw,raw·C_draw + B_draw ≈ 3.28
+        gain = β·W_balance            ≈ 8.58   （β=8.71）
+        comp = max(S_胜, S_负)         ≈ 8.97
+
+    `base < comp < base + gain` —— 方向**只由** gain 决定。
+    把 β 临时置 0（`monkeypatch`，不动生产代码），必须落到「负」。
+
+    ## 这条是怎么写出来的（不是凑数）
+
+    第一版我拿一个想当然的夹具写这条，结果 β=0 时仍判「平」——因为那场的
+    `raw·C_draw` 自己就超过了竞争方向，β 在那场根本不承重。测试当场把它抓红。
+    现在这组数是先扫 400 组筛出「去掉 gain 就不判平」的场次，再抄成字面量。
+    """
+    import pytest as _pytest
+
+    metrics = {
+        '胜': {'signed_diff': -1.39, 'deviation': 3.5875},
+        '平': {'signed_diff': -1.005, 'deviation': 1.005},
+        '负': {'signed_diff': 0.02, 'deviation': 2.82},
+    }
+    short = {
+        '胜': ['2-0', '3-2', '5-2'], '平': ['0-0'],
+        '负': ['0-4', '0-5', '1-3', '2-3', '负其它'],
+    }
+    hot = {
+        '胜': ['1-0', '2-1', '4-0', '4-1', '5-1'], '平': ['3-3'],
+        '负': ['0-1', '0-2', '1-5', '2-5'],
+    }
+
+    with_beta = v3.identify_direction_and_matrix(
+        dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
+        lam_home=3.0, lam_away=0.15,
+    )
+    assert with_beta.predicted_direction == '平', with_beta.predicted_direction
+
+    with _pytest.MonkeyPatch.context() as mp:
+        mp.setattr(v3, 'BETA_DRAW_PROTECT', 0.0)
+        without_beta = v3.identify_direction_and_matrix(
+            dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
+            lam_home=3.0, lam_away=0.15,
+        )
+    assert without_beta.predicted_direction == '负', (
+        f'β 置 0 后应落到「负」（base≈3.28 < comp≈8.97），实际 '
+        f'{without_beta.predicted_direction!r}；说明这个常量在该场不承重'
+    )
