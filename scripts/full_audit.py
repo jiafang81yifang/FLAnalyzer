@@ -26,37 +26,114 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-MODULES = [
-    'blade_deepseek_pipeline',
-    'blade_ml_engine',
-    'okooo_mobile_cs',
-    'odds_index_math',
-    'odds_fallback',
-    'sporttery_jc',
-    'convergence_arbitrator',
-    'ProductionRunnerBridge',
-    'blade_monitor_panel',
-    'unified_odds_evaluator',
-    'tg_goal_table',
-    'score_matrices',
-    'score_matrix_attribution',
-    'market_guardrails',
-    'okooo_analysis_tabs',
-    'live500_board',
-    'match_data_matrix',
-    'score_books',
-    'number_text',
-    'api_football_fixtures',
-    'fixture_id_map',
-    'critical_matrix_engine',
-    'market_heat_shortfall',
-    'okooo_api_sniffer',
-    'okooo_sniffed_parser',
-    'zero_sum_score',
-
-]
-
 APP = 'app_v84_hermes.py'
+
+#: Cache of `root -> (modules, error)` for `expected_modules()`.
+#:
+#: Keyed by the tree, not global: the self-test runs dozens of independent copies in
+#: the same process, and a single cached list would leak one tree's answer into the
+#: next one — exactly the cross-contamination the subprocess-per-case design exists
+#: to avoid.
+_EXPECTED_MODULES_CACHE: dict[str, tuple[tuple[str, ...], str]] = {}
+
+
+def expected_modules(root: Path) -> tuple[tuple[str, ...], str]:
+    """The module list, **derived from `build_single_file.py`** — never a second copy.
+
+    This file used to carry its own `MODULES = [...]`. That is a second hand-written
+    registry, and a second registry is a second chance to be wrong: on `dbd1934` the
+    build list had 28 entries and this file's copy still had 26, so
+    `embed:no-unknown-modules` reported the two new modules as "unregistered" and the
+    whole audit went red (`708/1`) with a message that blamed the payload for a
+    bookkeeping drift. The payload was right; the copy was stale.
+
+    So there is exactly one definition — the one the build actually uses — and it is
+    read from source rather than imported: importing `build_single_file` binds
+    `ROOT` to the real repository at import time, which is wrong for every caller
+    that verifies a copy of the tree.
+
+    Returns `(modules, error)`. On an unreadable build script the list falls back to
+    the keys of the embedded payload — still derived from the checkout rather than a
+    literal — and `error` says so, so the caller can fail loudly instead of quietly
+    auditing nothing.
+    """
+    key = str(root)
+    cached = _EXPECTED_MODULES_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    path = root / 'scripts' / 'build_single_file.py'
+    result: tuple[tuple[str, ...], str]
+    try:
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+    except (OSError, SyntaxError) as exc:
+        result = _modules_from_payload(root,
+                                       f'build_single_file.py 读不动: {type(exc).__name__}: {exc}')
+    else:
+        found: list[str] | None = None
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                targets = [t for t in node.targets if isinstance(t, ast.Name)]
+                if any(t.id == 'MODULES' for t in targets):
+                    try:
+                        value = ast.literal_eval(node.value)
+                    except ValueError as exc:
+                        result = _modules_from_payload(
+                            root, f'build_single_file.MODULES 不是字面量: {exc}')
+                        break
+                    if not isinstance(value, list):
+                        result = _modules_from_payload(
+                            root, 'build_single_file.MODULES 不是 list')
+                        break
+                    found = [str(item) for item in value]
+                    break
+        else:
+            result = _modules_from_payload(root, 'build_single_file.MODULES 找不到')
+        if found is not None:
+            result = (tuple(found), '')
+    _EXPECTED_MODULES_CACHE[key] = result
+    return result
+
+
+def _modules_from_payload(root: Path, error: str) -> tuple[tuple[str, ...], str]:
+    """Last resort: the module names actually present in the embedded payload."""
+    try:
+        text = (root / APP).read_text(encoding='utf-8')
+        start = '# >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>'
+        end = '# <<< FLANALYZER_EMBEDDED_RUNTIME_MODULES <<<'
+        embedded = _embedded_sources(text.split(start, 1)[1].split(end, 1)[0])
+    except (OSError, IndexError, ValueError):
+        return (), error
+    if not embedded:
+        return (), error
+    return tuple(sorted(embedded)), f'{error}（已退回内嵌 payload 的键，不是字面量）'
+
+
+def modules(root: Path) -> list[str]:
+    """`expected_modules(root)` as a plain list, for the checks that iterate it."""
+    return list(expected_modules(root)[0])
+
+
+def _has_literal_modules(path: Path) -> bool:
+    """Does this file define its own module-level `MODULES = [...]` literal?
+
+    Guards the single-source rule from the code side: the whole point of deriving
+    the expected set from `build_single_file.py` is that there is exactly one list.
+    A literal reappearing here would silently reintroduce the `dbd1934` class of bug
+    (two registries, one stale, and the failure message blaming the wrong one).
+    """
+    try:
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+    except (OSError, SyntaxError):  # pragma: no cover - this file always parses
+        return False
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        targets = [t for t in node.targets if isinstance(t, ast.Name)]
+        if any(t.id == 'MODULES' for t in targets):
+            return True
+    return False
+
 
 
 #: Siblings the app is **not** expected to import, with the reason each one exists.
@@ -107,13 +184,15 @@ def _app_import_closure(app_text: str, root: Path) -> set[str]:
     question ("does the program actually load this?"), so the closure is walked.
     """
 
+    known = set(modules(root))
+
     def imports_of(text: str) -> set[str]:
         found: set[str] = set()
         for node in ast.walk(ast.parse(text)):
-            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in MODULES:
+            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in known:
                 found.add(node.module)
             elif isinstance(node, ast.Import):
-                found.update(a.name for a in node.names if a.name in MODULES)
+                found.update(a.name for a in node.names if a.name in known)
         return found
 
     reachable: set[str] = set()
@@ -256,7 +335,7 @@ def _code_only(text: str) -> str:
 
 
 def audit_syntax(audit: Audit, root: Path) -> None:
-    for name in [APP, *[f'{m}.py' for m in MODULES], 'scripts/build_single_file.py']:
+    for name in [APP, *[f'{m}.py' for m in modules(root)], 'scripts/build_single_file.py']:
         path = root / name
         if not path.exists():
             audit.record(f'syntax:{name}', False, 'file missing')
@@ -335,33 +414,6 @@ def _top_level_exempt(root: Path) -> tuple[dict[str, str], str]:
     return {}, 'verify_embedded_modules.TOP_LEVEL_EXEMPT 找不到'
 
 
-def _build_module_list(root: Path) -> tuple[list[str], str]:
-    """`build_single_file.MODULES` by AST, plus an error string when it can't be read.
-
-    Read rather than imported: `build_single_file` writes files on import-time
-    constants only, but executing a build script inside the audit is exactly the
-    kind of side effect an offline check must not have. Returning the error instead
-    of raising keeps the audit's "record, never abort" contract.
-    """
-    path = root / 'scripts' / 'build_single_file.py'
-    try:
-        tree = ast.parse(path.read_text(encoding='utf-8'))
-    except (OSError, SyntaxError) as exc:
-        return [], f'build_single_file.py 读不动: {type(exc).__name__}: {exc}'
-    for node in tree.body:
-        if isinstance(node, ast.Assign):
-            targets = [t for t in node.targets if isinstance(t, ast.Name)]
-            if any(t.id == 'MODULES' for t in targets):
-                try:
-                    value = ast.literal_eval(node.value)
-                except ValueError as exc:
-                    return [], f'build_single_file.MODULES 不是字面量: {exc}'
-                if not isinstance(value, list):
-                    return [], 'build_single_file.MODULES 不是 list'
-                return [str(item) for item in value], ''
-    return [], 'build_single_file.MODULES 找不到'
-
-
 def audit_embedded_block(audit: Audit, root: Path) -> None:
     """The single-file build must contain every sibling module and be in sync.
 
@@ -385,7 +437,18 @@ def audit_embedded_block(audit: Audit, root: Path) -> None:
         bool(embedded),
         'could not parse the embedded _sources payload',
     )
-    for module in MODULES:
+    # One definition, read from the build script. There is deliberately **no**
+    # `MODULES` constant in this file any more: a second hand-written registry is a
+    # second chance to be wrong, and on `dbd1934` it was — build had 28 entries, the
+    # copy here had 26, so `embed:no-unknown-modules` blamed the payload for what was
+    # really stale bookkeeping in this file. Everything below uses this one list.
+    expected, expected_error = expected_modules(root)
+    audit.record(
+        'embed:modules-source',
+        not expected_error and bool(expected),
+        expected_error or 'build_single_file.MODULES 推导出空列表',
+    )
+    for module in expected:
         source = (root / f'{module}.py')
         if not source.exists():
             audit.record(f'embed:{module}', False, 'sibling module missing')
@@ -404,11 +467,11 @@ def audit_embedded_block(audit: Audit, root: Path) -> None:
             embedded.get(module) == body,
             'embedded copy is stale; run scripts/build_single_file.py',
         )
-    extra = sorted(set(embedded) - set(MODULES))
+    extra = sorted(set(embedded) - set(expected))
     audit.record(
         'embed:no-unknown-modules',
         not extra,
-        f'embedded payload carries unregistered modules: {extra}',
+        f'embedded payload carries modules that build_single_file.MODULES does not list: {extra}',
     )
 
     # Completeness: every top-level runtime module must be *listed*, not merely
@@ -419,24 +482,18 @@ def audit_embedded_block(audit: Audit, root: Path) -> None:
     # `score_direction_v3` / `score_attribution_rules` shipped broken on another
     # branch. `embed-in-sync` cannot see this: it only asks about modules that are
     # already in the payload.
-    build_modules, build_error = _build_module_list(root)
     exempt, exempt_error = _top_level_exempt(root)
-    # Sets, not sequences: `full_audit.MODULES` is a registry with no order
-    # requirement, while `build_single_file.MODULES` order IS load-bearing (it must
-    # exec `blade_ml_engine` before `blade_deepseek_pipeline`, whose class body reads
-    # its constants). That ordering has its own guard
-    # (`tests/test_embedded_module_order.py`); asserting it here would fail on a
-    # difference that is deliberate.
+    # No second registry. This file used to keep its own `MODULES = [...]`, and on
+    # `dbd1934` that copy said 26 while the build said 28 — so the audit blamed the
+    # payload for a bookkeeping drift that was entirely its own. The list is now read
+    # from `build_single_file.py`; this check keeps it that way by failing if a
+    # hand-written literal reappears here.
     audit.record(
-        'embed:modules-match-build',
-        not build_error and set(build_modules) == set(MODULES),
-        build_error or (
-            f'本文件的 MODULES 与 build_single_file.MODULES 集合不一致：'
-            f'only-here={sorted(set(MODULES) - set(build_modules))} '
-            f'only-build={sorted(set(build_modules) - set(MODULES))}'
-        ),
+        'embed:no-second-registry',
+        not _has_literal_modules(root / 'scripts' / Path(__file__).name),
+        'full_audit.py 重新出现了手写的 MODULES 字面量——期望集合必须从 '
+        'build_single_file.MODULES 同源推导，不许有第二份清单',
     )
-    listed = set(build_modules or MODULES)
     # Both directions, and neither direction may be answered with a literal.
     # The number of embedded modules is **derived at run time** from the checkout
     # and from `build_single_file.MODULES`; it is 26 today only because that is what
@@ -446,6 +503,7 @@ def audit_embedded_block(audit: Audit, root: Path) -> None:
     # `score_direction_v3`, `score_attribution_rules`). A hardcoded 23/26/28 would be
     # wrong on at least one of them and would either cry wolf or hide a real gap —
     # so nothing below counts, compares against a constant, or asserts a size.
+    listed = set(expected)
     top = sorted(p.stem for p in root.glob('*.py') if p.stem != Path(APP).stem)
     unlisted = [name for name in top if name not in listed and name not in exempt]
     # The other direction: a name in the build list with no file behind it. This is
@@ -463,8 +521,8 @@ def audit_embedded_block(audit: Audit, root: Path) -> None:
     )
     audit.record(
         'embed:no-ghost-modules',
-        not build_error and not ghosts,
-        build_error or (
+        not expected_error and not ghosts,
+        expected_error or (
             'build_single_file.MODULES 里有仓库已不存在的模块（删模块时没同步清单，'
             f'build 会直接崩）: {ghosts}'
         ),
@@ -482,8 +540,9 @@ def audit_embedded_block(audit: Audit, root: Path) -> None:
 
 def audit_module_api(audit: Audit, root: Path) -> None:
     """Every call into a sibling module must match the callee signature."""
+    expected = modules(root)
     signatures: dict[str, dict[str, tuple]] = {}
-    for module in MODULES:
+    for module in expected:
         path = root / f'{module}.py'
         funcs: dict[str, tuple] = {}
         if path.exists():
@@ -506,7 +565,7 @@ def audit_module_api(audit: Audit, root: Path) -> None:
     tree = ast.parse((root / APP).read_text(encoding='utf-8'))
     imported: dict[str, str] = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in MODULES:
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in set(expected):
             for alias in node.names:
                 imported[alias.asname or alias.name] = node.module
 
@@ -520,7 +579,7 @@ def audit_module_api(audit: Audit, root: Path) -> None:
     #   KNOWN_UNWIRED_GAPS  should be wired and is not — printed as a gap, never green
     app_text = (root / APP).read_text(encoding='utf-8')
     reachable = _app_import_closure(app_text, root)
-    for module in MODULES:
+    for module in expected:
         if module in KNOWN_UNWIRED_GAPS or module in UNWIRED_MODULES:
             continue
         audit.record(
@@ -555,9 +614,9 @@ def audit_module_api(audit: Audit, root: Path) -> None:
         )
     audit.record(
         'api-import:coverage',
-        set(UNWIRED_MODULES) | set(KNOWN_UNWIRED_GAPS) | reachable >= set(MODULES)
+        set(UNWIRED_MODULES) | set(KNOWN_UNWIRED_GAPS) | reachable >= set(expected)
         and not ({*UNWIRED_MODULES, *KNOWN_UNWIRED_GAPS} & reachable),
-        f'undispositioned={sorted(set(MODULES) - reachable - set(UNWIRED_MODULES) - set(KNOWN_UNWIRED_GAPS))} '
+        f'undispositioned={sorted(set(expected) - reachable - set(UNWIRED_MODULES) - set(KNOWN_UNWIRED_GAPS))} '
         f'declared-but-wired={sorted(({*UNWIRED_MODULES, *KNOWN_UNWIRED_GAPS}) & reachable)}',
     )
 
@@ -611,7 +670,7 @@ def audit_secrets(audit: Audit, root: Path) -> None:
         'aws-key': re.compile(r'AKIA[0-9A-Z]{16}'),
         'private-key': re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----'),
     }
-    for name in [APP, *[f'{m}.py' for m in MODULES]]:
+    for name in [APP, *[f'{m}.py' for m in modules(root)]]:
         path = root / name
         if not path.exists():
             continue
@@ -637,7 +696,7 @@ def _fresh_cwd() -> tempfile.TemporaryDirectory:
 
 def import_app(root: Path) -> Any:
     sys.path.insert(0, str(root))
-    for module in [*MODULES, 'app_v84_hermes']:
+    for module in [*modules(root), 'app_v84_hermes']:
         sys.modules.pop(module, None)
     return importlib.import_module('app_v84_hermes')
 
@@ -2703,13 +2762,16 @@ CATEGORY_PREFIXES: dict[str, tuple[str, ...]] = {
     'syntax': ('syntax:',),
     'embed-block': ('embed:block-present', 'embed:sources-parseable'),
     'embed-sync': ('embed-in-sync:',),
-    # Spelled out per module rather than as the bare `embed:` prefix: that prefix
-    # also covers `embed:completeness` / `embed:exempt:*`, so a deleted module file
-    # would have credited the completeness category with a proof it never made.
-    'embed-module': tuple(f'embed:{module}' for module in MODULES),
+    # Spelled out per module at match time (`_matches`), not as the bare `embed:`
+    # prefix: that prefix also covers `embed:completeness` / `embed:exempt:*`, so a
+    # deleted module file would let this category take credit for the completeness
+    # checks' proof. The module names are derived from the build script like
+    # everywhere else — a literal list here would be a third registry.
+    'embed-module': ('embed:',),
     'embed-unknown': ('embed:no-unknown-modules',),
-    'embed-completeness': ('embed:completeness', 'embed:modules-match-build',
-                           'embed:no-ghost-modules', 'embed:exempt:'),
+    'embed-completeness': ('embed:completeness', 'embed:modules-source',
+                           'embed:no-second-registry', 'embed:no-ghost-modules',
+                           'embed:exempt:'),
     'module-api': ('api-call',),
     'api-import': ('api-import:',),
     'secret': ('secret:',),
@@ -2804,6 +2866,11 @@ DEFECTS: tuple[Defect, ...] = (
            '—— 删模块的分支忘了同步清单，build 会直接崩',
            (('scripts/build_single_file.py', "    'score_books',\n",
              "    'score_books',\n    'ghost_module',\n"),)),
+    Defect('embed-completeness',
+           '在 full_audit.py 里重新手写一份 MODULES 清单（第二份注册表，'
+           'dbd1934 上就是它比 build 少两条）',
+           (('scripts/full_audit.py', "APP = 'app_v84_hermes.py'\n",
+             "APP = 'app_v84_hermes.py'\n\nMODULES = ['score_books']\n"),)),
     Defect('api-import', 'app 删掉对 okooo_analysis_tabs 的 import（该模块变成无人加载）',
            ((APP_FILE,
              '            from okooo_analysis_tabs import scrape_okooo_analysis_tabs as _scrape_tabs\n',
@@ -2979,7 +3046,22 @@ def _copy_tree(src: Path, dst: Path) -> Path:
     return dst
 
 
+#: Check names that a broad prefix would wrongly claim. `embed-module` matches the
+#: bare `embed:` prefix, which also covers the completeness / exemption / sync
+#: records; those belong to their own categories, and letting this one take them
+#: would let a deleted module file "prove" a completeness check it never ran.
+_PREFIX_EXCLUDE: dict[str, tuple[str, ...]] = {
+    'embed-module': ('embed:completeness', 'embed:modules-source',
+                     'embed:no-second-registry', 'embed:no-ghost-modules',
+                     'embed:exempt:', 'embed:no-unknown-modules',
+                     'embed:block-present', 'embed:sources-parseable',
+                     'embed-in-sync:'),
+}
+
+
 def _matches(category: str, name: str) -> bool:
+    if any(name.startswith(p) for p in _PREFIX_EXCLUDE.get(category, ())):
+        return False
     return any(name.startswith(prefix) for prefix in CATEGORY_PREFIXES[category])
 
 

@@ -520,6 +520,58 @@ def test_a_plant_that_cannot_land_is_reported_as_a_failure(which: str, capsys) -
     assert '未变红 0' not in out, out[-2000:]
 
 
+def test_full_audit_has_no_second_module_registry() -> None:
+    """`full_audit` must not keep its own `MODULES` list; it derives from the build.
+
+    On `dbd1934` this file's copy said 26 modules while `build_single_file.MODULES`
+    said 28, so `embed:no-unknown-modules` reported the two new modules as
+    "unregistered in the payload" — the payload was right, the copy was stale, and
+    the message pointed at the wrong thing. The fix is one definition, and this test
+    keeps it that way.
+
+    Revert tested: add `MODULES = [...]` back to `scripts/full_audit.py` and both
+    this test and `embed:no-second-registry` fail.
+    """
+    sys.path.insert(0, str(SCRIPTS))
+    import build_single_file
+    import full_audit
+
+    assert not full_audit._has_literal_modules(SCRIPTS / 'full_audit.py'), (
+        'full_audit.py 又有自己的 MODULES 字面量了')
+
+    derived, error = full_audit.expected_modules(ROOT)
+    assert error == '', error
+    assert list(derived) == list(build_single_file.MODULES), (
+        '期望集合必须与 build_single_file.MODULES 逐项一致（含顺序，因为构建顺序有意义）')
+
+
+def test_expected_modules_follows_the_build_list_not_a_constant() -> None:
+    """Changing the build list must change the expected set — that is the whole point.
+
+    The three parallel branches (delete 3 modules / add 1 / add 2 others) all move
+    this set. If the audit answered from a frozen list, at least one of them would
+    be audited against the wrong expectation.
+    """
+    sys.path.insert(0, str(SCRIPTS))
+    import shutil
+    import tempfile
+
+    import full_audit
+
+    with tempfile.TemporaryDirectory(prefix='flaudit-src-') as tmp:
+        case = full_audit._copy_tree(ROOT, Path(tmp) / 'tree')
+        build = case / 'scripts' / 'build_single_file.py'
+        build.write_text(
+            build.read_text(encoding='utf-8').replace(
+                "    'score_books',\n", "    'score_books',\n    'brand_new_module',\n", 1),
+            encoding='utf-8')
+        derived, error = full_audit.expected_modules(case)
+        assert error == '', error
+        assert 'brand_new_module' in derived, derived
+        assert 'brand_new_module' not in full_audit.expected_modules(ROOT)[0], (
+            'the real tree must be unaffected — the cache is keyed per tree')
+
+
 def test_embedded_body_drift_is_caught_not_just_a_first_line_change() -> None:
     """The `embed-in-sync` probe must compare the whole body.
 
