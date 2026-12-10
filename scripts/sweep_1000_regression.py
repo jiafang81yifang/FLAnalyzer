@@ -71,14 +71,13 @@ DEFAULT_CASES = 1000
 PROB_TOL = 1e-9
 
 
-def _import_runtime() -> tuple[Any, Any, Any, Any]:
+def _import_runtime() -> tuple[Any, Any, Any]:
     boot = io.StringIO()
     with contextlib.redirect_stdout(boot), contextlib.redirect_stderr(boot):
         pipe = importlib.import_module('blade_deepseek_pipeline')
         tgt = importlib.import_module('tg_goal_table')
         sm = importlib.import_module('score_matrices')
-        engine = importlib.import_module('critical_matrix_engine')
-    return pipe, tgt, sm, engine
+    return pipe, tgt, sm
 
 
 def _import_app() -> Any:
@@ -102,7 +101,7 @@ def _import_app() -> Any:
 _APP: Any = None
 
 
-PIPE, TGT, SM, ENGINE = _import_runtime()
+PIPE, TGT, SM = _import_runtime()
 DSA = PIPE.DeepSeekAnalyzer
 JC_OPTIONS = tuple(PIPE.JCZQ_ALL_OPTIONS)
 JC_SET = frozenset(JC_OPTIONS)
@@ -523,6 +522,36 @@ def _avg_odds(by_direction: dict[str, dict[str, list[str]]], name: str,
     return f'{sum(picks) / len(picks):.2f}'
 
 
+def _arbitrate(case: Case) -> dict[str, Any]:
+    """跑一次统一收敛仲裁，返回它自己那份结果（比分与方向的唯一出处）。
+
+    生产链路上仲裁在 `analyze_match` 里跑，入参是记录里的市均/竞彩两列 31 项。
+    这里按同一形状构造，只为让「首选 / 次选 / 方向」的取值点与生产一致。
+    """
+    app = _import_app()
+    if app is None:
+        return {}
+    lock = (case.lock_direction in ('胜', '平', '负'))
+    ctx = {
+        'ou_line': case.ou_line,
+        'ah_line': case.asian,
+        'asian_handicap': case.asian,
+        'match_name': f'{case.home} vs {case.away}',
+        'home_team': case.home,
+        'away_team': case.away,
+        'direction_lock_payload': (
+            {'direction_lock': {'locked': True, 'direction': case.lock_direction,
+                                'scores': list(case.lock_scores), 'source': 'operator'}}
+            if lock else None
+        ),
+    }
+    rows = app.ScoreOddsAnalyzer.frame_from_odds(
+        dict(case.market),
+        {k: v for k, v in case.jc.items()},
+    ).to_dict(orient='records')
+    return app.run_match_analysis_pipeline(f'SW{case.index:04d}', ctx, rows) or {}
+
+
 def _assemble(case: Case) -> dict[str, Any]:
     """装配一份完整报告，并把各中间量一起带回来供断言对账。"""
     rec = _record(case)
@@ -531,23 +560,14 @@ def _assemble(case: Case) -> dict[str, Any]:
     goal_lines = TGT.build_goal_table_messages_text(_goal_sample(case))
     title = f'[周六{case.index % 100:03d}] {case.home} vs {case.away} 2026-12-20 21:30'
 
-    cm = DSA.run_critical_matrix(
-        pack=pack,
-        ou_line=case.ou_line,
-        over_odds=case.over_odds,
-        poisson_probs=dict(_raw_probability_vector(case)),
-        # 传**锁的 payload**（`{'direction_lock': {...}}`），不是裸的 direction 串：
-        # `matrix_direction_lock` 只认前者。生产调用点（`execute_15to2_matrix`）传的
-        # 也是 `lookup_direction_lock_payload()` 返回的这个形状。
-        direction_lock=(
-            {'direction_lock': dict(rec['direction_lock'])}
-            if isinstance(rec.get('direction_lock'), dict) else {}
-        ),
-    )
-    arb = {}
+    # 两个比分的唯一出处：统一收敛仲裁（原研判引擎已整体删除）。
+    # 传**锁的 payload**（`{'direction_lock': {...}}`），不是裸的 direction 串：
+    # `matrix_direction_lock` 只认前者，生产调用点传的也是这个形状。
+    arb = _arbitrate(case)
     fj = PIPE.build_final_judgement(
-        cm, arb, case.ou_line,
+        arb, case.ou_line,
         match_name=rec['match'],
+        lock_direction=str((rec.get('direction_lock') or {}).get('direction') or ''),
     )
 
     sections = DSA.build_deepseek_only_tg_sections(
@@ -560,7 +580,6 @@ def _assemble(case: Case) -> dict[str, Any]:
         desc_lines=[DSA.JUDGMENT_SHELL_MARKER, '  一、方向：见上。', '  正文一段。'],
         home=case.home,
         away=case.away,
-        critical_matrix=cm,
         final_judgement=fj,
         ou_line=case.ou_line,
     )
@@ -578,7 +597,7 @@ def _assemble(case: Case) -> dict[str, Any]:
         'text': text,
         'pack': pack,
         'rec': rec,
-        'cm': cm,
+        'arb': arb,
         'fj': fj,
         'title': title,
         'goal_data': _goal_sample(case),
@@ -772,7 +791,8 @@ def _score_lists_in(segment: str) -> set[str]:
     return {tok for tok in _SCORE_TOKEN_RE.findall(segment) if tok in JC_SET}
 
 
-def check_caliber_consistency(text: str, pack: dict[str, Any]) -> list[Defect]:
+def check_caliber_consistency(text: str, pack: dict[str, Any],
+                             arb: dict[str, Any] | None = None) -> list[Defect]:
     """A4：市热 / 市短 / 首选 / 归因四处必须自洽。
 
     判据全部落到**同一份 `split_hot_short`** 上：报告说某个比分是市热，它就必须
@@ -841,18 +861,17 @@ def check_caliber_consistency(text: str, pack: dict[str, Any]) -> list[Defect]:
         if verdict == 'short_only' and (not claimed_short or claimed_hot):
             out.append(Defect('A4', f'归因为 short_only，但 in_hot={claimed_hot} in_short={claimed_short}'))
 
-    # 4.5 首选 / 次选 必须与引擎结果一致（同一份结论不能两处不同）
-    cm = DSA.run_critical_matrix(pack=pack)
-    if cm.get('available'):
-        first = str(cm.get('首选波胆') or '')
-        second = str(cm.get('次选波胆') or '')
-        for score in (first, second):
-            if not score:
-                continue
-            if score not in JC_SET:
-                out.append(Defect('A4', f'引擎给出 31 项之外的比分 {score}'))
-        if first and second and first == second:
-            out.append(Defect('A4', f'首选与次选相同 {first}'))
+    # 4.5 首选 / 次选 必须与仲裁结果一致（同一份结论不能两处不同）
+    a = arb if isinstance(arb, dict) else {}
+    first = str(a.get('final_first_score') or '')
+    second = str(a.get('final_second_score') or '')
+    for score in (first, second):
+        if not score:
+            continue
+        if score not in JC_SET:
+            out.append(Defect('A4', f'仲裁给出 31 项之外的比分 {score}'))
+    if first and second and first == second:
+        out.append(Defect('A4', f'首选与次选相同 {first}'))
     return out
 
 
@@ -904,9 +923,9 @@ def check_identities(text: str, pack: dict[str, Any], case: Case,
         out.append(Defect('A5', '边界项同时出现在市热或市短'))
 
     # 5.3 首选 != 次选（除非两者都为空）
-    cm = assembled['cm']
-    first = str(cm.get('首选波胆') or '')
-    second = str(cm.get('次选波胆') or '')
+    fj = assembled.get('fj') or {}
+    first = str(fj.get('primary_score') or '')
+    second = str(fj.get('secondary_score') or '')
     if (first or second) and first == second:
         out.append(Defect('A5', f'首选==次选 {first}'))
 
@@ -1025,7 +1044,7 @@ def check_direction_lock(case: Case, assembled: dict[str, Any]) -> list[Defect]:
 
     1. **方向不被篡改**：`matrix_direction_lock` 读回来的方向仍是那个字；
     2. **锁内比分不越界**：锁里的比分全部属于该方向；
-    3. **引擎尊重锁**：锁**真的收窄了候选池**时，引擎主推赛果必须等于锁的方向。
+    3. **方向锁被尊重**：判定块给出的方向必须等于锁的方向。
        锁收窄失败（`(池内无该方向比分，未收窄)`）时引擎可以给出别的方向——那
        不是篡改，是「锁无可用候选」；但它**必须在报告里说清楚**，否则读者会
        把「引擎按自己的五刀给了平」读成「锁到平」。
@@ -1047,21 +1066,26 @@ def check_direction_lock(case: Case, assembled: dict[str, Any]) -> list[Defect]:
         if PIPE._score_wdl(score) != wanted:
             out.append(Defect('A6', f'锁内比分 {score} 不属于 {wanted}'))
 
-    cm = assembled['cm']
-    if not cm.get('available'):
-        return out
-    applied = str(cm.get('direction_lock_applied') or '')
-    pushed = str(cm.get('主推赛果') or '')
-    text = assembled['text']
-    if applied and '未收窄' not in applied:
-        if pushed and pushed != wanted:
-            out.append(Defect('A6', f'引擎主推 {pushed} 违反已生效的方向锁 {wanted}'))
-    elif '未收窄' in applied:
-        # 锁没生效：报告必须披露，且不得同时宣称「已收窄」。
-        if '未收窄' not in text:
-            out.append(Defect('A6', '锁未收窄但报告没披露'))
-        if '已作为候选池入参收窄' in text:
-            out.append(Defect('A6', '锁未收窄，报告却宣称已收窄（同一行自相矛盾）'))
+    # 引擎删除后，方向与比分的关系变了：
+    #
+    #   * 仲裁的 `final_direction` 遵守 operator 锁；
+    #   * 判定块的方向**由首选比分反推**（三格同源不变式）；
+    #   * 两者不一致时**不是缺陷**——那是「锁说 A、比分推出 B」的真实分歧，
+    #     报告必须**如实披露**（`lock_note` 那一行），不许静默。
+    #
+    # 注意：仲裁方向与它自己的首选比分不一致是**既有**现象（基线 7043056 上
+    # 40 组里 15 组如此），不是本次删除引入的。所以 A6 只判「有没有披露」。
+    fj = assembled.get('fj') or {}
+    judged = str(fj.get('direction') or '')
+    if judged and judged != wanted:
+        note = str(fj.get('lock_note') or '')
+        if not note.strip():
+            out.append(Defect(
+                'A6', f'判定块方向 {judged!r} 与锁方向 {wanted!r} 不一致，但报告没披露'))
+        elif wanted not in note:
+            # 有披露但点名的是**另一把**锁的方向：等于没披露，读者核不上。
+            out.append(Defect(
+                'A6', f'锁定 {wanted!r}，披露行却写 {note!r}（没点名当前锁方向）'))
     return out
 
 
@@ -1093,30 +1117,23 @@ def check_no_silent_degradation(assembled: dict[str, Any]) -> list[Defect]:
     """
     out: list[Defect] = []
     text = assembled['text']
-    cm = assembled['cm']
+    fj = assembled.get('fj') or {}
 
-    # 2.1 引擎停刀 / 缺输入：报告里必须逐项点名
-    for item in (cm.get('missing') or []):
-        if str(item) in ('candidates_15', 'poisson_probs'):
-            # 引擎根本跑不起来：那时整段写「未形成（原因）」，下面 2.3 覆盖。
-            continue
-        if str(item) not in text:
-            out.append(Defect('A2', f'引擎缺 {item} 但报告没点名'))
-    for stage in (cm.get('disabled_stages') or []):
-        label = str(stage)
-        if label and label not in text and '未启用' not in text:
-            out.append(Defect('A2', f'停刀 {label} 但报告没说'))
+    # 2.1 判定块缺项：缺哪个字段，报告里就必须出现哪个字段的中文名
+    _field_labels = {
+        'primary_score': '首选比分',
+        'secondary_score': '次选比分',
+        'direction': '主推方向',
+        'ou': '大小球',
+    }
+    for item in (fj.get('missing') or []):
+        label = _field_labels.get(str(item), str(item))
+        if label not in text:
+            out.append(Defect('A2', f'判定块缺 {label} 但报告没点名'))
 
-    # 2.2 安全阀回池：引擎日志里出现「安全阀」时，报告里要有对应交代
-    for line in (cm.get('五阶绞杀日志') or []):
-        if '安全阀' not in str(line):
-            continue
-        if '安全阀' not in text and '回退' not in text and '回池' not in text:
-            out.append(Defect('A2', f'安全阀触发但报告未交代：{str(line)[:50]}'))
-
-    # 2.3 引擎不可用：必须有一句可读的「未形成（原因）」
-    if not cm.get('available') and '未形成（' not in text and '无数据（原因' not in text:
-        out.append(Defect('A2', f'引擎不可用但报告没有未形成说明 reason={cm.get("reason")}'))
+    # 2.3 判定块不可用：必须有一句可读的「未形成（原因）」
+    if fj and not fj.get('available') and '未形成（' not in text and '无数据（原因' not in text:
+        out.append(Defect('A2', '判定块不完整但报告没有未形成说明'))
 
     # 2.4 31 表缺项：缺了几项就得说几项（至少点名一个）
     pack = assembled['pack']
@@ -1147,7 +1164,7 @@ def check_summary_card(case: Case, assembled: dict[str, Any]) -> list[Defect]:
 
       1. 卡读的 `payload['direction_lock']` 与 `payload['score_prob_matrix']`
          **全仓没有生产者**（只有读侧）。所以三格永远写「未出」。
-      2. 大小球来自 λ 泊松概率面、首选比分来自五阶绞杀池，两条独立计算之间
+      2. 大小球来自 λ 泊松概率面、首选比分来自仲裁，两条独立计算之间
          没有交叉校验，于是 003 出现「判大球、首选 0-0」。
 
     本判据只看**卡自己**（不重新实现装配），因此它红的唯一原因就是这两条：
@@ -1166,9 +1183,9 @@ def check_summary_card(case: Case, assembled: dict[str, Any]) -> list[Defect]:
 
     rec = assembled['rec']
     pack = assembled['pack']
-    cm = assembled['cm']
-    first = str(cm.get('首选波胆') or '') if cm.get('available') else ''
-    second = str(cm.get('次选波胆') or '') if cm.get('available') else ''
+    fj = assembled.get('fj') or {}
+    first = str(fj.get('primary_score') or '')
+    second = str(fj.get('secondary_score') or '')
     # payload 与生产同形：31 表 + 六盘口板。板上的 `ou_line` 是「用户能核对的
     # 那一处」，F1 要求印刷与推导都用它——所以必须把它带进来，否则 A7 的
     # 「印的线 == 用的线」等于在空输入上自我验证。
@@ -1192,7 +1209,7 @@ def check_summary_card(case: Case, assembled: dict[str, Any]) -> list[Defect]:
 
     # 三格同源 / 静默缺数 / 结论格里印矛盾 / 印的线 == 用的线 / 概率面 argmax
     # 这五组判据与反证共用同一份实现（`_summary_card_defects`），避免两处判据分叉。
-    out.extend(_summary_card_defects(rec, pack, cm, first, card))
+    out.extend(_summary_card_defects(rec, pack, fj, first, card))
 
     # 7.3 λ 与比分推出的结论相反时，「模型概率面」那一行必须出现且写明以谁为准。
     model_ou = str(rec.get('predicted_ou') or rec.get('big_small') or '').strip()
@@ -1280,7 +1297,7 @@ def check_case(case: Case) -> tuple[list[Defect], dict[str, Any] | None]:
         return [Defect('A1', '报告为空')], assembled
 
     defects.extend(check_no_duplicate_lines(text))
-    defects.extend(check_caliber_consistency(text, assembled['pack']))
+    defects.extend(check_caliber_consistency(text, assembled['pack'], assembled.get('arb')))
     defects.extend(check_identities(text, assembled['pack'], case, assembled))
     defects.extend(check_direction_lock(case, assembled))
     defects.extend(check_no_silent_degradation(assembled))
@@ -1319,7 +1336,8 @@ def self_test() -> list[str]:
 
     # R2 口径矛盾：把分布段的市热比分改掉一项
     broken = text.replace('市热比分：', '市热比分：9-9/', 1)
-    _expect('A4', check_caliber_consistency(broken, pack), '篡改分布段市热比分')
+    _expect('A4', check_caliber_consistency(broken, pack, assembled.get('arb')),
+            '篡改分布段市热比分')
 
     # R3 市热 ∩ 市短：伪造一行的差同时为 +1 与 −1（同一比分两侧都在）
     fake = json.loads(json.dumps(pack, ensure_ascii=False))
@@ -1347,46 +1365,38 @@ def self_test() -> list[str]:
         tampered = text[:m.start(2)] + '999.00' + text[m.end(2):]
         _expect('A5', check_identities(tampered, pack, case, assembled), '篡改球均赔')
 
-    # R6 方向锁：把**记录里的锁**改掉，报告仍是按原来的锁渲染的。
-    #     A5.3 与 A6 一起判：记录说锁成 B，而报告里首选/主推是 A 方向的，
-    #     就是「锁被改了但结论没跟上」。只改一边才能测出来——两边一起改的话
-    #     记录和报告仍然自洽，谁都看不见。
+    # R6 方向锁披露：把**记录里的锁**改掉，而报告仍按旧锁渲染。
+    #     判定块方向与「当前锁方向」不一致时必须如实点名那把锁；
+    #     披露行里写的若是**另一把**锁的方向，读者核不上，等同未披露。
     lock_case = next(
         (c for c in (_pick(i) for i in range(4000))
          if c.lock_direction in ('胜', '平', '负')), None)
     if lock_case is not None:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             lock_asm = _assemble(lock_case)
-        if lock_asm['cm'].get('available'):
+        planted = []
+        if (lock_asm.get('fj') or {}).get('available'):
             wrong = {'胜': '平', '平': '负', '负': '胜'}[lock_case.lock_direction]
             lock_asm['rec']['direction_lock'] = {
                 'locked': True, 'direction': wrong, 'scores': list(lock_case.lock_scores)}
-            planted = (check_direction_lock(lock_case, lock_asm)
-                       + check_identities(lock_asm['text'], lock_asm['pack'], lock_case, lock_asm))
-            _expect('A6', planted, '篡改记录里的方向锁')
+            planted = check_direction_lock(lock_case, lock_asm)
+        _expect('A6', planted, '篡改记录里的方向锁')
 
-    # R7 静默降级：把引擎的 missing 加一项，报告里却没有它
-    silent = dict(assembled['cm'])
-    silent['missing'] = list(silent.get('missing') or []) + ['sweep_planted_gap']
+    # R7 静默降级：把判定块的 missing 加一项，报告里却没有它
+    silent = dict(assembled.get('fj') or {})
+    silent['missing'] = list(silent.get('missing') or []) + ['primary_score', 'secondary_score']
     silent_asm = dict(assembled)
-    silent_asm['cm'] = silent
+    silent_asm['fj'] = silent
+    # 把两个字段的中文名从正文里彻底抹掉：报告就「没点名」，A2 必须红。
+    silent_asm['text'] = str(text).replace('首选比分', '首选').replace('次选比分', '次选')
     _expect('A2', check_no_silent_degradation(silent_asm), '植入未披露的降级')
 
-    # R8 锁的效力矛盾：锁未收窄，报告却宣称「已作为候选池入参收窄」。
-    #     这正是一条真实缺陷（见 2026-12-06 报告：同一行既写未收窄又写已收窄）。
-    narrowed_claim = dict(assembled['cm'])
-    narrowed_claim['available'] = True
-    narrowed_claim['direction_lock_applied'] = '负(池内无该方向比分，未收窄)'
-    claim_text = text.replace(
-        '方向锁=负(池内无该方向比分，未收窄)（锁内没有该方向的候选比分，'
-        '候选池原样保留，本次结论不保证落在锁的方向上）',
-        '方向锁=负(池内无该方向比分，未收窄)（已作为候选池入参收窄，不事后改写）',
-    )
-    if claim_text == text:
-        claim_text = text + '\n 方向锁=负(池内无该方向比分，未收窄)（已作为候选池入参收窄，不事后改写）'
+    # R8 判定块方向与锁不一致：A6 必须看得见。
+    #     引擎删除后锁的语义是「仲裁遵守锁的方向」，判定块方向由首选比分反推；
+    #     两者不一致时不能静默，A6 直接点名。
     claim_asm = dict(assembled)
-    claim_asm['cm'] = narrowed_claim
-    claim_asm['text'] = claim_text
+    # 植入：方向与锁不一致，且**没有** lock_note 披露——这才是缺陷。
+    claim_asm['fj'] = dict(assembled.get('fj') or {}, direction='平', lock_note='')
     claim_case = Case(
         index=0, seed=SEED_BASE, lam_h=1.35, lam_a=1.10, ou_line=2.5,
         over_odds=1.95, asian=0.0, jc_handicap=0, table_shape='hot_many',
@@ -1395,7 +1405,8 @@ def self_test() -> list[str]:
     )
     claim_asm['rec'] = {'direction_lock': {'locked': True, 'direction': '负',
                                            'scores': ['0-1', '1-2']}}
-    _expect('A6', check_direction_lock(claim_case, claim_asm), '锁未收窄却宣称已收窄')
+    _expect('A6', check_direction_lock(claim_case, claim_asm),
+            '判定块方向与锁不一致且未披露')
 
     # R9 汇总卡：实机那三格「未出」必须让 A7 变红。
     #     实机的形状是「数据都在、字段没人写」：把生产者临时摘掉（等价于 master
@@ -1418,7 +1429,7 @@ def self_test() -> list[str]:
                                'scores': ['2-0', '1-0']},
         },
         'pack': live_pack,
-        'cm': {'available': True, '首选波胆': '0-0', '次选波胆': '0-1'},
+        'fj': {'available': True, 'primary_score': '0-0', 'secondary_score': '0-1'},
     }
     keep_producer = getattr(app, '_ensure_summary_card_sources', None) if app is not None else None
     if keep_producer is not None:
@@ -1441,7 +1452,7 @@ def self_test() -> list[str]:
         'rec': {'predicted_score': '0-0', 'second_score': '0-1',
                 'predicted_ou': '大球', 'ou_line': 3.0},
         'pack': {'rows': [], 'available': False},
-        'cm': {'available': True, '首选波胆': '0-0', '次选波胆': '0-1'},
+        'fj': {'available': True, 'primary_score': '0-0', 'secondary_score': '0-1'},
     }
     original = getattr(app, '_summary_ou_text', None) if app is not None else None
     if original is not None:
@@ -1492,7 +1503,7 @@ def self_test() -> list[str]:
                 'predicted_ou': '大球', 'ou_line': 2.5,
                 'six_market_mobile': {'ou_line': 2.5}},
         'pack': {'rows': [], 'available': False},
-        'cm': {'available': True, '首选波胆': '3-0', '次选波胆': '2-0'},
+        'fj': {'available': True, 'primary_score': '3-0', 'secondary_score': '2-0'},
     }
     planted_card = {
         'direction': '胜', 'ou': '大', 'prob': '未出（原因：31 表未形成）',
@@ -1527,7 +1538,7 @@ def self_test() -> list[str]:
                 'predicted_ou': '大球', 'ou_line': 3.0,
                 'six_market_mobile': {'ou_line': 3.0}},
         'pack': real_pack,
-        'cm': {'available': True, '首选波胆': '0-0', '次选波胆': '0-1'},
+        'fj': {'available': True, 'primary_score': '0-0', 'secondary_score': '0-1'},
     }
     prob_note_attr = getattr(app, '_summary_prob_note', None) if app is not None else None
     if prob_note_attr is not None:
@@ -1552,7 +1563,7 @@ def self_test() -> list[str]:
                 'predicted_ou': '大球', 'ou_line': 3.0,
                 'six_market_mobile': {'ou_line': 3.0}},   # 刻意没有 direction_lock
         'pack': real_pack,
-        'cm': {'available': True, '首选波胆': '0-0', '次选波胆': '0-1'},
+        'fj': {'available': True, 'primary_score': '0-0', 'secondary_score': '0-1'},
     }
     planted_no_lock = {
         'direction': '平', 'ou': '小',
@@ -1578,14 +1589,14 @@ def _a7_on_card(case: Case, assembled: dict[str, Any], card: dict[str, Any]) -> 
     """
     rec = assembled.get('rec') or {}
     pack = assembled.get('pack') or {}
-    cm = assembled.get('cm') or {}
-    first = str(cm.get('首选波胆') or '') if cm.get('available') else ''
-    return _summary_card_defects(rec, pack, cm, first, card)
+    fj = assembled.get('fj') or {}
+    first = str(fj.get('primary_score') or '')
+    return _summary_card_defects(rec, pack, fj, first, card)
 
 
-def _summary_card_defects(rec: dict, pack: dict, cm: dict,
+def _summary_card_defects(rec: dict, pack: dict, fj: dict,
                           first: str, card: dict) -> list[Defect]:
-    """A7 判据里只依赖「rec/pack/cm + 一张卡」的那部分（供正常路径与反证共用）。"""
+    """A7 判据里只依赖「rec/pack/判定块 + 一张卡」的那部分（供正常路径与反证共用）。"""
     out: list[Defect] = []
     for key in ('direction', 'prob', 'ou'):
         text = str(card.get(key) or '').strip()
@@ -1695,8 +1706,8 @@ def _summary_card_defects(rec: dict, pack: dict, cm: dict,
     # 7.7 **没有方向锁时，任何说明行都不许提「方向锁」。**
     #
     # `build_final_judgement` 曾经拿 `source['direction']` 当「方向从哪来」的判据，
-    # 而那个字段的语义是「谁先给出这个值」——引擎的主推赛果本来就由首选波胆反推，
-    # 于是它恒为 `critical_matrix`，三元式恒走 else 分支，把一场**没有锁**的比赛
+    # 而那个字段的语义是「谁先给出这个值」——判定块的方向本来就由首选比分反推，
+    # 于是它恒为同一个值，三元式恒走 else 分支，把一场**没有锁**的比赛
     # 说成「与方向锁的平不一致」。读者无从核对一个不存在的东西。
     #
     # 判据：rec 上没有一把真锁（`locked` 且方向合法）时，三行说明里出现「方向锁」

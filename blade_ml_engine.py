@@ -1255,20 +1255,20 @@ def build_learning_diagnosis(matches: Any) -> dict[str, Any]:
 #:
 #: 2026-12-09 查清的事实（004 深审 §8 定案）：报告里说的「系统顺位前 8」是
 #: `build_probability_rankings` 的**纯泊松概率排序**（落盘为 `top15_scores`），
-#: 而第一/第二候选来自**五阶绞杀池**（`完整推演排序`）。**这是两个不同的名单**：
-#: 004 的 0-0 不在泊松 top8 却在绞杀池里并成为第二候选；002 的 3-2 在泊松第 7
+#: 而第一/第二候选来自**候选池排名**（`candidate_pool_ranking`）。**这是两个不同的名单**：
+#: 004 的 0-0 不在泊松 top8 却在候选池里并成为第二候选；002 的 3-2 在泊松第 7
 #: 却没能进候选。所以三层必须分开记，任何一层都不能用来说明另一层。
 RECALL_L1_NAME = 'poisson_top8_recall'        # L1 泊松 top8 召回
-RECALL_L2_NAME = 'candidate_pool_recall'      # L2 候选池（五阶绞杀池）召回
+RECALL_L2_NAME = 'candidate_pool_recall'      # L2 候选池召回
 RECALL_L3_NAME = 'hit'                        # L3 命中（第一/第二候选命中实际）
 
 RECALL_L1_LABEL = 'L1 泊松 top8 召回'
 RECALL_L2_LABEL = 'L2 候选池召回'
 RECALL_L3_LABEL = 'L3 命中'
 
-#: 候选池排名在历史记录里的键名（五阶绞杀池的顺序，按优先次序尝试）。
+#: 候选池排名在历史记录里的键名（候选池顺序，按优先次序尝试）。
 KNOCKOUT_RANKING_KEYS: tuple[str, ...] = (
-    '完整推演排序', 'knockout_ranking', 'engine_ranking',
+    'candidate_pool_ranking', 'knockout_ranking', 'engine_ranking',
 )
 
 
@@ -1276,7 +1276,7 @@ def _top8_scores(rec: dict[str, Any]) -> list[str]:
     """泊松 top8（L1 的分子来源）：`top15_scores` 前 8 项。
 
     这个列表是 `build_probability_rankings` 的产物（纯泊松概率降序），
-    **不是**五阶绞杀池的顺序，两者不可互换。
+    **不是**候选池排名的顺序，两者不可互换。
     """
     out: list[str] = []
     for item in list(rec.get('top15_scores') or [])[:8]:
@@ -1288,20 +1288,18 @@ def _top8_scores(rec: dict[str, Any]) -> list[str]:
 
 
 def _knockout_pool(rec: dict[str, Any]) -> list[str]:
-    """五阶绞杀池的顺序（L2 的分子来源）。取不到时返回空 list。
+    """候选池排名的顺序（L2 的分子来源）。取不到时返回空 list。
 
     **取不到就是取不到**：调用方必须据此把 L2 记成 `not_available`，不许拿
     L1（泊松 top8）或 L3（两个候选）顶替 —— 那正是「两个名单被混成一个」的病根。
 
-    查找顺序：记录顶层 → `anomaly_payload.critical_matrix`（引擎结果的真实落点）。
-    两处都没有就是「本场没落盘绞杀池顺序」，不是「池里没有这个比分」。
+    查找顺序：记录顶层 → `anomaly_payload`。两处都没有就是「本场没落盘
+    候选池顺序」，不是「池里没有这个比分」。
     """
     containers: list[dict[str, Any]] = [rec]
     payload = rec.get('anomaly_payload')
     if isinstance(payload, dict):
-        cm = payload.get('critical_matrix') if isinstance(payload.get('critical_matrix'), dict) else payload
-        if isinstance(cm, dict):
-            containers.append(cm)
+        containers.append(payload)
     for container in containers:
         for key in KNOCKOUT_RANKING_KEYS:
             value = container.get(key)
@@ -1346,11 +1344,11 @@ def build_recall_layers(matches: Any) -> dict[str, Any]:
     所以任何一层都不能用来说明另一层：
 
       * L1 问的是「泊松排序前 8 有没有它」；
-      * L2 问的是「五阶绞杀池有没有它」；
+      * L2 问的是「候选池有没有它」；
       * L3 问的是「第一/第二候选有没有它」。
 
     002（维京 3-2）：L1 有（第 7）、L2 有、L3 无 —— 「池里有，没选」。
-    004（罗马 0-0）：L1 无、L2 有、L3 有 —— 「泊松没有，绞杀池有，选上了」。
+    004（罗马 0-0）：L1 无、L2 有、L3 有 —— 「泊松没有，候选池有，选上了」。
     两场合起来正是两种相反的失效，只看 L3 会把它们混成一类。
     """
     items = list(matches or []) if not isinstance(matches, dict) else list(matches.values())
@@ -1406,7 +1404,7 @@ def build_recall_layers(matches: Any) -> dict[str, Any]:
 
     l2_text = (
         ratio_text(l2_hit, l2_n) if l2_n
-        else f'0/0=—（{l2_unavailable} 场未落盘五阶绞杀池顺序，不拿 L1/L3 顶替）')
+        else f'0/0=—（{l2_unavailable} 场未落盘候选池顺序，不拿 L1/L3 顶替）')
     lines = [
         (
             f'{RECALL_L1_LABEL}（{RECALL_L1_NAME}）: {ratio_text(l1_hit, l1_n)}'
@@ -1414,7 +1412,7 @@ def build_recall_layers(matches: Any) -> dict[str, Any]:
         ),
         (
             f'{RECALL_L2_LABEL}（{RECALL_L2_NAME}）: {l2_text}'
-            '（实际比分是否出现在五阶绞杀池；与 L1 是两个不同名单，不可互换）'
+            '（实际比分是否出现在候选池；与 L1 是两个不同名单，不可互换）'
         ),
         (
             f'{RECALL_L3_LABEL}（{RECALL_L3_NAME}）: {ratio_text(l3_hit, l3_n)}'

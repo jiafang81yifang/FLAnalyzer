@@ -164,7 +164,7 @@ def test_head_directions_come_from_leading_direction() -> None:
 def test_research_returns_no_score_fields_at_all() -> None:
     """PR #55 第十条那套「由市短/市热四项推出首选与次选」的规则已整段删除。
 
-    理由：首选波胆 / 次选波胆在全仓只能有一处出处——五阶绞杀引擎
+    理由：首选波胆 / 次选波胆在全仓只能有一处出处——研判引擎
     （`tests/test_critical_matrix_v2.py`）。两套打分同时在跑时，同一场比赛会
     给出两个「首选」，而其中必有一个是错的。
 
@@ -206,7 +206,7 @@ def test_prompt_asks_for_the_six_items() -> None:
     """研判提示词必须点名六项，并且禁掉「综合判断」这种含糊话术。
 
     提示词里**不许**再要「研判首选比分 / 研判次选比分」：那两个字段现在只有
-    五阶绞杀引擎能给。
+    研判引擎能给。
     """
     source = (ROOT / 'blade_deepseek_pipeline.py').read_text(encoding='utf-8')
     start = source.index('本场研判只围绕')
@@ -275,7 +275,7 @@ def test_research_section_reaches_the_assembled_report() -> None:
     """研判段必须真的进报告装配，六项与结论都在场。
 
     这一条原先还断言「研判首选 / 研判次选」在正文里。那两个比分随 PR #55 的
-    规则一起删除了（首选/次选只有五阶绞杀引擎一处出处），所以这里改为断言
+    规则一起删除了（首选/次选只有研判引擎一处出处），所以这里改为断言
     **它们不出现**——否则就是那套规则换了个名字活下来。
     """
     pack = _pack(SHORT3, HOT4)

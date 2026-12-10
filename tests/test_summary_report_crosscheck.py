@@ -59,6 +59,28 @@ with contextlib.redirect_stdout(_boot), contextlib.redirect_stderr(_boot):
 
 CARD = app._batch_result_card_from_payload
 BUILD = pipe.build_final_judgement
+
+
+def _build_legacy(cm, arb, ou_line, **kwargs):
+    """旧版签名适配：`build_final_judgement(cm, arb, line, ...)` → 新版 `(arb, line, ...)`。
+
+    研判引擎删除后，本函数不再接受 `critical_matrix`——两个比分的唯一出处是仲裁。
+    这些用例测的是判定块本身的契约（四项齐备、缺失点名、来源标签、说明行），
+    仍然有效，所以在这里做一次**入参整形**而不是删用例：
+    `cm` 里的首选/次选/主推赛果被合并进仲裁结果的同名字段。
+    """
+    a = dict(arb) if isinstance(arb, dict) else {}
+    if isinstance(cm, dict):
+        if cm.get('首选波胆') and not a.get('final_first_score'):
+            a['final_first_score'] = cm['首选波胆']
+        if cm.get('次选波胆') and not a.get('final_second_score'):
+            a['final_second_score'] = cm['次选波胆']
+        if cm.get('主推赛果') and not a.get('final_direction'):
+            a['final_direction'] = cm['主推赛果']
+    return pipe.build_final_judgement(a, ou_line, **kwargs)
+
+
+BUILD_LEGACY = _build_legacy
 #: `verdict_from_score` 是本轮新增的唯一出处。master 上没有它——用 `getattr`
 #: 而不是直接下标，是为了让**守卫在 master 上失败而不是收集期崩掉**：
 #: 收集错误只报「没有这个属性」，看代码的人得自己想是哪条契约没了。
@@ -486,9 +508,9 @@ def test_prob_note_never_mentions_a_lock_that_does_not_exist() -> None:
     方向锁**的比赛说成「与方向锁的平不一致」。
     """
     # 引擎主推赛果与比分推出的方向一致（都用「平」），且**不传任何锁**。
-    j = BUILD(_cm(主推赛果='平'), {}, 3.0, prob_wdl_pct=PCT_003)
+    j = BUILD_LEGACY(_cm(主推赛果='平'), {}, 3.0, prob_wdl_pct=PCT_003)
     assert j['direction'] == '平', j
-    assert j['source']['direction'] == 'critical_matrix', j['source']
+    assert j['source']['direction'] == 'derived_from_primary', j['source']
     assert j['direction_basis'] == 'score', j        # 方向确实是比分推出来的
     note = j['prob_note']
     assert note, j
@@ -499,26 +521,26 @@ def test_prob_note_never_mentions_a_lock_that_does_not_exist() -> None:
 def test_direction_basis_is_score_when_the_engine_matches_the_score() -> None:
     """`direction_basis` 与 `source['direction']` 回答两个不同问题，不许混用。"""
     # 引擎主推赛果与比分推出的方向**相同**（都是「平」）→ source 记引擎，basis 仍是 score
-    j = BUILD(_cm(主推赛果='平'), {}, 3.0)
-    assert j['source']['direction'] == 'critical_matrix', j['source']
+    j = BUILD_LEGACY(_cm(主推赛果='平'), {}, 3.0)
+    assert j['source']['direction'] == 'derived_from_primary', j['source']
     assert j['direction_basis'] == 'score', j
     # 引擎主推赛果为空 → source 记 derived，basis 仍是 score
-    j2 = BUILD(_cm(主推赛果=''), {}, 3.0)
+    j2 = BUILD_LEGACY(_cm(主推赛果=''), {}, 3.0)
     assert j2['source']['direction'] == 'derived_from_primary', j2['source']
     assert j2['direction_basis'] == 'score', j2
     # 引擎主推赛果与比分方向不同 → source 记 derived；**这正是修前让三元式走错的形状**
-    j3 = BUILD(_cm(主推赛果='胜'), {}, 3.0)
+    j3 = BUILD_LEGACY(_cm(主推赛果='胜'), {}, 3.0)
     assert j3['source']['direction'] == 'derived_from_primary', j3['source']
     assert j3['direction_basis'] == 'score', j3
     # 没有首选比分 → basis 是 lock（这一格根本没有方向可推）
-    j4 = BUILD(_cm(首选波胆='', 次选波胆=''), {}, 3.0)
+    j4 = BUILD_LEGACY(_cm(首选波胆='', 次选波胆=''), {}, 3.0)
     assert j4['direction'] == '', j4
     assert j4['direction_basis'] == 'lock', j4
 
 
 def test_lock_and_prob_notes_agree_on_which_direction_the_lock_is() -> None:
     """两句说明里提到的锁方向必须一致——修前出现「锁=胜」配「与方向锁的平」。"""
-    j = BUILD(_cm(), {}, 3.0, lock_direction='胜', prob_wdl_pct=PCT_003)
+    j = BUILD_LEGACY(_cm(), {}, 3.0, lock_direction='胜', prob_wdl_pct=PCT_003)
     assert j['lock_note'], j
     assert j['prob_note'], j
     # lock_note 说的是「方向锁为 胜」；prob_note 若提到方向锁，指的必须是同一个「胜」。
@@ -533,7 +555,7 @@ def test_lock_and_prob_notes_agree_on_which_direction_the_lock_is() -> None:
 
 def test_lock_absent_means_no_lock_note_and_no_lock_wording() -> None:
     """无锁时 `lock_note` 必须为空串（这条已有，防回退）。"""
-    j = BUILD(_cm(), {}, 3.0, prob_wdl_pct=PCT_003)
+    j = BUILD_LEGACY(_cm(), {}, 3.0, prob_wdl_pct=PCT_003)
     assert j['lock_note'] == '', j
 
 
@@ -552,7 +574,7 @@ def test_prob_note_falls_back_to_score_wording_when_lock_is_unusable() -> None:
 def test_final_judgement_carries_the_prob_note_as_a_separate_line() -> None:
     """F2-d：【最终判定】走同一条判据，且说明**另起一行**。"""
     pct = {'胜': 49.24, '平': 22.68, '负': 28.08}
-    j = BUILD(_cm(), {}, 3.0, prob_wdl_pct=pct)
+    j = BUILD_LEGACY(_cm(), {}, 3.0, prob_wdl_pct=pct)
     assert j['direction'] == '平', j
     assert j['prob_note'], j
     assert '模型概率面最高方向' in j['prob_note'], j['prob_note']
@@ -561,7 +583,7 @@ def test_final_judgement_carries_the_prob_note_as_a_separate_line() -> None:
     note_rows = [ln for ln in j['lines'] if '模型概率面最高方向' in ln]
     assert len(note_rows) == 1, j['lines']
     # 一致时不出现
-    j2 = BUILD(_cm(首选波胆='2-0', 次选波胆='1-0', 主推赛果='胜'), {}, 1.5, prob_wdl_pct=pct)
+    j2 = BUILD_LEGACY(_cm(首选波胆='2-0', 次选波胆='1-0', 主推赛果='胜'), {}, 1.5, prob_wdl_pct=pct)
     assert j2['prob_note'] == '', j2
 
 
@@ -576,7 +598,6 @@ def _cm(**extra) -> dict:
     base = {
         'available': True, '主推赛果': '胜', '首选波胆': '0-0', '次选波胆': '0-1',
         '首选博弈定性': '常规博弈留存', '次选博弈定性': '常规博弈留存',
-        '五阶绞杀日志': [],
     }
     base.update(extra)
     return base
@@ -584,7 +605,7 @@ def _cm(**extra) -> dict:
 
 def test_final_judgement_derives_direction_and_ou_from_the_score() -> None:
     """引擎的主推赛果说「胜」，首选却是 0-0：判定块必须跟比分走（平 / 小）。"""
-    j = BUILD(_cm(), {}, 3.0, ou_pred='大球')
+    j = BUILD_LEGACY(_cm(), {}, 3.0, ou_pred='大球')
     assert j['primary_score'] == '0-0', j
     assert j['direction'] == '平', j
     assert j['ou'] == '小', j
@@ -593,7 +614,7 @@ def test_final_judgement_derives_direction_and_ou_from_the_score() -> None:
 
 def test_final_judgement_model_note_is_a_separate_line() -> None:
     """λ 判大球而比分推小球：说明必须**另起一行**，不许挂在结论里。"""
-    j = BUILD(_cm(), {}, 3.0, ou_pred='大球', expected_goals=3.2)
+    j = BUILD_LEGACY(_cm(), {}, 3.0, ou_pred='大球', expected_goals=3.2)
     ou_row = next(ln for ln in j['lines'] if '大小球' in ln)
     assert ou_row.rstrip().endswith('）'), ou_row       # 该行只有「小（盘口 3.00）」
     assert '模型概率面' not in ou_row, ou_row
@@ -604,7 +625,7 @@ def test_final_judgement_model_note_is_a_separate_line() -> None:
 
 
 def test_final_judgement_lock_note_is_a_separate_line() -> None:
-    j = BUILD(_cm(), {}, 3.0, lock_direction='负')
+    j = BUILD_LEGACY(_cm(), {}, 3.0, lock_direction='负')
     assert j['direction'] == '平', j
     lock_rows = [ln for ln in j['lines'] if '方向锁' in ln]
     assert len(lock_rows) == 1, j['lines']
@@ -613,7 +634,7 @@ def test_final_judgement_lock_note_is_a_separate_line() -> None:
 
 def test_final_judgement_consistent_case_has_no_note_rows() -> None:
     """自洽时（引擎方向与比分一致、λ 也一致）两行参考都不出现。"""
-    j = BUILD(_cm(首选波胆='2-0', 次选波胆='1-0', 主推赛果='胜'), {}, 1.5,
+    j = BUILD_LEGACY(_cm(首选波胆='2-0', 次选波胆='1-0', 主推赛果='胜'), {}, 1.5,
               ou_pred='大球', lock_direction='胜')
     assert j['direction'] == '胜', j
     assert j['ou'] == '大', j
@@ -624,16 +645,8 @@ def test_final_judgement_consistent_case_has_no_note_rows() -> None:
 
 def test_final_judgement_still_names_each_missing_field() -> None:
     """全缺时逐项点名，不印空值、不印 2.5。"""
-    j = BUILD({'available': False, 'reason': 'engine_inputs_missing'}, {}, None)
+    j = BUILD_LEGACY({'available': False, 'reason': 'engine_inputs_missing'}, {}, None)
     assert set(j['missing']) == {'primary_score', 'secondary_score', 'direction', 'ou'}
     text = '\n'.join(j['lines'])
     assert '2.5' not in text, text
     assert 'None' not in text and ' -' not in text.replace('未形成', ''), text
-
-
-def test_engine_file_is_untouched_by_this_fix() -> None:
-    source = (ROOT / 'critical_matrix_engine.py').read_text(encoding='utf-8')
-    assert 'CriticalMatrixEngineV2' in source
-    assert 'def execute' in source
-    # 引擎的 `primary = ranked[0]` 仍是它自己的写法，没有被搬到适配层。
-    assert 'primary = ranked[0]' in source

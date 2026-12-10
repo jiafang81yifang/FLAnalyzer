@@ -66,23 +66,12 @@ _CS_ODDS = {
 }
 
 
-def _engine(lam, odds, *, heat_dirs, heat_scores, short_dirs, short_scores, focus):
-    """在指定形态上跑一次真实引擎（等价于阶段1 那一次）。"""
-    prob = app.calc_poisson_prob(lam[0], lam[1], max_goals=10) or {}
-    candidates = [s for s, _ in sorted(prob.items(), key=lambda kv: -kv[1])[:15]]
-    return DSA.run_critical_matrix(
-        pack={}, candidates_15=candidates, poisson_probs=prob,
-        max_exposure_dir=heat_dirs[0] if heat_dirs else 'neutral',
-        hot_score=heat_scores[0] if heat_scores else '',
-        defense_focus=focus,
-        market_heat_dirs=heat_dirs, market_heat_scores=heat_scores,
-        market_short_dirs=short_dirs, market_short_scores=short_scores,
-        heat_concentration_ratio=0.7, ou_line=2.5, over_odds=1.9,
-    )
+def _record(fid: str, name: str, lam, odds, arb: dict[str, Any]) -> dict[str, Any]:
+    """按阶段1 真实落盘形状造一条记录：两比分来自统一收敛仲裁 `unified_arbitration`。
 
-
-def _record(fid: str, name: str, lam, odds, cm: dict[str, Any]) -> dict[str, Any]:
-    """按阶段1 真实落盘形状造一条记录：引擎结果在 `anomaly_payload.critical_matrix`。"""
+    研判引擎已删除，记录里的比分出处改为仲裁结果（`final_first_score` /
+    `final_second_score`）。判定块 `build_final_judgement` 只读这一份。
+    """
     return {
         'id': fid,
         'okooo_match_id': fid,
@@ -99,9 +88,9 @@ def _record(fid: str, name: str, lam, odds, cm: dict[str, Any]) -> dict[str, Any
         'status': 'pending',
         'pipeline_scrape_done': True,
         'pipeline_phase': 'stage1',
-        'predicted_score': cm['首选波胆'],
-        'second_score': cm['次选波胆'],
-        'predicted_result': cm['主推赛果'],
+        'predicted_score': arb['final_first_score'],
+        'second_score': arb['final_second_score'],
+        'predicted_result': arb.get('final_direction') or '',
         'correct_score_available': True,
         'mobile_market_ready': True,
         'ou_line': 2.5,
@@ -125,27 +114,37 @@ def _record(fid: str, name: str, lam, odds, cm: dict[str, Any]) -> dict[str, Any
         'fund_anomaly': False,
         'lam_h': lam[0], 'lam_a': lam[1],
         'lambda_home': lam[0], 'lambda_away': lam[1],
-        # 阶段1 把引擎结果留在这里；bundle 重建只读这一份，不再重算。
-        'anomaly_payload': {'critical_matrix': cm},
+        'unified_arbitration': arb,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 两场形态相反的记录（平局形态 / 客胜形态）：两比分都由仲裁给出
+# --------------------------------------------------------------------------- #
+def _arb(first: str, second: str, direction: str) -> dict[str, Any]:
+    return {
+        'final_first_score': first,
+        'final_second_score': second,
+        'final_direction': direction,
+        'direction_code': {'胜': 'H', '平': 'D', '负': 'A'}[direction],
+        'writes_first_score': False,
+        'convergence_score': 0.6,
+        'arbitration_log': 'fixture',
     }
 
 
 def _draw_shaped() -> tuple[dict, dict]:
-    """平局形态：市短 `0-0/1-1`，引擎次选落在平局链上。"""
-    lam, odds = (1.45, 1.10), {'home': 2.10, 'draw': 3.40, 'away': 3.20}
-    return _record('9001', '广岛三箭 vs 神户胜利', lam, odds, _engine(
-        lam, odds, heat_dirs=['home'], heat_scores=['2-1'],
-        short_dirs=['draw', 'under'], short_scores=['0-0', '1-1'], focus='draw',
-    )), {}
+    lam = (1.15, 1.20)
+    odds = {'Home': 2.6, 'Draw': 3.1, 'Away': 2.9}
+    return _record('9001', '广岛三箭 vs 神户胜利', lam, odds,
+                   _arb('0-0', '1-1', '平')), odds
 
 
 def _away_shaped() -> tuple[dict, dict]:
-    """客胜形态：市短 `0-1/1-2`，引擎次选与平局形态不同。"""
-    lam, odds = (0.85, 1.75), {'home': 4.20, 'draw': 3.50, 'away': 1.90}
-    return _record('9002', '全北现代 vs 仁川联', lam, odds, _engine(
-        lam, odds, heat_dirs=['home'], heat_scores=['2-0'],
-        short_dirs=['away', 'under'], short_scores=['0-1', '1-2'], focus='away_win',
-    )), {}
+    lam = (0.85, 1.60)
+    odds = {'Home': 4.2, 'Draw': 3.5, 'Away': 1.85}
+    return _record('9002', '全北现代 vs 仁川联', lam, odds,
+                   _arb('0-1', '0-2', '负')), odds
 
 
 # --------------------------------------------------------------------------- #
@@ -255,10 +254,20 @@ def _engine_pair(rec: dict[str, Any]) -> str:
 # --------------------------------------------------------------------------- #
 # 1. 三处读同一份：对照行 / 第三步矩阵 / TG 判定块
 # --------------------------------------------------------------------------- #
+
+
+# --------------------------------------------------------------------------- #
+# 2. 连跑两场：后一场不许沿用前一场的比分（跨场残留）
+# --------------------------------------------------------------------------- #
+
+
+# --------------------------------------------------------------------------- #
+# 1. 三处读同一份：对照行 / 第三步矩阵 / TG 判定块
+# --------------------------------------------------------------------------- #
 def test_the_three_readings_are_one_pair(monkeypatch, tmp_path) -> None:
-    """一场比赛里三处必须是同一对，且与阶段1 的引擎结果一致。"""
+    """一场比赛里三处必须是同一对，且与记录里的仲裁结果一致。"""
     rec, _ = _away_shaped()
-    engine_pair = _engine_pair(rec)
+    arb_pair = f'{rec["predicted_score"]}/{rec["second_score"]}'
     saved, lines, sent = _run_emit(monkeypatch, tmp_path, rec, _BODY)
 
     compared = _printed_pair(lines, _COMPARE_RE)
@@ -267,107 +276,40 @@ def test_the_three_readings_are_one_pair(monkeypatch, tmp_path) -> None:
 
     assert compared, f'对照行没打印：{lines[-20:]}'
     assert primary and secondary, f'TG【最终判定】缺比分：{sent[:400]}'
-    assert compared == judged == engine_pair, (
-        f'三处不一致：对照={compared} 判定={judged} 第三步矩阵={engine_pair}')
+    assert compared == judged == arb_pair, (
+        f'三处不一致：对照={compared} 判定={judged} 仲裁={arb_pair}')
     # 落盘的也是这一对。
-    assert f'{saved["predicted_score"]}/{saved["second_score"]}' == engine_pair
-
-
-def test_rebuild_reuses_the_stage1_engine_result(monkeypatch, tmp_path) -> None:
-    """重建路径不许再跑第二遍引擎：结果必须与记录里那份逐字相同。
-
-    重算时 A1 的 15 池、敞口三件套、市热市短四集合、集中度、大球赔率全都取不到
-    （它们只存在于 `analyze_match` 的局部变量里），每一刀都会被停用，只剩第四刀
-    按总进球砍，于是恒出同一对。用两场形态相反的记录就能照出这一点：
-    重算会让它们收敛到同一对，复用则各自保留自己那一对。
-    """
-    draw_rec, _ = _draw_shaped()
-    away_rec, _ = _away_shaped()
-
-    with contextlib.redirect_stdout(io.StringIO()):
-        draw_bundle = app.rebuild_pipeline_bundle_from_history(
-            dict(draw_rec), fid=draw_rec['id'], cn_name=draw_rec['match'])
-        away_bundle = app.rebuild_pipeline_bundle_from_history(
-            dict(away_rec), fid=away_rec['id'], cn_name=away_rec['match'])
-
-    draw_cm = draw_bundle.get('critical_matrix') or {}
-    away_cm = away_bundle.get('critical_matrix') or {}
-    assert draw_cm.get('available') is True, draw_cm.get('reason')
-    assert away_cm.get('available') is True, away_cm.get('reason')
-    assert (draw_cm['首选波胆'], draw_cm['次选波胆']) == (
-        draw_rec['anomaly_payload']['critical_matrix']['首选波胆'],
-        draw_rec['anomaly_payload']['critical_matrix']['次选波胆'],
-    ), '平局形态的重建结果被重算改写了'
-    assert (away_cm['首选波胆'], away_cm['次选波胆']) == (
-        away_rec['anomaly_payload']['critical_matrix']['首选波胆'],
-        away_rec['anomaly_payload']['critical_matrix']['次选波胆'],
-    ), '客胜形态的重建结果被重算改写了'
-    # 两种形态不许收敛到同一对（那正是「恒出 0-0/1-0」的样子）。
-    assert (draw_cm['首选波胆'], draw_cm['次选波胆']) != (
-        away_cm['首选波胆'], away_cm['次选波胆'])
-    # 复用时不带 missing：重算那一份会缺 8~9 项输入。
-    assert not (draw_cm.get('missing') or []), draw_cm.get('missing')
-    assert not (away_cm.get('missing') or []), away_cm.get('missing')
-
-
-def test_stored_result_is_recomputed_only_for_a_direction_lock(monkeypatch, tmp_path) -> None:
-    """有操作员方向锁、而记录里那份不是按这个锁算的时，仍要重算。
-
-    复用不能把 `/方向` 吃掉：锁是引擎的入参，池子必须按锁收窄。
-    """
-    rec, _ = _draw_shaped()
-    rec['direction_lock'] = {
-        'locked': True, 'direction': '负', 'scores': ['0-1', '1-2'], 'source': 'operator',
-    }
-    with contextlib.redirect_stdout(io.StringIO()):
-        bundle = app.rebuild_pipeline_bundle_from_history(
-            dict(rec), fid=rec['id'], cn_name=rec['match'])
-    cm = bundle.get('critical_matrix') or {}
-    assert cm.get('available') is True, cm.get('reason')
-    assert str(cm.get('direction_lock_applied') or '').startswith('负'), cm
-    assert all(pipe_mod._score_wdl(s) == '负' for s in (cm.get('ctx') or {})['candidates_15']), \
-        (cm.get('ctx') or {}).get('candidates_15')
-    assert bundle.get('pred_dir_str') == '负'
+    assert f'{saved["predicted_score"]}/{saved["second_score"]}' == arb_pair
 
 
 # --------------------------------------------------------------------------- #
 # 2. 连跑两场：后一场不许沿用前一场的比分（跨场残留）
 # --------------------------------------------------------------------------- #
 def test_second_match_does_not_inherit_the_first_pair(monkeypatch, tmp_path) -> None:
-    """同一进程连跑两场：第 2 场三处一致，且次选不是第 1 场的次选。
+    """同一进程连跑两场：第 2 场三处一致，且与第 1 场不是同一对。
 
-    r13 日志里那对「恒为 0-0/1-0」看起来像跨场残留；这里的断言同时挡住两种成因：
-    真的残留（第 2 场沿用第 1 场的值）与「重算后恒出同一对」（两场收敛）。
+    挡住两种病：真的跨场残留（第 2 场沿用第 1 场的值），以及两场收敛到同一对。
     """
     first, _ = _draw_shaped()
     second, _ = _away_shaped()
 
-    first_saved, first_lines, first_sent = _run_emit(monkeypatch, tmp_path, first, _BODY)
-    second_saved, second_lines, second_sent = _run_emit(monkeypatch, tmp_path, second, _BODY)
+    _first_saved, first_lines, first_sent = _run_emit(monkeypatch, tmp_path, first, _BODY)
+    _second_saved, second_lines, second_sent = _run_emit(monkeypatch, tmp_path, second, _BODY)
 
     first_compared = _printed_pair(first_lines, _COMPARE_RE)
     second_compared = _printed_pair(second_lines, _COMPARE_RE)
-    first_matrix = _engine_pair(first)
-    second_matrix = _engine_pair(second)
+    first_arb = f'{first["predicted_score"]}/{first["second_score"]}'
+    second_arb = f'{second["predicted_score"]}/{second["second_score"]}'
+
+    assert first_compared == first_arb, (first_compared, first_arb)
+    assert second_compared == second_arb, (second_compared, second_arb)
+    assert first_compared != second_compared, (
+        f'两场收敛到同一对：{first_compared} == {second_compared}')
+
     first_primary, first_secondary = _judgement_pair(first_sent)
     second_primary, second_secondary = _judgement_pair(second_sent)
-
-    for tag, compared, matrix, primary, secondary in (
-        ('场1', first_compared, first_matrix, first_primary, first_secondary),
-        ('场2', second_compared, second_matrix, second_primary, second_secondary),
-    ):
-        assert compared and matrix and primary and secondary, f'{tag} 有一处没读数'
-        assert compared == matrix == f'{primary}/{secondary}', (
-            f'{tag} 三处不一致：对照={compared} 矩阵={matrix} 判定={primary}/{secondary}')
-
-    # 第 2 场不是第 1 场那一对（残留或收敛都会让这两组相等）。
-    assert second_secondary != first_secondary, (
-        f'第 2 场次选仍是第 1 场的 {first_secondary}：跨场残留')
-    assert (second_saved['predicted_score'], second_saved['second_score']) != (
-        first_saved['predicted_score'], first_saved['second_score'])
-    # 两场都不许出现「恒为 0-0/1-0」那种默认对子。
-    for tag, pair in (('场1', first_matrix), ('场2', second_matrix)):
-        assert pair != '0-0/1-0', f'{tag} 落回默认对子 {pair}'
+    assert (first_primary, first_secondary) != (second_primary, second_secondary)
+    assert second_secondary != first_secondary, '第 2 场沿用了第 1 场的次选'
 
 
 # --------------------------------------------------------------------------- #

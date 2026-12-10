@@ -307,7 +307,7 @@ def test_user_named_number_anchors_are_all_present() -> None:
     #
     # 原先这里还钉着 `对次位` / `得分胜` / `对抗`——那是 `decide_market_shape` 与
     # `score_market_pairwise` 两个函数算出的「形态 / 落点 / 两两比对得分 / 对抗」。
-    # 用户 2026-12-04 决定只保留五阶绞杀引擎第五步那套博弈定性标签，这三个
+    # 用户 2026-12-04 决定只保留研判引擎第五步那套博弈定性标签，这三个
     # token 随那两个函数一起删除，所以它们**不该**再出现在正文里。
     for token in ('/13', '/5', '均市-竞'):
         assert token in body, token

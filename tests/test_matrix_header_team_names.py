@@ -2,7 +2,7 @@
 
 两条真实路径，两个根因，各自钉一组守卫：
 
-1. **阶段1 五阶绞杀矩阵**（`execute_15to2_matrix`，每场必走）：队名不是从
+1. **阶段1 比分矩阵**（`execute_15to2_matrix`，每场必走）：队名不是从
    `cn_name` 取，而是用正则去 DeepSeek Step1/Step2 **模型原文的首行**里找
    `A vs B`。模型首行写不写对阵、怎么写，每场都不一样——这就是 45 场里
    006/009/011/012 告警、007/008/010 不告警的原因。
@@ -41,7 +41,7 @@ FIXTURES = Path(__file__).resolve().parent / 'fixtures'
 
 MATCH_ID = '1335616'
 T31_HEAD = '📈【31项市均×竞彩对比表】'
-CM_HEAD = '五阶绞杀'
+CM_HEAD = '比分矩阵'
 WARN_TAG = '[矩阵抬头]'
 #: 抬头行里不许出现的「像 Match ID 的纯数字」（5 位以上，赛号 006 之类不算）。
 BARE_ID_RE = re.compile(r'(?<!\d)\d{5,}(?!\d)')
@@ -152,7 +152,7 @@ def _header_after(body: str, head: str) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# 1. 阶段1 五阶绞杀矩阵：队名从 cn_name 来，不看模型首行
+# 1. 阶段1 比分矩阵：队名从 cn_name 来，不看模型首行
 # --------------------------------------------------------------------------- #
 _PROBS = {
     '1-0': 0.16, '2-0': 0.15, '2-1': 0.14, '3-0': 0.10, '3-1': 0.09,
@@ -163,24 +163,18 @@ _PROBS = {
 _MODEL_PROSE_FIRST = '好的，下面按步骤分析庄家敞口与资金风控点。\n赛事：[竞彩-周六006] 桑坦德竞技 vs 拉科'
 
 
-def _stage1_cm(cn_name: str, ai_report: str) -> tuple[str, str]:
-    payload: dict[str, Any] = {}
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        _first, _second, note = app.execute_15to2_matrix(
-            dict(_PROBS), {'Home': 2.1, 'Draw': 3.4, 'Away': 3.2}, -0.5, 2.5,
-            lam_h=1.45, lam_a=1.10, ai_report=ai_report,
-            anomaly_payload_out=payload, match_name=cn_name,
-        )
-    return buf.getvalue(), str(note or '')
-
-
 @pytest.mark.parametrize(('cn_name', 'expected'), REAL_SHAPES)
-def test_stage1_critical_matrix_takes_team_names_from_cn_name(cn_name: str, expected: str) -> None:
-    """模型首行没写对阵 → 修前「主客队名均缺失」；修后抬头就是 cn_name 里的队名。"""
-    log, note = _stage1_cm(cn_name, _MODEL_PROSE_FIRST)
-    assert expected in note.splitlines(), note[-1500:]
-    assert WARN_TAG not in log, log[-1500:]
+def test_cn_name_yields_the_team_pair_without_the_model_wording(cn_name: str, expected: str) -> None:
+    """`cn_name` 里的对阵必须能直接切出两队，不看模型首行写了什么。
+
+    原用例经 `execute_15to2_matrix` 的研判段断言。那一段随引擎删除，但**同一条
+    不变式仍在**：抬头队名的唯一取数链是 `resolve_team_pair`，它只看显式
+    home/away 与调用方给的文本（`cn_name` 就是其中一份），从不读模型自由文本。
+    """
+    home, away = DSA.resolve_team_pair('', '', cn_name)
+    assert f' {home} 对 {away}' == expected, (home, away)
+    # 取不到队名时不许拿赛事号顶——那会让读者把编号当成对阵。
+    assert BARE_ID_RE.search(f' {home} 对 {away}') is None
 
 
 @pytest.mark.parametrize('ai_report', [
@@ -188,11 +182,13 @@ def test_stage1_critical_matrix_takes_team_names_from_cn_name(cn_name: str, expe
     '## 【必发交易量分析】\n1. 主胜赔率 1.9',
     '**埃沃斯堡 vs 斯图加特** 资金分析',
 ])
-def test_stage1_header_does_not_depend_on_model_wording(ai_report: str) -> None:
-    """同一场比赛，模型怎么开头都必须是同一个抬头（修前：随模型首行时有时无/带 `**`）。"""
-    log, note = _stage1_cm('[竞彩-周日017] 埃沃斯堡VS斯图加特', ai_report)
-    assert ' 埃沃斯堡 对 斯图加特' in note.splitlines(), note[-1500:]
-    assert WARN_TAG not in log, log[-1500:]
+def test_model_wording_does_not_change_the_resolved_pair(ai_report: str) -> None:
+    """模型怎么开头都不影响解析结果：`resolve_team_pair` 不吃模型正文。"""
+    home, away = DSA.resolve_team_pair('', '', '[竞彩-周日017] 埃沃斯堡VS斯图加特')
+    assert f' {home} 对 {away}' == ' 埃沃斯堡 对 斯图加特', (home, away)
+    # 同一份 cn_name 下，模型正文换成任何一种写法，解析结果都不变。
+    again = DSA.resolve_team_pair('', '', '[竞彩-周日017] 埃沃斯堡VS斯图加特', ai_report)
+    assert again == (home, away)
 
 
 def test_analyze_match_hands_cn_name_to_the_critical_matrix() -> None:

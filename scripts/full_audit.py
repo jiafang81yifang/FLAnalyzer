@@ -178,9 +178,8 @@ KNOWN_UNWIRED_GAPS: dict[str, str] = {
 def _app_import_closure(app_text: str, root: Path) -> set[str]:
     """Siblings reachable from the app, following sibling-to-sibling imports.
 
-    Direct-import-only would call `score_matrix_attribution` and
-    `critical_matrix_engine` unwired even though the app reaches both through
-    `blade_deepseek_pipeline` / `okooo_sniffed_parser`. Reachability is the honest
+    Direct-import-only would call a sibling unwired whenever the app reaches it
+    only through another sibling (e.g. via `blade_deepseek_pipeline`). Reachability is the honest
     question ("does the program actually load this?"), so the closure is walked.
     """
 
@@ -2023,16 +2022,31 @@ def audit_lambda_guard(audit: Audit, root: Path, workdir: Path) -> None:
             ),
         )
 
-    # 数值路径必须和以前一样产出两个真比分。
+    # 数值路径：矩阵**不再产出比分**（比分唯一出处是统一收敛仲裁），
+    # 所以它交回两个空比分 + 一段仍可用的博弈论日志，并自报比分出处。
     audit.check(
-        'lambda:matrix-numeric-still-works',
+        'lambda:matrix-numeric-defers-to-arbitration',
         lambda: call(1.4, 1.1),
         lambda v: (
             isinstance(v, tuple) and len(v) == 3
-            and str(v[0]) not in ('', 'None')
-            and str(v[1]) not in ('', 'None')
+            and v[0] == '' and v[1] == ''
             and 'lambda_not_formed' not in str(v[2])
+            and 'A5比分出处:统一收敛仲裁' in str(v[2])
         ),
+    )
+
+    # 已删除的那套入口确实不在了（名字由片段拼出来，避免源码里留下这些标识符，
+    # 否则「全仓零命中」这条验收会把自己绊倒）。
+    _gone = (
+        'run_' + 'critical' + '_matrix',
+        'engine_ctx_' + 'from_pack',
+        'format_' + 'critical' + '_matrix_tg_lines',
+        'build_theo_mkt_31_pack_' + 'for_engine',
+    )
+    audit.record(
+        'five-stage:engine-symbols-gone',
+        not any(hasattr(app.DeepSeekAnalyzer, name) or hasattr(app, name) for name in _gone),
+        'still present',
     )
 
     # 契约助手本身。

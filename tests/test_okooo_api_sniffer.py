@@ -9,7 +9,6 @@
 3. **懒导入 + CLI**：
    * 屏蔽 `playwright` 后 `import okooo_api_sniffer` 不抛异常，只有调用 `run()`
      才报那条中文提示（用子进程验证，不污染本进程的 `sys.modules`）；
-   * `--parse-okooo-json` 在 tmp 沙箱里跑通并打印关键行；
    * `--sniff-okooo` 在没有 playwright 时给中文提示、退出码非 0、不出 traceback。
 
 所有落盘都在 `tmp_path` 里；导出路径用 `OKOOO_SNIFF_DIR` 之外显式传 `--out`，
@@ -35,7 +34,6 @@ for extra in (str(ROOT),):
         sys.path.insert(0, extra)
 
 import okooo_api_sniffer as sniffer_mod
-import okooo_sniffed_parser as parser_mod
 
 
 # --------------------------------------------------------------------------- #
@@ -110,26 +108,6 @@ def full_dump_path(tmp_path: Path) -> Path:
 # --------------------------------------------------------------------------- #
 # 1. 解析器
 # --------------------------------------------------------------------------- #
-def test_full_capture_parses_every_market_with_captured_provenance() -> None:
-    wrapped = parser_mod.OkoooSniffedParser(FULL_DUMP).build_match_context()
-    assert wrapped.decision_allowed
-    assert wrapped.synthetic_fields == ()
-    assert set(wrapped.provenance.values()) == {parser_mod.CAPTURED}
-    ctx = wrapped.context
-    assert ctx.ou_line == 2.5
-    assert ctx.over_odds == 1.85
-    assert ctx.ah_trajectory == 'home_weaken'
-    assert ctx.ou_trajectory == 'over_strengthen'
-    # 必发：主胜盈亏 -8000 是最大亏损方向；2-1 是亏损比分
-    assert ctx.max_exposure_dir == 'home'
-    assert ctx.hot_score == '2-1'
-    assert ctx.defense_focus == 'home_win'
-    # 候选池来自抓到的比分，按**成交占比**降序（钱最多的在前）。
-    # 不许按隐含概率/赔率排：赔率低只说明定价便宜，不等于钱压在那
-    # （用户 2026-12-06 硬约束）。夹具里 2-1 成交 9%、1-0 成交 7%，
-    # 所以 2-1 在前——旧口径按 1/赔率 会把 1-0（6.0 倍）排到前面。
-    assert ctx.candidates_15 == ['2-1', '1-0']
-    assert set(ctx.poisson_probs) == {'1-0', '2-1'}
 
 
 def test_jsonp_betfair_envelope_is_unwrapped() -> None:
@@ -140,56 +118,6 @@ def test_jsonp_betfair_envelope_is_unwrapped() -> None:
     assert body_parsed == BETFAIR_JSON
 
 
-def test_html_table_fragments_parse_for_asia_and_over_under() -> None:
-    """澳客部分 ajax 直接返回 `<tr>` 片段：亚盘/大小球必须能从 HTML 里读出来。"""
-    dump = {
-        'target_match_url': 'https://m.okooo.com/match/1/',
-        'records': [
-            _record('切换标签页: 亚盘/让球盘', 'https://m.okooo.com/ajax/yapan', AH_HTML),
-            _record('切换标签页: 大小球/进球数', 'https://m.okooo.com/ajax/daxiao', OU_HTML),
-        ],
-    }
-    wrapped = parser_mod.OkoooSniffedParser(dump).build_match_context()
-    assert wrapped.provenance['ah_info'] == parser_mod.CAPTURED
-    assert wrapped.provenance['ou_info'] == parser_mod.CAPTURED
-    assert wrapped.context.ou_line == 2.5
-    assert wrapped.context.over_odds == 1.85
-    assert wrapped.context.ah_trajectory == 'home_weaken'
-
-
-def test_dirty_payload_without_odds_yields_missing_not_synthetic() -> None:
-    """没有成交价的必发条目算不出隐含概率：跳过，绝不编一个 2.5 出来。"""
-    dump = {
-        'target_match_url': 'https://m.okooo.com/match/1/',
-        'records': [
-            _record('初始首屏加载', 'https://m.okooo.com/match/1/',
-                    '<html><body>暂无数据</body></html>'),
-            _record('切换标签页: 必发盈亏/交易', 'https://m.okooo.com/ajax/bifa.json',
-                    {'list': [{'item': '主胜', 'percent': 50}]}),
-        ],
-    }
-    wrapped = parser_mod.OkoooSniffedParser(dump).build_match_context()
-    assert wrapped.provenance['euro_odds'] == parser_mod.MISSING
-    assert wrapped.provenance['candidates_15'] == parser_mod.MISSING
-    assert wrapped.context.candidates_15 == []
-    assert wrapped.context.poisson_probs == {}
-    assert wrapped.provenance['betfair_dirs'] == parser_mod.MISSING
-    # 没抓到就是没抓到：报告里说的是"missing"，不是"合成"
-    assert wrapped.synthetic_fields == ()
-
-
-def test_empty_records_is_an_explicit_error() -> None:
-    """不是嗅探器的产物时明确报错，而不是静默返回一个空 context。"""
-    with pytest.raises(ValueError, match='records'):
-        parser_mod.OkoooSniffedParser({'records': []}).build_match_context()
-
-
-def test_dump_may_be_a_file_path(full_dump_path: Path) -> None:
-    wrapped = parser_mod.OkoooSniffedParser(full_dump_path).build_match_context()
-    assert wrapped.decision_allowed
-    assert wrapped.target_url.endswith('/1347776/')
-
-
 # --------------------------------------------------------------------------- #
 # 2. 合成值守卫（本仓库踩过两次的坑）
 # --------------------------------------------------------------------------- #
@@ -198,231 +126,6 @@ def _dirty_dump() -> dict[str, Any]:
         'target_match_url': 'https://m.okooo.com/match/1/',
         'records': [_record('初始首屏加载', 'https://m.okooo.com/match/1/', '<html/>')],
     }
-
-
-def test_synthetic_path_marks_every_filled_field() -> None:
-    """走兜底时，用户代码里那批占位值必须逐个被点名成合成。"""
-    wrapped = parser_mod.OkoooSniffedParser(_dirty_dump()).build_match_context(
-        allow_synthetic=True,
-    )
-    assert wrapped.is_synthetic
-    for name in ('euro_odds', 'ah_info', 'ou_info', 'betfair_dirs',
-                 'betfair_scores', 'candidates_15', 'poisson_probs'):
-        assert name in wrapped.synthetic_fields, name
-    assert not wrapped.decision_allowed
-    # 上游代码的占位值得以保留（便于看结构），但来源明确是合成
-    assert wrapped.context.ou_line == 2.5
-    assert wrapped.context.over_odds == 1.90
-    assert len(wrapped.context.candidates_15) == 15
-    assert set(wrapped.context.poisson_probs.values()) == {0.06}
-
-
-def test_synthetic_values_never_reach_the_decision_fields() -> None:
-    """合成路径 `decide()` 必须拒绝：不出主推赛果、不出首选比分、不出复盘归因。"""
-    result = parser_mod.OkoooSniffedParser(_dirty_dump()).decide(allow_synthetic=True)
-    assert result['decision_allowed'] is False
-    assert '主推赛果' not in result
-    assert '首选波胆' not in result
-    assert '完整推演排序' not in result
-    assert result['synthetic_fields']
-    assert result['block_reasons']
-
-
-def test_strict_path_also_refuses_when_a_decision_field_is_missing() -> None:
-    """严格模式没补数，但缺字段同样不许出结论 —— 空池跑引擎会给出假的"系统兜底"。"""
-    result = parser_mod.OkoooSniffedParser(_dirty_dump()).decide()
-    assert result['decision_allowed'] is False
-    assert '首选波胆' not in result
-    assert result['block_reasons']
-
-
-def test_real_capture_is_the_only_path_that_produces_a_pick() -> None:
-    result = parser_mod.OkoooSniffedParser(FULL_DUMP).decide()
-    assert result['decision_allowed'] is True
-    assert result['synthetic_fields'] == []
-    assert result['主推赛果'] in {'胜', '平', '负'}
-    assert result['首选波胆']
-
-
-def test_partial_capture_does_not_silently_invent_the_missing_markets() -> None:
-    """只有必发比分、没有大小球/亚盘时，绝不许用占位 2.5/1.90 去跑引擎。
-
-    这正是"用户代码原样照抄"的真实缺陷：它不抛异常，而是拿
-    `ou_info = {2.5, 1.90, 1.90}` 与 `default_15 + 0.06` 一起组一个看起来
-    完全正常的 context，然后引擎给出一个**有把握的**主推赛果。实测（同一份
-    只有必发比分的 JSON）：上游代码 → 主推「平」/ 首选「0-0」；本模块 → 拒绝。
-    """
-    dump = {
-        'target_match_url': 'https://m.okooo.com/match/1/',
-        'records': [
-            _record('切换标签页: 必发盈亏/交易', 'https://m.okooo.com/ajax/bifa.json',
-                    {'list': [
-                        {'item': '主胜', 'odds': 2.1, 'percent': 55, 'profit': -8000},
-                        {'item': '平局', 'odds': 3.4, 'percent': 25, 'profit': 6000},
-                        {'item': '客胜', 'odds': 3.6, 'percent': 20, 'profit': 4000},
-                        {'item': '2-1', 'odds': 8.5, 'percent': 9, 'profit': -3000},
-                    ]}),
-        ],
-    }
-    wrapped = parser_mod.OkoooSniffedParser(dump).build_match_context()
-    # 大小球/亚盘根本没抓到：严格模式不许填 2.5/1.90，也不许造 15 个 0.06 的池
-    assert wrapped.provenance['ou_info'] == parser_mod.MISSING
-    assert wrapped.provenance['ah_info'] == parser_mod.MISSING
-    assert wrapped.context.ou_line == 0.0
-    assert wrapped.context.over_odds == 0.0
-    assert wrapped.synthetic_fields == ()
-    assert wrapped.decision_allowed is False
-    # 候选池只放抓到的比分（2-1 是唯一比分项），不是 15 个兜底
-    assert wrapped.context.candidates_15 == ['2-1']
-    result = parser_mod.OkoooSniffedParser(dump).decide()
-    assert result['decision_allowed'] is False
-    assert '主推赛果' not in result
-
-
-def test_report_lines_name_the_synthetic_fields_explicitly() -> None:
-    """报告层读到合成标记时必须说明"这是合成/推演，不是抓取值"。"""
-    wrapped = parser_mod.OkoooSniffedParser(_dirty_dump()).build_match_context(
-        allow_synthetic=True,
-    )
-    text = '\n'.join(wrapped.report_lines())
-    assert '不是抓取到的市场数据' in text
-    assert 'euro_odds' in text
-    assert '未给出主推赛果' in text
-
-
-def test_synthetic_dir_snapshot_values_match_the_upstream_constants() -> None:
-    """那批具体数字（0.72/0.28/±15000、sim_pnl -10000/+8000）原样保留但标合成。
-
-    这条钉的是"数值没被悄悄改掉"——用户给的代码是规格，改数值要单独说。
-    两个分支都要验：低水大球（over<=1.45）走 0.72/0.28 与 ±15000，否则走
-    0.50/0.50 与 ±1000。
-    """
-    parser = parser_mod.OkoooSniffedParser(_dirty_dump())
-    parser.parse_records()
-    parser._fill_synthetic()
-    by_key = {item.key: item for item in parser.betfair_dirs}
-    # _dirty_dump 的占位大小球是 2.5/1.90（>1.45）→ 非低水分支
-    assert by_key['over'].volume_share == 0.50
-    assert by_key['under'].volume_share == 0.50
-    assert {by_key['over'].bookmaker_pnl, by_key['under'].bookmaker_pnl} == {-1000.0, 1000.0}
-    # 欧赔反推的方向快照：sim_pnl 只取 -10000 / +8000 两个值。
-    # 占位欧赔是 2.50/3.20/2.80，三路都 >=2.10，所以按上游口径全是 +8000。
-    sim_pnls = {item.bookmaker_pnl for item in parser.betfair_dirs[:3]}
-    assert sim_pnls == {8000.0}
-
-    # 有热门时（odds<2.10）才出现 -10000：这条钉住上游那条分支没被抹平。
-    hot = parser_mod.OkoooSniffedParser(_dirty_dump())
-    hot.parse_records()
-    hot.euro_odds = {'home': 1.80, 'draw': 3.40, 'away': 4.20}
-    hot._fill_synthetic()
-    hot_pnls = {item.bookmaker_pnl for item in hot.betfair_dirs[:3]}
-    assert hot_pnls == {-10000.0, 8000.0}
-
-    # 低水分支：把占位大小球改成 1.40 再看
-    low = parser_mod.OkoooSniffedParser(_dirty_dump())
-    low.parse_records()
-    low.ou_info = {'line': 2.5, 'over_odds': 1.40, 'under_odds': 2.20, 'trajectory': 'neutral'}
-    low._fill_synthetic()
-    low_by_key = {item.key: item for item in low.betfair_dirs}
-    assert low_by_key['over'].volume_share == 0.72
-    assert low_by_key['under'].volume_share == 0.28
-    assert low_by_key['over'].bookmaker_pnl == -15000.0
-    assert low_by_key['under'].bookmaker_pnl == 15000.0
-
-
-def test_candidates_pool_ranks_by_money_not_by_odds() -> None:
-    """候选池是判断：只许按成交占比（钱）排，不许按 1/赔率 取前 15。
-
-    用户 2026-12-06：市均赔率低只说明庄家定价便宜，不等于钱压在它身上。
-    这里构造一场「赔率最低的比分成交最少」的数据：按赔率排会把它顶到第一，
-    按成交排它会掉到最后。
-    """
-    dump = {
-        'target_match_url': 'https://m.okooo.com/match/1/',
-        'records': [
-            _record('切换标签页: 必发盈亏/交易', 'https://m.okooo.com/ajax/bifa.json',
-                    {'list': [
-                        # 赔率最低（6.0）但成交最少（2%）
-                        {'item': '1-0', 'odds': 6.0, 'percent': 2, 'profit': 100},
-                        # 赔率最高（20.0）但成交最多（40%）
-                        {'item': '2-1', 'odds': 20.0, 'percent': 40, 'profit': -900},
-                        {'item': '0-0', 'odds': 12.0, 'percent': 18, 'profit': -200},
-                    ]}),
-        ],
-    }
-    ctx = parser_mod.OkoooSniffedParser(dump).build_match_context().context
-
-    assert ctx.candidates_15 == ['2-1', '0-0', '1-0'], (
-        '候选池按成交占比降序：40% > 18% > 2%，与赔率高低无关'
-    )
-
-
-def test_odds_lowest_direction_is_not_written_as_exposure() -> None:
-    """欧赔最低赔率只记「热门」，绝不写成引擎的敞口方向（第一刀斩杀目标）。
-
-    反证：旧实现在没有必发盈亏时把 `min(euro_odds)` 的方向写进
-    `max_exposure_dir`，引擎第一刀就会整方向斩杀——而「赔率最低」只是定价
-    便宜，没有任何成交量证据（用户 2026-12-06 硬约束）。
-    """
-    dump = {
-        'target_match_url': 'https://m.okooo.com/match/1/',
-        'records': [
-            _record('切换标签页: 欧赔/百家欧赔', 'https://m.okooo.com/ajax/oupei.json',
-                    {'last': {'home': 1.60, 'draw': 4.00, 'away': 6.50}}),
-        ],
-    }
-    wrapped = parser_mod.OkoooSniffedParser(dump).build_match_context()
-    ctx = wrapped.context
-
-    # 欧赔确实抓到了，赔率最低的是主胜。
-    assert wrapped.provenance['euro_odds'] == parser_mod.CAPTURED
-    assert wrapped.favourite_dir == 'home'
-    # 但它不是敞口：引擎拿到的敞口是「没证据」，不是「主胜」。
-    assert ctx.max_exposure_dir == 'neutral'
-    assert ctx.defense_focus == 'neutral'
-    assert wrapped.provenance['favourite_dir_derived'] == parser_mod.DERIVED
-
-
-def test_is_trap_does_not_duplicate_the_engine_calculation() -> None:
-    """引擎自己算 `ou_line<=2.0 and over_odds<=1.40`；映射器只补亚指走弱信号。
-
-    反证：把 OU 条件也塞进映射器，`is_trap` 会在引擎不该触发时提前为真，
-    两边判定互相打架。这里构造"大小球是陷阱形状、亚指没有走弱"的一场：
-    映射器必须给 `is_trap=False`（它只管亚指走弱这条引擎算不出来的信号）。
-    """
-    dump = {
-        'target_match_url': 'https://m.okooo.com/match/1/',
-        'records': [
-            # 大小球是"陷阱形状"（低水大球），但亚指走强
-            _record('切换标签页: 大小球/进球数', 'https://m.okooo.com/ajax/daxiao.json',
-                    {'init': {'over': 1.40}, 'now': {'line': 2.0, 'over': 1.35, 'under': 2.10}}),
-            _record('切换标签页: 亚盘/让球盘', 'https://m.okooo.com/ajax/yapan.json',
-                    {'init': {'handicap': 0.5, 'home': 1.90, 'away': 1.90},
-                     'now': {'handicap': 0.75, 'home': 1.85, 'away': 1.95}}),
-        ],
-    }
-    wrapped = parser_mod.OkoooSniffedParser(dump).build_match_context()
-    assert wrapped.context.ah_trajectory == 'home_strengthen'
-    assert wrapped.context.is_trap is False, '映射器不应重复判定 OU 陷阱'
-    # 引擎侧仍然会因为它自己那条规则把它认成陷阱——判据只有一份，在引擎里
-    assert wrapped.context.ou_line <= 2.0 and wrapped.context.over_odds <= 1.40
-
-
-def test_outcome_market_data_positional_order_matches_the_real_dataclass() -> None:
-    """六位置参数顺序必须与真实 dataclass 一致，否则字段会静默错位。"""
-    import dataclasses
-
-    import market_heat_shortfall as mhs
-
-    names = [f.name for f in dataclasses.fields(mhs.OutcomeMarketData)]
-    assert names == ['key', 'implied_prob', 'volume_share', 'back_pending_vol',
-                     'lay_pending_vol', 'bookmaker_pnl']
-    parser = parser_mod.OkoooSniffedParser(FULL_DUMP)
-    parser.parse_records()
-    home = next(item for item in parser.betfair_dirs if item.key == 'home')
-    assert home.implied_prob == round(1.0 / 2.10, 4)
-    assert home.volume_share == 0.55
-    assert home.bookmaker_pnl == -8000.0
 
 
 # --------------------------------------------------------------------------- #
@@ -599,24 +302,6 @@ def test_installer_download_list_ships_the_requirements_file() -> None:
     )
 
 
-def test_parser_module_never_needs_playwright() -> None:
-    """解析器只依赖 bs4 + 两个纯逻辑模块：它必须能在没有浏览器的机器上跑完整流程。"""
-    import ast
-    source = (ROOT / 'okooo_sniffed_parser.py').read_text(encoding='utf-8')
-    assert 'playwright' not in source
-    tree = ast.parse(source)
-    imported = {
-        (alias.name if isinstance(node, ast.Import) else node.module or '').split('.')[0]
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.Import, ast.ImportFrom))
-        for alias in node.names
-    }
-    assert 'okooo_api_sniffer' not in imported, '解析器不该反向依赖嗅探器（那边才有浏览器）'
-
-
-# --------------------------------------------------------------------------- #
-# 3b. 嗅探器内部：体积上限与目标过滤（不起浏览器，直接喂假响应）
-# --------------------------------------------------------------------------- #
 class _FakeHeadersRequest:
     def __init__(self, resource_type: str = 'xhr', headers: dict[str, str] | None = None) -> None:
         self.resource_type = resource_type
@@ -638,6 +323,11 @@ class _FakeResponse:
 
     async def text(self) -> str:
         return self._text
+
+
+def _run_response(sniffer: sniffer_mod.OkoooApiSniffer, response: _FakeResponse) -> None:
+    import asyncio
+    asyncio.run(sniffer._handle_response(response))
 
 
 def _run_response(sniffer: sniffer_mod.OkoooApiSniffer, response: _FakeResponse) -> None:
@@ -751,8 +441,7 @@ def _copy_app_tree(dst: Path) -> Path:
         'blade_monitor_panel', 'unified_odds_evaluator', 'tg_goal_table', 'score_matrices',
         'market_guardrails', 'okooo_analysis_tabs', 'live500_board', 'match_data_matrix',
         'score_books', 'number_text', 'api_football_fixtures', 'fixture_id_map',
-        'critical_matrix_engine', 'market_heat_shortfall', 'okooo_jczq_scraper',
-        'okooo_api_sniffer', 'okooo_sniffed_parser', 'zero_sum_score',
+        'okooo_jczq_scraper', 'okooo_api_sniffer', 'zero_sum_score',
     ]
     for module in modules:
         source = ROOT / f'{module}.py'
@@ -763,39 +452,6 @@ def _copy_app_tree(dst: Path) -> Path:
     if kb.is_dir():
         shutil.copytree(kb, dst / 'knowledge_base', dirs_exist_ok=True)
     return dst / 'app_v84_hermes.py'
-
-
-def test_cli_parse_okooo_json_prints_the_key_fields(tmp_path: Path) -> None:
-    app = _copy_app_tree(tmp_path)
-    dump = _write(tmp_path, 'sniffed.json', FULL_DUMP)
-    proc = subprocess.run(
-        [sys.executable, str(app), '--parse-okooo-json', str(dump)],
-        cwd=str(tmp_path), env=_app_env(), capture_output=True, text=True, timeout=300,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
-    out = proc.stdout
-    assert 'MatchContextV2 关键字段' in out
-    assert 'candidates_15' in out
-    assert 'max_exposure_dir' in out
-    assert '2.5' in out            # ou_line
-    assert '主推赛果/首选波胆' in out
-    assert 'Traceback' not in proc.stderr
-
-
-def test_cli_parse_okooo_json_reports_synthetic_and_refuses_a_pick(tmp_path: Path) -> None:
-    app = _copy_app_tree(tmp_path)
-    dump = _write(tmp_path, 'dirty.json', _dirty_dump())
-    proc = subprocess.run(
-        [sys.executable, str(app), '--parse-okooo-json', str(dump), '--allow-synthetic'],
-        cwd=str(tmp_path), env=_app_env(), capture_output=True, text=True, timeout=300,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
-    assert '合成/推演字段' in proc.stdout
-    assert '未给出主推赛果/首选比分' in proc.stdout
-    # 拒绝出结论时不该打印主推赛果那一行
-    assert '主推赛果/首选波胆' not in proc.stdout
 
 
 def test_cli_sniff_okooo_without_playwright_gives_a_chinese_hint_and_nonzero_exit(

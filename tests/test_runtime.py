@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import json
 import os
 import re
@@ -268,9 +269,10 @@ def test_permanent_telegram_error_skips_retry_ladder(monkeypatch: pytest.MonkeyP
     app.reset_tg_delivery_state()
 
 
-def test_full_audit_harness_passes() -> None:
+def test_full_audit_harness_passes(tmp_path: Path) -> None:
+    report = tmp_path / 'audit.json'
     proc = subprocess.run(
-        [sys.executable, str(ROOT / 'scripts' / 'full_audit.py')],
+        [sys.executable, str(ROOT / 'scripts' / 'full_audit.py'), '--json', str(report)],
         cwd=ROOT,
         text=True,
         capture_output=True,
@@ -279,7 +281,6 @@ def test_full_audit_harness_passes() -> None:
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'FAIL 0' in proc.stdout
-    # The audit matrix only ever grows; assert monotonic growth, never a fixed count.
     match = re.search(r'TOTAL\s+(\d+)\s+PASS\s+(\d+)\s+FAIL\s+(\d+)\s+GAP\s+(\d+)', proc.stdout)
     assert match, proc.stdout[-2000:]
     total, passed, failed, gaps = (int(part) for part in match.groups())
@@ -293,7 +294,29 @@ def test_full_audit_harness_passes() -> None:
     assert total == passed + gaps, proc.stdout[-2000:]
     assert gaps == 1, f'known-gap count changed to {gaps}; update KNOWN_UNWIRED_GAPS'
     assert 'KNOWN GAPS（已知未修，单独计数，不算 PASS）' in proc.stdout
-    assert total >= 262, f'audit matrix shrank to {total} checks'
+
+    # 检查数随 build_single_file.MODULES 派生，任何写死的下限都会在清单增删时过期，
+    # 所以不钉数字：只要求非空、文本汇总行与 --json 落盘自洽，
+    # 且每个登记模块各有一条 api-import 处置记录（下限由清单本身给出）。
+    assert total > 0, proc.stdout[-2000:]
+    data = json.loads(report.read_text(encoding='utf-8'))
+    assert data['total'] == total == len(data['names'])
+    assert data['passed'] == passed
+    assert len(data['gaps']) == gaps
+    assert data['failed'] == []
+
+    spec = importlib.util.spec_from_file_location('_full_audit', ROOT / 'scripts' / 'full_audit.py')
+    assert spec is not None and spec.loader is not None
+    full_audit = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(full_audit)
+    modules, error = full_audit.expected_modules(ROOT)
+    assert modules and not error, error
+    names = set(data['names'])
+    undispositioned = [
+        m for m in modules
+        if not {f'api-import:{m}', f'api-import:unwired:{m}', f'api-import:known-gap-current:{m}'} & names
+    ]
+    assert not undispositioned, undispositioned
 
 
 class FakeTextNode:

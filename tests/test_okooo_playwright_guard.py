@@ -210,5 +210,4 @@ def test_guard_scans_a_real_repository_wide_file_set() -> None:
     files = {path.name for path in _repo_python_files()}
     assert 'app_v84_hermes.py' in files
     assert 'okooo_jczq_scraper.py' in files
-    assert 'okooo_sniffed_parser.py' in files
     assert len(files) > 50, f'只扫到 {len(files)} 个文件，范围掉了'
