@@ -433,60 +433,59 @@ def _metrics(win_dev: float, loss_dev: float) -> dict:
     return {'胜': {'deviation': win_dev}, '负': {'deviation': loss_dev}}
 
 
-def test_draw_balance_hint_depends_on_metrics() -> None:
-    """同一函数、不同输入 → 不同取值（不是写死的布尔）。
-
-    ## 所有期望值都从常量算出来，不写魔数
-
-    真分支用 `DRAW_BALANCE_DEV_GAP * 0.5`、假分支用 `* 2`，边界用 `* 0.9` / `* 1.1`。
-    这样常量怎么改，测试都跟着走且仍然有效——它测的是「阈值语义」而不是
-    「某个特定数值恰好成立」。
-
-    ## 为什么边界不用「恰好等于」
-
-    `2.0 + 0.1 - 2.0` 在 float64 下是 `0.10000000000000009`，**大于** `0.1`。
-    用恰好相等构造假分支会红，那是浮点噪声不是逻辑错误。所以边界用
-    `0.9×/1.1×` 双侧夹逼。
-    """
-    gap = v3.DRAW_BALANCE_DEV_GAP
-    base = 3.0
-    # 真分支：差距 = 阈值的 50%
-    assert v3.derive_draw_balance_hint(_metrics(base, base + gap * 0.5))['value'] is True
-    # 假分支：差距 = 阈值的 200%
-    assert v3.derive_draw_balance_hint(_metrics(base, base + gap * 2))['value'] is False
-    # 边界夹逼：0.9× 真、1.1× 假
-    assert v3.derive_draw_balance_hint(_metrics(base, base + gap * 0.9))['value'] is True
-    assert v3.derive_draw_balance_hint(_metrics(base, base + gap * 1.1))['value'] is False
-    # basis 与 reason 也要自洽
-    close = v3.derive_draw_balance_hint(_metrics(base, base + gap * 0.5))
-    assert close['basis'] == 'deviation_gap', close
-    far = v3.derive_draw_balance_hint(_metrics(base, base + gap * 2))
-    assert far['basis'] == 'not_close', far
-    # 缺一侧 → missing，不猜
-    assert v3.derive_draw_balance_hint({'胜': {'deviation': 3.0}})['basis'] == 'missing'
-    assert v3.derive_draw_balance_hint({})['basis'] == 'missing'
+#: `120c85a` 整条删除的布尔 hint 层。它们曾经在这里各有两条等价性测试
+#: （`test_draw_balance_hint_depends_on_metrics` / `test_high_scoring_hint_depends_on_lambda`）。
+#:
+#: 为什么删测试而不是保留：被测对象已经不存在了（模块里零命中），留着只会是
+#: `AttributeError`，或者更糟——把「被推翻的旧口径」当成现役接口供着。
+#:
+#: 为什么换成「必须不存在」而不是直接删干净：这是**回归守卫**。布尔 hint 曾是
+#: 「常量兜底、零判别力」的入口，被用户明令废弃；一旦有人把它们写回来，这条要红。
+#: 现在取代它们的是连续数学（`C_draw` / `W_balance` / `S_draw,prot` / `P_hot|draw`），
+#: 那四条各自的语义由本文件其它用例与 `tests/test_discrimination_report.py` 覆盖。
+REMOVED_BOOLEAN_HINT_NAMES: tuple[str, ...] = (
+    'derive_draw_balance_hint',
+    'derive_high_scoring_hint',
+    'DRAW_BALANCE_DEV_GAP',
+    'DRAW_BALANCE_SCORE_GAP',
+    'HIGH_SCORING_GOALS_MIN',
+)
 
 
-def test_high_scoring_hint_depends_on_lambda() -> None:
-    """λ 高 → True；λ 低 → False；缺 λ → False 且标 missing。
+def test_boolean_hint_layer_is_gone() -> None:
+    """布尔 hint 层必须整条不存在——它是被「连续数学」取代的旧口径。"""
+    present = [name for name in REMOVED_BOOLEAN_HINT_NAMES if hasattr(v3, name)]
+    assert not present, f'布尔 hint 层被写回来了：{present}'
 
-    期望值全部从常量算：真分支 `thr * 1.1`、假分支 `thr * 0.9`，边界夹逼。
-    不写 4.05 / 3.4 这类魔数——阈值改了测试跟着走，仍然测「阈值语义」。
-    """
-    thr = v3.HIGH_SCORING_GOALS_MIN
-    high = thr * 1.1 / 2
-    low = thr * 0.9 / 2
-    assert v3.derive_high_scoring_hint(high, high)['value'] is True
-    assert v3.derive_high_scoring_hint(low, low)['value'] is False
-    # λtotal 读数精确
-    assert abs(v3.derive_high_scoring_hint(2.0, 2.0)['lambda_total'] - 4.0) < 1e-9
-    # 缺任一侧 → missing，不用默认 λ 顶替
-    assert v3.derive_high_scoring_hint(None, 1.5)['basis'] == 'missing'
-    assert v3.derive_high_scoring_hint(1.5, None)['basis'] == 'missing'
-    assert v3.derive_high_scoring_hint(None, None)['basis'] == 'missing'
-    # 恰好等于阈值算高（用两半相加，避免浮点偏差）
-    assert v3.derive_high_scoring_hint(thr / 2, thr / 2)['value'] is True
-    assert v3.derive_high_scoring_hint(thr / 2 * 0.999, thr / 2)['value'] is False
+
+def test_draw_protection_replaces_the_hint_layer() -> None:
+    """取代者必须在位：四条连续数学的量都能算，且缺项不补。"""
+    # C_draw：稀疏度补偿
+    scarcity = v3.draw_scarcity_compensation(n_draw=4, n_win=13, n_loss=13)
+    assert scarcity['available'] is True
+    assert scarcity['c_draw'] > 1.0, '平局项数少时补偿系数必须 > 1'
+
+    # W_balance：胶着权重，Δ_wl 越小越接近 1
+    close = v3.draw_balance_weight(0.0)['w_balance']
+    far = v3.draw_balance_weight(50.0)['w_balance']
+    assert close == pytest.approx(1.0, abs=1e-9)
+    assert far < 0.01
+    assert v3.draw_balance_weight(None)['available'] is False, 'Δ_wl 缺失不许补 0'
+
+    # S_draw,prot：四项缺任一都不可计算
+    score = v3.protected_draw_score(s_draw_raw=5.0, c_draw=1.4, w_balance=0.9, b_draw=0.2)
+    assert score['available'] is True
+    assert score['s_draw_prot'] > 5.0 * 1.4
+    assert v3.protected_draw_score(5.0, 1.4, 0.9, None)['available'] is False, (
+        'B_draw 缺失不许补 0'
+    )
+
+    # P_hot|draw：Sigmoid 分流
+    hot = v3.derive_draw_split(g_attack=2.0, d_m_draw=3.0)
+    assert hot['available'] is True
+    assert hot['p_hot_draw'] + hot['p_short_draw'] == pytest.approx(1.0, abs=1e-9)
+    assert hot['high_draw'] is True
+    assert v3.derive_draw_split(None, 3.0)['available'] is False, 'G_attack 缺失不许默认低平'
 
 
 # --------------------------------------------------------------------------- #

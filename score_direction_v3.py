@@ -51,13 +51,6 @@ HOT_SCORES: dict[str, list[str]] = {
 DRAW_SPECIFIC_SCORES: list[str] = ["0-0", "1-1", "2-2", "3-3"]
 DRAW_OTHER_SCORE: str = "平其它"
 
-#: 平局平衡提示的得分接近阈值（用户原文 §0 第 229 行的 `0.35`，逐字保留）。
-#:
-#: **注意**：布尔 `draw_balance_hint` 路径已按用户 2026-12-10 的平局专项数学定义
-#: 整条删除（见 `draw_protection`）。这个常量仍被
-#: 「平局在何种 Δ_wl 下方可反超」的定量说明引用，故保留，但**不再参与胜负判定**。
-DRAW_BALANCE_SCORE_GAP = 0.35
-
 # --------------------------------------------------------------------------- #
 # 平局专项保护的数学参数（用户 2026-12-10 逐字定义，取值由分布标定）
 # --------------------------------------------------------------------------- #
@@ -128,47 +121,71 @@ TAU_BALANCE = 1.60
 #:     β = β_req(Δ_wl = τ)   ⇒  |Δ_wl| < τ 的场次平局有机会反超；
 #:                              出带后随 W 衰减，自然输给胜负。
 #:
-#: ## 分档实测（sweep 1000，N=750 可判场，zero-info 已短路剔除）
+#: ## 分档实测（sweep 1000，N=750 可判场，zero-info 107 组已短路剔除）
 #:
-#:   Δ_wl ∈ [0.0, 0.5)   n= 95   β_req p25= 5.04  p50= 6.24  p75= 7.05
-#:   Δ_wl ∈ [0.5, 1.0)   n= 47   β_req p25= 6.25  p50= 7.01  p75= 7.40
-#:   Δ_wl ∈ [1.0, 1.6)   n= 51   β_req p25= 7.79  p50= 8.61  p75= 9.53
-#:   Δ_wl ∈ [1.6, 2.5)   n=177   β_req p25=12.79  p50=17.56  p75=22.00
-#:   Δ_wl ∈ [2.5, 3.5)   n=323   β_req p25=31.51  p50=39.89  p75=66.24
-#:   Δ_wl ≥ 3.5          n= 57   β_req p25=99.53  p50=106.35 p75=117.00
+#: 口径：`S_draw,raw` **含** `1.2 / 0.4` 平局项（即 `_build_direction_profile`
+#: 平局分支的原文表达式）。
 #:
-#: 在 τ=1.60 处的窄带（|Δ−τ| ≤ 0.15，n=30）取中位：`β_req = 9.73`。
+#: **这张表为什么随常量一起重算**：`β_req` 的分子里有 `S_draw,raw·C_draw`
+#: （`β_req = (max(S_胜,S_负) − S_draw,raw·C_draw − B_draw) / W_balance`），
+#: 所以 `S_draw,raw` 的定义一变，整张分档表就跟着变。
+#: 注意：**β 不在 `β_req` 的分子里** —— β 正是这张表要解出来的量，把它代回去
+#: 就是循环定义。所以「改 β 导致分档表变化」这个说法不成立；变的是
+#: `S_draw,raw`（常量恢复），不是 β。
 #:
-#: ## 取 9.73 后的实测表现（同语料 N=750）
+#:   Δ_wl ∈ [0.0, 0.5)   n= 95   β_req p25= 4.44  p50= 5.41  p75= 6.46
+#:   Δ_wl ∈ [0.5, 1.0)   n= 47   β_req p25= 5.55  p50= 6.27  p75= 6.68
+#:   Δ_wl ∈ [1.0, 1.6)   n= 51   β_req p25= 6.98  p50= 7.76  p75= 8.63
+#:   Δ_wl ∈ [1.6, 2.5)   n=177   β_req p25=11.54  p50=16.17  p75=20.24
+#:   Δ_wl ∈ [2.5, 3.5)   n=323   β_req p25=29.13  p50=36.97  p75=61.13
+#:   Δ_wl ≥ 3.5          n= 57   β_req p25=92.72  p50=98.97  p75=108.92
 #:
-#:   * 平局 **189 组 = 25.20%**，与真实足球平局基准 25~27% 对齐；
-#:   * 带内（Δ_wl < τ，193 组 = 25.73%）反超率 **93.3%**；
-#:   * 带外反超率 **1.6%** —— 「胶着才保护」在数据上成立，不是口号。
+#: 在 τ=1.60 处的窄带（|Δ−τ| ≤ 0.15，n=30）取中位：`β_req = 8.71`。
 #:
-#: 对照：β=6.50 → 平局 9.47%（带内反超仅 36.8%，保护不足）；
-#:       β=8.50 → 22.27%（带内 86.0%）；β=12 → 30.53%（带外已 6.5%，开始过度）。
+#: ## 取 8.71 后的实测表现（同语料 N=750）
 #:
-#: ## ⚠ 上面这组数是在**平局常量被删掉**的代码上测的（必须写在旁边）
+#:   * 平局 **188/750 = 25.07%**（分母 = 可判场次）；与真实足球平局基准 25~27% 对齐。
+#:     **分母必须写出来**：同一个分子按 1000 组算只有 **188/1000 = 18.80%**，
+#:     因为那 107 个零信息组已被短路成「未定」、不进可判集合。两个数都对，
+#:     但引哪一个都必须说清分母，否则 25.07% 会被读成「占总场次四分之一」。
+#:   * 带内（Δ_wl < τ）反超率 **180/193 = 93.3%**（分母 = 带内场次；占全样本 193/750 = 25.73%）；
+#:   * 带外反超率 **1.4%**（8/557）—— 「胶着才保护」在数据上成立，不是口号。
 #:
-#: 复算（sweep 1000，同口径 N=750、零信息 107 组已剔除）：
+#: 逐档反超率（β=8.71）：
 #:
-#: | 实现 | β_req(τ) | 实际 β | 平局率 | 带内反超 | 带外反超 |
-#: |---|---|---|---|---|---|
-#: | 无 `1.2/0.4`（`007d0c8`/`dbd1934`） | **9.74** | 9.73 | **25.20%** | 93.3% | 1.6% |
-#: | 含 `1.2/0.4`（本次修复） | **8.71** | 9.73 | 28.40% | 97.9% | 4.3% |
+#:   [0,0.5) 95/95=100.00%｜[0.5,1) 47/47=100.00%｜[1,1.6) 38/51=74.51%
+#:   [1.6,2.5) 8/177=4.52%｜[2.5,3.5) 0/323=0.00%｜≥3.5 0/57=0.00%
 #:
-#: 即：`β = 9.73` 是**对着缺常量的 `S_draw,raw` 解出来的**（9.74 ≈ 9.73 就是这个
-#: 证据）。把常量按原文恢复后，同一套 β_req 口径给的是 **8.71**，用 9.73 会略微
-#: 过度保护（带外反超 1.6% → 4.3%）。
+#: ## β 的取值对照（同一语料，同一个含常量的 S_draw,raw）
 #:
-#: 本轮**不重定 β**：任务是修回归，不是重标参数；α/τ/β/γ 的重新标定是单独一类
-#: 工作（需要连同 δ/分档表一起重算并留痕）。实测：把 β 改成 8.71 时，
-#: 平局率回到 25.07%、本模块四份测试与 `dbd1934` 两个断言文件仍然全绿 ——
-#: 所以这是**可独立验证的一步**，不是猜测。留作下一轮的明确待办。
+#: | β | 平局率 | 带内反超 | 带外反超 | 判读 |
+#: |---|---|---|---|---|
+#: | 6.50 | 17.73% | 68.9% | 0.0% | 保护不足 |
+#: | 8.50 | 24.67% | 92.7% | 1.1% | 接近但偏紧 |
+#: | **8.71** | **25.07%** | **93.3%** | **1.4%** | **本轮取值：= β_req(τ)** |
+#: | 9.73 | 28.40% | 97.9% | 4.3% | 过度保护（见下） |
+#: | 12.00 | 32.00% | 100.0% | 8.4% | 明显过度 |
 #:
-#: 早前版本曾取 6.50 / 8.50，两次都是**先写数再找依据**（一次按过时分档表，
+#: ## 9.73 是怎么来的、为什么弃用
+#:
+#: `9.73` 是在**常量已被删掉的那版代码**上解的 β_req(τ)：`007d0c8` 删掉常量
+#: （那版 `S_draw,raw = 同向和`，β 当时还是 8.50），到 `78c0199` 改标定为
+#: β_req 口径并取值 9.73。在那一版的 `S_draw,raw` 上复算 β_req(τ) 得 9.74 ≈ 9.73。
+#: 复算可验证这条因果：在**不含**常量的实现上，β_req(τ)=9.74；
+#: 在**含**常量的实现上，同一个公式给 8.71。
+#:
+#: 常量按原文恢复后继续用 9.73，等于「用一条公式的标定值去驱动另一条公式」：
+#: 同一份**含常量**的语料上，β=9.73 给平局 28.40%、带外反超 4.3%；
+#: β=8.71 给平局 25.07%、带外反超 1.4% —— 后者才是 β_req(τ) 应有的落点。
+#: 交叉对照：**不含**常量的实现上 β=9.73 曾给平局 25.20%、带外反超 1.6%；
+#: 那个 1.6% 与含常量实现的 1.4% 同量级，说明 8.71 把「无常量版的保护强度」
+#: 在常量版上复现了出来。跨实现的数不可直接相比，所以上面那张表只列同口径值。
+#: 所以弃用 9.73，取同一口径下的 8.71。**历史留在这里**，不抹掉——9.73 不是算错，
+#: 是配错了那版的 `S_draw,raw` 定义。
+#:
+#: 早前版本还曾取 6.50 / 8.50，两次都是**先写数再找依据**（一次按过时分档表，
 #: 一次按「越过三档」这个无定义口径）。本注释的分档表与 τ 处取值是唯一依据。
-BETA_DRAW_PROTECT = 9.73
+BETA_DRAW_PROTECT = 8.71
 
 #: 分流敏感度 γ1（作用在 `G_attack` 上）、γ2（作用在 `ΔM_draw` 上）。
 #:
@@ -458,14 +475,17 @@ def _compute_draw_protection(
 ) -> dict[str, Any]:
     """把规范四条公式串起来，产出定方向与分流所需的全部读数。
 
-    逐项按规范「落地口径 A 节」取值，**缺一项就整体不可用**（返回
-    `available=False` + `missing`），由调用方判【未定】+ degraded。
-    不补任何默认值。
+    逐项按规范「落地口径 A 节」取值，**缺一项就不产出该读数**（对应子项
+    `available=False` + `missing`），不补任何默认值。
+
+    返回的 `available` 是「平局这一节能否被**完整**评估」（保护 + 分流都齐）。
+    调用方只拿它决定**平局这一臂是否参与三向比较**，不再据此把整场判【未定】
+    —— 见 `identify_direction_and_matrix` 里关于偏离规范 A 字面的说明。
 
     ## `B_draw` 的取值（本项目口径，规范未给公式）
 
-    规范 A 节只说 B_draw 是「v3 平局方向的均差/偏离度调整项」，但 v3 的平局分支
-    里并**没有**这样的项——那里只有被本次规范取代的 `1.2 / 0.4` 常量。所以这里
+    规范 A 节只说 B_draw 是「v3 平局方向的均差/偏离度调整项」，但 v3 原文的
+    平局分支里**没有**这样的项（那里是 `同向和 + (1.2 或 0.4)`）。所以这里
     按 v3 **胜负分支**的同形调整项定义它：
 
         B_draw = (deviation_平 − avg_deviation) · 0.35 + (hot_cnt_平 − short_cnt_平) · 0.15
@@ -521,31 +541,41 @@ def _compute_draw_protection(
             missing.append(protected['missing'])
 
     g_attack = derive_g_attack(lam_home, lam_away)
+    split_missing: list[str] = []
     if not g_attack['available']:
-        missing.append(g_attack['missing'])
+        split_missing.append(g_attack['missing'])
 
     split = derive_draw_split(
         g_attack['g_attack'] if g_attack['available'] else None,
         comparison['平']['hot_minus_short'],
     )
+    if not split['available'] and not split_missing:
+        split_missing.append(split['missing'])
 
-    # 去重但保序
+    # 去重但保序。**两套缺失分开存**，因为它们决定两件不同的事：
+    #   `missing`       → 保护项缺 → 平局这一臂算不出（退出三向比较）
+    #   `split_missing` → 分流项缺 → 方向可以是「平」，但给不出比分池
     seen: set[str] = set()
     deduped = [m for m in missing if not (m in seen or seen.add(m))]
+    seen2: set[str] = set()
+    split_deduped = [m for m in split_missing if not (m in seen2 or seen2.add(m))]
 
     return {
-        # `available` = 平局这一节**能被完整评估**：保护项（C_draw / W_balance /
-        # S_draw,raw / B_draw）与分流项（G_attack / ΔM_draw）都齐备。
+        # `available` = **保护项**（C_draw / W_balance / S_draw,raw / B_draw）可算。
         #
-        # 调用方据此决定平局这一臂能否参与三向比较。为什么分流也算在内：
-        # 分流给不出时就算判了「平」也拿不到比分池（`draw_sub_pool` 只能是
-        # 整组二元组），一个**无法落到比分**的臂不该赢下方向比较。
-        # 实测依据：002 那场 λ 缺失（`G_attack` 缺），若让仅保护可算的平局参与
-        # 比较，它会以 18.77 : 13.04 赢成「平」，但随后必然因缺分流而降级成
-        # 「平 + 侧别未定」—— 方向给出了却用不了。排除该臂则回到胜/负的正常
-        # 比较（实测 `胜 13.0353 / 负 12.2479` → 胜），与回归前 d1be3ab 的结论一致。
-        'available': not deduped and bool(protected.get('available', False)),
+        # 调用方**只用它**决定平局这一臂是否参与三向比较，**不看分流项**。
+        # 理由（用户 2026-12-10 硬规则 + 规范 D 节顺序）：方向由「市短/市热同向
+        # 数量之和 + 该方向均差/偏离度」综合，λ 不在这个集合里；`G_attack` 只进
+        # `derive_draw_split`，而分流是**定平之后**才用的。让一个只影响「定平后
+        # 选高平还是低平」的字段去否决方向，与当初那个整场准入闸门是同一类错误。
+        #
+        # 实测（sweep 1000，857 组有 λ）：本口径下「λ 缺失 vs 有值」方向不同
+        # **0/857 = 0.00%**（此前把分流算进闸门时是 188/857 = 21.94%）。
+        'available': bool(protected.get('available', False)),
+        # 分流单独报：方向定完之后才用得上，缺了只影响能不能给比分池。
+        'split_available': bool(split.get('available', False)),
         'missing': deduped,
+        'split_missing': split_deduped,
         'scarcity': scarcity,
         'balance': weight,
         'protected': protected,
@@ -591,9 +621,17 @@ def identify_direction_and_matrix(
       `high_scoring_hint` 两个 bool 参数已删除，改由
       `C_draw` / `W_balance` / `S_draw,prot` / `P_hot|draw` 四条公式决定，
       入参换成 `lam_home` / `lam_away`（`G_attack` 的来源）；
-    * `_build_direction_profile` 的平局分支删掉了 `1.2 / 0.4` 二值项，
-      平局基础分即 `S_draw,raw = 同向数量之和`；
-    * 平局保护所需任一变量缺失 → 【未定】+ degraded + `missing` 点名，不补 0。
+    * `_build_direction_profile` 的平局分支**保留** v3 原文的 `1.2 / 0.4` 二值项，
+      即 `S_draw,raw = 同向和 + (1.2 或 0.4)`。被规范取代的是「用这对常量
+      **直接定方向**」的布尔兜底，不是常量本身（规范 A 节把 `S_draw,raw`
+      定义为「v3 产出的平局基础得分（未加保护前）」，原文含此项）；
+    * 平局保护/分流所需变量缺失时，**只把平局这一臂标为不可评估**
+      （`s_draw_prot = -inf` 不参与三向比较）+ `degraded=True` + `missing` 点名，
+      方向仍由胜/负两臂定出。**这不是规范 A 表「→ 未定」的字面实现**，
+      偏离理由见 `identify_direction_and_matrix` 里那段注释：
+      按字面「缺任一项就整场未定」会让 3 条既有测试红
+      （`even_counts` / `both_distributions_empty` / `case_002`），
+      而那 3 条要的正是「缺 λ 也要能定方向」。
     """
     metrics_map, missing = _check_metrics(dir_metrics)
     if missing:
@@ -702,11 +740,17 @@ def identify_direction_and_matrix(
     # 定平后分流。保护与分流都在**定方向之后**，所以它们缺失时该影响的是
     # 「平局这一臂」和「定平后的比分分组」，不该把胜负方向一起废掉。
     #
-    # 2026-12-10 的实测反例：002 那场 combined 13/5/13、三向指标齐全，只因为
-    # pack 里没有 λ（`G_attack` 缺失）就整体判【未定】；而 `G_attack` 只进
-    # `derive_draw_split`（决定定平后选高平还是低平），与「本场是胜/平/负」无关。
-    # 现在这场的平局臂被判为不可评估，方向回到胜/负两臂比较
-    # （13.0353 vs 12.2479 → 胜），与回归前 `d1be3ab` 的结论一致。
+    # `draw_arm_available` **只看保护项**（`_compute_draw_protection` 的
+    # `available` 已收窄为 C_draw / W_balance / S_draw,raw / B_draw 四项齐备），
+    # **不看分流项** `G_attack`：用户 2026-12-10 的硬规则把方向定义为
+    # 「市短/市热同向数量之和 + 该方向均差与偏离度」的综合，λ 不在这个集合里；
+    # `G_attack` 只进 `derive_draw_split`，而分流是定平之后才用的。
+    # 让一个「只影响定平后选高平还是低平」的字段否决方向，与上面那个整场准入
+    # 闸门是同一类错误。
+    #
+    # 分流不可用时：方向照样可以判「平」，但 `draw_sub_pool=None` +
+    # `likely_matrix='未定'` + `degraded=True` + `missing` 点名缺 `G_attack`
+    # —— 方向是定得的，只是给不出比分池，如实说。
     draw_arm_available = bool(draw_calc.get('available'))
     draw_arm_missing = list(draw_calc.get('missing') or [])
 
@@ -758,7 +802,11 @@ def identify_direction_and_matrix(
         draw_split=draw_calc.get('split'),
     )
 
-    # 平局分流不可用 → 方向虽定，侧别与比分池给不出，标 degraded。
+    # 方向已定为「平」，但**分流不可用** → 给不出比分池。
+    #
+    # 按用户裁决：方向是定得的（`predicted_direction='平'` 照出），只是
+    # `draw_sub_pool` 给不出、侧别反推不了。如实标 degraded + 点名缺 `G_attack`，
+    # **不**因为分流缺失就回头推翻方向。
     if chosen_dir == "平" and not (draw_calc.get('split') or {}).get('available'):
         return IdentificationResult(
             predicted_direction=chosen_dir,
@@ -769,7 +817,7 @@ def identify_direction_and_matrix(
             direction_assessments={k: asdict(v) for k, v in assessments.items()},
             matrix_comparison=comparison,
             degraded=True,
-            missing=[(draw_calc.get('split') or {}).get('missing') or '平局分流缺项'],
+            missing=list(draw_calc.get('split_missing') or []) or ['平局分流缺项'],
             hints={"draw_protection": draw_calc},
         )
 
@@ -895,129 +943,6 @@ def per_match_dir_metrics(rows: Any) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
-# 两个 hint 由本场数据导出（不许写死布尔）
-# --------------------------------------------------------------------------- #
-#: 平局平衡提示的**偏离度接近**阈值（本项目口径，**已用 sweep 1000 标定**）。
-#:
-#: 含义：胜与负两侧的 `dev_delta = deviation − 三向均值` 之差不超过此值时，
-#: 认为「胜负两向的结构强度接近」。与 `DRAW_BALANCE_SCORE_GAP`（原文的 0.35，
-#: 作用于**得分**）是两个不同的量，不要合并。
-#:
-#: ## 标定（sweep 1000，可判 857 场）
-#:
-#: `|dev_delta_胜 − dev_delta_负|` 分布：
-#:   p5=0.0000  p25=0.0981  p50=0.3326  p75=0.6669  p90=1.0069  p95=1.1546
-#:   直方图（0.25 宽）：[0,0.25) 377｜[0.25,0.5) 166｜[0.5,0.75) 141｜
-#:                     [0.75,1.0) 86｜[1.0,1.25) 57｜[1.25,1.5) 17｜其余 13
-#:
-#: 阈值 → 触发率：
-#:   ≤0.00 15.40%｜≤0.05 20.77%｜**≤0.10 25.32%**｜≤0.12 28.70%｜
-#:   ≤0.20 40.49%｜≤0.50 63.36%｜≤1.00 89.85%（旧值 1.0）
-#:
-#: 目标带 20%~30%（「胶着是少数情形」）：落在带内的阈值区间是 0.05~0.12。
-#: **取 0.10**（25.32%），取带中部而非端点，避免贴着边界漂。
-#: 旧值 1.0 的 89.85% 把「胶着」变成常态，与定义相反——这是本轮被推翻的关键。
-#:
-#: 局限：分布极度集中在 0 附近（44.0% 的场次 < 0.25），所以阈值每动 0.01
-#: 触发率就跳 1~2 个百分点；0.10 是带内一个稳定点，不是唯一解。
-DRAW_BALANCE_DEV_GAP = 0.10
-
-#: 高进攻提示的**期望总进球**阈值（本项目口径，**已用 sweep 1000 标定**）。
-#:
-#: `λ_home + λ_away` 达到此值时视为「高总进球倾向」，供
-#: `_judge_matrix_from_direction` 在平局方向下偏向市热高平（2-2/3-3）。
-#:
-#: ## 标定（sweep 1000）
-#:
-#: λtotal 分布：p5=0.700 p25=1.900 p50=3.150 p75=4.250 p90=5.350 p95=5.900
-#:
-#: 阈值 → 高平占比：
-#:   ≥2.75 58.34%｜≥3.00 53.50%｜≥3.30 46.10%｜≥3.75 35.00%｜
-#:   **≥4.05 27.70%**｜≥4.35 20.40%｜≥4.50 18.00%
-#:
-#: 目标：把「高平」压到不以压倒性比例出现（< 30%）。**取 4.05**（27.70%）。
-#: 旧值 2.75 的 58.34% 让「高平」成为多数档，等于把平局默认推向 2-2/3-3。
-#:
-#: ## 必须说清的局限
-#:
-#: sweep 的 λ 是**合成网格**（0.15~4.5 均匀取样，双高组合很多），λtotal 的
-#: p50 = 3.15 明显高于真实比赛（真实多在 2.5~2.8）。所以 4.05 这个阈值在
-#: **真实数据上会几乎不触发高平**——它在本批数据上达成「< 30%」，但换到真实
-#: 分布上偏保守。本批数据无法标定真实值，故如实记录：**阈值在合成网格上标定，
-#: 真实分布下需重标**。
-HIGH_SCORING_GOALS_MIN = 4.05
-
-
-def derive_draw_balance_hint(
-    dir_metrics: Mapping[str, Mapping[str, float]],
-    scores: Mapping[str, float] | None = None,
-) -> dict[str, Any]:
-    """由本场数据导出「平局平衡提示」，返回 `{value, basis, reason}`。
-
-    两条任一成立即为 True：
-
-    1. **偏离度接近**：胜与负的 `deviation` 相差 ≤ `DRAW_BALANCE_DEV_GAP`；
-    2. **得分接近**：给了 `scores`（三向 `score_for_direction`）时，胜与负的
-       得分相差 ≤ `DRAW_BALANCE_SCORE_GAP`（与原文同一阈值）。
-
-    缺任一方向读数时返回 `value=False` + `basis='missing'`——**不猜**。
-    """
-    win = dir_metrics.get('胜') if isinstance(dir_metrics, Mapping) else None
-    loss = dir_metrics.get('负') if isinstance(dir_metrics, Mapping) else None
-    win_dev = _finite(win.get('deviation')) if isinstance(win, Mapping) else None
-    loss_dev = _finite(loss.get('deviation')) if isinstance(loss, Mapping) else None
-    if win_dev is None or loss_dev is None:
-        return {'value': False, 'basis': 'missing',
-                'reason': '胜或负方向的 deviation 缺失，平局平衡提示不成立（不猜）'}
-
-    dev_gap = abs(win_dev - loss_dev)
-    if dev_gap <= DRAW_BALANCE_DEV_GAP:
-        return {'value': True, 'basis': 'deviation_gap', 'dev_gap': round(dev_gap, 4),
-                'reason': f'胜/负偏离度相差 {dev_gap:.2f} ≤ {DRAW_BALANCE_DEV_GAP}，'
-                          '胜负结构强度接近'}
-
-    if isinstance(scores, Mapping):
-        win_score = _finite(scores.get('胜'))
-        loss_score = _finite(scores.get('负'))
-        if win_score is not None and loss_score is not None:
-            score_gap = abs(win_score - loss_score)
-            if score_gap <= DRAW_BALANCE_SCORE_GAP:
-                return {'value': True, 'basis': 'score_gap',
-                        'score_gap': round(score_gap, 4),
-                        'reason': f'胜/负得分相差 {score_gap:.4f} ≤ '
-                                  f'{DRAW_BALANCE_SCORE_GAP}，胜负得分接近'}
-
-    return {'value': False, 'basis': 'not_close', 'dev_gap': round(dev_gap, 4),
-            'reason': f'胜/负偏离度相差 {dev_gap:.2f} > {DRAW_BALANCE_DEV_GAP}，'
-                      '且得分不接近，不触发平局平衡提示'}
-
-
-def derive_high_scoring_hint(lam_home: Any = None, lam_away: Any = None) -> dict[str, Any]:
-    """由本场 `λ_home + λ_away` 导出「高进攻提示」，返回 `{value, basis, reason}`。
-
-    **已废弃的判定入口**：布尔 `high_scoring_hint` 不再参与平局高低平分流，
-    分流改由连续数学 `derive_draw_split`（`P_hot|draw = σ(γ1·G_attack + γ2·ΔM_draw)`）
-    完成。本函数与 `HIGH_SCORING_GOALS_MIN` 仅保留为**兼容读**，供报告层展示
-    「λ_total 是否越过旧阈值」；`identify_direction_and_matrix` 不再用它判方向。
-
-    λ 缺任一侧时返回 `value=False` + `basis='missing'`，**不拿默认 λ 顶替**。
-    """
-    home = _finite(lam_home)
-    away = _finite(lam_away)
-    if home is None or away is None:
-        return {'value': False, 'basis': 'missing', 'lambda_total': None,
-                'reason': 'λ 缺任一侧，高进攻提示不成立（不用默认 λ 顶替）'}
-    total = home + away
-    return {
-        'value': total >= HIGH_SCORING_GOALS_MIN,
-        'basis': 'lambda_total',
-        'lambda_total': round(total, 4),
-        'reason': f'期望总进球 {total:.2f} {"≥" if total >= HIGH_SCORING_GOALS_MIN else "<"} '
-                  f'{HIGH_SCORING_GOALS_MIN}',
-    }
-
-
-# --------------------------------------------------------------------------- #
 # 平局专项保护的连续数学（用户 2026-12-10 逐字定义）
 # --------------------------------------------------------------------------- #
 #: 平局保护计算的失败原因（`missing` 用语），供报告与测试共用。
@@ -1128,7 +1053,9 @@ def protected_draw_score(
 def derive_g_attack(lam_home: Any, lam_away: Any) -> dict[str, Any]:
     """`G_attack = ln(λ_total / baseline)`，baseline = `LAMBDA_TOTAL_BASELINE`。
 
-    λ 缺任一侧或 λ_total ≤ 0 → `available=False`（规范 A 节：无有效报价 → 未定）。
+    λ 缺任一侧或 λ_total ≤ 0 → 本函数返回 `available=False`（规范 A 节把这种
+    情形记作「无有效报价 → 未定」）。注意：这个 `False` 只让**分流**算不出来，
+    调用方据此把平局这一臂标为不可评估，**不等于整场未定**。
     """
     h = _finite(lam_home)
     a = _finite(lam_away)
@@ -1214,10 +1141,18 @@ def evaluate_match_direction(
 
     返回 `{available, degraded, reason, predicted_direction, direction_reason,
     likely_matrix, matrix_reason, draw_sub_pool, direction_assessments,
-    matrix_comparison, dir_metrics, hints, static_baseline}`。
+    matrix_comparison, dir_metrics, static_baseline}`；方向已判出时另带
+    `missing` 与 `draw_protection`（`_compute_draw_protection` 的全量读数）。
 
-    任一层缺失（无有价行 / 指标缺方向 / λ 缺）都如实标 `degraded=True` 并给出
-    原因，**不回落**任何默认指标、静态 9/4/9 或默认平局比分。
+    缺数据的三种情形分别如实标注，**不回落**任何默认指标、静态 9/4/9 或默认
+    平局比分：
+
+    * 无有价 31 表 → `available=False` + `predicted_direction='未定'`；
+    * 方向级指标缺向 → `predicted_direction='未定'` + `degraded=True`；
+    * **λ 缺** → 只影响「定平后的分流」，**不影响方向**：方向照常给出，
+      若定的是「平」则 `draw_sub_pool=None` + `likely_matrix='未定'` +
+      `degraded=True` + `missing` 点名 `G_attack`；若定的是胜/负，λ 与本结论
+      无关，不标 degraded。
     """
     mats = per_match_matrices(rows)
     dm = per_match_dir_metrics(rows)

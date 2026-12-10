@@ -413,11 +413,20 @@ def test_rule_two_agreement_is_measured_on_the_real_sweep(v3_real: Any) -> None:
     **这只是一致率，不是准确率**：label 是 v3 自己的输出，不是真实赛果。它说明的是
     「规则二与 v3 判向的一致程度」——内部自洽性指标，不能推成对真实赛果的判别力。
 
-    ## 实测值与本线早期记录的差异（照实保留）
+    ## 三组数字并列（各自对应哪个模块版本，写清）
 
-    用户 2026-12-10 给过 47.02% 对「一律判负」60.56%。本仓库在 `836a38c` 的真 v3 上
-    复现出来是 **30.67% 对 49.87%**（三种变体：27%~31% 对 44%~50%）。
-    差异原因未查清。**结论方向一致**（规则二显著弱于「一律判负」），数值待对齐。
+    | 来源 | 规则二一致率 | 一律判负 | 模块版本 |
+    |---|---|---|---|
+    | 用户 2026-12-10 给 | 47.02% | 60.56% | 未注明（本仓库复现不出） |
+    | 本仓库实测 | **30.67%**（230/750） | **49.87%**（374/750） | `836a38c`（含布尔 hint 的旧版） |
+    | 本仓库实测 | **32.80%**（246/750） | **52.00%**（390/750） | `120c85a`（现用版本） |
+
+    三个口径的分母一致：1000 组里 v3 判「未定」107 组（全 edge 零信息），可判 750 组。
+    换成 `120c85a` 后方向变了 16 组（246−230），一致率升 2.13 个百分点——因为新模块把
+    「λ 缺失」从整场闸门降级为只影响分流，更多场次能定出方向。
+
+    与用户给的 47.02/60.56 仍对不上，原因未查清（规则二实现、分母口径、或 label 取自
+    另一版 v3 都可能）。**结论方向一致**：规则二单独用显著弱于「一律判负」。
     """
     import contextlib
     import io
@@ -478,15 +487,30 @@ def test_rule_two_agreement_is_measured_on_the_real_sweep(v3_real: Any) -> None:
         agree += (rule_two == res.predicted_direction)
         always_loss += (res.predicted_direction == '负')
 
-    assert total >= 700, f'可判场次只有 {total}，sweep 没跑满'
+    assert total == 750, f'可判场次 {total}，应为 750（1000 − 未定 107）'
     agree_rate = agree / total
     baseline = always_loss / total
-    print(f'\n规则二一致率 {agree}/{total} = {agree_rate:.2%}｜一律判负 {baseline:.2%}')
+    # 按模块版本钉住期望值：模块一换，这条会红并要求更新表格，而不是默默接受新数。
+    legacy = hasattr(v3_real, 'derive_draw_balance_hint')
+    expected = {
+        '836a38c': (0.3067, 0.4987, 230, 374),
+        '120c85a': (0.3280, 0.5200, 246, 390),
+    }['836a38c' if legacy else '120c85a']
+    version = '836a38c' if legacy else '120c85a'
+    print(
+        f'\n模块 {version}｜规则二一致率 {agree}/{total} = {agree_rate:.2%}'
+        f'（期望 {expected[0]:.2%}）｜一律判负 {always_loss}/{total} = {baseline:.2%}'
+        f'（期望 {expected[1]:.2%}）'
+    )
+    assert agree == expected[2] and always_loss == expected[3], (
+        f'模块 {version} 的实测与记录不符：agree={agree}（期望 {expected[2]}）、'
+        f'always_loss={always_loss}（期望 {expected[3]}）；模块若已升级请更新本表'
+    )
+    assert abs(agree_rate - expected[0]) < 1e-4
+    assert abs(baseline - expected[1]) < 1e-4
     assert agree_rate < baseline, (
         f'规则二一致率 {agree_rate:.2%} 未低于「一律判负」基线 {baseline:.2%}'
     )
-    assert 0.2 < agree_rate < 0.4, agree_rate
-    assert 0.4 < baseline < 0.6, baseline
 
 
 def test_all_equal_table_renders_undetermined(v3_real: Any) -> None:
@@ -907,24 +931,31 @@ def test_draw_split_responds_to_lambda_not_to_a_fixed_bool(v3_real: Any) -> None
 def test_renderer_defines_no_hint_function_of_its_own(v3_real: Any) -> None:
     """渲染层**不再有自己的 hint 函数**——那是第二套阈值口径，已整体删除。
 
-    阈值只存在于 `score_direction_v3`（`DRAW_BALANCE_DEV_GAP = 0.10` /
-    `DRAW_BALANCE_SCORE_GAP = 0.35` / `HIGH_SCORING_GOALS_MIN = 4.05`，
-    三处都有 sweep 标定注释）。渲染层只读 `res.hints['draw_protection']`。
+    阈值只存在于 `score_direction_v3`，且 `120c85a` 起该模块也已把两个**布尔 hint
+    入口整条删除**（`derive_draw_balance_hint` / `derive_high_scoring_hint`）。
+    现在分层是：
+
+        C_draw / W_balance / S_draw,prot   → 定方向（保护项）
+        P_hot|draw                          → 定平后分流（`split_available` 单列）
+
+    两处都不再有布尔 hint，所以这条断言从「渲染层没有、模块有」改成
+    「**两处都没有**」——模块有反而是倒退。
     """
     for name in ('draw_balance_hint', 'high_scoring_hint', 'DRAW_HINT_DEVIATION_TOL'):
         assert not hasattr(SDR, name), f'渲染层不该再有 {name}'
-
-    # v3 自己导出 hint，且是「由本场数据导出」而不是常量布尔
-    calm = {'胜': {'signed_diff': -1.0, 'deviation': 1.0},
-            '平': {'signed_diff': -1.0, 'deviation': 1.0},
-            '负': {'signed_diff': -1.0, 'deviation': 1.0}}
-    far = {'胜': {'signed_diff': -1.0, 'deviation': 1.0},
-           '平': {'signed_diff': -1.0, 'deviation': 1.0},
-           '负': {'signed_diff': -1.0, 'deviation': 9.0}}
-    assert v3_real.derive_draw_balance_hint(calm)['value'] is True
-    assert v3_real.derive_draw_balance_hint(far)['value'] is False
-    assert v3_real.derive_draw_balance_hint({})['value'] is False
-    assert v3_real.derive_high_scoring_hint(None, 1.4)['value'] is False
+    for name in ('derive_draw_balance_hint', 'derive_high_scoring_hint'):
+        assert not hasattr(v3_real, name), (
+            f'v3 里不该再有布尔 hint 入口 {name}（120c85a 已整条删除；'
+            '回来就是被推翻的旧口径）'
+        )
+    # 被删的阈值常量也不许残留（它们只配布尔 hint 用）
+    for name in ('DRAW_BALANCE_DEV_GAP', 'DRAW_BALANCE_SCORE_GAP', 'HIGH_SCORING_GOALS_MIN'):
+        assert not hasattr(v3_real, name), f'v3 里不该再有 {name}'
+    # 分流单列字段必须在（这是新口径的关键区分）
+    res = _call_v3(v3_real, _pack('mixed'))
+    block = res.hints['draw_protection']
+    assert 'split_available' in block, block.keys()
+    assert 'split_missing' in block, block.keys()
 
 
 # --------------------------------------------------------------------------- #
@@ -1471,3 +1502,87 @@ def test_single_file_probe_has_teeth_when_a_module_is_dropped(tmp_path: Any) -> 
         + proc.stdout[-1500:]
     )
     assert 'score_attribution_rules' in (proc.stdout + proc.stderr)
+
+
+# --------------------------------------------------------------------------- #
+# 14. split_available：保护可用但分流不可用 → 方向仍为平，比分池给不出
+# --------------------------------------------------------------------------- #
+def test_split_unavailable_keeps_direction_and_names_the_gap(v3_real: Any) -> None:
+    """λ 缺失 → 保护项可算、分流项不可用：方向仍是「平」，比分池给不出。
+
+    v3 `120c85a` 的核心语义：方向由「同向数量之和 + 均差/偏离度 + 平局保护项」
+    决定，`G_attack` 只影响**定平之后**选高平还是低平。所以缺 λ 不许把方向退回
+    「未定」，只许把比分池标成给不出。
+    """
+    res = _call_v3(v3_real, _pack('short_many'), (None, None))
+    block = res.hints['draw_protection']
+    assert block['available'] is True, '保护项应当可算'
+    assert block['split_available'] is False, '分流项应当不可用'
+    assert res.predicted_direction == '平', res.direction_reason
+    assert res.draw_sub_pool is None
+    assert res.likely_matrix == '未定'
+    assert res.degraded is True
+    assert any('G_attack' in str(m) for m in (res.missing or [])), res.missing
+
+    text = _text(_lines(_pack('short_many'), lam=(None, None)))
+    # 结论格：写「方向已定（平）、比分池给不出」，**不是**「未定」
+    assert '方向已定（平）、比分池给不出' in text, text
+    assert '未定（本场方向未定）' not in text, (
+        '方向其实定了（平），不许写成整场未定'
+    )
+    # 缺件与判读提示都在
+    assert '缺件：' in text and 'G_attack' in text
+    assert '不依赖 λ' in text
+    # 最终归属那一行也要如实
+    assert '方向已定（平），比分池给不出' in text
+    # 方向判定那格仍是「平」
+    assert re.search(r'\|\s*方向判定\s*\|\s*平\s*\|', text), text
+
+
+def test_split_available_true_still_gives_a_pool(v3_real: Any) -> None:
+    """对照：λ 有值 → `split_available=True`，方向平且给出二元比分池。"""
+    res = _call_v3(v3_real, _pack('mixed'), (1.45, 1.10))
+    block = res.hints['draw_protection']
+    assert block['split_available'] is True
+    if res.predicted_direction == '平':
+        assert res.draw_sub_pool in (['0-0', '1-1'], ['2-2', '3-3']), res.draw_sub_pool
+
+
+def test_delta_m_draw_is_read_from_v3_when_split_is_down(v3_real: Any) -> None:
+    """分流不可用时 `ΔM_draw` 仍要有值——它是 v3 的 `matrix_comparison` 同一份输出。
+
+    渲染层不许自己算：取值来源必须标成 `v3 matrix_comparison.平.hot_minus_short`。
+    """
+    res = _call_v3(v3_real, _pack('short_many'), (None, None))
+    protection = SDR._draw_protection(res)
+    assert protection['values']['delta_M_draw'] is not None
+    assert protection['derived'].get('delta_M_draw', '').startswith('v3 matrix_comparison')
+    comparison = res.matrix_comparison['平']
+    assert protection['values']['delta_M_draw'] == float(comparison['hot_minus_short'])
+
+    text = _text(_lines(_pack('short_many'), lam=(None, None)))
+    assert '取值来源：ΔM_draw 取自 v3 matrix_comparison' in text
+
+
+# --------------------------------------------------------------------------- #
+# 15. 002 场：新口径判「平」与真实赛果 0-0 一致
+# --------------------------------------------------------------------------- #
+def test_case_002_draw_matches_the_real_result(v3_real: Any) -> None:
+    """`battle_fixtures` 的 002 真实赛果是 **0-0（平）**。
+
+    新口径判「平」与真实赛果一致；`d1be3ab` 判的「胜」不一致。所以那条旧断言
+    `assert direction != '平'` 在新口径下**已经过期**，不是「回归」。
+    这条测试只记录事实，不去改 #137 的断言。
+    """
+    import battle_fixtures as fixtures
+
+    item = next(b for b in fixtures.build_all(pipe) if b['id'] == '002')
+    spec = item['spec']
+    assert spec['actual'] == '0-0', spec['actual']
+    assert spec['direction'] == '平'
+
+    res = _call_v3(v3_real, item['pack'], (item['lam'][0], item['lam'][1]))
+    assert res.predicted_direction == '平', (
+        f'002 新口径应判平（与真实赛果一致），实得 {res.predicted_direction}'
+    )
+    assert res.predicted_direction == spec['direction']

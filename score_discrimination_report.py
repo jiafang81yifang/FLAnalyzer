@@ -303,6 +303,7 @@ def _draw_protection(res: Any) -> dict[str, Any]:
 
     values: dict[str, float | None] = {}
     missing: list[str] = []
+    derived: dict[str, str] = {}
     for key, label, path in DRAW_PROTECTION_FIELDS:
         if path == 'competing.s_win':
             raw = _competing('胜')
@@ -310,6 +311,17 @@ def _draw_protection(res: Any) -> dict[str, Any]:
             raw = _competing('负')
         else:
             raw = _dig(block, path)
+        if raw is None and key == 'delta_M_draw':
+            # 分流不可用时 v3 的 `derive_draw_split` 在 `G_attack` 缺失处提前返回，
+            # 于是 `split.d_m_draw` 不带出来。但这个数**同一份**就在 v3 返回的
+            # `matrix_comparison['平']['hot_minus_short']` 里——v3 自己正是拿它去调
+            # `derive_draw_split` 的。这里读同一份 v3 输出，不是渲染层另算一个。
+            raw = _dig(
+                {'matrix_comparison': getattr(res, 'matrix_comparison', None)},
+                'matrix_comparison.平.hot_minus_short',
+            )
+            if raw is not None:
+                derived[key] = 'v3 matrix_comparison.平.hot_minus_short'
         number = _finite(raw)
         values[key] = number
         if number is None:
@@ -324,6 +336,15 @@ def _draw_protection(res: Any) -> dict[str, Any]:
             param_missing.append(label)
 
     split, split_basis = _split_from_probability(values.get('P_hot_draw'), res)
+    # v3 `120c85a` 起把「保护可用」与「分流可用」拆成两个字段：
+    #   保护项（C_draw / W_balance / S_draw,raw / B_draw）决定平局这一臂能否参战；
+    #   分流项（G_attack / ΔM_draw）只在**定平之后**决定能不能给比分池。
+    # 两者的缺失必须分开渲染：分流缺了不代表方向未定。
+    split_available = block.get('split_available')
+    split_available = bool(split_available) if isinstance(split_available, bool) else None
+    split_missing = [
+        str(m) for m in (block.get('split_missing') or []) if str(m or '').strip()
+    ]
     return {
         'values': values,
         'params': param_values,
@@ -331,6 +352,11 @@ def _draw_protection(res: Any) -> dict[str, Any]:
         'param_missing': param_missing,
         'split': split,
         'split_basis': split_basis,
+        'split_available': split_available,
+        'split_missing': split_missing,
+        # 哪些量不是从 `hints['draw_protection']` 直接读到、而是从 v3 另一处同一份
+        # 输出补到的（当前只有 `ΔM_draw` 一种情况）。渲染层会标注来源。
+        'derived': derived,
         # 口径说明由 v3 带出（B_draw 是本项目口径，不是原文）；渲染层只转述。
         'formulas': {k: block.get(k) for k in ('b_draw_formula',) if block.get(k)},
     }
@@ -373,7 +399,11 @@ def _split_from_probability(p_hot: float | None, res: Any) -> tuple[dict[str, An
             {'pool': pool_list, 'label': label},
             f'P_hot｜draw 未形成，按模块 draw_sub_pool={pool_list} 转述',
         )
-    return {'pool': [], 'label': '未定'}, 'P_hot｜draw 未形成且模块未给 draw_sub_pool'
+    gap = '、'.join(
+        str(m) for m in (block.get('split_missing') or []) if str(m or '').strip()
+    )
+    reason = f'（缺 {gap}）' if gap else ''
+    return {'pool': [], 'label': '未定'}, f'P_hot｜draw 未形成{reason}，模块也未给 draw_sub_pool'
 
 
 def match_facts(pack: Any = None, *, lam_home: Any = None, lam_away: Any = None) -> dict[str, Any]:
@@ -572,8 +602,20 @@ def _draw_split_table(protection: dict[str, Any], direction: str) -> list[str]:
     #
     # 结论格只放**结论本身**（用户点名要的那一格），依据与推导放表外一行：
     # 长句塞进表格会把整张表撑到两倍宽，读者反而看不出哪一格是结论。
+    #
+    # 四种状态必须分开写，因为它们的「未定」不是一回事：
+    #   a) 方向未定          → 整段都还没有结论，写「未定（本场方向未定）」
+    #   b) 方向=平、分流可用  → 给出高低平与比分池
+    #   c) 方向=平、分流不可用 → **方向已定**，只是比分池给不出。这是 v3 `120c85a`
+    #      明确要求的语义：不能写成「未定」，否则读者会以为方向也没定下来
+    #   d) 方向=胜/负         → 概率照出，标明这一档不用于落比分
+    split_ok = protection.get('split_available')
     if direction in ('未定', ''):
         conclusion = '未定（本场方向未定）'
+    elif direction == '平' and split_ok is False:
+        # 缺哪一项写在表外的「分流依据」行里，格子里只放结论——
+        # 把 `G_attack(无有效总进球报价)` 这种长串塞进来会把整张表撑宽。
+        conclusion = '方向已定（平）、比分池给不出'
     else:
         conclusion = (
             split['label']
@@ -583,7 +625,18 @@ def _draw_split_table(protection: dict[str, Any], direction: str) -> list[str]:
             conclusion += f'（本场方向={direction}，不用于落比分）'
     rows.append(['分流结论', conclusion, '—'])
     lines = _grid(['量', '取值', '单位'], rows, ['left', 'left', 'left'])
+    derived = protection.get('derived') or {}
+    if derived.get('delta_M_draw'):
+        lines.append(' 取值来源：ΔM_draw 取自 ' + derived['delta_M_draw'] + '（同一份 v3 输出）')
     lines.append(' 分流依据：' + protection['split_basis'])
+    if direction == '平' and split_ok is False:
+        gap = '、'.join(protection.get('split_missing') or []) or '分流项'
+        lines.append(' 缺件：' + gap)
+        # 这一行是给读者的判读提示：方向与比分池是两个决定，不要混为一谈。
+        lines.append(
+            ' 判读：方向=平来自平局保护项（C_draw/W_balance/S_draw,prot），'
+            '不依赖 λ；分流只是「定平后选高平还是低平」，缺它不影响方向成立。'
+        )
     return lines
 
 
@@ -923,7 +976,7 @@ def build_match_discrimination_block(
                 # 方向给出来了，但某一条臂没参与比较（例如 λ 缺失 → 平局臂不可评估）。
                 # 照样出数，同时把 v3 的 missing 如实带到段里。
                 for item in (getattr(res, 'missing', None) or []):
-                    degraded.append(f'v3 标注未参与：{item}')
+                    degraded.append(str(item))
 
     if res is None:
         degraded.extend(facts['missing'])
@@ -947,10 +1000,17 @@ def build_match_discrimination_block(
         ))
         body.extend(_rule_two_lines(comparison, res))
         body.extend(_reverse_lines(res))
+        if chosen == '平' and protection.get('split_available') is False and not landed['scores']:
+            # v3 `120c85a` 的语义：方向=平成立，但分流项缺 → 比分池给不出。
+            # 这不是「最终归属未定」，而是「方向已定、比分池缺分流项」。
+            landed = {
+                'scores': [],
+                'basis': '方向已定（平），比分池给不出（v3 split_available=False）',
+            }
         body.extend(_final_lines(res, facts, landed, actual))
         if degraded:
             # v3 判出的方向可用，但它的 missing 必须如实到段（不许静默吞掉）。
-            body.append(' 未参与项：' + '；'.join(dict.fromkeys(degraded)))
+            body.append(' v3 标注未参与项：' + '；'.join(dict.fromkeys(degraded)))
 
     lines.extend(body)
     if indent:
