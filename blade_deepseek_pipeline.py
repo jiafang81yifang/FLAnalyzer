@@ -6726,16 +6726,57 @@ class DeepSeekAnalyzer:
         if blockers:
             return _empty('engine_inputs_missing')
 
-        # ---- 方向锁作为入参，而非事后改写 ----------------------------------
-        # 锁只收窄候选池：锁定方向里的比分留下，其余先摘掉再跑五刀。这样
-        # 「引擎输出 = 报告输出 = 落盘输出」始终是同一对象，不需要任何后处理
-        # 去把它改回锁内（那种后处理就是第三个「产出主推」的地方）。
+        # ---- 方向：先由只数归因定方向，再收窄候选池（用户 2026-12-09 硬要求）----
+        # 顺序是**方向 → 收窄 → 五刀**，不能反过来。旧流程先按方向锁收窄池、
+        # 再跑五刀，"方向"实际由锁决定（历史台账 8 场锁恒为「平」，其中 4 场与
+        # 实际方向不符），而只数归因算完就丢（`_count_dir` 全仓零读侧）。
+        #
+        # 只数取**完整分布**：`ctx` 里那两份已被 `merge_cs31_hot_short` 各截到
+        # 4 项（第二刀/第五步的输入规模），拿它数「市短在某方向有几只」等于只数
+        # 了 4 项就报「总共几只」。完整分布的唯一出处仍是最初那一份
+        # `split_hot_short`；调用方只给 `ctx_kwargs`（无 31 表）时退回 ctx 那两份
+        # 并把 `_counts_priced` 置 False —— 只数不采信，方向走既有兜底链。
+        _full_rows = DeepSeekAnalyzer._raw_odds_rows(_pack) if _pack else []
+        if _full_rows:
+            _full_parts = DeepSeekAnalyzer.split_hot_short(_full_rows)
+            _full_hot = [str(r['score']) for r in (_full_parts.get('hot') or [])]
+            _full_short = [str(r['score']) for r in (_full_parts.get('short') or [])]
+            _counts_priced = len(_full_parts.get('missing') or []) < len(_full_rows)
+        else:
+            _full_hot = [str(s) for s in (ctx_dict.get('market_heat_scores') or [])]
+            _full_short = [str(s) for s in (ctx_dict.get('market_short_scores') or [])]
+            _counts_priced = False
+
+        _short_counts = DeepSeekAnalyzer.three_way_counts(_full_short)
+        _hot_counts = DeepSeekAnalyzer.three_way_counts(_full_hot)
+        attribution = DeepSeekAnalyzer.count_attribution(
+            _hot_counts, _short_counts, priced=_counts_priced,
+        )
+        # 方向一律走既有 `attribution_direction`：归因侧头向 → 只数相抵时按
+        # `pool_direction_mass` 的确定性兜底 → 缺源/都给不出时**不指定方向**。
+        # 这里不另造一套方向判据（两套判据迟早给出两个方向）。
+        _counted = DeepSeekAnalyzer.attribution_direction(
+            attribution, ctx_dict.get('candidates_15'), ctx_dict.get('poisson_probs'),
+        )
+        # `attribution_direction` 的 `direction` 有两种来历，靠 `from_counts` 分开：
+        # 只数指定方向 → `_count_dir`；只数不指定、由既有兜底链给方向 → `_fallback_dir`。
+        _count_dir = str(_counted.get('direction') or '') if _counted.get('from_counts') else ''
+        _fallback_dir = '' if _count_dir else str(_counted.get('direction') or '')
+
+        # ---- 方向锁降级为**显式覆盖**：只有操作员 `/方向` 写下的锁算数 ------
+        # 用户 2026-12-09：其它来源的锁（历史 seeded、载荷里来源不明的锁）一律
+        # 不得优先于归因。判据是 `matrix_direction_lock` 读回的 `source`（只有
+        # `build_operator_direction_lock` 写 `'operator'`），不是"有没有锁"。
         _lock_applied = ''
         # `matrix_direction_lock` 的四个失败 reason + 「读锁抛异常」必须与
         # 「本场本来就没锁」分开：两者在下游都让池不变、都不印方向锁行，读者
         # 无法分辨「你下了锁但没生效」和「这场没锁」。所以失败时把原因留在这里，
         # 报告据此单印一行；成功时它是空串，报告一个字都不多加。
         _lock_unreadable = ''
+        _lock_dir = ''
+        _lock_source = ''
+        # 非操作员来源的锁被归因方向压过时，把"压过"这件事留痕（不静默）。
+        _lock_downgraded = ''
         _lock_payload = kwargs.get('direction_lock')
         if isinstance(_lock_payload, dict) and _lock_payload:
             try:
@@ -6752,31 +6793,91 @@ class DeepSeekAnalyzer:
             # `matrix_direction_lock` 的 `direction` 已经是 胜/平/负（不是
             # home/draw/away）。以前这里多套了一层 {'home': '胜'} 映射，于是
             # 读出来恒为空、方向锁形同不存在。
-            _lk_wdl = _lk_dir if _lk_dir in ('胜', '平', '负') else ''
-            if not _lk_wdl and not _lock_unreadable:
+            _lock_dir = _lk_dir if _lk_dir in ('胜', '平', '负') else ''
+            _lock_source = str(_lk.get('source') or '') if _lk.get('locked') else ''
+            if not _lock_dir and not _lock_unreadable:
                 # locked 为真、方向却不在胜平负：契约上不该出现（
                 # `matrix_direction_lock` 已经把这种载荷判成
                 # `direction_not_wdl:<值>`），真出现了也要留痕。
                 _lock_unreadable = f'direction_not_wdl:{_lk_dir or "empty"}'
-            if _lk_wdl:
-                _kept = [
-                    sc for sc in ctx_dict['candidates_15']
-                    if _score_wdl(sc) == _lk_wdl
-                ]
-                if _kept:
-                    ctx_dict['candidates_15'] = _kept
-                    _lock_applied = _lk_wdl
-                else:
-                    # 锁内一个候选都没有：不改池，但必须让读者知道锁没生效。
-                    _lock_applied = f'{_lk_wdl}(池内无该方向比分，未收窄)'
 
-        # ---- 三项计数共振（方向锁判定之后、五刀裁定候选池之前）-----------
+        _operator_lock = _lock_dir if _lock_source == 'operator' else ''
+        _missing_source = str(attribution.get('side') or '') == DeepSeekAnalyzer.MARKET_SIDE_MISSING
+        if _operator_lock:
+            # 人工锁：唯一的合法覆盖来源。
+            _direction = _operator_lock
+            _direction_source = DeepSeekAnalyzer.DIRECTION_SOURCE_OPERATOR
+        elif _count_dir:
+            # 常规路径：方向 = 归因侧头向。只数说了算，锁不参与。
+            _direction = _count_dir
+            _direction_source = DeepSeekAnalyzer.DIRECTION_SOURCE_ATTRIBUTION
+            if _lock_dir and _lock_dir != _count_dir:
+                # 非操作员来源的锁被归因压过：留痕，不静默。
+                _lock_downgraded = f'{_lock_dir}→{_count_dir}'
+        elif _missing_source:
+            # **缺源不猜方向**：31 项一只都取不到时池内概率质量只反映 λ，不是市场
+            # 证据。方向落空、池不收窄，选号交回引擎原结论；`attribution_direction`
+            # 给出的那个质量方向只作读数展示，不当方向用。
+            _direction = ''
+            _direction_source = DeepSeekAnalyzer.DIRECTION_SOURCE_UNFORMED
+            if _lock_dir:
+                _lock_downgraded = f'{_lock_dir}→缺源不猜方向'
+        elif _fallback_dir:
+            # **只数相抵**：两侧支撑相等，只数本身不指定方向。走既有兜底链
+            # （`attribution_direction` 内部按 `pool_direction_mass` 取最大质量，
+            # 并列按 胜>平>负），不另编一个方向。报告须写明「只数不指定方向」。
+            _direction = _fallback_dir
+            _direction_source = DeepSeekAnalyzer.DIRECTION_SOURCE_FALLBACK
+            if _lock_dir and _lock_dir != _fallback_dir:
+                _lock_downgraded = f'{_lock_dir}→{_fallback_dir}'
+        else:
+            # 兜底链也给不出方向：不猜。池不收窄，选号交回引擎原结论。
+            _direction = ''
+            _direction_source = DeepSeekAnalyzer.DIRECTION_SOURCE_UNFORMED
+            if _lock_dir:
+                _lock_downgraded = f'{_lock_dir}→未形成'
+
+        # 方向定下来之后**才**收窄候选池：方向内的比分留下，其余先摘掉再跑五刀。
+        # 这样「引擎输出 = 报告输出 = 落盘输出」始终是同一对象，不需要任何后处理
+        # 去把它改回方向内（那种后处理就是第三个「产出主推」的地方）。
+        _pool_before = len(ctx_dict.get('candidates_15') or [])
+        _narrow_dir = ''
+        _narrow_reason = ''
+        if _direction:
+            _kept = [
+                sc for sc in ctx_dict['candidates_15']
+                if _score_wdl(sc) == _direction
+            ]
+            if _kept:
+                ctx_dict['candidates_15'] = _kept
+                _narrow_dir = _direction
+                _narrow_reason = 'operator_lock' if _operator_lock else 'attribution'
+            else:
+                # 方向内一个候选都没有：不改池，但必须让读者知道没收到窄。
+                _narrow_reason = 'no_candidate_in_direction'
+        else:
+            _narrow_reason = 'no_direction'
+        # `direction_lock_applied` 只表达「**人工锁方向**真的收窄了池」这一件事：
+        # 只有 `source == 'operator'` 的锁才是覆盖来源，它的方向就是最终方向；
+        # 其它来源的锁不参与方向（被归因压过时留痕在 `direction_decision`），
+        # 因此这个字段对它们恒为空。
+        if _operator_lock:
+            _lock_applied = (
+                _operator_lock if _narrow_dir else
+                f'{_operator_lock}(池内无该方向比分，未收窄)'
+            )
+
+        # ---- 三项计数共振（方向判定之后、五刀裁定候选池之前）---------------
         # 位置是有意的：`target_pool_strategy` 要影响的是**候选池构成**，所以它必须
         # 在五刀真正动手之前生效；放在引擎跑完之后就只能改文案，那是空转。
         #
-        # 硬约束：本段**绝不改写方向锁**。`evaluate_three_counts_resonance` 的五个
-        # 返回键里没有 `direction_lock`，`_lock_applied` 也不会被它回写——共振只回答
-        # 「这把锁有没有被计数支持」，锁本身仍由操作员 / 上游决定。
+        # 硬约束：本段**绝不改写方向**。`evaluate_three_counts_resonance` 的五个
+        # 返回键里没有 `direction_lock`，`_direction` 也不会被它回写——共振只回答
+        # 「这个方向有没有被计数支持」，方向本身由只数归因（或操作员锁）决定。
+        #
+        # 入参仍读 `_lock_applied`（= 人工锁方向），**不读归因方向**：这一层的
+        # 定位是「锁 × 三项计数」共振复核，本轮的改动只把锁降级为显式覆盖，
+        # 不扩大它的判据范围。
         resonance_bundle = DeepSeekAnalyzer.build_three_counts_resonance(
             pack=_pack,
             candidates=ctx_dict.get('candidates_15'),
@@ -6805,10 +6906,10 @@ class DeepSeekAnalyzer:
                 short_scores=[str(s) for s in (ctx_dict.get('market_short_scores') or [])],
                 lam_home=kwargs.get('lam_home'),
                 lam_away=kwargs.get('lam_away'),
-                # 方向锁是硬约束：补池不许把锁外比分会塞回来。上面刚按锁收窄过
-                # `candidates_15`，这里再补进锁外比分就等于把锁撤销（实测
-                # 60/1000 组因「引擎主推 负 违反已生效的方向锁 胜」红）。
-                lock_direction=_lock_applied,
+                # 方向是硬约束：补池不许把方向外的比分塞回来。上面刚按**已定方向**
+                # 收窄过 `candidates_15`，这里再补进方向外比分就等于把方向撤销
+                # （实测 60/1000 组因「引擎主推 负 违反已生效的方向 胜」红）。
+                lock_direction=_direction,
             )
             if _aug.get('added'):
                 ctx_dict['candidates_15'] = list(_aug['pool'])
@@ -6826,23 +6927,9 @@ class DeepSeekAnalyzer:
 
         # ---- 逐刀检查必需输入 -------------------------------------------
         disabled: dict[str, str] = {}
+        # 只数已在上面（方向判定那一步）按**完整分布**算过，这里直接用：
+        # `_full_hot` / `_full_short` / `_counts_priced` 是同一份读数，不重算。
         run_ctx = dict(ctx_dict)
-
-        # 只数必须取**完整分布**：`run_ctx` 里那两份已被 `merge_cs31_hot_short`
-        # 各截到 4 项（第二刀/第五步的输入规模），拿它数「市短在某方向有几只」
-        # 等于只数了 4 项就报「总共几只」。完整分布的唯一出处仍是最初那一份
-        # `split_hot_short`；调用方只给 `ctx_kwargs`（无 31 表）时退回 ctx 那两份
-        # 并把 `_counts_priced` 置 False —— 只数不采信，池标签照给。
-        _full_rows = DeepSeekAnalyzer._raw_odds_rows(_pack) if _pack else []
-        if _full_rows:
-            _full_parts = DeepSeekAnalyzer.split_hot_short(_full_rows)
-            _full_hot = [str(r['score']) for r in (_full_parts.get('hot') or [])]
-            _full_short = [str(r['score']) for r in (_full_parts.get('short') or [])]
-            _counts_priced = len(_full_parts.get('missing') or []) < len(_full_rows)
-        else:
-            _full_hot = [str(s) for s in (run_ctx.get('market_heat_scores') or [])]
-            _full_short = [str(s) for s in (run_ctx.get('market_short_scores') or [])]
-            _counts_priced = False
 
         s1_missing = [k for k in ('max_exposure_dir', 'hot_score') if k not in run_ctx]
         if s1_missing:
@@ -6862,24 +6949,11 @@ class DeepSeekAnalyzer:
             # 但这一刀整体已停，喂什么都不影响候选池。
             run_ctx['heat_concentration_ratio'] = 0.0
 
-        # ---- 只数归因 → 预判方向（只算不干预）----------------------------
-        # 用户 2026-12-08 规则第 5 步要求「由归因预判方向，并优先选择市短或市热比分」。
-        # 这一段**只算归因与方向**，不改任何喂给引擎的入参：第二刀的语义（斩掉
-        # 市热比分）是引擎既定判据，不因为选号规则而让路。归因侧在预判方向上
-        # 没有存活候选时，选号层**不接管**，如实写明原因并把引擎结论原样交回。
-        #
-        # 只数取**完整分布**：`run_ctx` 里那两份已被 `merge_cs31_hot_short` 各截到
-        # 4 项（第二刀/第五步的输入规模），拿它数「市短在某方向有几只」等于只数了
-        # 4 项就报「总共几只」。
-        attribution = DeepSeekAnalyzer.count_attribution(
-            DeepSeekAnalyzer.three_way_counts(_full_hot),
-            DeepSeekAnalyzer.three_way_counts(_full_short),
-            priced=_counts_priced,
-        )
-        decided = DeepSeekAnalyzer.attribution_direction(
-            attribution, run_ctx.get('candidates_15'), run_ctx.get('poisson_probs'),
-        )
-        _count_dir = decided['direction'] if decided['from_counts'] else ''
+        # ---- 只数归因 → 预判方向：已在上面的「方向判定」那一步算完 --------
+        # 用户 2026-12-09 的硬要求是「先由市热与市短比分归因比出方向，再在该方向内
+        # 选比分」。方向与候选池收窄都在五刀之前完成（见本函数开头），这里不再重算
+        # 第二遍 —— 同一份只数算两遍迟早给出两个方向。下面直接用那里算出的
+        # `attribution` / `_counted` / `_direction`。
 
         s3_missing: list[str] = []
         if 'ou_line' not in run_ctx:
@@ -6916,6 +6990,20 @@ class DeepSeekAnalyzer:
         except TypeError as exc:
             return _empty(f'ctx_build_failed:{exc}')
         result = CriticalMatrixEngineV2(ctx).execute()
+
+        # ---- 五刀把收窄后的池清空：不许拿引擎的硬编码兜底冒充结论 ----------
+        # 引擎尾部是 `primary = ranked[0] if ranked else ("0-0", 0.0, "系统兜底")`。
+        # 池被清空时它照发 `0-0`/`1-1`，而这两个比分**不在候选池里**，也不一定
+        # 属于已定方向 —— 那是「拿一个方向外比分冒充结论」，与本轮「方向内选比分」
+        # 的要求直接冲突。引擎本体逐字给定、改不得，所以在适配层如实收口：
+        # 排序为空 ⇒ 结论未形成，并把「哪几刀清空的池」交给报告。
+        _pool_emptied = not (result.get('完整推演排序') or [])
+        if _pool_emptied:
+            result['主推赛果'] = ''
+            result['首选波胆'] = ''
+            result['次选波胆'] = ''
+            result['首选博弈定性'] = ''
+            result['次选博弈定性'] = ''
 
         # ---- 第二刀安全阀：整池市热被原样放回 ---------------------------
         # 引擎尾部的 `... or pool` 是用户逐字给定的代码（`critical_matrix_engine.py`
@@ -7122,7 +7210,12 @@ class DeepSeekAnalyzer:
                 str(r['score']): r.get('ibi')
                 for r in _full_rows if r.get('score') and r.get('ibi') is not None
             } if _full_rows else None,
-            lock_direction=_lock_applied,
+            # 方向（无论来源是归因还是人工锁）都是**硬约束**：席位与正差规则
+            # 都不得选出方向外比分。上游已按同一方向收窄过候选池，这里把
+            # 同一方向传到选号层，两处不会给出两个方向。
+            lock_direction=_direction,
+            # 选号层的方向直接采用上游定下的那一个，不自己再算一遍。
+            direction_override=_direction,
         )
         selection['counts_from_full_table'] = _counts_priced
         if selection.get('applied') and selection.get('primary'):
@@ -7213,6 +7306,47 @@ class DeepSeekAnalyzer:
             # 锁解析失败的原因码（四个既有 reason 之一，或 `lock_read_error:<类型>`）。
             # 空串 = 没传锁 / 锁读得出来。非空时池一定没收窄，报告另印一行。
             'direction_lock_unreadable': _lock_unreadable,
+            # ---- 方向决策的完整留痕（用户 2026-12-09 三问）------------------
+            # 报告与落盘都要能回答这三件事，所以整份决策进 payload：
+            #   1. 方向来源是什么（`source`）；人工锁还额外标 `operator`；
+            #   2. 归因两侧三向只数各是多少（`short_counts` / `hot_counts`）；
+            #   3. 归因侧是哪一侧、头向多少只（`side` / `head_count`）。
+            # 方向锁被归因压过时 `lock_downgraded` 留 `'锁方向→归因方向'`，
+            # 不静默。
+            'direction_decision': {
+                'direction': _direction,
+                'source': _direction_source,
+                'source_label': DeepSeekAnalyzer.DIRECTION_SOURCE_LABELS.get(
+                    _direction_source, '未形成'),
+                'basis': str(_counted.get('basis') or ''),
+                'from_counts': bool(_counted.get('from_counts')),
+                'side': str(attribution.get('side') or ''),
+                'side_support': {
+                    'short': int(attribution.get('short_support') or 0),
+                    'hot': int(attribution.get('hot_support') or 0),
+                },
+                'per_direction': dict(attribution.get('per_direction') or {}),
+                'short_counts': dict(_short_counts),
+                'hot_counts': dict(_hot_counts),
+                'head_count': int(_counted.get('head_count') or 0),
+                'head_tied': bool(_counted.get('head_tied')),
+                'thin': bool(attribution.get('thin')),
+                'missing_reason': str(attribution.get('missing_reason') or ''),
+                'lock': {
+                    'direction': _lock_dir,
+                    'source': _lock_source,
+                    'operator': bool(_operator_lock),
+                    'downgraded': _lock_downgraded,
+                    'applied': _lock_applied,
+                },
+                'pool_before': _pool_before,
+                'pool_after': len(ctx_dict.get('candidates_15') or []),
+                'pool_narrowed_by': _narrow_dir,
+                'pool_narrow_reason': _narrow_reason,
+                # 五刀是否把方向内候选清空。清空时引擎会拿硬编码的 `0-0` 兜底，
+                # 适配层已把它收成「未形成」，这里把事实交给报告与落盘。
+                'pool_emptied': bool(_pool_emptied),
+            },
             # 三项计数共振：五个键原样进 payload，供复盘与 TG 报告消费。
             # `weight_bonus` 只记录、**不参与引擎打分**（理由见
             # `build_three_counts_resonance` 与 PR body 的「加在哪里」一节）。
@@ -7267,11 +7401,20 @@ class DeepSeekAnalyzer:
         用户 2026-12-08 规则的三行读数：市短三向只数 / 市热三向只数 / 归因与方向。
         缺源（31 表无有价行）时只印一行原因码，**不印 0/0/0 的假只数**
         —— 那会被读成「这一场确实没有市热市短比分」，而真相是「没取到」。
+
+        用户 2026-12-09 追加一条：这一段必须能回答**方向从哪来**。方向唯一来源
+        是只数归因（人工锁是显式覆盖，报告要标出「方向来源=人工锁」），所以
+        `direction_decision` 在时先印一行方向来源与三问读数：
+        方向来源 / 归因两侧三向只数 / 归因侧是哪一侧、头向多少只。
         """
         r = result if isinstance(result, dict) else {}
+        lines: list[str] = []
+        decision = r.get('direction_decision') if isinstance(r.get('direction_decision'), dict) else {}
+        if decision:
+            lines.extend(DeepSeekAnalyzer.format_direction_decision_lines(decision))
         ms = r.get('market_selection') if isinstance(r.get('market_selection'), dict) else {}
         if not ms:
-            return []
+            return lines
         attr = ms.get('attribution') if isinstance(ms.get('attribution'), dict) else {}
         counts = ms.get('counts') if isinstance(ms.get('counts'), dict) else {}
         short = counts.get('short') if isinstance(counts.get('short'), dict) else {}
@@ -7288,7 +7431,7 @@ class DeepSeekAnalyzer:
                 'no_priced_rows': '31 表无有价行（缺市均或竞彩）',
                 'both_distributions_empty': '市热与市短均为空',
             }.get(reason, '缺源')
-            return [
+            return lines + [
                 (
                     f' 🔎【只数归因】{label}，不按只数选号（候选仍按引擎与闸门结论）'
                     f'（原因码 {reason or "missing_source"}）'
@@ -7307,7 +7450,7 @@ class DeepSeekAnalyzer:
             # 只数算出来了但没接管（相抵 / 归因侧在预判方向没有候选）。
             why = str(ms.get('not_applied_label') or '')
             tail = why and f'未按只数选号：{why}' or '未接管，候选按引擎与闸门结论'
-            return [
+            return lines + [
                 (
                     f' 🔎【只数归因】市短 {_fmt(short)}｜市热 {_fmt(hot)}'
                     f'｜归因={side or "未形成"}{thin}'
@@ -7319,7 +7462,7 @@ class DeepSeekAnalyzer:
                 ),
             ]
 
-        return [
+        return lines + [
             (
                 f' 🔎【只数归因】市短 {_fmt(short)}｜市热 {_fmt(hot)}'
                 f'｜归因={side}（市短支撑 {attr.get("short_support", 0)} 只 / '
@@ -7331,6 +7474,82 @@ class DeepSeekAnalyzer:
                 f'｜取号={ms.get("pick_basis") or "未取号"}{waived_txt}'
             ),
         ]
+
+    @staticmethod
+    def format_direction_decision_lines(decision: Any) -> list[str]:
+        """方向来源那一行（用户 2026-12-09 三问的唯一落点）。
+
+        要回答三件事，一句一行、不合并：
+
+          1. **方向来源**：`市热/市短三向只数归因`（常规）或
+             `人工锁（操作员 /方向）`（显式覆盖），以及方向本身；
+          2. **归因两侧三向只数**：市短 胜/平/负、市热 胜/平/负；
+          3. **归因侧是哪一侧、头向多少只**：`归因=市短，市短头向 负 3 只`。
+
+        只数相抵 / 缺源时不猜方向：报告明写「只数不指定方向」，方向若由既有
+        兜底链给出则标明它是兜底（不是只数结论）。人工锁压过归因时把
+        `锁方向→归因方向` 的降级痕迹也印出来。
+        """
+        d = decision if isinstance(decision, dict) else {}
+        if not d:
+            return []
+
+        def _fmt(counts_: Any) -> str:
+            c = counts_ if isinstance(counts_, dict) else {}
+            return '／'.join(f'{k}{int(c.get(k, 0) or 0)}' for k in ('胜', '平', '负'))
+
+        source = str(d.get('source') or '')
+        label = str(d.get('source_label') or '')
+        direction = str(d.get('direction') or '')
+        side = str(d.get('side') or '')
+        head_count = int(d.get('head_count') or 0)
+        rows = [
+            ' 🧭【方向来源】'
+            + (f'方向={direction}' if direction else '方向=未形成')
+            + f'｜来源={label or source or "未形成"}'
+            + ('｜方向来源=人工锁' if source == DeepSeekAnalyzer.DIRECTION_SOURCE_OPERATOR else '')
+        ]
+        # 三向只数**不在这里重复**：紧跟其后的 🔎【只数归因】那一行就是它的唯一出处
+        # （缺源时那一行只印原因码，这里同样不印 0/0/0）。这里只补「归因侧是哪一侧、
+        # 头向多少只」——那是「方向从哪来」的最后一跳，别处没有。
+        if side in (DeepSeekAnalyzer.MARKET_SIDE_SHORT, DeepSeekAnalyzer.MARKET_SIDE_HOT):
+            rows.append(
+                f'   归因侧={side}，{side}头向 {direction or "未形成"} {head_count} 只'
+                + ('（并列，按 胜>平>负 取一）' if d.get('head_tied') else '')
+            )
+        elif side == DeepSeekAnalyzer.MARKET_SIDE_MISSING:
+            rows.append(
+                f'   归因侧=缺源（{d.get("missing_reason") or "missing_source"}），'
+                '只数不指定方向，不猜方向'
+            )
+        else:
+            rows.append(
+                f'   归因侧={side or "未形成"}，只数不指定方向'
+                + (f'；按既有兜底链取 {direction}' if direction and source
+                   != DeepSeekAnalyzer.DIRECTION_SOURCE_ATTRIBUTION else '')
+            )
+        lock = d.get('lock') if isinstance(d.get('lock'), dict) else {}
+        if lock.get('downgraded'):
+            rows.append(
+                f'   方向锁={lock.get("direction") or "-"}（来源 {lock.get("source") or "未知"}）'
+                f'低于归因方向，未采用：{lock.get("downgraded")}'
+            )
+        narrowed = str(d.get('pool_narrowed_by') or '')
+        if narrowed:
+            rows.append(
+                f'   候选池按方向收窄：{d.get("pool_before")} → {d.get("pool_after")}'
+                f'（方向={narrowed}）'
+            )
+        elif str(d.get('pool_narrow_reason') or '') == 'no_candidate_in_direction':
+            rows.append(
+                f'   方向内无候选比分，候选池保持 {d.get("pool_before")} 项（未收窄）'
+            )
+        if d.get('pool_emptied'):
+            rows.append(
+                '   五刀把方向内候选全部清空，故本次结论未形成'
+                '（引擎的 0-0 兜底不在方向内，未采用）'
+            )
+        return rows
 
     @staticmethod
     def format_critical_matrix_tg_lines(result: Any, *args: Any, **kwargs: Any) -> list[str]:
@@ -7617,6 +7836,23 @@ class DeepSeekAnalyzer:
     HOT_SHORT_CALIBER: ClassVar[str] = '口径=市热取市均去水概率高于竞彩、市短取低于竞彩'
     MARKET_SIDE_EVEN: ClassVar[str] = '均衡'
     MARKET_SIDE_MISSING: ClassVar[str] = '缺源'
+    #: 方向来源的字面量（报告与落盘共用同一套，不许两处各写一份）。
+    #:
+    #: * `attribution` —— 方向由市热/市短三向只数归因定出（唯一常规来源）；
+    #: * `operator`    —— 操作员 `/方向 胜|平|负` 写下的锁**显式覆盖**了归因；
+    #: * `fallback`    —— 只数不指定方向（两侧相抵 / 缺源），走既有兜底链
+    #:                    （`attribution_direction` 内部：池内理论概率质量）；
+    #: * `unformed`    —— 兜底链也给不出方向；池不收窄，选号交回引擎原结论。
+    DIRECTION_SOURCE_ATTRIBUTION: ClassVar[str] = 'attribution'
+    DIRECTION_SOURCE_OPERATOR: ClassVar[str] = 'operator'
+    DIRECTION_SOURCE_FALLBACK: ClassVar[str] = 'fallback'
+    DIRECTION_SOURCE_UNFORMED: ClassVar[str] = 'unformed'
+    DIRECTION_SOURCE_LABELS: ClassVar[dict[str, str]] = {
+        DIRECTION_SOURCE_ATTRIBUTION: '市热/市短三向只数归因',
+        DIRECTION_SOURCE_OPERATOR: '人工锁（操作员 /方向）',
+        DIRECTION_SOURCE_FALLBACK: '只数不指定方向，按既有兜底链取方向',
+        DIRECTION_SOURCE_UNFORMED: '未形成（只数不指定方向且兜底链无方向）',
+    }
     #: 每个候选比分必须带的池标签，取值只有这四个（用户 2026-12-08 指定）。
     #:
     #: **这四个字面量的唯一出处是 `blade_ml_engine`**（#124 已定义 `POOL_HOT` /
@@ -8263,7 +8499,8 @@ class DeepSeekAnalyzer:
                                      ou_line: Any = None,
                                      diffs: Any = None,
                                      ibi: Any = None,
-                                     lock_direction: Any = '') -> dict[str, Any]:
+                                     lock_direction: Any = '',
+                                     direction_override: Any = '') -> dict[str, Any]:
         """按「只数归因 → 方向 → 池优先」重排候选（用户规则第 5 步的后半句）。
 
         ## 与旧口径的区别（用户明确点名的那一条）
@@ -8289,6 +8526,11 @@ class DeepSeekAnalyzer:
         返回 `{ranked, primary, secondary, direction, attribution, pick_basis,
         pool_tags, applied, not_applied_reason}`。`ranked` 仍是引擎那批比分、
         那批分数，只换了顺序；`primary` 为空表示候选池确实没有可比分的比分。
+
+        `direction_override`（胜/平/负）由调用方传**已经定下来的方向**：生产上
+        `run_critical_matrix` 先按只数归因（或人工锁）定好方向、再按它收窄候选池，
+        本层必须沿用同一个方向，否则两处各算一次会给出两个答案。不传时退回本层
+        自己由归因推出的方向（直接调用本层的老调用方行为不变）。
         """
         rows_in = [tuple(r) if isinstance(r, (list, tuple)) else (str(r), 0.0, '')
                    for r in (ranked or [])]
@@ -8319,7 +8561,11 @@ class DeepSeekAnalyzer:
         # 换一组留存比分，用它裁决会得到一个跟着夹具漂移的方向。
         _pool_scores = pool_scores or scores
         decided = DeepSeekAnalyzer.attribution_direction(attribution, _pool_scores, p)
-        direction = decided['direction']
+        # 方向由上游（`run_critical_matrix` 的「方向 → 收窄 → 五刀」那一步）定死时，
+        # 本层只按那个方向取号，不再自己另算一遍：两个地方各算一次方向，迟早给出
+        # 两个答案。`direction_override` 只接受胜/平/负；缺省时退回本层的归因结论。
+        _override = str(direction_override or '').strip()
+        direction = _override if _override in ('胜', '平', '负') else decided['direction']
         side = attribution['side']
 
         def _prob(score: str) -> float:

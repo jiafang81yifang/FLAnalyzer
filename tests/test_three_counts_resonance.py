@@ -392,20 +392,61 @@ def test_standard_and_fallback_strategies_leave_the_pool_alone() -> None:
 # --------------------------------------------------------------------------- #
 # 5. 接入位置：方向锁之后、五刀之前；且不改写方向锁
 # --------------------------------------------------------------------------- #
+#: 本文夹具（`_sample_pack`）在**当前判据**下的归因头向。
+#:
+#: 2026-12-09 起候选池先按只数归因方向收窄、再跑五刀，而第一刀斩杀
+#: `max_exposure_dir` 那一向的全部比分。夹具的归因头向是「胜」，敞口若也给
+#: `home`（= 胜），收窄后的池会被第一刀整批斩掉，`完整推演排序` 变空 ——
+#: 那会让「分数没有被 weight_bonus 偏移」这类断言失去观测对象。
+#:
+#: 所以 `_engine` 的默认敞口取 `away`（不撞车），并在构造后**断言**头向仍是
+#: 这个值。判据再变时，这里先响亮失败，而不是让下游红成「max() 空序列」。
+_SAMPLE_ATTRIBUTION_HEAD = '胜'
+
+
+def _assert_sample_pack_head() -> None:
+    """夹具自检：`_sample_pack()` 的归因头向必须等于 `_SAMPLE_ATTRIBUTION_HEAD`。"""
+    parts = DSA.split_hot_short(DSA._raw_odds_rows(_sample_pack()))
+    attr = DSA.count_attribution(
+        DSA.three_way_counts([str(r['score']) for r in parts['hot']]),
+        DSA.three_way_counts([str(r['score']) for r in parts['short']]),
+    )
+    decided = DSA.attribution_direction(attr, [str(r['score']) for r in parts['hot']], None)
+    assert decided['direction'] == _SAMPLE_ATTRIBUTION_HEAD, (
+        f'夹具归因头向 {decided["direction"]!r} ≠ 本文件假设的 '
+        f'{_SAMPLE_ATTRIBUTION_HEAD!r}：判据或夹具口径变了，'
+        '`_engine` 默认敞口与它的「不撞车」约定需要重新核对'
+    )
+
+
 def _engine(**kwargs):
+    _assert_sample_pack_head()
     base = {
         'pack': _sample_pack(),
         'candidates_15': ['1-0', '2-0', '2-1', '3-0', '3-1', '0-0', '1-1', '0-1'],
         'poisson_probs': {'1-0': 0.16, '2-0': 0.15, '2-1': 0.14, '3-0': 0.10,
                           '3-1': 0.09, '0-0': 0.08, '1-1': 0.07, '0-1': 0.05},
-        'max_exposure_dir': 'home', 'hot_score': '2-0', 'defense_focus': 'home_win',
+        # 敞口 `away` = 「负」向，与夹具的归因头向「胜」不撞车（见模块顶部
+        # `_SAMPLE_ATTRIBUTION_HEAD` 的说明）。本文所有断言都只关心共振这一层，
+        # 敞口取哪一向不影响它们。
+        'max_exposure_dir': 'away', 'hot_score': '2-0', 'defense_focus': 'home_win',
         'market_heat_dirs': ['home'], 'market_heat_scores': ['2-0'],
         'market_short_dirs': ['draw'], 'market_short_scores': ['0-0'],
         'heat_concentration_ratio': 0.20, 'ou_line': 2.5, 'over_odds': 1.90,
         'lam_home': 1.45, 'lam_away': 1.10,
     }
     base.update(kwargs)
-    return DSA.run_critical_matrix(**base)
+    out = DSA.run_critical_matrix(**base)
+    # 自检：默认敞口下方向内候选必须活过五刀。若某次改动让池再次被清空，
+    # 这里点名原因，而不是让下面各条的 `max()` / 取值断言红成一片。
+    if 'max_exposure_dir' not in kwargs:
+        decision = out.get('direction_decision') or {}
+        assert not decision.get('pool_emptied'), (
+            f'默认敞口 {base["max_exposure_dir"]!r} 与归因头向 '
+            f'{decision.get("direction")!r} 撞车，池被五刀清空：'
+            '请换一个不撞车的敞口，或核对 `_SAMPLE_ATTRIBUTION_HEAD`'
+        )
+    return out
 
 
 def test_engine_payload_carries_the_five_resonance_fields() -> None:
@@ -422,7 +463,8 @@ def test_engine_payload_carries_the_five_resonance_fields() -> None:
 
 def test_resonance_never_rewrites_the_direction_lock() -> None:
     """锁给什么方向，`direction_lock_applied` 就是什么方向，共振不回写。"""
-    lock = {'direction_lock': {'locked': True, 'direction': '胜', 'scores': ['2-1', '1-0']}}
+    lock = {'direction_lock': {'locked': True, 'direction': '胜', 'scores': ['2-1', '1-0'],
+                               'source': 'operator'}}
     out = _engine(direction_lock=lock)
     assert out['direction_lock_applied'] == '胜', out['direction_lock_applied']
     # 池内候选一律同向（锁仍然生效）。
@@ -452,7 +494,8 @@ def test_engine_without_lambda_reports_blocked_resonance() -> None:
     out = _engine(
         lam_home=None, lam_away=None,
         direction_lock={'direction_lock': {'locked': True, 'direction': '胜',
-                                           'scores': ['1-0', '2-0']}},
+                                           'scores': ['1-0', '2-0'],
+                                           'source': 'operator'}},
     )
     assert out['available'] is True, out.get('reason')
     assert out['three_counts_resonance']['resonance_level'] == 'BLOCKED'

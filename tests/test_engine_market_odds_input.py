@@ -170,7 +170,13 @@ def _run(shape: dict, market: dict, hot, short, *, jc: dict | None = None,
                 odds_correct_score=market,
                 jc_score_odds=jc if jc is not None else _jc_for(market, hot, short),
                 ai_fund_signal={
-                    'exposure_direction': 'home', 'exposure_score': '',
+                    # 敞口方向用 `neutral`（盲牌熔断）：2026-12-09 起候选池先按
+                    # **归因方向**收窄，`exposure_direction='home'` 会把「胜」向
+                    # 候选整批斩掉，于是池被第一刀清空、根本走不到第二刀。
+                    # 本文件钉的是「市均进了引擎、第二刀真的开火」，敞口取什么
+                    # 与它无关；敞口与方向同向的那条边界由
+                    # `tests/test_attribution_first_direction.py` 覆盖。
+                    'exposure_direction': 'neutral', 'exposure_score': '',
                     'defense_focus': focus or shape['focus'],
                 },
                 ai_handicap_signal={},

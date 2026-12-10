@@ -96,12 +96,22 @@ def _top15_005() -> tuple[list[str], dict[str, float]]:
 
 
 def _run_005() -> dict:
+    """直接驱动引擎，不经过 `run_critical_matrix` 的**方向收窄**。
+
+    2026-12-09 起 `run_critical_matrix` 先由只数归因定方向、再按方向收窄候选池，
+    所以它交给引擎的池已不是完整 15 池。本文件钉的是**方向字面量接线**
+    （胜/平/负 ↔ home/draw/away 是否同口径），不是收窄规则本身：用完整池直接
+    驱动引擎，才能验「三条方向分支真的会走」。收窄规则由
+    `tests/test_attribution_first_direction.py` 覆盖。
+    """
     candidates, probs = _top15_005()
-    return DSA.run_critical_matrix(
-        pack=_pack_005(), candidates_15=candidates, poisson_probs=probs,
+    built = DSA.engine_ctx_from_pack(
+        _pack_005(), candidates_15=candidates, poisson_probs=probs,
         max_exposure_dir='home', hot_score='2-1', defense_focus='draw',
         ou_line=OU_LINE, over_odds=1.90,
     )
+    ctx = engine_mod.MatchContextV2(**built['ctx'])
+    return engine_mod.CriticalMatrixEngineV2(ctx).execute()
 
 
 # --------------------------------------------------------------------------- #
@@ -244,9 +254,14 @@ def _tags(out: dict) -> str:
 
 def test_five_stage_short_branch_scores_the_matching_direction() -> None:
     """第五步 `契合市短利润区` 必须出现（修复前三处方向分支命中数全为 0）。"""
-    out = _run_005()
-    ctx = out['ctx']
+    candidates, probs = _top15_005()
+    ctx = DSA.engine_ctx_from_pack(
+        _pack_005(), candidates_15=candidates, poisson_probs=probs,
+        max_exposure_dir='home', hot_score='2-1', defense_focus='draw',
+        ou_line=OU_LINE, over_odds=1.90,
+    )['ctx']
     assert 'draw' in ctx['market_short_dirs'], ctx['market_short_dirs']
+    out = _run_005()
     # 005 的市短含 draw：平向比分（1-1 / 0-0）必须拿到 +40。
     assert '契合市短利润区' in _tags(out), out.get('完整推演排序')
 

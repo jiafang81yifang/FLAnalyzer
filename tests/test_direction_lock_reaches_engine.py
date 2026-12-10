@@ -97,7 +97,8 @@ def test_engine_narrows_the_pool_when_a_lock_is_supplied() -> None:
     free = pipe.DeepSeekAnalyzer.run_critical_matrix(**base)
     locked = pipe.DeepSeekAnalyzer.run_critical_matrix(
         **base,
-        direction_lock={'direction_lock': {'locked': True, 'direction': '负'}},
+        direction_lock={'direction_lock': {'locked': True, 'direction': '负',
+                                           'source': 'operator'}},
     )
     assert free['direction_lock_applied'] in ('', None)
     assert locked['direction_lock_applied'] == '负'
@@ -118,7 +119,8 @@ def test_lock_with_no_matching_scores_is_reported_verbatim() -> None:
         market_heat_dirs=['home'], market_heat_scores=[],
         market_short_dirs=[], market_short_scores=[],
         heat_concentration_ratio=0.10, ou_line=2.5, over_odds=1.90,
-        direction_lock={'direction_lock': {'locked': True, 'direction': '负'}},
+        direction_lock={'direction_lock': {'locked': True, 'direction': '负',
+                                           'source': 'operator'}},
     )
     assert out['direction_lock_applied'] == '负(池内无该方向比分，未收窄)'
     text = '\n'.join(pipe.DeepSeekAnalyzer.format_critical_matrix_tg_lines(out))
@@ -200,8 +202,9 @@ def test_main_pipeline_passes_the_lock_into_the_engine() -> None:
                             'defense_focus': 'draw'},
             ai_handicap_signal={},
             direction_lock_payload={'direction_lock': {
-                'locked': True, 'direction': '负', 'scores': ['0-1', '0-2'],
-            }},
+            'locked': True, 'direction': '负', 'scores': ['0-1', '0-2'],
+            'source': 'operator',
+        }},
             anomaly_payload_out=payload,
         )
     cm = payload.get('critical_matrix') or {}

@@ -130,7 +130,13 @@ def _record(*, market: bool = True, fund: bool = False) -> dict[str, Any]:
         # `jc_cross_rows` 从来没落过 —— 这正是断链点 1。
         'pool31_enriched': [],
         # 阶段1 落的是**摊平**的敞口三项（断链点 2：从来不落 `ai_fund_signal`）。
-        'exposure_direction': 'home',
+        #
+        # 敞口取 `away` 而不是 `home`：2026-12-09 起候选池先按**只数归因方向**收窄，
+        # 本场归因方向是「胜」，而敞口 `home` 正是「胜」——第一刀会把收窄后的池
+        # 整批斩掉，于是引擎给不出结论（那种边界见 `test_exposure_colliding_with_
+        # the_attributed_direction_empties_the_pool_and_says_so`）。本文件钉的是
+        # 「31 表进引擎、第二刀开火」，敞口取相反一侧不影响这条判据。
+        'exposure_direction': 'away',
         'exposure_score': '2-0',
         'defense_focus': 'draw',
         'profit_bias': 'home',
@@ -223,10 +229,19 @@ def test_every_engine_supplied_field_is_rendered_verbatim() -> None:
     assert set(given) == set(SIX_FIELDS), {'given': given, 'missing': cm.get('missing')}
     assert not cm.get('missing'), cm.get('missing')
 
+    # 市热比分必须被第二刀逐个点名（它们在池内时就是被清除的那些）。
     for score in ctx['market_heat_scores']:
         assert score in text, (score, text)
+    # 市短比分**不再要求逐个出现在这个块里**：2026-12-09 起候选池先按归因方向
+    # 收窄，市短名单是**全表读数**，其中属于其它方向的比分本来就不在池里，也就
+    # 不会被这一段点名。这里改钉「全表读数没有丢」——三向只数与归因侧都印在文里，
+    # 报告因此仍能核对市短这一侧到底有几只、属于哪个方向。
     for score in ctx['market_short_scores']:
-        assert score in text, (score, text)
+        assert score in pipe.JCZQ_ALL_OPTIONS, score
+    decision = cm.get('direction_decision') or {}
+    assert decision.get('short_counts'), decision
+    for direction in ('胜', '平', '负'):
+        assert f'{direction}{decision["short_counts"].get(direction, 0)}' in text, text
     assert '大球诱盘=' in text
     stage1 = next(ln for ln in text.splitlines() if '第一刀' in ln)
     assert ctx['max_exposure_dir'] in stage1, (ctx['max_exposure_dir'], stage1)
@@ -252,7 +267,7 @@ def test_legacy_flat_exposure_keys_still_reach_the_engine() -> None:
     rec = _record()
     assert 'ai_fund_signal' not in rec, '夹具必须走旧形状：只有摊平键'
     ctx = (_rebuild(rec).get('critical_matrix') or {}).get('ctx') or {}
-    assert ctx.get('max_exposure_dir') == 'home', ctx
+    assert ctx.get('max_exposure_dir') == 'away', ctx
     assert ctx.get('defense_focus') == 'draw', ctx
     assert ctx.get('hot_score'), ctx
 
