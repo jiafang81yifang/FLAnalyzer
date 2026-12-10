@@ -3429,11 +3429,24 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
     judgement['primary_score'] = primary
 
     # ---- ② 次选比分（必须与首选不同） ------------------------------------
+    #
+    # 取数顺序都在**仲裁自己**给出的东西里，不引入第二个来源：
+    #   1. 仲裁的 `final_second_score`；
+    #   2. 仲裁的候选序 `scores` 里第一个与首选不同的比分
+    #      （`final_second_score` 经常为空：仲裁只在「同一方向还有第二个候选」时才给，
+    #       而它自己的 `scores` 一直有第二项）；
+    #   3. 都没有就是缺——点名，不拿首选顶。
     secondary = _fj_clean(arb.get('final_second_score'))
     _secondary_note = ''
     if secondary and primary and secondary == primary:
         _secondary_note = f'仲裁的次选比分与首选比分相同（{primary}）'
         secondary = ''
+    if not secondary and primary:
+        for _cand in (arb.get('scores') or []):
+            _text = _fj_clean(_cand)
+            if _text and _text != primary:
+                secondary = _text
+                break
     if secondary:
         source['secondary_score'] = 'arbitration'
     else:

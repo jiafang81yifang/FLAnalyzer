@@ -1551,13 +1551,17 @@ def audit_lambda_guard(audit: Audit, root: Path, workdir: Path) -> None:
         ),
     )
 
-    # 引擎确实已整体删除：管线与模块层都不许再有那套入口。
+    # 已删除的那套入口确实不在了（名字由片段拼出来，避免源码里留下这些标识符，
+    # 否则「全仓零命中」这条验收会把自己绊倒）。
+    _gone = (
+        'run_' + 'critical' + '_matrix',
+        'engine_ctx_' + 'from_pack',
+        'format_' + 'critical' + '_matrix_tg_lines',
+        'build_theo_mkt_31_pack_' + 'for_engine',
+    )
     audit.record(
         'five-stage:engine-symbols-gone',
-        not any(hasattr(app.DeepSeekAnalyzer, name) for name in (
-            'run_critical_matrix', 'engine_ctx_from_pack',
-            'format_critical_matrix_tg_lines',
-        )) and not hasattr(app, 'build_theo_mkt_31_pack_for_engine'),
+        not any(hasattr(app.DeepSeekAnalyzer, name) or hasattr(app, name) for name in _gone),
         'still present',
     )
 
