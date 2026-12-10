@@ -437,14 +437,36 @@ def audit_embedded_block(audit: Audit, root: Path) -> None:
         ),
     )
     listed = set(build_modules or MODULES)
+    # Both directions, and neither direction may be answered with a literal.
+    # The number of embedded modules is **derived at run time** from the checkout
+    # and from `build_single_file.MODULES`; it is 26 today only because that is what
+    # those two currently agree on. Three branches already move it: one deletes
+    # modules (`critical_matrix_engine`, `okooo_sniffed_parser`,
+    # `market_heat_shortfall`), two add modules (`score_discrimination_report`,
+    # `score_direction_v3`, `score_attribution_rules`). A hardcoded 23/26/28 would be
+    # wrong on at least one of them and would either cry wolf or hide a real gap —
+    # so nothing below counts, compares against a constant, or asserts a size.
     top = sorted(p.stem for p in root.glob('*.py') if p.stem != Path(APP).stem)
     unlisted = [name for name in top if name not in listed and name not in exempt]
+    # The other direction: a name in the build list with no file behind it. This is
+    # what a branch that *deletes* a module produces if it forgets the list — the
+    # build then fails on a missing sibling (or ships a hole), and no "is every
+    # module listed?" check can see it.
+    ghosts = [name for name in sorted(listed) if not (root / f'{name}.py').exists()]
     audit.record(
         'embed:completeness',
         not exempt_error and not unlisted,
         exempt_error or (
             '顶层模块未列进 build_single_file.MODULES（单文件版会缺，运行期 '
             f'ModuleNotFoundError 可能被 try/except 吞掉）: {unlisted}'
+        ),
+    )
+    audit.record(
+        'embed:no-ghost-modules',
+        not build_error and not ghosts,
+        build_error or (
+            'build_single_file.MODULES 里有仓库已不存在的模块（删模块时没同步清单，'
+            f'build 会直接崩）: {ghosts}'
         ),
     )
     # Exempt entries must carry a reason, must still exist, and must not also be
@@ -2687,7 +2709,7 @@ CATEGORY_PREFIXES: dict[str, tuple[str, ...]] = {
     'embed-module': tuple(f'embed:{module}' for module in MODULES),
     'embed-unknown': ('embed:no-unknown-modules',),
     'embed-completeness': ('embed:completeness', 'embed:modules-match-build',
-                           'embed:exempt:'),
+                           'embed:no-ghost-modules', 'embed:exempt:'),
     'module-api': ('api-call',),
     'api-import': ('api-import:',),
     'secret': ('secret:',),
@@ -2777,6 +2799,11 @@ DEFECTS: tuple[Defect, ...] = (
            '新增一个顶层模块（score_direction_v3.py）但不加进 build_single_file.MODULES'
            '—— 复现另一条分支上真实发生过的漏登记',
            (('score_direction_v3.py', '', ''),)),
+    Defect('embed-completeness',
+           '在 build_single_file.MODULES 里加一个仓库没有的文件名（ghost_module）'
+           '—— 删模块的分支忘了同步清单，build 会直接崩',
+           (('scripts/build_single_file.py', "    'score_books',\n",
+             "    'score_books',\n    'ghost_module',\n"),)),
     Defect('api-import', 'app 删掉对 okooo_analysis_tabs 的 import（该模块变成无人加载）',
            ((APP_FILE,
              '            from okooo_analysis_tabs import scrape_okooo_analysis_tabs as _scrape_tabs\n',
@@ -3056,10 +3083,11 @@ def self_test(root: Path) -> int:
     for category, reason in sorted(NOT_SELF_TESTABLE.items()):
         print(f'N/A  {category:16s} 无法自检：{reason}')
 
+    proven = {row[0].category for row in rows if row[1] and not row[3]}
     print()
-    print(f'SELFTEST 类别 {len(CATEGORIES)}  已自检 {len(rows)}  '
-          f'无法自检 {len(NOT_SELF_TESTABLE)}  变红 {len(rows) - failures}  '
-          f'未变红 {failures}')
+    print(f'SELFTEST 类别 {len(CATEGORIES)}  已自检 {len(proven)}  '
+          f'无法自检 {len(NOT_SELF_TESTABLE)}  用例 {len(rows)}  '
+          f'变红 {len(rows) - failures}  未变红 {failures}')
     return 0 if failures == 0 else 1
 
 

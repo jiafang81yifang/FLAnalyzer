@@ -93,7 +93,7 @@ def build_module_list(root: Path) -> list[str]:
     raise SystemExit('build_single_file.MODULES not found')
 
 
-def verify_completeness(root: Path) -> list[str]:
+def verify_completeness(root: Path, sources: dict[str, str] | None = None) -> list[str]:
     """Every top-level module must be embedded, or exempt with a written reason.
 
     The gap this closes: `verify()` asks "is each *listed* module in sync?".
@@ -101,6 +101,22 @@ def verify_completeness(root: Path) -> list[str]:
     from the shipped single file while every gate stays green — the failure then
     surfaces as `ModuleNotFoundError` inside a `try/except Exception` at runtime,
     i.e. as a feature that silently does nothing.
+
+    **The module count is dynamic. Never assert a literal here.** Both sides of the
+    comparison are derived at run time: `top_level_modules()` reads the checkout and
+    `build_module_list()` reads `build_single_file.MODULES`. The count is 26 today
+    only because those two currently agree; three parallel branches move it — one
+    deletes modules (`critical_matrix_engine`, `okooo_sniffed_parser`,
+    `market_heat_shortfall`) and two add modules (`score_discrimination_report`,
+    `score_direction_v3`, `score_attribution_rules`). A hardcoded 23/26/28 would be
+    wrong on at least one branch and would either cry wolf or hide a real gap.
+
+    Both directions are checked, because they fail for different reasons:
+      * a module on disk but not in MODULES -> the single file ships without it;
+      * a name in MODULES with no file      -> the build crashes on a missing sibling.
+    When `sources` is supplied, a third direction is checked as well:
+      * a name in MODULES but not in the payload -> the module was added and the
+        payload was never rebuilt, so the single file ships without it.
     """
     problems: list[str] = []
     listed = build_module_list(root)
@@ -128,6 +144,21 @@ def verify_completeness(root: Path) -> list[str]:
     for name in listed:
         if not (root / f'{name}.py').exists():
             problems.append(f'{name}: 列在 build_single_file.MODULES 里但仓库没有 {name}.py')
+
+    # Third direction: listed in MODULES but absent from the embedded payload.
+    # This is the "add a module" branch's failure shape — add the file, add the
+    # list entry, forget to rebuild, and the single file ships without it. The sync
+    # loop in `verify()` cannot see it, because it iterates the *payload* and only
+    # looks up payload entries on disk; a name that never made it into the payload
+    # is simply not visited. Same runtime outcome as the missing-listing case:
+    # ModuleNotFoundError swallowed by a try/except.
+    if sources:
+        not_embedded = [name for name in listed if name not in sources]
+        for name in not_embedded:
+            problems.append(
+                f'{name}: 列在 build_single_file.MODULES 里但内嵌 payload 里没有它'
+                '（加了模块没重建，单文件版会缺）— run scripts/build_single_file.py'
+            )
 
     # Exempt entries that no longer exist are stale bookkeeping, not exceptions.
     # The host app is deliberately absent from `top_level_modules` (it is the
@@ -311,7 +342,7 @@ def verify(root: Path) -> list[str]:
         problems.append('_FLANALYZER_EMBEDDED_BUILD_ID: does not match the embedded hashes')
 
     problems.extend(verify_knowledge_base(root, app_text, sources))
-    problems.extend(verify_completeness(root))
+    problems.extend(verify_completeness(root, sources))
 
     # Every shipped knowledge_base file must also be listed in the build script's
     # KB lists. (The module side is checked by `verify_completeness` against the
@@ -342,6 +373,7 @@ CATEGORIES: dict[str, tuple[str, ...]] = {
     'kb-content': ('内嵌技能与仓库不一致', '表内容与仓库不一致'),
     'embedded-completeness': ('未列进 build_single_file.MODULES',
                               '列在 build_single_file.MODULES 里但仓库没有',
+                              '列在 build_single_file.MODULES 里但内嵌 payload 里没有它',
                               '在白名单 TOP_LEVEL_EXEMPT 里但没写理由',
                               '在 TOP_LEVEL_EXEMPT 里但仓库已没有这个模块',
                               '既在 TOP_LEVEL_EXEMPT 又在 MODULES 里',
@@ -416,6 +448,23 @@ DEFECTS: dict[str, list[Plant]] = {
             {'score_direction_v3.py':
              '"""selftest: 一个从未被加进 build_single_file.MODULES 的顶层模块。"""\n'},
             '未列进 build_single_file.MODULES',
+        ),
+        (
+            '在 MODULES 里加一个仓库没有的文件名（ghost_module）'
+            + ' —— 删模块的分支忘了同步 MODULES 时的形状，build 会直接崩',
+            (('scripts/build_single_file.py', "    'score_books',\n",
+              "    'score_books',\n    'ghost_module',\n"),),
+            {},
+            '列在 build_single_file.MODULES 里但仓库没有',
+        ),
+        (
+            '新增模块文件并加进 MODULES，但不重建（payload 里没有它）'
+            + ' —— 加模块的分支最常见的形状',
+            (('scripts/build_single_file.py', "    'score_books',\n",
+              "    'score_books',\n    'score_discrimination_report',\n"),),
+            {'score_discrimination_report.py':
+             '"""selftest: 已登记但从未被写进内嵌 payload 的模块。"""\n'},
+            '列在 build_single_file.MODULES 里但内嵌 payload 里没有它',
         ),
         (
             '把内嵌正文改一个字节（仓库同名文件不动）—— 单文件里发出去的字节与仓库不同',

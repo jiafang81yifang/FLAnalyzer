@@ -18,6 +18,7 @@ process, from the repo root, exactly as `scripts/check_all.py` invokes it.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -94,7 +95,16 @@ def test_full_audit_default_run_is_unchanged_by_the_self_test_flag() -> None:
     proc = _run(['scripts/full_audit.py'], timeout=1800)
     out = _lines(proc)
     assert proc.returncode == 0, out[-6000:]
-    assert 'TOTAL 715  PASS 714  FAIL 0  GAP 1' in out, out[-3000:]
+    # Structural, not a pinned total: the size of the matrix moves whenever a
+    # branch adds or removes an embedded module (`embed:*` grows/shrinks with the
+    # checkout), and the check count is deliberately derived. What must hold is the
+    # *contract*: every record is either a PASS or a declared GAP, and nothing
+    # failed.
+    match = re.search(r'TOTAL\s+(\d+)\s+PASS\s+(\d+)\s+FAIL\s+(\d+)\s+GAP\s+(\d+)', out)
+    assert match, out[-3000:]
+    total, passed, failed, gaps = (int(part) for part in match.groups())
+    assert failed == 0, out[-3000:]
+    assert total == passed + gaps, out[-3000:]
     assert 'SELFTEST' not in out, 'the default run must not print self-test output'
 
 
