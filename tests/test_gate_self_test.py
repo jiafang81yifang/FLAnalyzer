@@ -406,6 +406,43 @@ def test_plant_refuses_an_anchor_that_appears_more_than_once() -> None:
             raise AssertionError('_plant replaced a doubly-anchored string instead of aborting')
 
 
+def test_verifier_does_not_cry_stale_exemptions_on_a_partial_tree() -> None:
+    """`verify()` must stay usable on a partial copy of the repository.
+
+    The whitelist check used to call an exempt module "stale" whenever its file was
+    absent from the tree being verified. That is wrong for a caller that copies only
+    the embedded modules (which is what `tests/test_single_file_shipping.py` does),
+    because the exempt ones are legitimately not copied. Staleness needs the real
+    checkout, so it lives in `full_audit`'s `embed:exempt:<name>`, not here.
+
+    Revert tested: put the "条目过时" assertion back into `verify_completeness` and
+    this fails on the `okooo_jczq_scraper` entry.
+    """
+    sys.path.insert(0, str(SCRIPTS))
+    import shutil
+    import tempfile
+
+    import build_single_file
+    import verify_embedded_modules as vim
+
+    with tempfile.TemporaryDirectory(prefix='vim-partial-') as tmp:
+        case = Path(tmp) / 'tree'
+        case.mkdir()
+        (case / 'knowledge_base').mkdir()
+        shutil.copy2(ROOT / vim.APP, case / vim.APP)
+        # Only the embedded modules — deliberately NOT the exempt ones.
+        for module in build_single_file.MODULES:
+            shutil.copy2(ROOT / f'{module}.py', case / f'{module}.py')
+        (case / 'scripts').mkdir()
+        shutil.copy2(SCRIPTS / 'build_single_file.py', case / 'scripts' / 'build_single_file.py')
+        for name in (*vim.SKILL_KB_FILES, *vim.MAP_KB_FILES):
+            shutil.copy2(ROOT / 'knowledge_base' / name, case / 'knowledge_base' / name)
+
+        assert not (case / 'okooo_jczq_scraper.py').exists(), 'the fixture must omit the exempt file'
+        problems = vim.verify(case)
+        assert not any('条目过时' in p for p in problems), problems
+
+
 def test_embedded_body_drift_is_caught_not_just_a_first_line_change() -> None:
     """The `embed-in-sync` probe must compare the whole body.
 

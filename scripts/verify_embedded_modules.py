@@ -160,15 +160,19 @@ def verify_completeness(root: Path, sources: dict[str, str] | None = None) -> li
                 '（加了模块没重建，单文件版会缺）— run scripts/build_single_file.py'
             )
 
-    # Exempt entries that no longer exist are stale bookkeeping, not exceptions.
-    # The host app is deliberately absent from `top_level_modules` (it is the
-    # container, not an embedded subject), so its exemption is validated against
-    # the file itself rather than against that list.
-    present = set(modules) | {Path(APP).stem}
-    for name in TOP_LEVEL_EXEMPT:
-        if name not in present or not (root / f'{name}.py').exists():
-            problems.append(f'{name}: 在 TOP_LEVEL_EXEMPT 里但仓库已没有这个模块，条目过时')
-        elif name in listed_set:
+    # Exempt entries that no longer exist are stale bookkeeping — but only the
+    # *real checkout* can tell: `verify(root)` is a general API and is legitimately
+    # called on partial trees (a fixture copies just the embedded modules), where an
+    # exempt module like `okooo_jczq_scraper` is simply absent and nothing is stale.
+    # Staleness is therefore asserted by `full_audit`'s `embed:exempt:<name>`, which
+    # only ever runs on the actual repository. What is checked here is what the table
+    # itself must satisfy without looking at the tree: a written reason, and no
+    # module declared in two places at once.
+    for name, reason in TOP_LEVEL_EXEMPT.items():
+        if not reason.strip():
+            problems.append(
+                f'{name}: 在白名单 TOP_LEVEL_EXEMPT 里但没写理由——说不出原因就不许排除')
+        if name in listed_set:
             problems.append(f'{name}: 既在 TOP_LEVEL_EXEMPT 又在 MODULES 里，二者只能取一个')
 
     return problems
@@ -375,7 +379,6 @@ CATEGORIES: dict[str, tuple[str, ...]] = {
                               '列在 build_single_file.MODULES 里但仓库没有',
                               '列在 build_single_file.MODULES 里但内嵌 payload 里没有它',
                               '在白名单 TOP_LEVEL_EXEMPT 里但没写理由',
-                              '在 TOP_LEVEL_EXEMPT 里但仓库已没有这个模块',
                               '既在 TOP_LEVEL_EXEMPT 又在 MODULES 里',
                               # 字节漂移也属于完整性：发出去的字节必须等于仓库字节。
                               # 这条文案与 'copy-drift' 共用——同一个比较同时服务两个
