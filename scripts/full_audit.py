@@ -309,6 +309,59 @@ def _embedded_sources(block: str) -> dict[str, str]:
     return {}
 
 
+def _top_level_exempt(root: Path) -> tuple[dict[str, str], str]:
+    """The "deliberately not embedded" table, read from `verify_embedded_modules`.
+
+    One source of truth on purpose: two copies of a whitelist rot apart, and the
+    copy that stops being updated is the one that lets the hole back in. The table
+    lives in `verify_embedded_modules` because that script owns shipping
+    integrity; this audit consumes it.
+    """
+    path = root / 'scripts' / 'verify_embedded_modules.py'
+    try:
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+    except (OSError, SyntaxError) as exc:
+        return {}, f'verify_embedded_modules.py 读不动: {type(exc).__name__}: {exc}'
+    for node in tree.body:
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) \
+                and node.target.id == 'TOP_LEVEL_EXEMPT':
+            try:
+                value = ast.literal_eval(node.value)
+            except ValueError as exc:
+                return {}, f'TOP_LEVEL_EXEMPT 不是字面量: {exc}'
+            if not isinstance(value, dict):
+                return {}, 'TOP_LEVEL_EXEMPT 不是 dict'
+            return {str(k): str(v) for k, v in value.items()}, ''
+    return {}, 'verify_embedded_modules.TOP_LEVEL_EXEMPT 找不到'
+
+
+def _build_module_list(root: Path) -> tuple[list[str], str]:
+    """`build_single_file.MODULES` by AST, plus an error string when it can't be read.
+
+    Read rather than imported: `build_single_file` writes files on import-time
+    constants only, but executing a build script inside the audit is exactly the
+    kind of side effect an offline check must not have. Returning the error instead
+    of raising keeps the audit's "record, never abort" contract.
+    """
+    path = root / 'scripts' / 'build_single_file.py'
+    try:
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+    except (OSError, SyntaxError) as exc:
+        return [], f'build_single_file.py 读不动: {type(exc).__name__}: {exc}'
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = [t for t in node.targets if isinstance(t, ast.Name)]
+            if any(t.id == 'MODULES' for t in targets):
+                try:
+                    value = ast.literal_eval(node.value)
+                except ValueError as exc:
+                    return [], f'build_single_file.MODULES 不是字面量: {exc}'
+                if not isinstance(value, list):
+                    return [], 'build_single_file.MODULES 不是 list'
+                return [str(item) for item in value], ''
+    return [], 'build_single_file.MODULES 找不到'
+
+
 def audit_embedded_block(audit: Audit, root: Path) -> None:
     """The single-file build must contain every sibling module and be in sync.
 
@@ -357,6 +410,52 @@ def audit_embedded_block(audit: Audit, root: Path) -> None:
         not extra,
         f'embedded payload carries unregistered modules: {extra}',
     )
+
+    # Completeness: every top-level runtime module must be *listed*, not merely
+    # in sync if listed. A module missing from MODULES is missing from the shipped
+    # single file, so importing it raises ModuleNotFoundError at runtime — and a
+    # `try/except Exception` around the call turns that into a feature that
+    # silently does nothing while every check above stays green. That is how
+    # `score_direction_v3` / `score_attribution_rules` shipped broken on another
+    # branch. `embed-in-sync` cannot see this: it only asks about modules that are
+    # already in the payload.
+    build_modules, build_error = _build_module_list(root)
+    exempt, exempt_error = _top_level_exempt(root)
+    # Sets, not sequences: `full_audit.MODULES` is a registry with no order
+    # requirement, while `build_single_file.MODULES` order IS load-bearing (it must
+    # exec `blade_ml_engine` before `blade_deepseek_pipeline`, whose class body reads
+    # its constants). That ordering has its own guard
+    # (`tests/test_embedded_module_order.py`); asserting it here would fail on a
+    # difference that is deliberate.
+    audit.record(
+        'embed:modules-match-build',
+        not build_error and set(build_modules) == set(MODULES),
+        build_error or (
+            f'本文件的 MODULES 与 build_single_file.MODULES 集合不一致：'
+            f'only-here={sorted(set(MODULES) - set(build_modules))} '
+            f'only-build={sorted(set(build_modules) - set(MODULES))}'
+        ),
+    )
+    listed = set(build_modules or MODULES)
+    top = sorted(p.stem for p in root.glob('*.py') if p.stem != Path(APP).stem)
+    unlisted = [name for name in top if name not in listed and name not in exempt]
+    audit.record(
+        'embed:completeness',
+        not exempt_error and not unlisted,
+        exempt_error or (
+            '顶层模块未列进 build_single_file.MODULES（单文件版会缺，运行期 '
+            f'ModuleNotFoundError 可能被 try/except 吞掉）: {unlisted}'
+        ),
+    )
+    # Exempt entries must carry a reason, must still exist, and must not also be
+    # listed — otherwise "exempt" has become a place to hide a missing module.
+    for name, reason in exempt.items():
+        audit.record(
+            f'embed:exempt:{name}',
+            bool(reason.strip()) and (root / f'{name}.py').exists() and name not in listed,
+            f'{name}: reason={bool(reason.strip())} '
+            f'exists={(root / f"{name}.py").exists()} listed={name in listed}',
+        )
 
 
 def audit_module_api(audit: Audit, root: Path) -> None:
@@ -2494,7 +2593,8 @@ def audit_tg_chat_id(audit: Audit, root: Path, workdir: Path) -> None:
 STAGES: tuple[tuple[str, Callable[..., None], tuple[str, ...], bool], ...] = (
     ('syntax', audit_syntax, ('syntax',), False),
     ('embedded-block', audit_embedded_block,
-     ('embed-block', 'embed-sync', 'embed-module', 'embed-unknown'), False),
+     ('embed-block', 'embed-sync', 'embed-module', 'embed-unknown',
+      'embed-completeness'), False),
     ('module-api', audit_module_api, ('module-api', 'api-import'), False),
     ('secrets', audit_secrets, ('secret', 'secret-error-path'), False),
     ('requirements', audit_requirements, ('deps',), False),
@@ -2581,8 +2681,13 @@ CATEGORY_PREFIXES: dict[str, tuple[str, ...]] = {
     'syntax': ('syntax:',),
     'embed-block': ('embed:block-present', 'embed:sources-parseable'),
     'embed-sync': ('embed-in-sync:',),
-    'embed-module': ('embed:',),
+    # Spelled out per module rather than as the bare `embed:` prefix: that prefix
+    # also covers `embed:completeness` / `embed:exempt:*`, so a deleted module file
+    # would have credited the completeness category with a proof it never made.
+    'embed-module': tuple(f'embed:{module}' for module in MODULES),
     'embed-unknown': ('embed:no-unknown-modules',),
+    'embed-completeness': ('embed:completeness', 'embed:modules-match-build',
+                           'embed:exempt:'),
     'module-api': ('api-call',),
     'api-import': ('api-import:',),
     'secret': ('secret:',),
@@ -2668,6 +2773,10 @@ DEFECTS: tuple[Defect, ...] = (
     Defect('embed-module', '删掉一个已登记的内嵌模块源文件', deletes=('score_books.py',)),
     Defect('embed-unknown', '内嵌 _sources 里塞一个未登记的模块键',
            ((APP_FILE, '    _sources = {\n', '    _sources = {\n  "selftest_unknown_module": "x",\n'),)),
+    Defect('embed-completeness',
+           '新增一个顶层模块（score_direction_v3.py）但不加进 build_single_file.MODULES'
+           '—— 复现另一条分支上真实发生过的漏登记',
+           (('score_direction_v3.py', '', ''),)),
     Defect('api-import', 'app 删掉对 okooo_analysis_tabs 的 import（该模块变成无人加载）',
            ((APP_FILE,
              '            from okooo_analysis_tabs import scrape_okooo_analysis_tabs as _scrape_tabs\n',
@@ -2805,6 +2914,13 @@ def _apply_defect(tree: Path, defect: Defect) -> None:
             target.unlink()
     for rel, old, new in defect.edits:
         path = tree / rel
+        if old == '':
+            # Empty anchor means "create this file": used for the completeness plant,
+            # which has to look like a brand-new sibling that never got listed.
+            if path.exists():
+                raise LookupError(f'缺陷「{defect.what}」要新建 {rel}，但副本里已存在')
+            path.write_bytes(new.encode('utf-8'))
+            continue
         text, bom = _read_text(path)
         if text.count(old) != 1:
             raise LookupError(

@@ -42,6 +42,107 @@ MAP_KB_FILES = {
     'league_map.json': ('leagues', 'EMBEDDED_LEAGUE_MAP'),
 }
 
+#: Top-level runtime modules that are deliberately **not** embedded, with the reason.
+#:
+#: The completeness check (below) requires every `ROOT/*.py` module to be listed in
+#: `build_single_file.MODULES`. These are the exceptions, and each one needs a
+#: reason that says why it cannot or must not ride inside the single file — a
+#: module in here without a real reason is a hole that has merely been renamed.
+#:
+#: Why this table has to exist at all: a sibling that is missing from `MODULES`
+#: is missing from the shipped single file, so an import of it raises
+#: `ModuleNotFoundError` at runtime — and a `try/except Exception` around the call
+#: turns that into "the feature silently does nothing" while every existing check
+#: stays green. That is exactly how `score_direction_v3` and
+#: `score_attribution_rules` shipped broken: neither was in `MODULES`, and
+#: `verify` only ever asked "is every *listed* module in sync?", never "is every
+#: module listed?".
+TOP_LEVEL_EXEMPT: dict[str, str] = {
+    'app_v84_hermes': (
+        '宿主文件本身。它是内嵌块的容器，不是被内嵌的对象；把自己内嵌进自己不可能，'
+        '安装器直接下载这一份（$AppName）。'
+    ),
+    'okooo_jczq_scraper': (
+        '给用户手动跑的 CLI（`python okooo_jczq_scraper.py --html ...`），不进程序运行时。'
+        '它不内嵌的理由是它**必须在模块级 import okooo_mobile_cs 的私有符号**'
+        '（`_http_attempt` 等），而单文件版的内嵌副本以 `<embedded:...>` 伪文件执行、'
+        '私有符号的绑定语义与磁盘版不同；因此安装器把它作为独立文件单独下载'
+        '（`$ScraperName` → `Get-RemoteArtifact -FileName $ScraperName`，install 脚本第 443 行），'
+        '放在安装目录里与 app 并列。'
+    ),
+}
+
+
+def top_level_modules(root: Path) -> list[str]:
+    """Every runtime module at the repository root, excluding the host app."""
+    return sorted(p.stem for p in root.glob('*.py') if p.stem != Path(APP).stem)
+
+
+def build_module_list(root: Path) -> list[str]:
+    """`build_single_file.MODULES`, read by AST rather than imported."""
+    path = root / 'scripts' / 'build_single_file.py'
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = [t for t in node.targets if isinstance(t, ast.Name)]
+            if any(t.id == 'MODULES' for t in targets):
+                value = ast.literal_eval(node.value)
+                if not isinstance(value, list):
+                    raise SystemExit('build_single_file.MODULES is not a list literal')
+                return [str(item) for item in value]
+    raise SystemExit('build_single_file.MODULES not found')
+
+
+def verify_completeness(root: Path) -> list[str]:
+    """Every top-level module must be embedded, or exempt with a written reason.
+
+    The gap this closes: `verify()` asks "is each *listed* module in sync?".
+    A module that was never listed is not checked at all, so it can be missing
+    from the shipped single file while every gate stays green — the failure then
+    surfaces as `ModuleNotFoundError` inside a `try/except Exception` at runtime,
+    i.e. as a feature that silently does nothing.
+    """
+    problems: list[str] = []
+    listed = build_module_list(root)
+    listed_set = set(listed)
+    modules = top_level_modules(root)
+
+    for name in modules:
+        if name in listed_set:
+            continue
+        if name in TOP_LEVEL_EXEMPT:
+            # Exempt entries must still say why; an empty reason is a silent hole.
+            if not TOP_LEVEL_EXEMPT[name].strip():
+                problems.append(
+                    f'{name}: 在白名单 TOP_LEVEL_EXEMPT 里但没写理由——'
+                    '说不出原因就不许排除'
+                )
+            continue
+        problems.append(
+            f'{name}: 顶层模块未列进 build_single_file.MODULES，单文件版会缺这个模块'
+            '（运行期 ModuleNotFoundError，可能被 try/except 静默吞掉）'
+            ' — 加进 MODULES 重建，或在 TOP_LEVEL_EXEMPT 写明不内嵌的理由'
+        )
+
+    # A module that is listed but has no file cannot be embedded either.
+    for name in listed:
+        if not (root / f'{name}.py').exists():
+            problems.append(f'{name}: 列在 build_single_file.MODULES 里但仓库没有 {name}.py')
+
+    # Exempt entries that no longer exist are stale bookkeeping, not exceptions.
+    # The host app is deliberately absent from `top_level_modules` (it is the
+    # container, not an embedded subject), so its exemption is validated against
+    # the file itself rather than against that list.
+    present = set(modules) | {Path(APP).stem}
+    for name in TOP_LEVEL_EXEMPT:
+        if name not in present or not (root / f'{name}.py').exists():
+            problems.append(f'{name}: 在 TOP_LEVEL_EXEMPT 里但仓库已没有这个模块，条目过时')
+        elif name in listed_set:
+            problems.append(f'{name}: 既在 TOP_LEVEL_EXEMPT 又在 MODULES 里，二者只能取一个')
+
+    return problems
+
+
 
 def embedded_sources(app_text: str) -> dict[str, str]:
     """Pull `_sources = {...}` out of the embedded function via AST.
@@ -172,10 +273,18 @@ def verify(root: Path) -> list[str]:
         local = on_disk.get(name)
         if local is None:
             continue
-        if embedded != local:
+        # Compared as bytes, not as text: what the user receives is the encoded
+        # payload, so the claim worth asserting is "the shipped bytes equal the repo
+        # bytes". Text equality would hide a difference that only exists in the
+        # encoding, and it says nothing about length.
+        embedded_bytes = embedded.encode('utf-8')
+        disk_bytes = (root / f'{name}.py').read_bytes()
+        if embedded_bytes != disk_bytes:
             problems.append(
                 f'{name}: embedded copy differs from {name}.py '
-                f'({len(embedded)} vs {len(local)} bytes) — run scripts/build_single_file.py'
+                f'({len(embedded_bytes)} vs {len(disk_bytes)} bytes'
+                f'{" — 长度相同但内容不同" if len(embedded_bytes) == len(disk_bytes) else ""})'
+                ' — run scripts/build_single_file.py'
             )
 
     hashes, build = embedded_hashes(app_text)
@@ -202,13 +311,13 @@ def verify(root: Path) -> list[str]:
         problems.append('_FLANALYZER_EMBEDDED_BUILD_ID: does not match the embedded hashes')
 
     problems.extend(verify_knowledge_base(root, app_text, sources))
+    problems.extend(verify_completeness(root))
 
-    # Every embedded module must also be listed in the build script's MODULES, and
-    # every shipped knowledge_base file in its KB lists.
+    # Every shipped knowledge_base file must also be listed in the build script's
+    # KB lists. (The module side is checked by `verify_completeness` against the
+    # parsed MODULES literal; a substring test here would be satisfied by a
+    # comment that merely mentions the name.)
     build_text = (root / 'scripts' / 'build_single_file.py').read_text(encoding='utf-8')
-    for name in sources:
-        if f"'{name}'" not in build_text:
-            problems.append(f'{name}: embedded but not listed in build_single_file.MODULES')
     for name in (*SKILL_KB_FILES, *MAP_KB_FILES):
         if f"'{name}'" not in build_text:
             problems.append(f'knowledge_base/{name}: not listed in build_single_file KB files')
@@ -220,9 +329,10 @@ def verify(root: Path) -> list[str]:
 # Self-test: prove the verifier can see a defect
 # --------------------------------------------------------------------------- #
 #: Defect categories this verifier can plant, keyed to the problem-message shapes
-#: `verify` produces. `classify` is a substring probe of the message: the strings
-#: are user-facing Chinese/English text, so they double as the machine key here
-#: rather than adding a parallel error-code field to every `problems.append`.
+#: `verify` produces. Each plant below names the message it must produce, and it
+#: must be one of that category's shapes — so this table stays the single place
+#: that says what "caught" means per category, and a plant cannot quietly assert
+#: a message the category never claimed to cover.
 CATEGORIES: dict[str, tuple[str, ...]] = {
     'copy-drift': ('embedded copy differs', 'embedded but no sibling'),
     'hash-mismatch': ('内嵌哈希与内嵌源码不符', '内嵌哈希与仓库不符',
@@ -230,48 +340,105 @@ CATEGORIES: dict[str, tuple[str, ...]] = {
                       '_FLANALYZER_EMBEDDED_HASHES'),
     'build-id': ('_FLANALYZER_EMBEDDED_BUILD_ID',),
     'kb-content': ('内嵌技能与仓库不一致', '表内容与仓库不一致'),
-    'build-list': ('not listed in build_single_file',),
+    'embedded-completeness': ('未列进 build_single_file.MODULES',
+                              '列在 build_single_file.MODULES 里但仓库没有',
+                              '在白名单 TOP_LEVEL_EXEMPT 里但没写理由',
+                              '在 TOP_LEVEL_EXEMPT 里但仓库已没有这个模块',
+                              '既在 TOP_LEVEL_EXEMPT 又在 MODULES 里',
+                              # 字节漂移也属于完整性：发出去的字节必须等于仓库字节。
+                              # 这条文案与 'copy-drift' 共用——同一个比较同时服务两个
+                              # 用例，两个类别各按自己的角度认领它。
+                              'embedded copy differs'),
 }
 
-#: category -> (description, [(relative path, old, new), ...]).
+#: category -> [(description, [(path, old, new), ...], {new file name: body}, expect), ...].
+#:
+#: A category may carry more than one plant. The completeness gap has two distinct
+#: shapes — a module that never got listed, and an embedded body that drifted by a
+#: byte — and both have to be proven to go red, not just the easier one.
+#:
+#: `expect` is the problem text this plant must produce. Each plant names its own
+#: expectation instead of inheriting the category's needles, because two plants in
+#: one category can legitimately trip *different* assertions: the byte-drift plant
+#: is caught by the byte-equality comparison, whose message the `copy-drift`
+#: category already owns. Naming the expectation keeps the proof exact without
+#: pretending the two plants report the same thing.
 #:
 #: Every plant is a *content* change on a copy of the tree, never a change to this
 #: script: a self-test that edited its own assertions could always pass.
-DEFECTS: dict[str, tuple[str, tuple[tuple[str, str, str], ...]]] = {
-    'copy-drift': (
+Plant = tuple[str, tuple[tuple[str, str, str], ...], dict[str, str], str]
+DEFECTS: dict[str, list[Plant]] = {
+    'copy-drift': [(
         'score_books.py 正文加一行注释但不重建内嵌块',
         (('score_books.py', 'from __future__ import annotations',
           'from __future__ import annotations\n# selftest drift: body changed, embed stale'),),
-    ),
-    'hash-mismatch': (
+        {},
+        'embedded copy differs',
+    )],
+    'hash-mismatch': [(
         '把 _FLANALYZER_EMBEDDED_HASHES 里 score_books 的哈希改掉',
         ((APP, '    "score_books": "0df159125821d4daf8338c7897a330febd71884903185904581c7f18d0ba654d"',
           '    "score_books": "0df159125821d4daf8338c7897a330febd71884903185904581c7f18d0ba654e"'),),
-    ),
-    'build-id': (
+        {},
+        '内嵌哈希与内嵌源码不符',
+    )],
+    'build-id': [(
         '把 _FLANALYZER_EMBEDDED_BUILD_ID 改成别的值',
         ((APP, '_FLANALYZER_EMBEDDED_BUILD_ID = ', '_FLANALYZER_EMBEDDED_BUILD_ID = "0" #'),),
-    ),
-    'kb-content': (
+        {},
+        '_FLANALYZER_EMBEDDED_BUILD_ID',
+    )],
+    'kb-content': [(
         '改 knowledge_base/statistical_skills.json 里一条技能 id 但不重建（JSON 仍合法）',
         (('knowledge_base/statistical_skills.json', '"id": "STAT-001"', '"id": "STAT-001-selftest"'),),
-    ),
-    'build-list': (
-        '从 build_single_file.MODULES 里去掉一个已内嵌的模块',
-        (('scripts/build_single_file.py', "    'score_books',\n", ''),),
-    ),
+        {},
+        '内嵌技能与仓库不一致',
+    )],
+    # NOTE: the old `build-list` category ("embedded but not listed in
+    # build_single_file.MODULES") is *subsumed* by `embedded-completeness` and was
+    # removed rather than kept as a second, weaker check of the same thing.
+    # Deleting a name from MODULES leaves that module's file at the top level, which
+    # is exactly the "未列进 build_single_file.MODULES" case below — and that
+    # direction also catches models that were never listed in the first place,
+    # which the old check could not see.
+    'embedded-completeness': [
+        (
+            '从 build_single_file.MODULES 里删掉一个已在仓库顶层的模块（score_books）'
+            + ' —— 模块文件还在，但单文件版不会再带上它',
+            (('scripts/build_single_file.py', "    'score_books',\n", ''),),
+            {},
+            '未列进 build_single_file.MODULES',
+        ),
+        (
+            '新增一个顶层运行时模块（score_direction_v3.py）但不加进 MODULES'
+            + ' —— 复现另一条分支上真实发生过的漏登记',
+            (),
+            {'score_direction_v3.py':
+             '"""selftest: 一个从未被加进 build_single_file.MODULES 的顶层模块。"""\n'},
+            '未列进 build_single_file.MODULES',
+        ),
+        (
+            '把内嵌正文改一个字节（仓库同名文件不动）—— 单文件里发出去的字节与仓库不同',
+            # 只在 app 的内嵌 payload 里改，仓库的 score_books.py 一个字节不动。
+            # 换掉一个字符、**长度不变**：这样只有「逐字节相等」才抓得住。
+            # 若把这条比较弱化成比长度，这个用例立刻变绿被本自检打红。
+            ((APP, 'def fit_lambda_from_market_1x2_and_ou(', 'def fit_lambda_from_market_1x2_and_ot('),),
+            {},
+            'embedded copy differs',
+        ),
+    ],
 }
 
 
-def classify(problem: str) -> str:
-    """The category a problem message belongs to, or '' when it matches none."""
-    for category, needles in CATEGORIES.items():
-        if any(needle in problem for needle in needles):
-            return category
-    return ''
-
-
-def _plant(tree: Path, edits: tuple[tuple[str, str, str], ...]) -> None:
+def _plant(tree: Path, edits: tuple[tuple[str, str, str], ...],
+           new_files: dict[str, str]) -> None:
+    for name, body in new_files.items():
+        path = tree / name
+        if path.exists():
+            raise LookupError(f'{name}: 该用例要新建文件，但副本里已存在')
+        # Written as bytes: these stand in for a brand-new module that was never
+        # added to the build list, and the file must look exactly like one.
+        path.write_bytes(body.encode('utf-8'))
     for rel, old, new in edits:
         path = tree / rel
         text = path.read_text(encoding='utf-8')
@@ -311,6 +478,13 @@ def self_test(root: Path) -> int:
     if unknown or uncovered:
         print(f'FAIL self-test table incomplete: 未登记={unknown} 未覆盖={uncovered}')
         return 1
+    # A plant may only assert a message its own category claims to cover; otherwise
+    # the category table and the proofs drift apart silently.
+    for category, plants in DEFECTS.items():
+        for what, _edits, _new_files, expect in plants:
+            if expect not in CATEGORIES[category]:
+                print(f'FAIL {category}: 用例「{what}」断言的问题不在该类别登记的文案里: {expect!r}')
+                return 1
 
     with tempfile.TemporaryDirectory(prefix='vim-selftest-') as tmp:
         base = _copy_tree(root, Path(tmp) / 'baseline')
@@ -323,27 +497,37 @@ def self_test(root: Path) -> int:
             return 1
         shutil.rmtree(base, ignore_errors=True)
 
-        rows: list[tuple[str, str, list[str]]] = []
-        for index, (category, (what, edits)) in enumerate(DEFECTS.items()):
-            case = _copy_tree(root, Path(tmp) / f'case{index:02d}')
-            _plant(case, edits)
-            problems = verify(case)
-            rows.append((category, what, [p for p in problems if classify(p) == category]))
-            shutil.rmtree(case, ignore_errors=True)
+        rows: list[tuple[str, str, list[str], str]] = []
+        for category, plants in DEFECTS.items():
+            for index, (what, edits, new_files, expect) in enumerate(plants):
+                case = _copy_tree(root, Path(tmp) / f'case-{category}-{index}')
+                error = ''
+                hits: list[str] = []
+                try:
+                    _plant(case, edits, new_files)
+                    hits = [p for p in verify(case) if expect in p]
+                except (LookupError, OSError) as exc:
+                    error = f'{type(exc).__name__}: {exc}'
+                rows.append((category, what, hits, error))
+                shutil.rmtree(case, ignore_errors=True)
 
     failures = 0
     print()
     print('类别 → 植入的缺陷 → verify() 报出的问题')
-    for category, what, hits in rows:
-        if not hits:
-            print(f'FAIL {category:14s} 植入缺陷后 verify() 没有报出该类别的问题'
+    for category, what, hits, error in rows:
+        if error:
+            print(f'FAIL {category:20s} 缺陷没能落地，这条类别等于没自检过'
+                  f'  <- {what}  [{error}]')
+            failures += 1
+        elif not hits:
+            print(f'FAIL {category:20s} 植入缺陷后 verify() 没有报出该类别的问题'
                   f'——这条比较没有牙齿  <- {what}')
             failures += 1
         else:
-            print(f'PASS {category:14s} {hits[0][:84]}  <- {what}')
+            print(f'PASS {category:20s} {hits[0][:80]}  <- {what}')
 
     print()
-    print(f'SELFTEST 类别 {len(CATEGORIES)}  已自检 {len(rows)}  变红 {len(rows) - failures}  '
+    print(f'SELFTEST 类别 {len(CATEGORIES)}  用例 {len(rows)}  变红 {len(rows) - failures}  '
           f'未变红 {failures}')
     return 0 if failures == 0 else 1
 

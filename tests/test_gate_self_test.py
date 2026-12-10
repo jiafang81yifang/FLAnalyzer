@@ -94,7 +94,7 @@ def test_full_audit_default_run_is_unchanged_by_the_self_test_flag() -> None:
     proc = _run(['scripts/full_audit.py'], timeout=1800)
     out = _lines(proc)
     assert proc.returncode == 0, out[-6000:]
-    assert 'TOTAL 711  PASS 710  FAIL 0  GAP 1' in out, out[-3000:]
+    assert 'TOTAL 715  PASS 714  FAIL 0  GAP 1' in out, out[-3000:]
     assert 'SELFTEST' not in out, 'the default run must not print self-test output'
 
 
@@ -275,6 +275,125 @@ def test_verify_embedded_modules_default_run_is_unchanged() -> None:
     assert proc.returncode == 0, out[-4000:]
     assert 'PROBLEMS 0' in out
     assert 'SELFTEST' not in out
+
+
+def test_embedded_completeness_catches_a_module_never_added_to_the_build_list() -> None:
+    """A brand-new top-level module must not be able to slip past `verify`.
+
+    This is the real hole from another branch: `score_direction_v3` and
+    `score_attribution_rules` were added to the repo and never added to
+    `build_single_file.MODULES`, so the single-file install shipped without them,
+    importing them raised `ModuleNotFoundError`, and a `try/except Exception` at the
+    call site turned that into a feature that silently did nothing. `verify` stayed
+    green because it only ever asked "is every *listed* module in sync?".
+
+    Revert tested: delete `verify_completeness` from `verify()` and this fails —
+    the added module produces no problem at all.
+    """
+    sys.path.insert(0, str(SCRIPTS))
+    import tempfile
+
+    import verify_embedded_modules as vim
+
+    with tempfile.TemporaryDirectory(prefix='vim-complete-') as tmp:
+        case = vim._copy_tree(ROOT, Path(tmp) / 'tree')
+        (case / 'score_direction_v3.py').write_text(
+            '"""a new sibling that nobody listed."""\n', encoding='utf-8')
+        problems = vim.verify(case)
+        assert any('score_direction_v3' in p and '未列进' in p for p in problems), problems
+
+
+def test_embedded_completeness_rejects_an_exempt_entry_without_a_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exemption is allowed; an exemption that explains nothing is not.
+
+    Otherwise the whitelist becomes the place holes go to be renamed: a module
+    drops out of the build list, gets "exempted", and the reason field is blank.
+    """
+    sys.path.insert(0, str(SCRIPTS))
+    import tempfile
+
+    import verify_embedded_modules as vim
+
+    with tempfile.TemporaryDirectory(prefix='vim-exempt-') as tmp:
+        case = vim._copy_tree(ROOT, Path(tmp) / 'tree')
+        (case / 'unlisted_sibling.py').write_text('"""x."""\n', encoding='utf-8')
+
+        # 1) no exemption at all -> the missing module is reported
+        problems = vim.verify(case)
+        assert any('unlisted_sibling' in p and '未列进' in p for p in problems), problems
+
+        # 2) exempted with a real reason -> clean for that module
+        monkeypatch.setattr(vim, 'TOP_LEVEL_EXEMPT', {
+            **vim.TOP_LEVEL_EXEMPT, 'unlisted_sibling': '工具库，仅测试用，不进程序运行时。'})
+        problems = vim.verify(case)
+        assert not any('unlisted_sibling' in p and '未列进' in p for p in problems), problems
+
+        # 3) same exemption with a blank reason -> reported, not silently accepted
+        monkeypatch.setattr(vim, 'TOP_LEVEL_EXEMPT', {
+            **vim.TOP_LEVEL_EXEMPT, 'unlisted_sibling': '   '})
+        problems = vim.verify(case)
+        assert any('unlisted_sibling' in p and '没写理由' in p for p in problems), problems
+
+
+def test_embedded_completeness_catches_a_one_byte_drift_of_equal_length() -> None:
+    """The shipped bytes must equal the repo bytes, and the comparison must be exact.
+
+    Two things are pinned at once:
+      * a change that keeps the byte length identical is still caught (so the guard
+        is not a length comparison wearing an equality comment);
+      * the embedded body is what gets compared, not the sibling file — the plant
+        edits only the payload.
+    """
+    sys.path.insert(0, str(SCRIPTS))
+    import tempfile
+
+    import verify_embedded_modules as vim
+
+    with tempfile.TemporaryDirectory(prefix='vim-bytes-') as tmp:
+        case = vim._copy_tree(ROOT, Path(tmp) / 'tree')
+        app = case / vim.APP
+        text = app.read_text(encoding='utf-8')
+        needle = 'def fit_lambda_from_market_1x2_and_ou('
+        assert text.count(needle) == 1
+        replaced = 'def fit_lambda_from_market_1x2_and_ot('
+        assert len(needle) == len(replaced), 'the drift must not change the length'
+        app.write_text(text.replace(needle, replaced), encoding='utf-8')
+
+        problems = vim.verify(case)
+        hits = [p for p in problems if 'score_books' in p and 'embedded copy differs' in p]
+        assert hits, problems
+        assert '长度相同但内容不同' in hits[0], hits[0]
+
+
+def test_plant_refuses_an_anchor_that_appears_more_than_once() -> None:
+    """A plant whose anchor matches twice must abort, not replace both.
+
+    `str.replace` has no arity: with an ambiguous anchor it silently edits every
+    occurrence, so a plant meant to delete one module from the build list could
+    delete two. The self-test would still print PASS (something went red) while the
+    proof it claims to have made was never made — a false green inside the very
+    tool that exists to catch false greens.
+    """
+    sys.path.insert(0, str(SCRIPTS))
+    import tempfile
+
+    import verify_embedded_modules as vim
+
+    with tempfile.TemporaryDirectory(prefix='vim-plant-') as tmp:
+        case = vim._copy_tree(ROOT, Path(tmp) / 'tree')
+        build = case / 'scripts' / 'build_single_file.py'
+        build.write_text(
+            build.read_text(encoding='utf-8').replace(
+                "    'score_books',\n", "    'score_books',\n    'score_books',\n", 1),
+            encoding='utf-8')
+        try:
+            vim._plant(case, (('scripts/build_single_file.py', "    'score_books',\n", ''),), {})
+        except LookupError as exc:
+            assert '2' in str(exc), exc
+        else:  # pragma: no cover - the guard must fire
+            raise AssertionError('_plant replaced a doubly-anchored string instead of aborting')
 
 
 def test_embedded_body_drift_is_caught_not_just_a_first_line_change() -> None:
