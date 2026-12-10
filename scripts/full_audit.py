@@ -377,7 +377,7 @@ def audit_modules(audit: Audit, root: Path) -> None:
             'overkill_protocol',
             'resolve_league_pressure',
             'is_high_entropy_league',
-            'check_single_direction',
+            'check_direction_contract',
             'home_away_abs_ratio',
             'channel_neighborhood_ratio',
         ],
