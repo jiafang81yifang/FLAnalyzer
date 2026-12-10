@@ -22,6 +22,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -569,6 +570,83 @@ def test_expected_modules_follows_the_build_list_not_a_constant() -> None:
         assert 'brand_new_module' in derived, derived
         assert 'brand_new_module' not in full_audit.expected_modules(ROOT)[0], (
             'the real tree must be unaffected — the cache is keyed per tree')
+
+
+def test_audit_commands_does_not_start_the_real_scraper() -> None:
+    """`audit_commands` must not leave the scrape running behind it.
+
+    `handle_tg_command('分析')` spawns a **daemon thread** that runs the real
+    `auto_run()`. That thread outlives the stage, and by the time it reaches
+    `okooo_mobile_cs._cache_dir()` the process cwd is the checkout again — so it
+    creates `reports/okooo_cache` in the repo root. Measured on a clean tree: 1 of 6
+    runs of `scripts/full_audit.py` left `reports/`; in pytest the parent's
+    `_isolate_cwd_writes` teardown then errors the test.
+
+    Revert tested: drop the `heavy` stubbing and this fails, because `auto_run`
+    actually runs (and, being a thread, also trips conftest's stray-thread guard).
+    """
+    sys.path.insert(0, str(SCRIPTS))
+    import tempfile
+    import threading
+
+    before = {t.ident for t in threading.enumerate() if t.ident is not None}
+    with tempfile.TemporaryDirectory(prefix='flaudit-cmd-') as tmp:
+        import full_audit
+
+        audit = full_audit.Audit()
+        full_audit.audit_commands(audit, ROOT, Path(tmp))
+    after = {t.ident for t in threading.enumerate() if t.ident is not None}
+
+    assert not (after - before), 'audit_commands 留下了线程'
+    # The dispatch contract is still asserted, without the side effect.
+    assert any(r.name == 'cmd:analysis-dispatches-auto-run' and r.ok for r in audit.results)
+
+
+def test_runtime_stages_redirect_output_before_the_first_stage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The redirect must happen before any runtime stage can spawn work.
+
+    Setting `OKOOO_CACHE_DIR` in `audit_reconciliation_gap` (a late stage) only helps
+    threads that read it afterwards. A thread started by the earlier `commands` stage
+    reads the relative default `reports/okooo_cache`, resolved against the process
+    cwd — the checkout. So `run_stages` must set it up front.
+
+    This pins the *ordering*, not just the helper: it records the env as seen by the
+    first runtime stage and asserts it was already redirected by then. Revert tested:
+    move `_isolate_runtime_output(...)` to after the loop and this fails on the first
+    stage's snapshot.
+    """
+    sys.path.insert(0, str(SCRIPTS))
+    import full_audit
+
+    seen: list[dict[str, str]] = []
+
+    def _stage(audit: Any, root: Path, workdir: Path) -> None:
+        seen.append({k: os.environ.get(k, '') for k in
+                     ('OKOOO_CACHE_DIR', 'OKOOO_STORE_PATH', 'MODELS_DIR')})
+
+    saved_env = {k: os.environ.get(k) for k in
+                 ('OKOOO_CACHE_DIR', 'OKOOO_STORE_PATH', 'MODELS_DIR')}
+    monkeypatch.setattr(full_audit, 'STAGES', (
+        ('spy', _stage, ('db',), True),
+    ))
+    try:
+        for key in saved_env:
+            os.environ.pop(key, None)
+        full_audit.run_stages(full_audit.Audit(), ROOT, {'db'})
+    finally:
+        for key, value in saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    assert seen, 'spy 阶段没有跑'
+    for key in ('OKOOO_CACHE_DIR', 'OKOOO_STORE_PATH', 'MODELS_DIR'):
+        assert seen[0][key], f'{key} 在第一个 runtime 阶段之前没有被指到 workdir'
+        assert Path(seen[0][key]).is_absolute(), f'{key} 必须是绝对路径'
+    assert Path(seen[0]['OKOOO_CACHE_DIR']).name == 'okooo_cache'
 
 
 def test_embedded_body_drift_is_caught_not_just_a_first_line_change() -> None:
