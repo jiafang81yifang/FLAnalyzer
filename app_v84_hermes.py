@@ -180,7 +180,6 @@ _flanalyzer_install_embedded_runtime_modules()
 import api_football_fixtures
 import fixture_id_map
 import okooo_api_sniffer
-import okooo_sniffed_parser
 
 
 def _blade_get_console_cp():
@@ -427,16 +426,14 @@ _CLI_REPORT_MODE = ('--report' in sys.argv)
 _CLI_CHECK_API_FOOTBALL = ('--check-api-football' in sys.argv)
 # 澳客移动端接口嗅探（按需工具，需要真实浏览器与网络，**不在**每场报告的抓取链路里）：
 #   --sniff-okooo <比赛URL> [--out file.json]   抓包并落盘
-#   --parse-okooo-json <file.json>              把嗅探 JSON 映射成 MatchContextV2 并打印关键字段
 _CLI_SNIFF_OKOOO = '--sniff-okooo' in sys.argv
-_CLI_PARSE_OKOOO_JSON = '--parse-okooo-json' in sys.argv
 _CLI_INTEG_HEADLESS = str(os.environ.get('BLADE_HEADLESS', '') or '').strip().lower() in (
     '1', 'true', 'yes', 'on',
 )
 _CLI_HEADLESS = (
     _CLI_DAILY_LEARN_MODE or _CLI_OPEN_SCRAPE or _CLI_DIAGNOSE_MODE
     or _CLI_REPORT_MODE or _CLI_CHECK_API_FOOTBALL or _CLI_INTEG_HEADLESS
-    or _CLI_SNIFF_OKOOO or _CLI_PARSE_OKOOO_JSON
+    or _CLI_SNIFF_OKOOO
 )
 # =============================================================================================
 warnings.filterwarnings('ignore', category=FutureWarning)
@@ -3730,8 +3727,8 @@ class ScoreOddsAnalyzerModule:
             return False
         # 只排除「宏观大比分」这一条结构性红线（4-0 及以上与客向镜像）：它们是
         # 净胜 4 球以上的失控区，任何玩法都不该从这里取单。原先还并进了一份写死的
-        # `JCZQ_MACRO_BAIT_SCORES = {1-0,0-1,1-1,2-1,1-2}`「宏观诱多比分」清单，
-        # 那是与五阶绞杀引擎第五步并列的第二套定性标签，已删除（用户 2026-12-04）。
+        # `JCZQ_MACRO_BAIT_SCORES = {1-0,0-1,1-1,2-1,1-2}`「宏观诱多比分」清单
+        # 已删除（用户 2026-12-04）：一份写死的清单不构成可复算的判据。
         blocked = {'4-0', '4-1', '4-2', '0-4', '1-4', '2-4'}
         return text not in blocked
 
@@ -4552,20 +4549,6 @@ except Exception as _ds_pipe_err:  # noqa: BLE001 - intentional degraded-mode gu
         }
     def format_final_judgement_section(*a, **k):  # type: ignore
         return ['🎯【最终判定】', ' ⚠️ 本场判定不完整：缺 首选比分 / 次选比分 / 主推方向 / 大小球']
-
-# 市热市短资金口径供给层（`market_heat_shortfall`）：成交量 + 庄家盈亏口径。
-# 与 `blade_deepseek_pipeline.split_hot_short` 的赔率差口径**并存但永不混排**，
-# 各自成段、各自带来源行。取不到就返回 available=False + reason，不造数。
-try:
-    from market_heat_shortfall import (
-        OutcomeMarketData,
-        extract_market_heat_and_shortfall,
-    )
-except Exception as _mhs_err:  # noqa: BLE001 - 模块缺失时资金口径整段不可用
-    print(f"   ⚠️ [市热市短] market_heat_shortfall 加载失败(资金口径不可用): {_mhs_err}")
-    OutcomeMarketData = None  # type: ignore
-    def extract_market_heat_and_shortfall(*a, **k):  # type: ignore
-        return {'available': False, 'reason': 'module_missing'}
 
 # 零和比分信号层（`zero_sum_score`）：竞彩 31 项比分盘当伪零和系统，逐比分产出
 # TRAP_HOT / DEFENSIVE_VALUE / TAIL_MISPRICING / NEUTRAL_NO_EVIDENCE 标签，
@@ -22810,10 +22793,9 @@ class RankTrackingMatrix:
                     _sorted_by_disp = sorted(_inst.matrix, key=lambda r: (r.get('Delta_Pos', 0), r.get('Rank_T', 99)))
                     # 2. 打捞位移最小的前 3 个扎实比分。宏观诱多(4-0/4-1/4-2及客向镜像)不得升格为铁锚。
                     #    这份「宏观诱多」清单原先取全局 `JCZQ_MACRO_BAIT_SCORES`
-                    #    （{1-0,0-1,1-1,2-1,1-2}），已随用户 2026-12-04 的决定删除：
-                    #    它是与五阶绞杀引擎第五步并列的第二套定性标签。这里改成
-                    #    结构性判据（净胜≥4 球的大比分），它不属于任何「定性标签」，
-                    #    而是一条与玩法无关的红线。
+                    #    （{1-0,0-1,1-1,2-1,1-2}），已随用户 2026-12-04 的决定删除。
+                    #    这里用结构性判据（净胜≥4 球的大比分）：它不属于任何
+                    #    「定性标签」，而是一条与玩法无关的红线。
                     def _is_macro_bait_score(_score_text):
                         try:
                             _h, _a = parse_score(_score_text)
@@ -26940,97 +26922,9 @@ def run_structured_parsing_order(prob_dict, odds_correct_score, odds_1x2_dict,
         out['summary'] = f'结构化解析顺序异常(已降级): {_spo_err}'
         return out
 
-
-def build_theo_mkt_31_pack_for_engine(rec=None, payload=None, analyzer=None, **kwargs: Any):
-    """给五阶绞杀引擎的适配层组装 31 全表（市热/市短赔率差口径的唯一取数）。
-
-    引擎吃的是四个「市热/市短集合」。赔率差口径的集合来自 `split_hot_short`，
-    而它的输入正是**报告里那张 31 全表**（`build_theo_mkt_31_pack` 产出的
-    `market_odds_raw` / `jc_odds_raw` 两列）。所以这里直接调那个构建器，
-    **不另拼一份行**——另拼一份就会得到第二张 31 表，与报告里印的那张
-    迟早不一致（这正是 #55 那一轮反复修过的坑）。
-
-    ## 市均必须原样透传
-
-    `extra_market_odds` / `market_provenance` / `market_provenance_source` 三项
-    原样交给 `build_theo_mkt_31_pack`。缺这三项时，31 表的 `market_odds_raw`
-    31 行全部落 None，`_raw_odds_rows` 的 diff 全 None，`split_hot_short` 的
-    hot/short 双空，引擎因此把第一、二、三、五阶全部标「未启用」，只剩第四刀
-    按总进球砍一刀 —— 海伦芬 对 坎布尔（亚盘 -1.0、大小球 3.5、矩阵自反推
-    总进球 3.64）就这样被砍成「首选 0-0」。市均是引擎本该收到的输入，不是
-    可选装饰。缺失时仍然不造数：键就是 None，让引擎如实标缺。
-
-    建不出来时返回 `{}`：引擎那边如实记 `market_heat_*` 缺项并停第二刀，
-    绝不拿一份空表冒充「这一场既不热也不短」。
-    """
-    rec = rec if isinstance(rec, dict) else {}
-    payload = payload if isinstance(payload, dict) else {}
-    build = None
-    try:
-        from blade_deepseek_pipeline import build_theo_mkt_31_pack as build
-    except Exception:  # noqa: BLE001 - 模块缺失时如实返回空表
-        try:
-            build = getattr(DeepSeekAnalyzer, 'build_theo_mkt_31_pack', None)
-        except Exception:  # noqa: BLE001
-            build = None
-    if not callable(build):
-        return {}
-    try:
-        from blade_deepseek_pipeline import JCZQ_ALL_OPTIONS as _all31
-        from blade_deepseek_pipeline import _poisson_score_probs as _pois
-    except Exception:  # noqa: BLE001
-        _pois, _all31 = None, []
-    try:
-        flat = [r for r in (payload.get('jc_cross_rows') or []) if isinstance(r, dict)]
-        if not flat and isinstance(analyzer, object):
-            flat = []
-        ranked = list(kwargs.get('ranked_scores') or [])
-        if not flat and ranked and _pois is not None:
-            # 没有 31 项明细行时，用冻结 λ 的泊松聚合补出理论列；市均/竞彩仍留给
-            # 下面那两份赔率，缺就是缺。
-            flat = []
-            for score, info in ranked:
-                if str(score) not in set(_all31):
-                    continue
-                prob = None
-                if isinstance(info, dict):
-                    prob = info.get('prob', info.get('theory_prob'))
-                flat.append({'score': str(score), 'theory_prob': prob})
-        jc = kwargs.get('jc_score_odds') if isinstance(kwargs.get('jc_score_odds'), dict) else {}
-        lam_h = kwargs.get('lam_home')
-        lam_a = kwargs.get('lam_away')
-        # 市均三件套：只透传调用方给的形状，任何一项不是 dict/dict 就不传，
-        # 由 `build_theo_mkt_31_pack` 走它自己的「无出处」分支。
-        _extra_market_odds = kwargs.get('extra_market_odds')
-        _market_provenance = kwargs.get('market_provenance')
-        _prov_source = kwargs.get('market_provenance_source')
-        _market_kwargs: dict[str, Any] = {}
-        if isinstance(_extra_market_odds, dict) and _extra_market_odds:
-            _market_kwargs['extra_market_odds'] = _extra_market_odds
-        if isinstance(_market_provenance, dict) and _market_provenance:
-            _market_kwargs['market_provenance'] = _market_provenance
-            if isinstance(_prov_source, str) and _prov_source:
-                _market_kwargs['market_provenance_source'] = _prov_source
-        pack = build(
-            flat,
-            home=str((rec.get('home_team') if isinstance(rec, dict) else '') or payload.get('home') or ''),
-            away=str((rec.get('away_team') if isinstance(rec, dict) else '') or payload.get('away') or ''),
-            match_name=str(payload.get('match') or (rec.get('match') if isinstance(rec, dict) else '') or ''),
-            jc_score_odds=jc,
-            lam_home=lam_h,
-            lam_away=lam_a,
-            **_market_kwargs,
-        )
-    except Exception as _build_err:  # noqa: BLE001 - 建不出表就是建不出表
-        print(f"   ⚠️ [五阶绞杀·31表] 31 全表构造失败: {_build_err}")
-        return {}
-    rows = [r for r in ((pack or {}).get('rows') or []) if isinstance(r, dict)]
-    if not rows:
-        return {}
-    return pack
-
-
 def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # pyright: ignore[reportGeneralTypeIssues] - Pyright complexity limit; semantic split is unsafe in this monolithic decision matrix.
+
+
                          odds_correct_score=None, ai_report="",
                          lam_h=1.2, lam_a=0.9, cup_mode=False,
                          ai_fund_signal=None, ai_handicap_signal=None,
@@ -27050,7 +26944,7 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
                          match_name=''):
     """
     【核心算法】15进2矩阵 × 核心博弈论模型
-    四阶漏斗：3%铁律强切 → 宏观资金主盘绞杀 → 核心博弈论过滤 → 双波胆锁定
+    四阶漏斗：3%铁律强切 → 资金主盘过滤 → 核心博弈论过滤 → 比分池锁定
     参数:
         prob_dict: 泊松概率字典 {比分: 概率}
         odds_1x2_dict: 胜平负赔率 {'Home': x, 'Draw': x, 'Away': x}
@@ -28695,213 +28589,28 @@ def execute_15to2_matrix(prob_dict, odds_1x2_dict, asian_handicap, ou_line,  # p
         except Exception as _v95_report_exc:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             print(f"   ⚠️ [Adaptive Squeeze] 报告展示异常，安全降级: {_v95_report_exc}")
 
-    # 队名只用于本段抬头。第一来源是调用方给的 `match_name`（即 `cn_name`），
-    # 走与其它矩阵同一个切分口径；`ai_report` 首行的 `A vs B` 只是末级兜底——
-    # 那是模型自由文本，首行写不写对阵每场都不一样，单靠它抬头就时有时无。
-    # 都取不到才交给 `_team_pair_lines` 写「队名未形成」，绝不拿赛事号顶。
-    _cm_home_name, _cm_away_name = DeepSeekAnalyzer.resolve_team_pair('', '', match_name)
-    if not (_cm_home_name and _cm_away_name):
-        _cm_text = str(ai_report or '').strip()
-        _cm_head = _cm_text.splitlines()[0] if _cm_text else ''
-        _cm_m = re.search(r'([^\s|\[\]]+)\s+vs\s+([^\s|\[\]]+)', _cm_head, re.IGNORECASE)
-        if _cm_m:
-            _cm_home_name = _cm_home_name or _cm_m.group(1).strip()
-            _cm_away_name = _cm_away_name or _cm_m.group(2).strip()
-
     # =====================================================
-    # 【第五阶兑底路径已删除】原先 `step3_pool` 为空时，这里会按 step1 的泊松
-    # 概率取前两名当首选/次选，并围绕它们输出概率簇。那也是「产出首选比分」的
-    # 一条路径，与五阶绞杀引擎并列。现在无论 step3_pool 是否为空，首/次选都只
-    # 由下方第五步的 `CriticalMatrixEngineV2` 给出；这里不再产出任何比分。
-
-
-    # 【`final_scores` 综合分排序已删除】这一段原先给 15 池里每个比分算一个
-    # `composite`（gt 压缩 + 盘口距离 + 泊松加成 + DTI/融合乘子），再按它排序挑
-    # 首选与次选，后面还接着深盘一致性硬约束、止血补丁一、陷阱反向替换、基本面
-    # 否决权四层改写。那是**第二套**产出首/次选的实现，与五阶绞杀引擎第五步
-    # （市短比分 +60 / 市短方向 +40 / 防守重点 +45 / 三盘通杀 +35 …）并列。
+    # 两个比分（首选 / 次选）**不在这里产出**。
     #
-    # 用户 2026-12-04 的决定是「与其矛盾的代码逻辑清除」，不是并存、不是加开关：
-    # 整条链（含它写进 `anomaly_payload_out['probability_cluster']` 的兜底）已删除。
-    # 首选波胆 / 次选波胆现在只有一处出处——下方 `CriticalMatrixEngineV2`。
-
+    # 用户 2026-12-04 的决定是「只有一个出处」。统一收敛仲裁
+    # （`UnifiedConvergenceArbitrator`）按比分赔率偏离给出
+    # `final_first_score` / `final_second_score`，判定块
+    # （`blade_deepseek_pipeline.build_final_judgement`）把它装配成
+    # 「首选 / 次选 / 主推方向 / 大小球」四项。
+    #
+    # 本函数因此只交回两个**空比分**：谁要结论，读仲裁与判定块；谁要过程，
+    # 读 `anomaly_payload_out` 与 `game_theory_log`。这里不留「兜底挑一个」的
+    # 分支——那会是第二个真相。
     # =====================================================
-    # 第五步：五阶批判性绞杀（`CriticalMatrixEngineV2`）
-    #
-    # 用户 2026-12-04 的决定：主推赛果 / 首选波胆 / 次选波胆**只有这一处出处**。
-    # 原先在这里用 `composite` 综合分排序挑首/次选、再用深盘约束 / 止血补丁 /
-    # 陷阱反向替换 / 基本面否决去改写它们的整条链已全部删除（见 PR body 的
-    # 「矛盾逻辑清除清单」）。那是一条与引擎第五步并列的第二套实现，两套同时
-    # 在跑时，同一场比赛会给出两个「首选」，而其中必有一个是错的。
-    #
-    # 本函数因此只做三件事：把 A1 的 15 池与泊松概率交给引擎、把引擎结果转成
-    # `first_score` / `second_score` 供下游既有字段消费、把引擎日志拼进正文。
-    # **不在这里改比分**：任何「深盘兜底」「陷阱反向」之类的改写都是第三个真相。
-    # =====================================================
-    _cm_pack = {}
-    try:
-        _cm_pack = build_theo_mkt_31_pack_for_engine(
-            # `execute_15to2_matrix` 只有 15 池（`step1_pool`），没有 31 项 ranking，
-            # 所以这里传的是 15 池本身：31 表的理论列仍由冻结 λ 的泊松聚合补出，
-            # 市均/竞彩两列缺就是缺（引擎会如实标缺并停第二刀）。
-            ranked_scores=list(step1_pool.items()),
-            jc_score_odds=jc_score_odds,
-            lam_home=lam_h,
-            lam_away=lam_a,
-            # 市均必须传进来：它是 `market_odds_raw`（引擎市热/市短的唯一取数）的
-            # 全部来源。此前这里只给 15 池与 λ，31 表 31 行 `market_odds_raw`
-            # 全是 None，`split_hot_short` 的 hot/short 双空，引擎第一/二/三/五阶
-            # 全停，只剩第四刀按总进球砍，海伦芬 对 坎布尔 于是恒出「首选 0-0」。
-            # 出处与报告里那张 31 表同源：由调用方按 `resolve_cs31_provenance`
-            # 取好后传进来；拿不到就是 None，不在这里另造一份。
-            extra_market_odds=odds_correct_score,
-            market_provenance=cs31_provenance,
-            market_provenance_source=cs31_provenance_source,
-        )
-    except Exception as _cm_pack_err:  # noqa: BLE001 - 31 表建不出来只是少了赔率差口径
-        print(f"   ⚠️ [五阶绞杀] 31 全表未建成，市热市短只能取自资金口径: {_cm_pack_err}")
-        _cm_pack = {}
-
-    # 市热/市短分布打点（常驻）：原始赔率差与去水概率差**两组都印**。
-    #
-    # 只看一组会误判：竞彩比分盘返奖率系统性低于境外公司，逐项竞彩赔率天然偏低，
-    # 于是 `市均−竞彩` 这一路可能整体偏正。两组一起打，「赔率差口径有没有区分度」
-    # 就能从下一场的日志直接读出来，不必再反推首选为什么恒为某个比分。
-    # 这里**只打点，不改判据**：`split_hot_short` 的口径是用户给定的。
-    if _cm_pack:
-        try:
-            for _cm_diag_line in DeepSeekAnalyzer.format_hot_short_diagnostic(_cm_pack):
-                print(f"   {_cm_diag_line}")
-        except Exception as _cm_diag_err:  # noqa: BLE001 - 打点失败不影响引擎
-            print(f"   ⚠️ [五阶绞杀·市热市短] 诊断打点失败: {_cm_diag_err}")
-
-    _cm_fund = {}
-    try:
-        # `execute_15to2_matrix` 的入参里没有"本场记录"这个东西，只有上游传进来的
-        # 结构化信号。资金口径需要手机盈亏页那三段，它挂在记录上、本函数拿不到，
-        # 所以这里**不假装有**：缺就是缺，报告里会写「资金来源=赔率差」。
-        _cm_fund = {}
-    except Exception as _cm_fund_err:  # noqa: BLE001 - 资金口径不可用就回落赔率差口径
-        print(f"   ⚠️ [五阶绞杀] 资金口径不可用，回落赔率差口径: {_cm_fund_err}")
-        _cm_fund = {}
-
-    _cm_ctx = {}
-    if _cm_fund:
-        _cm_ctx = {
-            'market_heat_dirs': _cm_fund.get('market_heat_dirs') or [],
-            'market_heat_scores': _cm_fund.get('market_heat_scores') or [],
-            'market_short_dirs': _cm_fund.get('market_short_dirs') or [],
-            'market_short_scores': _cm_fund.get('market_short_scores') or [],
-            'heat_concentration_ratio': _cm_fund.get('heat_concentration_ratio'),
-        }
-    # 大球即时赔率：只认调用方显式传进来的那一格（`over_odds` 形参），缺就是 None。
-    #
-    # 这里原来取 `odds_1x2_dict.get('Over')`，但全仓没有任何地方往 `odds_1x2_dict`
-    # 写 `'Over'` 键，所以它恒为 None —— 第 3 刀「超低水大球诱盘」在真实链路上
-    # 永不触发。真实大球赔率在 `analyze_match` 的 `odds_ou_dict['over']`，那是
-    # 调用方的局部变量，因此必须由调用方通过 `over_odds=` 透传进来。
-    # 拿不到仍是 None（**绝不**用 dataclass 的 1.90 顶上）。
-    _cm_over_odds = over_odds
-    _cm_famous_side = None
-    _cm_result = DeepSeekAnalyzer.run_critical_matrix(
-        pack=_cm_pack,
-        candidates_15=list(step1_pool.keys()),
-        poisson_probs={str(k): float(v or 0.0) for k, v in step1_pool.items()},
-        max_exposure_dir=exposure_direction,
-        hot_score=exposure_score,
-        defense_focus=defense_focus,
-        funding_source='成交量盈亏' if _cm_fund else '赔率差',
-        fund_extract=_cm_ctx if _cm_fund else None,
-        ou_line=ou_line,
-        over_odds=_cm_over_odds,
-        ah_trajectory=ah_trajectory,
-        ou_trajectory=ou_trajectory,
-        is_trap=bool(trap_signal),
-        is_knockout_second_leg=bool(cup_mode),
-        famous_side_in_blind=_cm_famous_side,
-        # 方向锁（含操作员 `/方向 胜|平|负`）作为**引擎入参**收窄候选池。
-        #
-        # 这一步以前漏了：`run_critical_matrix` 早就支持 `direction_lock=`，但本
-        # 调用点没传，于是方向锁对引擎完全不起作用——操作员下「负」，引擎照样
-        # 按自己的五刀给「平 / 0-0」，报告标题却写着「已按方向重算」。
-        #
-        # 注意传的是**锁的 payload**（`{'direction_lock': {...}}`），不是裸的
-        # direction 串：`matrix_direction_lock` 认前者。
-        direction_lock=direction_lock_payload,
-        # 冻结 λ：三项计数共振的 `lambda_ratio` 从这两个数算（客/主）。本函数的 λ
-        # 已在 Step 0 闸门之后转成 float，所以这里给的一定是有限正数；缺 λ 的场
-        # 在闸门就 return 了，走不到这里。
-        lam_home=lam_h,
-        lam_away=lam_a,
-    )
+    first_score = ''
+    second_score = ''
     if isinstance(anomaly_payload_out, dict):
-        anomaly_payload_out['critical_matrix'] = _cm_result
-    if _cm_result.get('available'):
-        first_score = str(_cm_result.get('首选波胆') or '')
-        second_score = str(_cm_result.get('次选波胆') or '')
-        log_steps.append(
-            f"A5五阶绞杀:主推{_cm_result.get('主推赛果') or '未形成'}"
-            f"/首选{first_score or '未形成'}/次选{second_score or '未形成'}"
-            f"/资金来源={_cm_result.get('funding_source')}"
-        )
-        _cm_lines = DeepSeekAnalyzer.format_critical_matrix_tg_lines(
-            _cm_result,
-            home=_cm_home_name,
-            away=_cm_away_name,
-        )
-        # 这一段是报告里唯一给「主推 / 首选 / 次选」的地方。
-        group_display = group_display + "\n\n" + "\n".join(_cm_lines)
-        final_display = "\n".join(_cm_lines)
-    else:
-        # 引擎不可用。在本函数里这条分支**实际不可达**：
-        # λ 未形成 / prob_dict 为空都在函数开头的闸门就 return 了，而 A1 的 15 池
-        # 总能从非空 prob_dict 派生出来。保留它是为了「引擎以后加了新闸门」时
-        # 不静默产出空串，措辞与其它降级点一致：不编比分、如实说缺什么。
-        first_score = ''
-        second_score = ''
-        _cm_lines = DeepSeekAnalyzer.format_critical_matrix_tg_lines(
-            _cm_result,
-            home=_cm_home_name,
-            away=_cm_away_name,
-        )
-        group_display = group_display + "\n\n" + "\n".join(_cm_lines)
-        final_display = "\n".join(_cm_lines)
-        log_steps.append(f"A5五阶绞杀未形成:{_cm_result.get('reason') or 'unknown'}")
+        anomaly_payload_out['score_source'] = 'unified_arbitration'
+    log_steps.append('A5比分出处:统一收敛仲裁（本函数不产出比分）')
 
-    # `predicted_result` 的唯一来源：引擎的「主推赛果」。
-    #
-    # 以前它由 `analyze_match` 里的泊松方向 argmax + 方向锁改写算出，与引擎的
-    # 主推并列，同一份报告会同时出现「🎯 终极主推赛果: 平」和「赛果方向：胜」。
-    # 现在：引擎有结果就用它；没有就留空并说明原因（不拿泊松方向顶替）。
-    _cm_primary = str(_cm_result.get('主推赛果') or '').strip() if _cm_result.get('available') else ''
-    if _cm_primary in ('胜', '平', '负'):
-        pred_dir_str = _cm_primary
-    else:
-        pred_dir_str = ''
-        if isinstance(anomaly_payload_out, dict):
-            anomaly_payload_out['predicted_result_absent_reason'] = (
-                f"五阶绞杀未给出主推赛果（{_cm_result.get('reason') or 'engine_unavailable'}）"
-            )
-
-    # 唯一判定块（第一次装配）：这里只有引擎与本场盘口线，**没有仲裁结果**，
-    # 也没有 `calc_big_small` 的判决（它在 `analyze_match` 里，本函数拿不到）。
-    # 因此这一份的次选只可能是引擎的；胜平负与大小球都由首选比分推出。
-    # `analyze_match` 拿到仲裁与 `calc_big_small` 之后会**再装配一次并以那次为准**
-    # （它同时有引擎结果与仲裁结果），这里这一份是给「只跑到本函数」的调用方兜底。
-    if isinstance(anomaly_payload_out, dict):
-        try:
-            anomaly_payload_out['final_judgement'] = build_final_judgement(
-                _cm_result, {}, ou_line,
-                match_name=str(match_name or ''),
-                absent_reason=anomaly_payload_out.get('predicted_result_absent_reason') or '',
-                expected_goals=_expected_goals_of_lam(
-                    locals().get('lam_home'), locals().get('lam_away'),
-                ),
-                lock_direction=_lock_direction_of(anomaly_payload_out),
-                prob_wdl_pct=_wdl_pct_of(anomaly_payload_out),
-            )
-        except Exception as _fj_err:  # noqa: BLE001 - 判定块装配失败不影响比分与正文
-            print(f"   ⚠️ [最终判定] 装配失败(已降级): {type(_fj_err).__name__}: {_fj_err}")
+    # 原先这里拼的是「引擎那一段」的展示文本（`final_display`）。那段随引擎删除，
+    # 本函数不再有额外成段内容，留空串保持拼接形状不变。
+    final_display = ''
 
     game_theory_log = group_display + "\n" + final_display + "\n" + " | ".join(log_steps)
     return first_score, second_score, game_theory_log
@@ -32689,7 +32398,7 @@ class MarketDefenseInsightAnalyzer:
 
     ⚠️ `adjusted_selection`（日志里的「防线候选」）**没有决策消费者**：
     产出后只写进 `anomaly_payload_out['market_defense']` 与 `csp_pipeline`，
-    主比分出口（`execute_15to2_matrix` 五阶绞杀）从未读过它。
+    主比分出口（统一收敛仲裁）从未读过它。
     本类 docstring 以前承诺「最终选分在出口做一次防线收敛」，那是不成立的承诺；
     已改为如实表述，日志也补了「仅记录，主比分出口未消费」。
     """
@@ -34177,9 +33886,8 @@ def _rebuild_theo_mkt_pack_from_record(rec, payload, label=''):
       2. payload 的 `jc_cross_rows`
       3. **记录里的 `pool31_enriched`** —— 阶段1 实际落盘的就是这一份；
          前两级在真实记录里恒为空，所以缺了这一级就等于永远建不出一张表。
-         少了它，`market_odds_raw` 31 行全 None，`split_hot_short` 双空，
-         引擎第一/二/三/五阶全停，只剩第四刀按总进球砍 —— 报告里那块
-         「缺 market_heat_scores，未启用第 2 刀」正是从这里来的。
+         少了它，`market_odds_raw` 31 行全 None，`split_hot_short` 双空 ——
+         报告里市热/市短两块会整段写成「未形成」，正是从这里来的。
     """
     analyzer = _ensure_deepseek_analyzer()
     if analyzer is None:
@@ -34585,10 +34293,9 @@ def rebuild_pipeline_bundle_from_history(rec, fid='', cn_name=''):
                     if not _flat:
                         # 阶段1 从来没落盘 `direction_full_rows` / `jc_cross_rows`，
                         # 只落 `pool31_enriched`（31 行理论列）。少了这一级兜底，
-                        # 重建出来的 31 表恒为 0 行 → 引擎的 `market_odds_raw` 全 None
-                        # → 市热/市短双空 → 第二/三/五阶全「未启用」。阶段1 那边
-                        # 明明算出了市热 9/市短 13，报告块却写「缺 market_heat_scores」，
-                        # 差的就是这一级。
+                        # 重建出来的 31 表恒为 0 行 → `market_odds_raw` 全 None
+                        # → 市热/市短双空。阶段1 明明算出了市热 9/市短 13，
+                        # 报告块却写「缺 market_heat_scores」，差的就是这一级。
                         _flat = [r for r in (_theory_rows_rb or []) if isinstance(r, dict)]
                     if _flat:
                         _extra_mkt = deepseek_analyzer._collect_legal_cs_market_odds(
@@ -34654,138 +34361,9 @@ def rebuild_pipeline_bundle_from_history(rec, fid='', cn_name=''):
         wdl_matrix_tg_lines = []
         theo_mkt_31_tg_lines = []
         mkt_over_theo_tg_lines = []
-    # ── 市热市短资金口径 + 五阶绞杀：报告侧只认这两份结果 ──
-    # 资金口径这一段**不再进报告**（用户 2026-12-06 关闭了
-    # `💰【市热·市短｜资金口径】`），但它的计算层必须留着：下面
-    # `_cm_fund_ctx` 把 `market_heat_dirs` / `market_heat_scores` 喂给引擎第二刀。
-    # 删掉这里会让市区方向/比分在 `funding_source='成交量盈亏'` 下变成空表。
-    _fund_block = {'available': False, 'reason': 'no_exchange_pnl_rows', 'detail': ''}
-    _cm_block = {}
-    try:
-        _ex_pack = rec.get('mobile_exchange_pnl') if isinstance(rec, dict) else None
-        if isinstance(_ex_pack, dict) and _ex_pack.get('available'):
-            _snaps = deepseek_analyzer.build_fund_snapshots_from_exchange(_ex_pack)
-            if _snaps.get('available') and OutcomeMarketData is not None:
-                _fund_block = extract_market_heat_and_shortfall(
-                    [OutcomeMarketData(**row) for row in _snaps['dir_snapshots']],
-                    [OutcomeMarketData(**row) for row in _snaps['score_snapshots']],
-                )
-                _fund_block['available'] = True
-                _fund_block['volume_source'] = _snaps.get('volume_source') or ''
-                _fund_block['volume_denominator'] = _snaps.get('volume_denominator') or ''
-                _fund_block['missing_markets'] = _snaps.get('missing_markets') or []
-            else:
-                _fund_block = {
-                    'available': False,
-                    'reason': _snaps.get('reason') or 'fund_snapshots_unavailable',
-                    'detail': _snaps.get('detail') or '',
-                }
-    except Exception as _fund_err:  # noqa: BLE001 - 资金口径不可用就如实标缺
-        _fund_block = {'available': False, 'reason': 'fund_extract_failed',
-                       'detail': f'{type(_fund_err).__name__}: {_fund_err}'[:200]}
-    try:
-        _cm_lam = _frozen_lambda_of(rec, ds_payload) if isinstance(ds_payload, dict) else {}
-        _cm_candidates = [
-            str(r.get('score') or '') for r in (_theory_rows_rb or [])[:15]
-            if isinstance(r, dict) and str(r.get('score') or '').strip()
-        ]
-        _cm_probs = {}
-        if isinstance(_prob_rb, dict):
-            _cm_probs = {str(k): float(v or 0.0) for k, v in _prob_rb.items() if v is not None}
-        _cm_fund_ctx = {}
-        if _fund_block.get('available'):
-            _cm_fund_ctx = {
-                'market_heat_dirs': _fund_block.get('market_heat_dirs') or [],
-                'market_heat_scores': _fund_block.get('market_heat_scores') or [],
-                'market_short_dirs': _fund_block.get('market_short_dirs') or [],
-                'market_short_scores': _fund_block.get('market_short_scores') or [],
-                'heat_concentration_ratio': _fund_block.get('heat_concentration_ratio'),
-            }
-        _cm_ou = ds_payload.get('ou_line') if isinstance(ds_payload, dict) else None
-        if _cm_ou is None and isinstance(rec, dict):
-            _cm_ou = rec.get('ou_line')
-            if _cm_ou is None:
-                _six_for_ou = rec.get('six_market_mobile')
-                if isinstance(_six_for_ou, dict):
-                    _cm_ou = _six_for_ou.get('ou_line')
-        # 大球即时赔率：与主链路同一个取法（`_record_over_odds`）。重建路径原先只读
-        # `six_market_mobile['ou']['over']`，而抓取层把上盘水位写在
-        # `six_market_mobile.ou_over_water` 上 —— 那一格从来没人写，于是这条路上
-        # 第三刀永远「未启用」，同一份记录在主链路却有值。
-        _cm_over = _record_over_odds(rec, ds_payload if isinstance(ds_payload, dict) else None)
-        _cm_exposure = _record_exposure_signal(rec)
-        # 31 全表：只有真建出来了才交给引擎。`build_theo_mkt_31_pack` 返回 0 行时
-        # 上面那条分支不写 `ds_payload['theo_mkt_31_pack']`，这里若拿 `.get()` 的
-        # 空 dict 去跑引擎，`_raw_odds_rows` 一行都读不到，市热/市短双双落空 ——
-        # 与「这一场既不热也不短」完全分不清。所以再兜一层：没有 31 表就现场用
-        # 记录里的市均 + 竞彩31 + 冻结λ 建一张（与报告那张同源）。
-        _cm_pack31 = ds_payload.get('theo_mkt_31_pack') if isinstance(ds_payload, dict) else None
-        if not (isinstance(_cm_pack31, dict) and (_cm_pack31.get('rows') or [])):
-            _cm_pack31 = _rebuild_theo_mkt_pack_from_record(
-                rec, ds_payload if isinstance(ds_payload, dict) else {}, match_name)
-            if isinstance(_cm_pack31, dict) and _cm_pack31.get('rows') and isinstance(ds_payload, dict):
-                ds_payload['theo_mkt_31_pack'] = _cm_pack31
-        # 引擎在一场比赛里只跑一次。它真正需要的那几项输入（A1 的 15 池、庄家敞口
-        # 三件套、市热/市短四个集合、市热集中度、大球即时赔率）只存在于
-        # `analyze_match` 的局部变量里，**不落盘**；阶段1 跑完只把结果留在
-        # `anomaly_payload.critical_matrix`。
-        #
-        # 所以这条重建路径再算一遍时，那几刀全部拿不到输入、全部被停用，引擎只剩
-        # 第四刀按总进球砍，于是**恒出`0-0/1-0`**——与阶段1 那一对无关。同一场比赛
-        # 因此出现两对：「第三步矩阵结果」（阶段1）是一对，「正文比分对照」与
-        # TG【最终判定】（读这份重建结果）是另一对，读者看到的就是自相矛盾。
-        #
-        # 记录里已经有阶段1 那份可用结果时**直接复用**，不再重算；只有记录里没有、
-        # 或方向锁读数与那份结果不一致时才重算（操作员 `/方向` 必须仍然生效）。
-        _cm_stored = _as_dict(_as_dict(rec.get('anomaly_payload')).get('critical_matrix'))
-        _cm_lock_dir = ''
-        try:
-            _cm_lock_probe = lookup_direction_lock_payload({str(fid): rec}, str(fid), None)
-            if _cm_lock_probe:
-                _cm_lock_read = deepseek_analyzer.matrix_direction_lock(_cm_lock_probe)
-                # 2026-12-09：只有操作员 `/方向` 写下的人工锁会收窄候选池、写
-                # `direction_lock_applied`；其它来源的锁不参与方向，它变化时不需要
-                # 重算。判据与 `run_critical_matrix` 同一套（`source == 'operator'`）。
-                if str(_cm_lock_read.get('source') or '') == 'operator':
-                    _cm_lock_dir = str(_cm_lock_read.get('direction') or '')
-        except Exception:  # noqa: BLE001 - 锁读不出来按「无锁」判，与建 ctx 时同一套处理
-            _cm_lock_dir = ''
-        _cm_applied = str(_cm_stored.get('direction_lock_applied') or '')
-        _cm_reuse = bool(_cm_stored.get('available')) and (
-            _cm_applied.startswith(_cm_lock_dir) if _cm_lock_dir else not _cm_applied
-        )
-        if _cm_reuse:
-            _cm_block = _cm_stored
-        else:
-            _cm_block = deepseek_analyzer.run_critical_matrix(
-                pack=_cm_pack31 if isinstance(_cm_pack31, dict) else {},
-                candidates_15=_cm_candidates or None,
-                poisson_probs=_cm_probs or None,
-                # 敞口/热点/防守来自阶段1 Step1 的结构化信号。取法只有一份
-                # （`_record_exposure_signal`）：嵌套形状与旧记录的摊平形状都认。
-                # 两者都取不到时**留空**——引擎会停第一刀与第五步并如实标缺，
-                # 而不是拿 'neutral' / '' 当"已经算过"。
-                max_exposure_dir=_cm_exposure.get('exposure_direction') or '',
-                hot_score=_cm_exposure.get('exposure_score') or '',
-                defense_focus=_cm_exposure.get('defense_focus') or '',
-                funding_source='成交量盈亏' if _cm_fund_ctx else '赔率差',
-                fund_extract=_cm_fund_ctx if _cm_fund_ctx else None,
-                ou_line=_cm_ou,
-                over_odds=_cm_over,
-                # 方向锁（含操作员 `/方向 胜|平|负`）作为**引擎入参**收窄候选池。
-                # 重建路径原先没传它，于是操作员指令在这条路上对引擎无效——
-                # 引擎照自己的五刀出比分，只有报告标题写着「已按方向重算」。
-                direction_lock=lookup_direction_lock_payload({str(fid): rec}, str(fid), None),
-                # 冻结 λ：三项计数共振的 `lambda_ratio` 取客/主。取法与 31 表同源
-                # （`_cm_lam` 就是本函数上面用 `_frozen_lambda_of(rec, ds_payload)`
-                # 读到的那一份），缺任一側时共振如实走 BLOCKED，不补默认值。
-                lam_home=_cm_lam.get('home'),
-                lam_away=_cm_lam.get('away'),
-            )
-    except Exception as _cm_err:  # noqa: BLE001 - 引擎失败不影响其余段落
-        print(f"   ⚠️ [五阶绞杀·重建] 引擎异常(已降级): {type(_cm_err).__name__}: {_cm_err}")
-        _cm_block = {'available': False, 'reason': f'engine_raised:{type(_cm_err).__name__}',
-                     'missing': [], '五阶绞杀日志': []}
+    # 首/次选与赛果方向**不再在这里重算**：它们由阶段1 的统一收敛仲裁写入记录，
+    # 本函数只从记录里读（见上面的 `first_score` / `pred_dir_str`）。
+    # 重新挑一个比分就是第二套实现，两套同时跑时同一场比赛会有两个「首选」。
 
     # 判定块的 λ 参考值：与 31 表同一来源（`_frozen_lambda_of` 是唯一读侧入口）。
     _fj_lam = _frozen_lambda_of(rec, ds_payload if isinstance(ds_payload, dict) else None)
@@ -34801,19 +34379,10 @@ def rebuild_pipeline_bundle_from_history(rec, fid='', cn_name=''):
         'theo_mkt_31_tg_lines': theo_mkt_31_tg_lines,
         'mkt_over_theo_tg_lines': mkt_over_theo_tg_lines,
         'ds_payload': ds_payload if isinstance(ds_payload, dict) else {},
-        'critical_matrix': _cm_block if isinstance(_cm_block, dict) else {},
-        # 首/次选与赛果方向都以引擎为准（`_cm_block` 就是引擎输出）。
-        # **引擎真的产出了结果才覆盖**：引擎跑不起来时保留记录里的旧值——
-        # 那是上一次分析的结论，不是这次编的（清空等于把真实比分抹成「无数据」）。
-        'first_score': (
-            str(_cm_block.get('首选波胆') or '') if _cm_block.get('available') else ''
-        ) or first_score,
-        'second_score': (
-            str(_cm_block.get('次选波胆') or '') if _cm_block.get('available') else ''
-        ) or second_score,
-        'pred_dir_str': (
-            str(_cm_block.get('主推赛果') or '') if _cm_block.get('available') else ''
-        ) or pred_dir_str,
+        # 首/次选与赛果方向都取自记录（阶段1 的仲裁结论），本函数不重算。
+        'first_score': first_score,
+        'second_score': rec.get('second_score') if isinstance(rec, dict) else '',
+        'pred_dir_str': pred_dir_str,
         'big_small': big_small,
         'cn_name': match_name,
         'ou_line': ou_line,
@@ -34821,15 +34390,13 @@ def rebuild_pipeline_bundle_from_history(rec, fid='', cn_name=''):
         'mng_result': mng if isinstance(mng, dict) else {},
         'heat_dual_compare': heat_dual if isinstance(heat_dual, dict) else {},
         'fid': fid,
-        # 唯一判定块：这里同时有引擎结果、仲裁结果与真实盘口线，是**唯一**能四项
-        # 齐备的装配点（`execute_15to2_matrix` 那次只有引擎与盘口线）。
+        # 唯一判定块：这里同时有记录里的仲裁结果与真实盘口线。
         # 缺项时块内部会点名，报告里不会出现空值或 `-`。
         #
         # `ou_pred` / `lock_direction` / `expected_goals` 都**只是参考说明的素材**：
         # 四项结论由首选比分推出（见 `build_final_judgement` 的 docstring），
         # λ 与方向锁只在与其不一致时另起一行。
         'final_judgement': build_final_judgement(
-            _cm_block,
             rec.get('unified_arbitration') if isinstance(rec, dict) else None,
             ou_line,
             match_name=match_name,
@@ -35053,16 +34620,14 @@ def _deterministic_judgment_lines(judge_pack, rec=None, payload=None, bundle=Non
         )
         _pack31 = payload.get('theo_mkt_31_pack')
         _fj = bundle.get('final_judgement') if isinstance(bundle.get('final_judgement'), dict) else {}
-        _cm = bundle.get('critical_matrix') if isinstance(bundle.get('critical_matrix'), dict) else {}
         if not _fj:
             _fj = payload.get('final_judgement') if isinstance(payload.get('final_judgement'), dict) else {}
-        if not _cm:
-            _cm = payload.get('critical_matrix') if isinstance(payload.get('critical_matrix'), dict) else {}
         _contrast = build_hot_short_contrast(
             _pack31 if isinstance(_pack31, dict) else {},
-            judgement=_fj, critical_matrix=_cm,
+            judgement=_fj,
+            defense_focus=_record_exposure_signal(rec).get('defense_focus'),
         )
-        lines.extend(format_judgement_reasoning_lines(_contrast, _fj, _cm))
+        lines.extend(format_judgement_reasoning_lines(_contrast, _fj))
     except Exception as _chain_err:  # noqa: BLE001 - 链渲染失败不能吞掉确定性正文
         lines.append(
             ' 🔎 三步批判性推理：未形成（原因：'
@@ -37032,15 +36597,8 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
     first_score = bundle.get('first_score') or (rec.get('predicted_score') if isinstance(rec, dict) else None)
     second_score = bundle.get('second_score') or (rec.get('second_score') if isinstance(rec, dict) else None)
     big_small = bundle.get('big_small') or ''
-    # 赛果方向：**引擎优先**。bundle 的 `pred_dir_str` 已经由
-    # `rebuild_pipeline_bundle_from_history` 从引擎的「主推赛果」写入；这里再直接
-    # 读一次 `critical_matrix`，是为了让「bundle 是旧记录（没有 `pred_dir_str` 键）
-    # 但 payload 里已带引擎结果」的场次不至于丢掉方向。
-    _cm_for_dir = bundle.get('critical_matrix') if isinstance(bundle.get('critical_matrix'), dict) else {}
-    pred_dir_str = (
-        str(_cm_for_dir.get('主推赛果') or '')
-        if _cm_for_dir.get('available') else ''
-    ) or bundle.get('pred_dir_str') or ''
+    # 赛果方向：判定块由首选比分推出方向，bundle 里的 `pred_dir_str` 就是它。
+    pred_dir_str = bundle.get('pred_dir_str') or ''
     cn_name = str(bundle.get('cn_name') or cn_name or '')
     _ou_line = bundle.get('ou_line')
     _mob_six = {}
@@ -37059,9 +36617,8 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
     # 三处消费。此前「对照行」读 bundle 的 first/second，「判定块」在 DeepSeek 调用
     # 之后**再装配一遍**，两次装配的输入不必相同，于是同一份报告里会出现两对比分。
     #
-    # 阶段2 手上同时有引擎结果（bundle 的 `critical_matrix`）、仲裁结果
-    # （记录/包里的 `unified_arbitration`）与本场真实盘口线，所以次选可以回落到
-    # 仲裁。**胜平负与大小球不在这里取值**：两者都由首选比分推出（唯一不变式），
+    # 阶段2 手上有仲裁结果（记录/包里的 `unified_arbitration`）与本场真实盘口线。
+    # **胜平负与大小球不在这里取值**：两者都由首选比分推出（唯一不变式），
     # `_ou_pred`（λ 判决）与方向锁只作为「参考」两行的素材。
     _fj_for_report = None
     try:
@@ -37076,7 +36633,6 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
         if not isinstance(_fj_lam, dict):
             _fj_lam = {}
         _fj_for_report = build_final_judgement(
-            bundle.get('critical_matrix') if isinstance(bundle.get('critical_matrix'), dict) else {},
             _fj_arb_src,
             _ou_line,
             match_name=_record_match_text(rec, cn_name),
@@ -37101,16 +36657,14 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
     _fj_first = str((_fj_for_report or {}).get('primary_score') or '')
     _fj_second = str((_fj_for_report or {}).get('secondary_score') or '')
 
-    # 三步批判性推理要吃两样东西，它们不在 payload 里、只在这里：
-    #   ① 引擎结果（`critical_matrix`）——防守重点在 `ctx.defense_focus`，
-    #      首选/次选的博弈定性也在里面；
+    # 三步批判性推理要吃的两样东西，它们不在 payload 里、只在这里：
+    #   ① 防守重点（敞口三件套，`_record_exposure_signal`）；
     #   ② 唯一判定块（`final_judgement`）——首选/次选比分与方向。
-    # 这里**只转发**，不重算：本函数开头已经装配过一次判定块，引擎结果来自
-    # bundle。缺了就留空，提示词侧会写成「无数据（原因：…）」。
+    # 这里**只转发**，不重算。缺了就留空，提示词侧会写成「无数据（原因：…）」。
     if isinstance(_ds_payload, dict):
-        _cm_prompt = bundle.get('critical_matrix')
-        if isinstance(_cm_prompt, dict) and _cm_prompt:
-            _ds_payload.setdefault('critical_matrix', _cm_prompt)
+        _ds_payload.setdefault(
+            'defense_focus', _record_exposure_signal(rec).get('defense_focus') or '',
+        )
         if isinstance(_fj_for_report, dict) and _fj_for_report:
             _ds_payload.setdefault('final_judgement', _fj_for_report)
 
@@ -37520,10 +37074,7 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
                         _ds_payload.get('theo_mkt_31_pack')
                         if isinstance(_ds_payload.get('theo_mkt_31_pack'), dict) else {},
                         judgement=_fj_for_report,
-                        critical_matrix=(
-                            bundle.get('critical_matrix')
-                            if isinstance(bundle.get('critical_matrix'), dict) else {}
-                        ),
+                        defense_focus=_record_exposure_signal(rec).get('defense_focus'),
                     ),
                 )
             except Exception as _reason_err:  # noqa: BLE001 - 判定不出来时按「未检」处理
@@ -37572,14 +37123,9 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
                             _ds_payload.get('theo_mkt_31_pack')
                             if isinstance(_ds_payload.get('theo_mkt_31_pack'), dict) else {},
                             judgement=_fj_for_report,
-                            critical_matrix=(
-                                bundle.get('critical_matrix')
-                                if isinstance(bundle.get('critical_matrix'), dict) else {}
-                            ),
+                            defense_focus=_record_exposure_signal(rec).get('defense_focus'),
                         ),
                         _fj_for_report,
-                        bundle.get('critical_matrix')
-                        if isinstance(bundle.get('critical_matrix'), dict) else {},
                     ))
                 except Exception as _fill_err:  # noqa: BLE001 - 补链失败只少一段，正文照发
                     _body_lines.append(f' 三步结论链补充失败：{_exception_label(_fill_err)}')
@@ -37693,8 +37239,6 @@ def emit_pipeline_deepseek_tg_report(m_obj, i=0, total=0, all_first_scores=None,
         channel_label=str(rec.get('cs_route_used') or '') if isinstance(rec, dict) else '',
         # 市热市短资金口径段（`💰【市热·市短｜资金口径】`）已按用户 2026-12-06 的
         # 要求整段关闭：装配入口 `fund_hot_short` 已从装配侧摘掉，这里不再传递。
-        # 五阶绞杀研判照旧由自己的渲染器成段。
-        critical_matrix=bundle.get('critical_matrix') if isinstance(bundle.get('critical_matrix'), dict) else {},
         # 唯一判定块：阶段1落盘时已经装好（`rebuild_pipeline_bundle_from_history`），
         # 这里显式传下去，正文的【最终判定】节与方框的「备选」读的是**同一份**。
         final_judgement=_fj_for_report,
@@ -41145,48 +40689,45 @@ trap_signal: true/false（是否存在陷阱信号）
             print(f"   ⚠️ [必发死亡敞口→总线] 铁锚输入准备异常(已降级): {_bf_anchor_prep_err}")
             _bf_anchor_input = None
 
-        # 大球即时赔率：`execute_15to2_matrix` 的入参里没有六盘口那一格，而
-        # `odds_1x2_dict` 从来没有 `'Over'` 键（所以以前那里恒为 None、第三刀的
-        # 「超低水大球诱盘」在真实链路上永不触发）。取法只有一份：`_record_over_odds`
-        # （API-Football 两处 → 澳客手机 `ou_over_water`）。`odds_ou_dict['over']`
-        # 作为最后一路保留——今天只有 `'line'` 被写过，等抓取层补上就自动生效。
-        # 都拿不到就是 None，第三刀如实标「未启用」——**绝不**用 1.90 顶上。
-        _cm_passed_over_odds = _record_over_odds(rec)
-        if _cm_passed_over_odds is None and isinstance(odds_ou_dict, dict):
-            _cm_passed_over_odds = _safe_odds(odds_ou_dict.get('over'))
-
-        # 31 表逐项出处：与报告里那张 31 表同一个取法（`resolve_cs31_provenance`）。
-        # 它先看记录/payload 里的显式 `cs31_provenance`，没有再按 `books_avg` 键集
-        # 反推；两条都拿不到就返回空出处，建表器会走它自己的「无出处」分支。
-        # 这里**不**另拼一份出处表——两处各写一份，迟早给出两个答案。
-        _cm_cs31_prov = {}
+        # ───────────── 两个比分的唯一出处：统一收敛仲裁 ─────────────
+        #
+        # 用户 2026-12-04 的决定：首选比分 / 次选比分**只有一处出处**。
+        # 这里先跑一次仲裁（比分赔率偏离 → 模块投票 → 收敛），把它的
+        # `final_first_score` / `final_second_score` 作为本场唯一的一对比分。
+        #
+        # 为什么在这里跑而不是等到下面那个完整仲裁块：报告正文、提示词、
+        # 记录都在那之前成型；晚一步算出来，正文和记录就已经写死了另一对。
+        # 下面那个块会用更全的模块集**再**仲裁一次——两次的比分若不同，
+        # 以**那次**为准回写记录，并把差异打进日志（不静默）。
+        _arb_early = {}
         try:
-            _cm_analyzer = _ensure_deepseek_analyzer()
-            if _cm_analyzer is not None:
-                _cm_cs31_prov = _cm_analyzer.resolve_cs31_provenance(
-                    rec if isinstance(rec, dict) else {},
-                    {
-                        'cs31_provenance': (rec.get('cs31_provenance') if isinstance(rec, dict) else None),
-                        'correct_score_books_avg': (rec.get('correct_score_books_avg') if isinstance(rec, dict) else None),
-                    },
-                ) or {}
-        except Exception as _cm_prov_err:  # noqa: BLE001 - 出处取不到就不传，不造
-            print(f"   ⚠️ [五阶绞杀] 31 表出处未取到（按无出处建表）: {_cm_prov_err}")
-            _cm_cs31_prov = {}
+            _arb_early_ctx = {
+                'ou_line': ou_line,
+                'ah_line': standardize_ah_line(asian_handicap),
+                'asian_handicap': standardize_ah_line(asian_handicap),
+                'match_name': cn_name,
+                'home_team': _ventropy_home_team,
+                'away_team': _ventropy_away_team,
+                'direction_lock_payload': lookup_direction_lock_payload(
+                    history if isinstance(locals().get('history'), dict) else None,
+                    fid,
+                    locals().get('_blade_direction_lock_payload'),
+                ),
+            }
+            _arb_early_odds = ScoreOddsAnalyzer.frame_from_odds(
+                (rec.get('correct_score_books_avg') if isinstance(rec, dict) else None) or {},
+                (rec.get('correct_score_jc_official') if isinstance(rec, dict) else None) or {},
+            ).to_dict(orient='records')
+            _arb_early = run_match_analysis_pipeline(
+                fid, _arb_early_ctx, _arb_early_odds,
+            ) or {}
+        except Exception as _arb_early_err:  # noqa: BLE001 - 仲裁跑不起来就如实空着
+            print(f"   ⚠️ [统一收敛仲裁·比分出处] 异常(已降级): {_arb_early_err}")
+            _arb_early = {}
 
-        first_score, second_score, game_theory_note = execute_15to2_matrix(
+        _, _, game_theory_note = execute_15to2_matrix(
             prob_dict, odds_1x2_dict, standardize_ah_line(asian_handicap), ou_line,
             odds_correct_score=odds_correct_score,
-            # 竞彩 31 项比分赔率与逐项出处：31 表的「竞彩」列与「市均−竞彩」差
-            # 缺了这两项就整列落空，引擎的市热/市短因此双空。取法与报告里那张
-            # 31 表**同源**（`resolve_cs31_provenance` + `_merge_jc_odds_sources`），
-            # 不在这里另造一份：拿不到出处就传 None，让建表器走「无出处」分支。
-            jc_score_odds=_merge_jc_odds_sources(
-                (rec.get('jc_score_odds') if isinstance(rec, dict) else None),
-                (rec.get('correct_score_jc_official') if isinstance(rec, dict) else None),
-            ),
-            cs31_provenance=_cm_cs31_prov.get('provenance') or None,
-            cs31_provenance_source=_cm_cs31_prov.get('source') or '',
             ai_report=step1_report + "\n" + step2_report,
             lam_h=lam_h_dyn, lam_a=lam_a_dyn,
             cup_mode=(cup_mode_name not in ["常规", "平局中性"]),
@@ -41211,14 +40752,17 @@ trap_signal: true/false（是否存在陷阱信号）
             mobile_market_ready=bool(
                 isinstance(rec, dict) and rec.get('correct_score_available')
             ) if isinstance(rec, dict) else None,
-            # 大球即时赔率（第三刀「超低水大球诱盘」的唯一输入）。缺就是 None。
-            over_odds=_cm_passed_over_odds,
-            # 五阶绞杀矩阵抬头的队名来源（不再靠模型首行猜）。
             match_name=cn_name,
         )
-        # 【数据不足契约】λ/概率矩阵未形成时，execute_15to2_matrix 明确回报
-        # (None, None, reason)，本场继续走完并出“数据不足”报告，绝不中断整批。
-        matrix_formed = not is_not_formed_result(first_score, second_score, game_theory_note)
+        # 【数据不足契约】λ / 比分概率矩阵未形成时，本场继续走完并出「数据不足」报告，
+        # 绝不中断整批。比分由统一收敛仲裁给出（本函数不产出比分），所以
+        # 「本场能不能给比分」只看**输入是否齐备**，不看任何模块的返回值。
+        _lambda_ok = bool(lambda_ready(lam_h_dyn, lam_a_dyn)) and bool(prob_dict)
+        matrix_formed = _lambda_ok
+        first_score = str(_arb_early.get('final_first_score') or '').strip()
+        second_score = str(_arb_early.get('final_second_score') or '').strip()
+        if second_score and second_score == first_score:
+            second_score = ''
         _matrix_skip_reason = ''
         _matrix_skip_detail = ''
         if not matrix_formed:
@@ -41239,8 +40783,8 @@ trap_signal: true/false（是否存在陷阱信号）
         #
         # 以前这里是「引擎产出首/次选 → `snap_score_pair` 把它们改写进方向锁」。
         # 那是第三个「产出主推」的地方：引擎说 0-0，这里能把它改成别的，报告
-        # 却仍写着「来自五阶绞杀」。用户 2026-12-04 的决定是清除矛盾逻辑——
-        # 方向锁现在只作为引擎的**输入约束**：`run_critical_matrix` 的
+        # 却仍写着与结论不符的出处。用户 2026-12-04 的决定是清除矛盾逻辑——
+        # 方向锁现在只作**入参**约束（`snap_score_pair` 只收口不换号）。
         # `direction_lock` 参数会把候选池先按锁内方向收口，再跑五刀。
         # 因此这里不再有 `snap_score_pair(first, second, lock)` 的改写点。
         try:
@@ -41740,7 +41284,7 @@ trap_signal: true/false（是否存在陷阱信号）
                 _lk_wdl = {'home': '胜', 'draw': '平', 'away': '负'}.get(_lk_dir, _lk_dir)
                 if _lk_wdl and DeepSeekAnalyzer._score_wdl(first_score) not in ('', _lk_wdl):
                     print(
-                        f"   ⚠️ [方向锁] 五阶绞杀首选 {first_score or '-'} 与锁内方向 {_lk_wdl} 不一致"
+                        f"   ⚠️ [方向锁] 首选比分 {first_score or '-'} 与锁内方向 {_lk_wdl} 不一致"
                         "（不事后改比分，按引擎输出为准）"
                     )
         except Exception as _lock_dti_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
@@ -41838,13 +41382,13 @@ trap_signal: true/false（是否存在陷阱信号）
         # 步骤9：胜平负方向的**特征**（不写 predicted_result）
         #
         # 这里原先对 `ranked_scores` 按方向累加泊松概率取 argmax，再用方向锁改写，
-        # 结果写进 `predicted_result`。那是与五阶绞杀引擎并列的**第二套方向来源**：
+        # 结果写进 `predicted_result`。那是**第二套方向来源**：
         # 引擎说「主推=平」，泊松分布说「胜 0.71」，报告里于是同时出现
         # 「🎯 终极主推赛果: 平」和「赛果方向：胜」，用户看到两个主推。
         #
         # 用户 2026-12-04 的约束是主推只有一个出处。所以这段保留为**特征与日志**
         # （`dir_scores` 仍给下游的四维交叉验证当一路参考），但**不再写
-        # `predicted_result`**。`predicted_result` 由引擎的「主推赛果」写入，见下。
+        # `predicted_result`**。`predicted_result` 由判定块写（首选比分的方向），见下。
         dir_scores = {'胜': 0, '平': 0, '负': 0}
         for s, info in ranked_scores:
             # 兼容 info 可能是 dict 或 float（重构返回混合格式兼容）
@@ -41873,24 +41417,10 @@ trap_signal: true/false（是否存在陷阱信号）
             anomaly_payload_out['poisson_direction'] = poisson_direction
             anomaly_payload_out['poisson_dir_scores'] = dict(dir_scores)
 
-        # 赛果方向：唯一来源是引擎的「主推赛果」（`execute_15to2_matrix` 已经把
-        # 它写进 `anomaly_payload_out['critical_matrix']`）。引擎没给就留空并说明
-        # 原因——**不**拿上面那个 `poisson_direction` 顶替。
-        _cm_dir_block = (
-            anomaly_payload_out.get('critical_matrix')
-            if isinstance(anomaly_payload_out, dict) else None
-        )
-        if isinstance(_cm_dir_block, dict) and _cm_dir_block.get('available'):
-            pred_dir_str = str(_cm_dir_block.get('主推赛果') or '')
-        else:
-            pred_dir_str = ''
-            _cm_absent_why = (
-                (_cm_dir_block or {}).get('reason') if isinstance(_cm_dir_block, dict) else ''
-            ) or 'engine_unavailable'
-            if isinstance(anomaly_payload_out, dict):
-                anomaly_payload_out['predicted_result_absent_reason'] = (
-                    f'五阶绞杀未给出主推赛果（{_cm_absent_why}）'
-                )
+        # 赛果方向：唯一出处是判定块（首选比分推出的方向），它在**仲裁之后**才成型。
+        # 这里先留空并说明；仲裁跑完由判定块回填 `predicted_result`。
+        # **不**拿上面那个 `poisson_direction` 顶替——那是特征，不是结论。
+        pred_dir_str = ''
 
         # 【教训#68】同质化检查
         homo_triggered = False
@@ -42650,7 +42180,7 @@ Top5比分及概率：
             "fund_direction": ai_fund_signal.get('fund_direction', ''),
             "fund_anomaly": ai_fund_signal.get('fund_anomaly', False),
             "exposure_score": ai_fund_signal.get('exposure_score', ''),
-            # 五阶绞杀第一刀/第五步的三项敞口信号。上面几项是逐字段摊平的旧口径，
+            # 敞口三件套信号。上面几项是逐字段摊平的旧口径，
             # `rebuild_pipeline_bundle_from_history` 读的却是嵌套的 `ai_fund_signal`，
             # 而这里从来没落过它 —— 重建路径因此恒缺 `max_exposure_dir` / `hot_score` /
             # `defense_focus`，报告里那块写「缺 max_exposure_dir，未启用第 1 刀」，
@@ -44291,17 +43821,13 @@ Top5比分及概率：
                 if _arbitration_override_flag and (_old_first != first_score or _old_second != second_score):
                     _box_override = (_old_first, _old_second, first_score, second_score)
 
-                # 唯一判定块（第二次装配，**以这一次为准**）：这里同时有引擎结果
-                # （`anomaly_payload_out['critical_matrix']`）、仲裁结果和本场盘口线，
-                # 上一处在 `execute_15to2_matrix` 里只拿得到引擎那一半。
-                # 次选因此可以回落到仲裁自己算的 `final_second_score`。
+                # 唯一判定块（第二次装配，**以这一次为准**）：这里同时有仲裁结果
+                # 和本场盘口线，是唯一能四项齐备的装配点。
                 # **胜平负与大小球不在这里取值**：两者都由首选比分推出；
                 # `big_small`（λ 判决）与方向锁只作为「参考」两行的素材。
                 _fj_block = None
                 try:
                     _fj_block = build_final_judgement(
-                        (anomaly_payload_out.get('critical_matrix')
-                         if isinstance(anomaly_payload_out, dict) else None),
                         _arbitration_result,
                         ou_line,
                         match_name=str(cn_name or ''),
@@ -44406,6 +43932,42 @@ Top5比分及概率：
 
         except Exception as _omop_arb_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             print(f"   ⚠️ [统一收敛仲裁] 异常(已降级保留原始结果): {_omop_arb_err}")
+
+        # ── 终裁比分对账：完整仲裁（模块集最全）给出的比分是最终答案 ──
+        #
+        # 上面那次「比分出处」仲裁只用比分赔率偏离一个模块，跑得早、够用；
+        # 这一次的模块集最全。两次都给比分而结论不同时，以**这次**为准，
+        # 并把差异打进日志——不静默改掉一个已经印进正文的比分。
+        _arb_final = _arbitration_result if isinstance(locals().get('_arbitration_result'), dict) else {}
+        _arb_final_first = str(_arb_final.get('final_first_score') or '').strip()
+        _arb_final_second = str(_arb_final.get('final_second_score') or '').strip()
+        if _arb_final_first:
+            if _arb_final_second == _arb_final_first:
+                _arb_final_second = ''
+            if (_arb_final_first, _arb_final_second) != (first_score, second_score):
+                print(
+                    f"   ℹ️ [统一收敛仲裁·终裁对账] 比分对 "
+                    f"{first_score or '-'}/{second_score or '-'} → "
+                    f"{_arb_final_first or '-'}/{_arb_final_second or '-'}"
+                )
+            first_score, second_score = _arb_final_first, _arb_final_second
+        # 输入齐备但仲裁一个比分都没给出：这才是真的「本场没有比分」。
+        if not matrix_formed and not first_score and not second_score:
+            _matrix_skip_detail = _matrix_skip_detail or '仲裁未给出可用比分'
+            _matrix_skip_reason = _matrix_skip_reason or '仲裁未给出可用比分'
+        if first_score:
+            # 有比分就一定有方向：方向由首选比分推出（判定块同一条不变式）。
+            pred_dir_str = DeepSeekAnalyzer._score_wdl(first_score) if DeepSeekAnalyzer is not None else ''
+        # 记录里的这一对是发报与复盘读的那一份，必须与终裁一致。
+        try:
+            if str(fid) in history and isinstance(history.get(str(fid)), dict):
+                history[str(fid)]['predicted_score'] = first_score
+                history[str(fid)]['second_score'] = second_score
+                history[str(fid)]['score_formed'] = bool(first_score or second_score)
+                if pred_dir_str:
+                    history[str(fid)]['predicted_result'] = pred_dir_str
+        except Exception as _hist_sync_err:  # noqa: BLE001 - 同步失败不阻断主链
+            print(f"   ⚠️ [终裁比分·落盘同步] 异常(已降级): {_hist_sync_err}")
 
         # ==================================================================
         # 【静态诱导修正决策】统一复用球队能力模型 vs 主胜欧赔偏离分值；
@@ -46085,7 +45647,7 @@ def institutional_harvest_scan():
             scan_log += f"\n🔻 {match_name} ({league})\n"
             for w in warnings:
                 scan_log += f"   - {w}\n"
-            scan_log += f"   ➤ 引擎首选波胆锁定: {info.get('predicted_score', '未知')}\n"
+            scan_log += f"   ➤ 首选比分锁定: {info.get('predicted_score', '未知')}\n"
 
     # 将硬核数据交给 DeepSeek 进行最后的人话总结
     if trigger_count == 0:
@@ -50190,14 +49752,13 @@ if _CLI_CHECK_API_FOOTBALL:
     print('\n'.join(_af_check['lines']))
     sys.exit(0 if _af_check.get('ok') else 1)
 
-# ================= 11.8c CLI：--sniff-okooo / --parse-okooo-json =================
+# ================= 11.8c CLI：--sniff-okooo =================
 # 澳客移动端接口嗅探器是**按需工具**：要真实浏览器与真实网络，所以不进每场报告的
-# 默认抓取链路。两条入口都只做一件事并立刻退出：
+# 默认抓取链路。入口只做一件事并立刻退出：
 #   --sniff-okooo  <比赛URL> [--out file.json]   Playwright 抓包 → JSON 落盘
-#   --parse-okooo-json <file.json>               JSON → MatchContextV2，打印关键字段供当场核对
-# Playwright 在两个模块里都是惰性导入：没装浏览器时这里只打印中文安装提示、退出码 2，
+# Playwright 是惰性导入：没装浏览器时这里只打印中文安装提示、退出码 2，
 # 绝不会因为 import 就崩掉整个程序。
-if _CLI_SNIFF_OKOOO or _CLI_PARSE_OKOOO_JSON:
+if _CLI_SNIFF_OKOOO:
     def _okooo_cli_value(flag):
         for _i, _arg in enumerate(sys.argv):
             if _arg == flag and _i + 1 < len(sys.argv):
@@ -50207,44 +49768,6 @@ if _CLI_SNIFF_OKOOO or _CLI_PARSE_OKOOO_JSON:
             elif _arg.startswith(flag + '='):
                 return _arg.split('=', 1)[1]
         return ''
-
-    if _CLI_PARSE_OKOOO_JSON:
-        _ok_json_path = _okooo_cli_value('--parse-okooo-json')
-        if not _ok_json_path:
-            print('❌ [CLI] --parse-okooo-json 需要嗅探 JSON 路径，'
-                  '例如：--parse-okooo-json reports/okooo_sniff_20261205_010203.json')
-            sys.exit(2)
-        try:
-            _ok_wrapped = okooo_sniffed_parser.parse_okooo_json(
-                _ok_json_path,
-                is_knockout_second_leg='--knockout-second-leg' in sys.argv,
-                allow_synthetic='--allow-synthetic' in sys.argv,
-            )
-        except Exception as _ok_err:  # noqa: BLE001 - CLI 要给可读错误而不是 traceback
-            print(f'❌ [CLI] 解析嗅探 JSON 失败: {type(_ok_err).__name__}: {_ok_err}')
-            sys.exit(1)
-        print('\n'.join(_ok_wrapped.report_lines()))
-        _ok_ctx = _ok_wrapped.context
-        print()
-        print('MatchContextV2 关键字段:')
-        print(f'   candidates_15      = {_ok_ctx.candidates_15}')
-        print(f'   poisson_probs      = {len(_ok_ctx.poisson_probs)} 项')
-        print(f'   max_exposure_dir   = {_ok_ctx.max_exposure_dir}')
-        print(f'   hot_score          = {_ok_ctx.hot_score or "(无)"}')
-        print(f'   defense_focus      = {_ok_ctx.defense_focus}')
-        print(f'   ou_line/over_odds  = {_ok_ctx.ou_line} / {_ok_ctx.over_odds}')
-        print(f'   ah/ou 轨迹          = {_ok_ctx.ah_trajectory} / {_ok_ctx.ou_trajectory}')
-        print(f'   is_trap(仅亚指)     = {_ok_ctx.is_trap}')
-        print(f'   市热方向/比分       = {_ok_ctx.market_heat_dirs} / {_ok_ctx.market_heat_scores}')
-        print(f'   市短方向/比分       = {_ok_ctx.market_short_dirs} / {_ok_ctx.market_short_scores}')
-        print(f'   市热集中度          = {_ok_ctx.heat_concentration_ratio}')
-        if _ok_wrapped.decision_allowed:
-            _ok_decision = okooo_sniffed_parser.OkoooSniffedParser(_ok_json_path).decide(
-                is_knockout_second_leg='--knockout-second-leg' in sys.argv,
-            )
-            print(f'   主推赛果/首选波胆   = {_ok_decision.get("主推赛果")} / '
-                  f'{_ok_decision.get("首选波胆")}')
-        sys.exit(0)
 
     _ok_url = _okooo_cli_value('--sniff-okooo')
     if not _ok_url:
