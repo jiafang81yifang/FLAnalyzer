@@ -161,3 +161,38 @@ def test_every_unavailable_reason_is_named(missing_kwargs, expect_missing) -> No
     )
     assert res.degraded is True
     assert expect_missing in ' '.join(res.missing or []), res.missing
+
+
+# --------------------------------------------------------------------------- #
+# 已知未收敛点：方向依赖 λ 是否可得。钉住现状，不许悄悄变。
+# --------------------------------------------------------------------------- #
+def test_direction_depends_on_lambda_availability_known_issue() -> None:
+    """**已知缺陷，不是特性**：λ 有没有值会改变方向。
+
+    同一组三向指标与分组矩阵，只改 λ：
+
+        λ 缺失 → 平局臂不可评估（分流算不出）→ 胜
+        λ = 2.6 → 平局臂参战且占优        → 平
+
+    这是「数据可得性影响结论」，不是足球信号。实测 sweep 1000 上
+    「λ 缺失 vs 有值」方向不同 **188/857 = 21.94%**（见模块
+    `_compute_draw_protection` 返回处的注释与报告 §8）。
+
+    为什么钉住它而不是修掉：另一条路（闸门只看 `protected.available`）能做到
+    λ 无关，但该场会输出「平」而 `draw_sub_pool=None`、`likely_matrix=未定`，
+    且与回归前 `d1be3ab` 基线（胜）相反。两条都不干净，本轮按「复现 d1be3ab」
+    选了这条。**这条测试的作用是：将来有人改闸门口径，会立刻看到这个数字变了。**
+    """
+    without = _run(lam_home=None, lam_away=None)
+    withlam = _run(lam_home=2.6, lam_away=2.6)
+
+    assert without.predicted_direction == '胜', without.predicted_direction
+    assert withlam.predicted_direction == '平', withlam.predicted_direction
+    assert without.predicted_direction != withlam.predicted_direction, (
+        'λ 缺失与有值给出了同一方向 —— 若这是有意修复，请同步删掉本测试与'
+        '模块里那段「已知代价」注释'
+    )
+    # 附带把「B 变体的坏处」也钉住：λ 缺失时若判平，就必须能给比分池。
+    assert without.predicted_direction != '平' or without.draw_sub_pool, (
+        '判了平却没有 draw_sub_pool —— 方向落不到比分'
+    )

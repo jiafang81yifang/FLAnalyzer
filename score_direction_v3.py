@@ -564,13 +564,31 @@ def _compute_draw_protection(
         # `available` = 平局这一节**能被完整评估**：保护项（C_draw / W_balance /
         # S_draw,raw / B_draw）与分流项（G_attack / ΔM_draw）都齐备。
         #
+        # 调用方据此决定平局这一臂能否参与三向比较。为什么分流也算在内：
+        # 分流给不出时就算判了「平」也拿不到比分池（`draw_sub_pool` 只能是
+        # 整组二元组），一个**无法落到比分**的臂不该赢下方向比较。
+        #
         # 实测依据（002 那场：λ 缺失 → `derive_draw_split` 算不出）：
         # 该场 `protected.available` 为 **True**、`S_draw,prot = 17.863`，
         # 而竞争方向 `max(S_胜, S_负) = 13.0353`。若**只看** protected 就让平臂
         # 参战，会判成「平」，但紧接着因缺分流而返回「平 + 侧别未定 + 无
         # draw_sub_pool」—— 方向给出了却落不到任何比分。
         # 两者都要（即只用本字段）时平臂退出，方向回到胜/负比较
-        # （`胜 13.0353 / 负 12.2479` → 胜），与回归前 d1be3ab 的结论一致。
+        # （`胜 13.0353 / 负 12.2479` → 胜），与回归前 d1be3ab 的结论一致
+        # （实测 `d1be3ab` 上 002 判「胜」）。
+        #
+        # ## 已知代价：方向因此依赖 λ 是否可得（**未收敛，不许当已解决**）
+        #
+        # `G_attack` 在代码里只出现在 `derive_draw_split`，但它**是否可得决定了
+        # 平局臂参不参战**，于是 λ 的有无会改方向。实测 sweep 1000（857 组有 λ）：
+        #
+        #   同一场「λ 缺失」vs「λ 有值」方向不同 = **188/857 = 21.94%**
+        #
+        # 这是**数据可得性**在影响结论，不是足球信号。另一条路（闸门只看
+        # `protected.available`）能做到 λ 无关（实测 0/857），但代价是 002 会输出
+        # 「平」而 `draw_sub_pool=None`、`likely_matrix=未定`，且与 d1be3ab
+        # 基线（胜）相反。两条都不干净；本轮按「复现 d1be3ab 基线」选前者，
+        # 把 21.94% 留给下一轮定夺（见报告 §8）。
         'available': not deduped and bool(protected.get('available', False)),
         'missing': deduped,
         'scarcity': scarcity,
