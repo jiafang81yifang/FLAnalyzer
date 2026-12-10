@@ -17,7 +17,6 @@
 """
 from __future__ import annotations
 
-import importlib
 import re
 import sys
 from pathlib import Path
@@ -61,7 +60,7 @@ DEV_ONLY = {
 def _modules_list() -> list[str]:
     """从 build 脚本里解析 `MODULES = [...]`。"""
     src = BUILD.read_text(encoding='utf-8')
-    m = re.search(r'^MODULES = \[(.*?)^\]', src, re.S | re.M)
+    m = re.search(r'^MODULES = \[(.*?)^\]', src, re.DOTALL | re.MULTILINE)
     assert m, 'build_single_file.py 里找不到 MODULES 列表'
     body = re.sub(r'#[^\n]*', '', m.group(1))
     return re.findall(r"'([^']+)'", body)
@@ -125,7 +124,7 @@ def test_dependency_order_is_respected() -> None:
 def _embedded_hashes() -> dict[str, str]:
     """从内嵌块解析 `_FLANALYZER_EMBEDDED_HASHES`（每模块的 sha256）。"""
     text = APP.read_text(encoding='utf-8')
-    m = re.search(r'_FLANALYZER_EMBEDDED_HASHES = \{(.*?)\}', text, re.S)
+    m = re.search(r'_FLANALYZER_EMBEDDED_HASHES = \{(.*?)\}', text, re.DOTALL)
     assert m, 'app_v84_hermes.py 里找不到 _FLANALYZER_EMBEDDED_HASHES'
     return dict(re.findall(r'"([^"]+)":\s*"([0-9a-f]{64})"', m.group(1)))
 

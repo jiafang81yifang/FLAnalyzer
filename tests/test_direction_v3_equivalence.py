@@ -509,6 +509,13 @@ def test_matrix_inference_is_read_only_and_never_touches_the_direction() -> None
     before_dir = before.predicted_direction
     before_candidates = [d for d in before.direction_assessments]
     # 再跑一次「反推」那条内部路径：结果里的 likely_matrix 变了，方向不许变。
+    #
+    # 2026-12-10：平局分流改由 `P_hot|draw = σ(γ1·G_attack + γ2·ΔM_draw)` 决定
+    # （规范第 4 条），`_judge_matrix_from_direction` 在 direction='平' 时必须拿到
+    # `draw_split`，否则按「不默认低平也不默认高平」返回「未定」。所以这里
+    # 显式传一份分流读数——这本身就是 C-4「反推是单向只读」的检查对象：
+    # 无论传什么分流，**方向都不许被回写**。
+    split = before.hints.get('draw_protection', {}).get('split', {})
     after = v3._judge_matrix_from_direction(
         direction=before_dir,
         short_cnt=before.direction_assessments[before_dir]['short_count'],
@@ -517,6 +524,7 @@ def test_matrix_inference_is_read_only_and_never_touches_the_direction() -> None
         deviation=before.direction_assessments[before_dir]['deviation'],
         avg_deviation=sum(before.direction_assessments[d]['deviation']
                           for d in ('胜', '平', '负')) / 3,
+        draw_split=split,
     )
     assert after[0] in ('市热', '市短')
     assert before.predicted_direction == before_dir

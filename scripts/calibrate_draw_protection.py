@@ -29,6 +29,7 @@ import argparse
 import contextlib
 import importlib
 import io
+import itertools
 import json
 import math
 import sys
@@ -62,7 +63,7 @@ def _qs(values: list[float], ps=(.05, .10, .25, .50, .75, .90, .95)) -> dict:
 
 def _hist(values: list[float], edges: list[float]) -> list[dict]:
     out = []
-    for lo, hi in zip(edges, edges[1:]):
+    for lo, hi in itertools.pairwise(edges):
         n = sum(1 for v in values if lo <= v < hi)
         out.append({'range': f'[{lo:g},{hi:g})', 'n': n,
                     'pct': round(n / len(values) * 100, 2) if values else 0})
@@ -164,7 +165,7 @@ def report(data: dict) -> dict:
     print('\n[α] N̄_non-draw / N_draw 分布')
     qr = _qs(ratio)
     print(f"  分位: {qr}")
-    uniq = sorted(set(round(r, 3) for r in ratio))
+    uniq = sorted({round(r, 3) for r in ratio})
     print(f"  不同取值个数 = {len(uniq)}（前 8 个: {uniq[:8]}）")
     alpha_tbl = []
     for a in (0.25, 0.30, 0.35, 0.40, 0.50):
@@ -190,9 +191,9 @@ def report(data: dict) -> dict:
     print(f"  用固定 {c_p50:.4f} 替代：平均偏差 "
           f"{sum(abs(c - c_p50) / c_p50 for c in cs_sel) / len(cs_sel) * 100:.2f}%，"
           f"最大 {max(abs(c - c_p50) / c_p50 for c in cs_sel) * 100:.2f}%")
-    print('  **定性结论**：C_draw 实质是约 %.2f 倍的**固定放大系数**，不是逐场自适应的'
-          '稀缺度补偿——比值几乎恒为 2.6（31 项目录平 5 项 vs 胜负各 13 项的算术结果）。'
-          % c_p50)
+    print(f'  **定性结论**：C_draw 实质是约 {c_p50:.2f} 倍的**固定放大系数**，'
+          '不是逐场自适应的稀缺度补偿——比值几乎恒为 2.6'
+          '（31 项目录平 5 项 vs 胜负各 13 项的算术结果）。')
     print('  因此「平局能否被判出」几乎全靠 β·W_balance 这一项，C_draw 只是整体抬高基线。')
     out['alpha'] = {'ratio_quantiles': qr, 'distinct_values': len(uniq),
                     'degenerate': degenerate, 'table': alpha_tbl,
@@ -254,7 +255,7 @@ def report(data: dict) -> dict:
     print('     语义：带内(Δ<τ)平局有机会反超；出带后随 W 衰减自然输给胜负')
 
     # 逐档反超率 + 平局率（这是验收判据）
-    print('\n[β 验收] 逐档「平局反超率」与总体平局率（同语料 N=%d）' % data['n_calibration'])
+    print(f"\n[β 验收] 逐档「平局反超率」与总体平局率（同语料 N={data['n_calibration']}）")
     rows_all = data['rows_for_beta']
     beta = v3.BETA_DRAW_PROTECT
     draws = 0

@@ -331,8 +331,8 @@ def _judge_matrix_from_direction(
         if not split.get('available'):
             return (
                 "未定",
-                f"平局分流失效（{split.get('reason') or '缺少 G_attack 或 ΔM_draw'}），"
-                "不默认低平也不默认高平",
+                (f"平局分流失效（{split.get('reason') or '缺少 G_attack 或 ΔM_draw'}），"
+                 "不默认低平也不默认高平"),
                 None,
             )
         p_hot = float(split['p_hot_draw'])
@@ -342,14 +342,14 @@ def _judge_matrix_from_direction(
         if split['high_draw']:
             return (
                 "市热",
-                f"P_hot|draw=σ({GAMMA1_ATTACK}·{g_attack:+.3f}+{GAMMA2_DM_DRAW}·{d_m:+.1f})"
-                f"={p_hot:.3f} ≥ 0.5（P_short|draw={p_short:.3f}），倾市热高平(2-2/3-3)",
+                (f"P_hot|draw=σ({GAMMA1_ATTACK}·{g_attack:+.3f}+{GAMMA2_DM_DRAW}·{d_m:+.1f})"
+                 f"={p_hot:.3f} ≥ 0.5（P_short|draw={p_short:.3f}），倾市热高平(2-2/3-3)"),
                 list(HOT_SCORES["平"]),
             )
         return (
             "市短",
-            f"P_hot|draw=σ({GAMMA1_ATTACK}·{g_attack:+.3f}+{GAMMA2_DM_DRAW}·{d_m:+.1f})"
-            f"={p_hot:.3f} < 0.5（P_short|draw={p_short:.3f}），倾市短低平(0-0/1-1)",
+            (f"P_hot|draw=σ({GAMMA1_ATTACK}·{g_attack:+.3f}+{GAMMA2_DM_DRAW}·{d_m:+.1f})"
+             f"={p_hot:.3f} < 0.5（P_short|draw={p_short:.3f}），倾市短低平(0-0/1-1)"),
             list(SHORT_SCORES["平"]),
         )
 
