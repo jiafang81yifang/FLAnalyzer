@@ -553,7 +553,6 @@ def test_expected_modules_follows_the_build_list_not_a_constant() -> None:
     be audited against the wrong expectation.
     """
     sys.path.insert(0, str(SCRIPTS))
-    import shutil
     import tempfile
 
     import full_audit
