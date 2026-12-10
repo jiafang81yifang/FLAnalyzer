@@ -570,13 +570,15 @@ def audit_module_api(audit: Audit, root: Path) -> None:
                 imported[alias.asname or alias.name] = node.module
 
     # Which siblings the program actually loads. This used to be
-    # `module in imported.values() or True` — a constant `True`, so the 26 records
-    # below proved nothing while claiming to guard 26 modules. The real contract is
+    # `module in imported.values() or True` — a constant `True`, so every record
+    # below was green no matter what the app imported. The real contract is
     # "every sibling is either reachable from the app or explicitly declared", so
     # the closure is walked and each module is classified once:
     #   wired            reachable from the app (directly or through a sibling)
     #   UNWIRED_MODULES  a library by design; ships, but nothing in the app uses it
     #   KNOWN_UNWIRED_GAPS  should be wired and is not — printed as a gap, never green
+    # The list itself is derived (see `expected_modules`), so this loop covers
+    # however many siblings the checkout has today — not a fixed number.
     app_text = (root / APP).read_text(encoding='utf-8')
     reachable = _app_import_closure(app_text, root)
     for module in expected:

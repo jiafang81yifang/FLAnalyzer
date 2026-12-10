@@ -104,12 +104,13 @@ def verify_completeness(root: Path, sources: dict[str, str] | None = None) -> li
 
     **The module count is dynamic. Never assert a literal here.** Both sides of the
     comparison are derived at run time: `top_level_modules()` reads the checkout and
-    `build_module_list()` reads `build_single_file.MODULES`. The count is 26 today
-    only because those two currently agree; three parallel branches move it — one
-    deletes modules (`critical_matrix_engine`, `okooo_sniffed_parser`,
-    `market_heat_shortfall`) and two add modules (`score_discrimination_report`,
-    `score_direction_v3`, `score_attribution_rules`). A hardcoded 23/26/28 would be
-    wrong on at least one branch and would either cry wolf or hide a real gap.
+    `build_module_list()` reads `build_single_file.MODULES`. Its size is whatever
+    the checkout has today and is **not** a constant to assert: three parallel
+    branches move it — one deletes modules (`critical_matrix_engine`,
+    `okooo_sniffed_parser`, `market_heat_shortfall`) and two add modules
+    (`score_discrimination_report`, `score_direction_v3`,
+    `score_attribution_rules`). Any literal in that position would be wrong on at
+    least one branch and would either cry wolf or hide a real gap.
 
     Both directions are checked, because they fail for different reasons:
       * a module on disk but not in MODULES -> the single file ships without it;
