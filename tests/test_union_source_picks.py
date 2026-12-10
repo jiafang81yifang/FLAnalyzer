@@ -57,20 +57,58 @@ def test_heat_input_uses_the_union_of_market_average_copies() -> None:
     assert len(rec.get('correct_score_page_avg') or rec.get('correct_score_books_avg')) == 1
 
 
+def _devig_pack(hot: list[str], short: list[str]) -> dict:
+    """31 项全表：其余项精确落边界（推导见 `tests/devig_fixtures.py`）。
+
+    去水口径下**精确三分要求两侧都有项**（α·P_市热 = β·P_市短），所以夹具
+    不能只给一侧——那只在旧口径下成立。
+    """
+    import devig_fixtures
+
+    market = {option: round(6.0 + 0.31 * index, 4)
+              for index, option in enumerate(_jc_keys())}
+    return devig_fixtures.build(
+        _pipeline(), _jc_keys(), hot=hot, short=short, market=market)
+
+
+def _jc_keys() -> list[str]:
+    import importlib
+
+    return list(importlib.import_module('blade_deepseek_pipeline').JCZQ_ODDS_ORDER)
+
+
+def _pipeline():
+    """返回 `DeepSeekAnalyzer`（31 表构建器与判据都在它身上）。"""
+    import importlib
+
+    return importlib.import_module('blade_deepseek_pipeline').DeepSeekAnalyzer
+
+
 def test_market_short_count_reads_both_market_average_copies() -> None:
     """`page_avg` 有 1-0、缺 5-0；`books_avg` 只有 5-0。两侧都要参与计数。
 
-    口径是**市短**（市均 < 竞彩），所以这里把赔率给成市均更低的形状：
-    page_avg 1-0=4.0 vs jc 5.0 → 市短（计入）；
-    books_avg 5-0=40.0 vs jc 50.0 → 市短（计入）。
+    口径是**市短**（市均去水概率低于竞彩），所以这里把 1-0 / 5-0 造成市短项：
+    page_avg 1-0 与 books_avg 5-0 都进并集，两者都该被计。
     并集 = 2；老写法 `page_avg or books_avg` 只读 page_avg，5-0 永远进不来 → 1。
+
+    （夹具另给一个市热项：去水口径下精确三分要求两侧都有项。）
     """
     app = _app()
+    pipe_ = _pipeline()
+    full = _devig_pack(hot=['0-1'], short=['1-0', '5-0'])
+    rows = {str(r['score']): r for r in pipe_._raw_odds_rows(full)}
     source = {
-        'correct_score_page_avg': {'1-0': 4.0},
-        'correct_score_books_avg': {'5-0': 40.0},
-        'correct_score_jc_official': {'1-0': 5.0, '5-0': 50.0},
+        # 三行都要进并集：去水归一的分母就是「两侧都有报价的行」，
+        # 只喂两行会让它们互为镜像、判不出方向。0-1 是市热锚。
+        'correct_score_page_avg': {'1-0': rows['1-0']['market'],
+                                   '0-1': rows['0-1']['market']},
+        'correct_score_books_avg': {'5-0': rows['5-0']['market']},
+        'correct_score_jc_official': {
+            '1-0': rows['1-0']['jc'], '5-0': rows['5-0']['jc'],
+            '0-1': rows['0-1']['jc'],
+        },
     }
+    # 1-0 与 5-0 都该计入市短；只有 page_avg 参与时会少一个。
     assert _quiet(app._market_short_count, source) == 2
 
 
@@ -78,14 +116,21 @@ def test_market_short_count_reads_both_jc_copies() -> None:
     """竞彩侧同理：官方那份不能把 `jc_score_odds` 遮住。
 
     page_avg 有 1-0 与 5-0。jc 官方只报价 1-0，`jc_score_odds` 只报价 5-0。
-    page_avg 1-0=4.0 vs 5.0 → 市短；5-0=40.0 vs 50.0 → 市短。并集 = 2。
-    老写法 `official = a or b` 时 5-0 拿不到竞彩价、判不出方向 → 1。
+    两者都造成市短项，并集 = 2。老写法 `official = a or b` 时 5-0 拿不到竞彩价、
+    判不出方向 → 1。
     """
     app = _app()
+    pipe_ = _pipeline()
+    full = _devig_pack(hot=['0-1'], short=['1-0', '5-0'])
+    rows = {str(r['score']): r for r in pipe_._raw_odds_rows(full)}
     source = {
-        'correct_score_page_avg': {'1-0': 4.0, '5-0': 40.0},
-        'correct_score_jc_official': {'1-0': 5.0},
-        'jc_score_odds': {'5-0': 50.0},
+        'correct_score_page_avg': {
+            '1-0': rows['1-0']['market'], '5-0': rows['5-0']['market'],
+            '0-1': rows['0-1']['market'],
+        },
+        'correct_score_jc_official': {'1-0': rows['1-0']['jc'],
+                                      '0-1': rows['0-1']['jc']},
+        'jc_score_odds': {'5-0': rows['5-0']['jc']},
     }
     assert _quiet(app._market_short_count, source) == 2
 

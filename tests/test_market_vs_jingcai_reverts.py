@@ -139,14 +139,18 @@ def test_flipped_short_predicate_turns_the_guards_red() -> None:
 
 
 def test_flipped_hot_predicate_turns_the_guards_red() -> None:
-    """共用判据里 `diff > 0` → `diff < 0`：市热变成市短，同样必须红。"""
+    """把分桶里的 hot 分支改成往 short 里塞：市热组变空，三向计数断言必须红。
+
+    判据换成去水概率后，分桶调用的是 `_diff_bucket(_row_prob_diff(row))`；
+    这里改的是**分桶的落点**（hot → short），与判据本身无关，所以坏法不变。
+    """
     module = _mutated_module(
         [("            elif bucket == 'hot':\n                hot.append(row)",
           "            elif bucket == 'hot':\n                short.append(row)")],
         'mut_hot_pred',
     )
     with pytest.raises(AssertionError):
-        _run_test(module, 'test_hot_counts_and_rows_match_the_sample')
+        _run_test(module, 'test_hot_counts_and_rows_match_the_devig_split')
 
 
 # --------------------------------------------------------------------------- #
@@ -272,7 +276,7 @@ def test_restored_top15_claim_turns_the_guard_red() -> None:
         'mut_top15_claim',
     )
     with pytest.raises(AssertionError):
-        _run_test(module, 'test_hot_caliber_line_drops_the_false_top15_claim')
+        _run_test(module, 'test_hot_caliber_line_names_the_devig_definition')
 
 
 # --------------------------------------------------------------------------- #

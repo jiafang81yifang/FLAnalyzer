@@ -31,33 +31,60 @@ _boot = io.StringIO()
 with contextlib.redirect_stdout(_boot), contextlib.redirect_stderr(_boot):
     pipe = importlib.import_module('blade_deepseek_pipeline')
 
+import devig_fixtures as devig  # 同目录夹具构造器（需先置 sys.path）
+
 DSA = pipe.DeepSeekAnalyzer
 HOME, AWAY = '海登海姆', '纽伦堡'
 LEGAL = set(pipe.JCZQ_ODDS_ORDER)
 
 
 def _pack(short_scores, hot_scores, *, edge=(), missing=()) -> dict:
-    """构造 31 全表：指定哪些比分差为负 / 为正 / 恰为 0 / 缺赔。
+    """构造 31 全表：指定哪些比分市短 / 市热 / 边界 / 缺赔。
 
-    未点名的比分一律给成「差恰为 0」（市均 = 竞彩），这样它们落在边界组，
-    不会污染市短/市热两组的项数与头向。
+    ## 去水口径下不能「每项给固定赔率」
+
+    判据是去水隐含概率差：两侧各自按整批有价行归一。逐项各给一对固定赔率
+    （`6.0/8.0`、`9.0/8.0`、`7.0/7.0`）会让归一因子把「边界」那批项推离 0，
+    凑不出干净的组。所以这里按**目标概率比**构造（见 `tests/devig_fixtures.py`）：
+
+    * 市热项的竞彩概率权重 < Z ⇒ 市均概率更高；
+    * 市短项的权重 > Z ⇒ 市均概率更低；
+    * 其余项权重恰为 Z ⇒ 两侧概率逐位相等（边界）。
+
+    缺赔的项仍然只给一侧报价，由 `_raw_odds_rows` 记成 `missing`。
     """
     short_scores = list(short_scores)
     hot_scores = list(hot_scores)
-    rows = []
-    for option in pipe.JCZQ_ODDS_ORDER:
-        if option in short_scores:
-            market, jc = 6.0, 8.0          # 差 −2.00
-        elif option in hot_scores:
-            market, jc = 9.0, 8.0          # 差 +1.00
-        elif option in edge:
-            market, jc = 7.5, 7.5          # 差 0
-        elif option in missing:
-            market, jc = None, 8.0         # 缺市均
-        else:
-            market, jc = 7.0, 7.0          # 差 0
-        rows.append({'score': option, 'market_odds_raw': market, 'jc_odds_raw': jc})
-    return {'rows': rows}
+    options = [option for option in pipe.JCZQ_ODDS_ORDER if option not in set(missing)]
+    if not options:
+        # 全部缺赔：没有可归一的价，判据一律记 missing。直接给一张只有比分
+        # 骨架的表——这正是「31 项全缺」的形状，不需要去水构造。
+        return {'rows': [{'score': option, 'market_odds_raw': None, 'jc_odds_raw': None}
+                         for option in pipe.JCZQ_ODDS_ORDER]}
+    edge_scores = [option for option in options
+                   if option not in set(short_scores) | set(hot_scores)]
+    # 按「方向内互不相同」的小步长给市均赔率，避免同向项概率完全相等。
+    market = {option: round(6.0 + 0.37 * index, 4) for index, option in enumerate(options)}
+    pack = devig.build(
+        DSA, options,
+        hot=[s for s in hot_scores if s in set(options)],
+        short=[s for s in short_scores if s in set(options)],
+        edge=edge_scores,
+        market=market,
+    )
+    if missing:
+        # 把缺赔项从竞彩列去掉：`_raw_odds_rows` 据此判 `missing`。
+        jc = {
+            str(row['score']): row['jc_odds_raw']
+            for row in (pack.get('rows') or [])
+            if row.get('score') and str(row['score']) not in set(missing)
+        }
+        pack = DSA.build_theo_mkt_31_pack(
+            [], jc_score_odds=jc, extra_market_odds=market,
+            lam_home=1.45, lam_away=1.10,
+            market_provenance={k: 'desktop_cs' for k in market},
+        )
+    return pack
 
 
 #: 市短 3 项（全是主胜）、市热 4 项（3 平局 + 1 客胜，头向=平）。

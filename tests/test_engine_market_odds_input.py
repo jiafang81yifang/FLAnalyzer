@@ -62,6 +62,23 @@ SHORT2 = ['1-1', '0-2']
 HOT_FACTOR = 0.72
 SHORT_FACTOR = 1.06
 
+
+def devig_real_capture() -> dict:
+    """真实抓包 1347776 的 31 全表（22 项独立市均 + 9 项竞彩填充）。
+
+    复用 `test_devig_hot_short` 的那一份，避免两处各造一张「真实表」。
+    """
+    import test_devig_hot_short as devig_cases
+
+    return devig_cases.real_capture_pack()
+
+
+def devig_scale_jc(pack: dict, factor: float) -> dict:
+    """竞彩整列乘 `factor`（模拟不同返奖率），市均一列不动。"""
+    import test_devig_hot_short as devig_cases
+
+    return devig_cases._rescale_jc(pack, factor)
+
 SHAPES = [
     {'name': '深盘主让1球', 'lam_h': 2.10, 'lam_a': 0.85, 'ah': -1.0, 'ou': 2.5, 'focus': 'home_win'},
     {'name': '浅盘0/0.25', 'lam_h': 1.35, 'lam_a': 1.20, 'ah': -0.25, 'ou': 2.5, 'focus': 'draw'},
@@ -88,14 +105,39 @@ def _market_for(lam_h: float, lam_a: float) -> dict[str, float]:
 
 
 def _jc_for(market: dict[str, float], hot, short) -> dict[str, float]:
-    """竞彩价：指定项市热（压低）/ 市短（溢价），其余同价。"""
+    """竞彩价：指定项**市热**（市均去水概率更高 ⇒ 竞彩赔率抬高）/ 市短（压低）。
+
+    ## 方向（2026-12-09 起）
+
+    旧口径把「竞彩赔率更低」叫市热（因为原始赔率差为正）。去水口径下反过来：
+    竞彩赔率更低 ⇒ 竞彩隐含概率更高 ⇒ 市均概率更低 ⇒ **市短**。所以这里对
+    市热项把竞彩赔率**抬高**，对市短项**压低**——两档系数也换过来用。
+
+    ## 为什么按概率空间构造
+
+    逐项乘系数会让「其余同价」那批项在归一后整体偏向一侧，凑不出干净的
+    「hot / short / edge」三分。这里用 `devig_fixtures.build` 在概率空间里
+    指定目标比，保证每个指定的项落在指定的一侧、其余项落在边界。
+    """
+    import devig_fixtures
+
     hot_set, short_set = set(hot), set(short)
-    out: dict[str, float] = {}
-    for option in ALL_31:
-        base = market.get(option, 40.0)
-        factor = HOT_FACTOR if option in hot_set else SHORT_FACTOR if option in short_set else 1.0
-        out[option] = round(base * factor, 2)
-    return out
+    edge = [option for option in ALL_31 if option not in hot_set | short_set]
+    # 市均补到 31 项（夹具里 6 项没有独立市均报价，用同一个常数填充；
+    # 它们是**同价填充行**，在 devig 归一里与竞彩同值、不影响其余项的相对比）。
+    filled = {option: market.get(option, 40.0) for option in ALL_31}
+    built = devig_fixtures.build(
+        DeepSeekAnalyzer, list(ALL_31),
+        hot=[o for o in ALL_31 if o in hot_set],
+        short=[o for o in ALL_31 if o in short_set],
+        edge=edge,
+        market=filled,
+    )
+    return {
+        str(row['score']): row['jc_odds_raw']
+        for row in built['rows']
+        if row.get('jc_odds_raw') is not None
+    }
 
 
 def _top15(lam_h: float, lam_a: float) -> list[str]:
@@ -174,9 +216,11 @@ def test_heerenveen_market_odds_reach_the_engine() -> None:
     assert res['raw_rows'] == len(market), res['raw_rows']
 
     diag = DeepSeekAnalyzer.hot_short_diagnostic(res['pack'])
-    assert diag['raw']['hot'] + diag['raw']['short'] > 0, diag['raw']
-    assert diag['raw']['hot'] == len(HEAT6), diag['raw']
-    assert diag['raw']['short'] == len(SHORT2), diag['raw']
+    assert diag['prob']['hot'] + diag['prob']['short'] > 0, diag['prob']
+    # 夹具指定的 6 项市热 / 2 项市短按**去水口径**成立（原始赔率差那一组符号相反，
+    # 它是展示口径：市热项的竞彩赔率被抬高，所以原始差为负）。
+    assert diag['prob']['hot'] == len(HEAT6), diag['prob']
+    assert diag['prob']['short'] == len(SHORT2), diag['prob']
 
     logs = '\n'.join(res['logs'])
     assert '第二刀-市热剿杀] 未启用' not in logs, logs
@@ -229,36 +273,62 @@ def test_five_shapes_do_not_pick_the_same_score() -> None:
 # --------------------------------------------------------------------------- #
 # 3. 市热压倒性多：只钉「读数如实」，不钉结论好看
 # --------------------------------------------------------------------------- #
-def test_hot_dominant_input_is_reported_truthfully_not_dressed_up() -> None:
-    """真实返奖率形状（竞彩整体压低）：市热 22 项 / 市短 0 项。
+def test_hot_dominant_input_is_no_longer_hot_dominant() -> None:
+    """竞彩整列 × 0.65（真实比分盘返奖率水平）：**不再是市热 31 / 市短 0**。
 
-    这是**实测**出来的：竞彩比分盘返奖率约 65%、境外约 90-95%，`diff` 的
-    符号因此被整体水位差盖住。这种输入下引擎必然给出极端首选，**这不是本 PR
-    能修的**（判据属于用户口径，另立一项改成去水概率差）。
+    旧口径下这条输入 31 项全部 `diff > 0`，于是「市热 22 项 / 市短 0 项」、
+    第二刀清空池、安全阀回灌——那正是本单要消灭的病根。
 
-    所以本条只钉一件事：日志如实打出 `市短 0`，不许把「口径没有区分度」
-    说成「这一场市短为空」。**不断言首选好看**。
+    去水口径把两侧各自归一，整列乘 0.65 的主体折价被约掉：剩下的只有**报价
+    两位小数取整**留下的 0.005pp 量级残差。本夹具（市均 25 项 + 6 项填充常
+    数 40.00）实测：市热 5 / 市短 20，不再是「一侧全占、另一侧为 0」。
+    残差本身无法消除（报价就是两位小数），所以这里断言的是**不再是单向压倒**，
+    而不是「恰好 0 / 0」。
     """
     shape = HEERENVEEN
     market = _market_for(shape['lam_h'], shape['lam_a'])
-    # 竞彩 = 市均 × 0.65（真实比分盘返奖率水平）：每一项 diff 都 > 0
     jc = {option: round(market.get(option, 40.0) * 0.65, 2) for option in ALL_31}
     res = _run(shape, market, HEAT6, SHORT2, jc=jc)
 
     diag = DeepSeekAnalyzer.hot_short_diagnostic(res['pack'])
-    assert diag['raw']['short'] == 0, (
-        f'这条输入应当造出「市短 0」，实际 {diag["raw"]}'
-    )
-    assert diag['raw']['hot'] > 0, diag['raw']
+    priced = 31 - diag['prob']['missing']
+    prob_hot = diag['prob']['hot']
+    # 旧口径那一组仍然如实打出「一侧全占」——它是**展示口径**，不是判据。
+    assert diag['raw']['short'] == 0, diag['raw']
+    assert diag['raw']['hot'] == priced, diag['raw']
+    # 判据侧不再是单向压倒：市短有实质数量，市热也没有吃掉全部有价行。
+    assert diag['prob']['short'] > 0, diag['prob']
+    assert prob_hot < priced, diag['prob']
+    text = '\n'.join(DeepSeekAnalyzer.format_hot_short_diagnostic(res['pack']))
+    assert f'去水概率差口径: 市热 {prob_hot} / 市短 {diag["prob"]["short"]}' in text, text
+    assert res['first'], '仍应给出首选（不崩）'
 
-    lines = DeepSeekAnalyzer.format_hot_short_diagnostic(res['pack'])
-    text = '\n'.join(lines)
-    assert '市短 0' in text, text
 
-    logs = '\n'.join(res['logs'])
-    # 池被清空再回灌是这类输入下的**如实**后果，必须留痕，不许静默
-    assert '第二刀-市热安全阀' in logs, logs
-    assert res['first'], '安全阀回灌后仍应给出首选（不崩）'
+def test_payout_scaling_does_not_change_the_engine_facing_lists() -> None:
+    """同一张**真实抓包**的竞彩整列乘 0.65 / 1.00 / 1.54，引擎拿到的名单不变。
+
+    这条是「判据不依赖折价水平」在生产链路（`run_critical_matrix` →
+    `engine_ctx_from_pack`）上的证据，不只是 `split_hot_short` 的函数级断言。
+
+    **必须用真实抓包的 31 行**：本文件那份合成夹具的市均只覆盖 25 项，另外 6 项
+    被填成同一个常数 40.00，整列缩放时这 6 项的比例随之改变——归一后那 6 项
+    会真的换边。那是**夹具**不满足「两侧同一批有价行」这个前提，不是判据失败；
+    真实抓包里这 6 项没有独立市均报价，判据把它们记成 `missing`，不参与归一。
+    """
+    pack = devig_real_capture()
+    seen = []
+    for factor in (0.65, 1.00, 1.54):
+        scaled = devig_scale_jc(pack, factor)
+        built = DeepSeekAnalyzer.engine_ctx_from_pack(
+            scaled, poisson_probs={'1-1': 0.09}, max_exposure_dir='home',
+            hot_score='', defense_focus='draw', ou_line=2.5, over_odds=1.95,
+        )
+        seen.append((
+            tuple(sorted(built['ctx'].get('market_heat_scores') or [])),
+            tuple(sorted(built['ctx'].get('market_short_scores') or [])),
+        ))
+        assert seen[-1][0] and seen[-1][1], seen[-1]
+    assert len(set(seen)) == 1, seen
 
 
 # --------------------------------------------------------------------------- #
@@ -272,18 +342,24 @@ def test_diagnostic_prints_both_yardsticks() -> None:
     assert '去水概率差口径:' in text, text
 
 
-def test_diagnostic_prob_yardstick_uses_normalised_columns() -> None:
-    """去水口径取的是 31 表的 `market` 与 `jc_odds_pct` 两列，不是原始赔率。"""
-    market = _market_for(HEERENVEEN['lam_h'], HEERENVEEN['lam_a'])
-    res = _run(HEERENVEEN, market, HEAT6, SHORT2)
-    diag = DeepSeekAnalyzer.hot_short_diagnostic(res['pack'])
+def test_diagnostic_prob_yardstick_uses_the_devig_probability() -> None:
+    """去水那一组走 `prob_diff`（两侧按同一批有价行归一后的概率差），不是原始赔率。
+
+    用**真实抓包**那张表：`missing` 是 9（不是 0）——那 9 项没有独立市均报价
+    （市场本身取自竞彩），旧实现读 31 表的 `market` / `jc_odds_pct` 两列时
+    对填充行也有值（等于竞彩自身），于是「无独立市均报价」被当成「两家同价」。
+    判据侧只认真正两侧都有报价的行，所以 9 项记 `missing`。
+    """
+    pack = devig_real_capture()
+    diag = DeepSeekAnalyzer.hot_short_diagnostic(pack)
     raw, prob = diag['raw'], diag['prob']
     # 同一张表两把尺子给出不同的分布 —— 若两者相等，说明第二组没真按概率取数
     assert (prob['hot'], prob['short']) != (raw['hot'], raw['short']), diag
-    assert prob['missing'] == 0, diag
-    # 概率差是百分点量级（0.29pp），原始赔率差是赔率量级（3.39 元）：
-    # 两者相差一个数量级以上才说明第二组真按概率取数，而不是把赔率重打一遍。
-    assert abs(prob['hot_median']) < 1 < abs(raw['hot_median']), diag
+    assert prob['missing'] == 9, diag
+    assert prob['hot'] + prob['short'] + prob['edge'] == 22, diag
+    # 概率差是百分点量级（个位数），赔率差是赔率量级：两者相差至少 3 倍。
+    assert 0 < abs(prob['hot_median']) < 10, diag
+    assert abs(raw['hot_median']) > 3 * abs(prob['hot_median']), diag
 
 
 # --------------------------------------------------------------------------- #

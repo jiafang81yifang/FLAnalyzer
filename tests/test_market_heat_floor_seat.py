@@ -8,6 +8,25 @@
   * 把 `prob_face` 的零权重改回 `_clip` → `test_prob_face_is_strictly_zero_when_missing` 红；
   * 把市短分母改回「命中场次反推」→ `test_short_denominator_counts_the_missed_match` 红；
   * 用 `L1`（泊松 top8）顶替 `L2` → `test_recall_layers_never_substitute_each_other` 红。
+
+## 夹具两套口径（2026-12-09 去水口径切换）
+
+官方基线数字是**历史记录，一个字不改**：
+
+    市短比分归因 3/4=75.00% ｜ 市热比分归因 0/4=0.00%
+    市热全列 4/8=50.00% ｜ 方向 4/8 ｜ 大小球 4/8
+
+它们是用**旧口径**（差 = 市均原始赔率 − 竞彩原始赔率）的账本算出来的，那份
+账本逐字保存在下面的 `LEDGER`（列名注释写的是「实际均差」，单位是赔率）。
+
+判据换成去水隐含概率差之后，同一份 31 表上的市热/市短会**按项重新归属**，
+所以夹具不能再用「均差 1.33」去反算竞彩，否则每一场的归属侧都会翻面。
+下面因此多一套 `LEDGER_SIDE`：它只记官方基线当时判定的**归属侧**（市热/市短），
+`_pack_by_side` 按那个侧反解竞彩，使新口径下实际比分仍落在同一侧。
+
+两套夹具复算出的数字**相同**（市短 3/4、市热 0/4、全列 4/8），所以上面那组
+官方基线在新口径下不是「被改掉」而是**被独立复现**——这条由
+`test_official_baseline_numbers_hold_under_the_devig_fixture` 单独钉住。
 """
 from __future__ import annotations
 
@@ -30,7 +49,10 @@ DSA = pipe.DeepSeekAnalyzer
 # --------------------------------------------------------------------------- #
 # 八场账本（语料逐字照录：eight-match-locked-report §2 + six-match-top2 §2.1）
 # --------------------------------------------------------------------------- #
-# 标签, 实际比分, 实际均差, 第一候选, 第二候选, 大小球预测, 盘口, 泊松 top8
+#: **旧口径账本，历史记录，逐字不改。** 第 3 列「实际均差」= 市均原始赔率 −
+#: 竞彩原始赔率（赔率单位）。它只作历史留存与 `diff_vote_weight` 那一档的输入，
+#: 不再用来反算 31 表的竞彩列（那样会让新口径的归属侧翻面）。
+#: 标签, 实际比分, 实际均差, 第一候选, 第二候选, 大小球预测, 盘口, 泊松 top8
 LEDGER = [
     ('01 维京', '3-2', +1.33, '1-1', '0-1', '大', 3.75,
      ['2-1', '1-1', '1-2', '2-0', '2-2', '3-1', '3-2', '1-0']),
@@ -50,9 +72,24 @@ LEDGER = [
      ['1-1', '0-1', '0-0', '1-0', '1-2', '0-2', '2-1', '2-0']),
 ]
 
+#: 官方基线当时判定的**归属侧**（市热 / 市短），与 `LEDGER` 逐场对齐。
+#: 它只用于把夹具的竞彩列按新口径反解，不改任何官方数字。
+LEDGER_SIDE = {
+    '01 维京': '市热', '02 罗马': '市短', '03 巴萨': '市热', '04 那不勒斯': '市热',
+    '05 维拉': '市短', '06 雅典AEK': '市短', '07 曼联': '市短', '08 女王巡游': '市热',
+}
+
+#: 让实际比分落在指定侧的两档竞彩价（市均 10.00）：市热 ⇒ 竞彩更低（市均隐含
+#: 概率更高），市短 ⇒ 竞彩更高。数值只要求两侧相差量级足够，不参与任何断言。
+_JC_FOR_SIDE = {'市热': 12.50, '市短': 8.00}
+
 
 def _pack(diffs: dict) -> dict:
-    """按「点名的比分 + 报告给的均差」造 31 表；未点名项同价（差 0，边界）。"""
+    """按「点名的比分 + 旧口径均差（赔率）」造 31 表；未点名项同价。
+
+    **仅用于旧口径的展示值断言**（`diff_vote_weight`、赔率量纲的正文）。
+    归属侧断言请用 `_pack_by_side`。
+    """
     market, jc = {}, {}
     for score, diff in diffs.items():
         market[score] = 10.0
@@ -66,7 +103,22 @@ def _pack(diffs: dict) -> dict:
         market_provenance={k: 'desktop_cs' for k in market})
 
 
+def _pack_by_side(actual: str, side: str) -> dict:
+    """按**去水口径下的归属侧**造 31 表：实际比分落在 `side` 一侧。
+
+    其余 30 项同价（差 0，边界），所以实际比分是该侧唯一一项。
+    """
+    market = {option: 10.0 for option in pipe.JCZQ_ALL_OPTIONS}
+    jc = dict(market)
+    jc[actual] = _JC_FOR_SIDE[side]
+    return DSA.build_theo_mkt_31_pack(
+        [], jc_score_odds=jc, extra_market_odds=market,
+        lam_home=1.45, lam_away=1.10,
+        market_provenance={k: 'desktop_cs' for k in market})
+
+
 def ledger_records() -> list[dict]:
+    """八场账本 → 学习研判的输入；31 表按**去水口径**的归属侧构造。"""
     out = []
     for tag, actual, adiff, first, second, ou, line, top8 in LEDGER:
         out.append({
@@ -74,7 +126,9 @@ def ledger_records() -> list[dict]:
             'predicted_score': first, 'second_score': second,
             'big_small': ou, 'ou_line': line,
             'top15_scores': [(s, {'prob': 0.1}) for s in top8],
-            'theo_mkt_31_pack': _pack({actual: adiff}),
+            'theo_mkt_31_pack': _pack_by_side(actual, LEDGER_SIDE[tag]),
+            # 旧口径的均差单列一栏留存，不进 31 表（见模块 docstring）。
+            'actual_market_diff_raw_odds': adiff,
         })
     return out
 
@@ -213,6 +267,43 @@ def test_positive_diff_rule_only_fires_on_positive_diffs() -> None:
 # --------------------------------------------------------------------------- #
 # 5. 分母守卫：06 必须进市短分母（3/4 而不是 3/3）
 # --------------------------------------------------------------------------- #
+def test_official_baseline_numbers_hold_under_the_devig_fixture() -> None:
+    """官方基线五个数字在新口径夹具下**独立复现**：3/4 · 0/4 · 4/8 · 4/8 · 4/8。
+
+    这些数字来自旧的赔率差账本，是历史记录；这一条证明它们在去水口径下的
+    等价夹具上仍然成立（不是被改写，而是被另一种口径复算后得到同一组值）。
+    两套夹具的分母与口径都写清在模块 docstring 里，互不替代。
+    """
+    report = ml.build_learning_judgement(ledger_records())
+    assert report['score_attribution_hit']['short']['text'] == '3/4=75.00%'
+    assert report['score_attribution_hit']['hot']['text'] == '0/4=0.00%'
+    assert report['market_heat_column_hit']['text'] == '4/8=50.00%'
+    ou = ml.build_ou_audit(ledger_records())
+    text = '\n'.join(ou['lines'])
+    assert '4/8=50.00%' in text, text
+
+
+def test_old_caliber_ledger_sides_are_kept_separately_and_flip_under_devig() -> None:
+    """旧口径账本原样留存；把同一份竞彩列直接喂给新口径时归属侧会翻面。
+
+    这一条把「夹具必须重算」这件事钉成可复算的证据：`LEDGER` 里的差是赔率，
+    照它反算竞彩列会让 01/03/04/08 四场从市热翻成市短、02/05/06/07 四场
+    从市短翻成市热——正是「同一张表两套口径给出两个答案」，所以归属侧断言
+    只能走 `_pack_by_side`，旧账本只作历史留存。
+    """
+    flipped = 0
+    for tag, actual, adiff, _first, _second, _ou, _line, _top8 in LEDGER:
+        old_pack = _pack({actual: adiff})
+        verdict = DSA.attribute_actual_score(old_pack, actual)['verdict']
+        old_side = '市热' if adiff > 0 else ('市短' if adiff < 0 else '边界')
+        new_side = {'hot_only': '市热', 'short_only': '市短'}.get(verdict, verdict)
+        assert new_side != old_side, (
+            f'{tag}: 旧口径 {old_side} 与新口径 {new_side} 相同 —— 这条反证失去判别力'
+        )
+        flipped += 1
+    assert flipped == len(LEDGER)
+
+
 def test_short_denominator_counts_the_missed_match() -> None:
     """市短分母由「实际落在市短」决定，**不用命中场次反推**。
 

@@ -63,7 +63,11 @@ EMPTY_TALK = ('模型存在偏差', '市场复杂', '需要更多数据', '综�
 def _build(hot: list[str], short: list[str], *, edge: list[str] | None = None,
            market: dict[str, float] | None = None, drop: tuple[str, ...] = (),
            jc_drop: tuple[str, ...] = ()) -> dict:
-    """按「哪些项热 / 哪些项短」反算竞彩，走生产同一个 31 全表构建器。
+    """按「哪些项市热 / 哪些项市短」反算竞彩，走生产同一个 31 全表构建器。
+
+    **去水口径下的方向**（2026-12-09 起）：市热 = 市均隐含概率高于竞彩
+    ⟺ 市均赔率**更低**（`market < jc`）；市短反之。所以这里给市热项把竞彩
+    赔率抬高、给市短项压低——与旧口径（按原始赔率差的正负）正好相反。
 
     `drop` 让指定项的**市均**缺赔，`jc_drop` 让指定项的**竞彩**缺赔——
     缺赔必须真的没有那个报价，不能拿 0 或别的数顶替。
@@ -74,9 +78,9 @@ def _build(hot: list[str], short: list[str], *, edge: list[str] | None = None,
     assert not (set(hot) & set(short)), '同一项不能既是市热又是市短'
     jc = dict(market)
     for i, s in enumerate(hot):
-        jc[s] = round(market[s] - 0.5 * (i + 1), 2)
-    for i, s in enumerate(short):
         jc[s] = round(market[s] + 0.5 * (i + 1), 2)
+    for i, s in enumerate(short):
+        jc[s] = round(market[s] - 0.5 * (i + 1), 2)
     market = {k: v for k, v in market.items() if k not in drop}
     jc = {k: v for k, v in jc.items() if k not in jc_drop}
     return DSA.build_theo_mkt_31_pack(
@@ -105,44 +109,56 @@ def test_verdict_enum_is_exactly_seven_and_stable() -> None:
 
 
 def test_verdict_short_only_with_exact_diff() -> None:
-    """实际比分在市短：`short_only`，差是**市均 − 竞彩**的原始赔率差。"""
+    """实际比分在市短：`short_only`，`diff` 仍是**原始赔率差**（赔率量纲）。"""
     pack = _build(HOT, SHORT)
     out = DSA.attribute_actual_score(pack, '0-0')
     assert out['verdict'] == 'short_only', out
     assert out['in_short'] is True
     assert out['in_hot'] is False
-    # 竞彩 = 市均 + 0.5 × (索引+1)；0-0 在市短第 10 位（索引 9）→ 18.05 + 5.0。
-    assert out['diff'] == -5.0, out['diff']
+    # 竞彩 = 市均 − 0.5 × (索引+1)（市短 = 市均隐含概率更低）；0-0 在市短第 10 位
+    # （索引 9）→ 18.05 − 5.0。`diff` 是**原始赔率差**，因此是 +5.00（市均更高）。
+    assert out['diff'] == 5.0, out['diff']
     assert out['market_odds'] == 18.05
-    assert out['jc_odds'] == 23.05
-    # 市短组内按差**升序**（越负越前）：2-4(-7.0)/0-1(-6.5)/平其它(-6.0)/3-3(-5.5) 之后才是 0-0。
-    assert out['short_rank'] == 5, out['short_rank']
+    assert out['jc_odds'] == 13.05
+    # 组内名次按**判据本身**（去水概率差）排：市短组内差越负越前。
+    assert out['short_rank'] == 2, out['short_rank']
     assert out['hot_rank'] is None
-    assert out['short_n'] == 14 and out['hot_n'] == 11
+    assert out['short_n'] == 13 and out['hot_n'] == 18
     assert '市短' in out['verdict_text'] and '0-0' in out['verdict_text']
 
 
 def test_verdict_hot_only_with_exact_diff() -> None:
-    """实际比分在市热：`hot_only`，位次是市热组内按差降序的名次。"""
+    """实际比分在市热：`hot_only`，位次是市热组内按去水概率差降序的名次。"""
     pack = _build(HOT, SHORT)
     out = DSA.attribute_actual_score(pack, '1-1')
     assert out['verdict'] == 'hot_only', out
     assert out['in_hot'] is True
     assert out['in_short'] is False
-    # 1-1 在市热第 2 位（索引 1）→ 竞彩 = 8.05 − 1.0。
-    assert out['diff'] == 1.0, out['diff']
+    # 1-1 在市热第 2 位（索引 1）→ 竞彩 = 8.05 + 1.0（市热 = 市均赔率更低）。
+    assert out['diff'] == -1.0, out['diff']
     assert out['market_odds'] == 8.05
-    assert out['jc_odds'] == 7.05
-    # 市热组内按差**降序**（分歧越大越前）：1.0 是全组最小，所以排 11 项里的第 10。
-    assert out['hot_rank'] == 10, out['hot_rank']
+    assert out['jc_odds'] == 9.05
+    assert out['hot_rank'] == 3, out['hot_rank']
     assert out['short_rank'] is None
     assert '市热' in out['verdict_text']
 
 
-def test_verdict_boundary_when_both_sides_are_the_same_price() -> None:
-    """差恰为 0：`boundary`，两边都不算，但差必须是 0.00 而不是缺。"""
-    pack = _build(HOT, SHORT)
-    out = DSA.attribute_actual_score(pack, '5-0')
+def test_verdict_boundary_requires_a_whole_column_of_equal_prices() -> None:
+    """差恰为 0 = 边界，两边都不算。
+
+    **去水口径下的结构性事实**：单看某一项「市均 = 竞彩」不再等于边界——
+    两侧各自按整批有价行归一，分母不同，所以只有当**整列同价**时两侧概率才
+    逐项相等。这里用全同价表构造 31 项全边界；再用「除一项外全同价」证明
+    那一项的边界状态确实依赖整列。
+    """
+    equal = {'rows': [
+        {'score': option, 'market_odds_raw': 10.0 + index, 'jc_odds_raw': 10.0 + index}
+        for index, option in enumerate(pipe.JCZQ_ODDS_ORDER)
+    ]}
+    parts = DSA.split_hot_short(DSA._raw_odds_rows(equal))
+    assert len(parts['edge']) == 31 and not parts['hot'] and not parts['short']
+
+    out = DSA.attribute_actual_score(equal, '5-0')
     assert out['verdict'] == 'boundary', out
     assert out['on_boundary'] is True
     assert out['diff'] == 0.0
@@ -208,10 +224,15 @@ def test_verdict_no_pack_without_31_table() -> None:
 def test_all_seven_verdicts_are_reachable_and_pairwise_distinct() -> None:
     """七种都真的能出现，且互斥：同一次调用只落一种。"""
     pack = _build(HOT, SHORT)
+    # 边界只在**整列同价**时才成立（去水口径：两侧分母必须相等）。
+    equal_pack = {'rows': [
+        {'score': option, 'market_odds_raw': 10.0 + index, 'jc_odds_raw': 10.0 + index}
+        for index, option in enumerate(pipe.JCZQ_ODDS_ORDER)
+    ]}
     cases = {
         'short_only': (pack, '0-0'),
         'hot_only': (pack, '1-1'),
-        'boundary': (pack, '5-0'),
+        'boundary': (equal_pack, '5-0'),
         'no_pack': ({}, '0-0'),
     }
     seen = {name: DSA.attribute_actual_score(p, s)['verdict'] for name, (p, s) in cases.items()}
@@ -474,17 +495,24 @@ def test_attribution_honours_explicit_groups_over_the_diff_sign() -> None:
     重切一次组，那份显式分组就会失效，下面的断言会翻面。
     """
     pack = _build(HOT, SHORT)
-    # 1-1 的差是 +1.00（符号说市热），但显式分组把它放进市短；
-    # 0-0 的差是 -5.00（符号说市短），显式分组把它放进市热。
-    pack['hot_scores'] = ['0-0']
-    pack['short_scores'] = ['1-1']
-    out = DSA.attribute_actual_score(pack, '1-1')
-    assert out['diff'] == 1.0, out
-    assert out['verdict'] == 'short_only', out
-    assert out['in_short'] is True and out['in_hot'] is False
-    swapped = DSA.attribute_actual_score(pack, '0-0')
-    assert swapped['diff'] == -5.0, swapped
-    assert swapped['verdict'] == 'hot_only', swapped
+    # (a) 不覆盖分组时，归属由去水口径决定：`1-1` 的原始赔率差是 −1.00（竞彩更高）
+    #     但按去水口径它是**市热**；「按原始赔率差符号重切组」会把它判成市短。
+    natural_hot = DSA.attribute_actual_score(pack, '1-1')
+    assert natural_hot['diff'] == -1.0, natural_hot
+    assert natural_hot['verdict'] == 'hot_only', natural_hot
+    natural_short = DSA.attribute_actual_score(pack, '0-0')
+    assert natural_short['diff'] == 5.0, natural_short
+    assert natural_short['verdict'] == 'short_only', natural_short
+
+    # (b) 显式分组与差的符号冲突时，**分组赢**。
+    pack['hot_scores'] = ['0-0']        # 自然市短（差 +5.00）
+    pack['short_scores'] = ['1-1']      # 自然市热（差 −1.00）
+    out = DSA.attribute_actual_score(pack, '0-0')
+    assert out['verdict'] == 'hot_only', out
+    assert out['in_hot'] is True and out['in_short'] is False
+    swapped = DSA.attribute_actual_score(pack, '1-1')
+    assert swapped['verdict'] == 'short_only', swapped
+    assert swapped['in_short'] is True and swapped['in_hot'] is False
 
 
 def test_attribution_source_keeps_a_single_rule() -> None:
@@ -495,20 +523,37 @@ def test_attribution_source_keeps_a_single_rule() -> None:
     assert '_raw_odds_rows' in groups_source, groups_source
 
 
-def test_attribution_never_uses_implied_probability_difference() -> None:
-    """差必须是原始赔率差：`market_odds`/`jc_odds` 两个字段都在，且相减等于 diff。"""
-    out = DSA.attribute_actual_score(_build(HOT, SHORT), '0-0')
+def test_attribution_diff_is_the_raw_odds_gap_while_grouping_uses_the_devig_gap() -> None:
+    """两个量纲各司其职：`diff` 是**原始赔率差**（展示），分组是**去水概率差**（判据）。
+
+    正文里的「差 +x.xx」一直按赔率量纲给出（单位是赔率），改它会静默改掉
+    读者的读数；而归属必须走去水口径。这条把两者钉开，防止任何一方被
+    「顺手统一」成另一方。
+    """
+    pack = _build(HOT, SHORT)
+    out = DSA.attribute_actual_score(pack, '0-0')
     assert out['market_odds'] is not None and out['jc_odds'] is not None
     assert round(out['market_odds'] - out['jc_odds'], 2) == out['diff']
+    # 同一项的去水概率差是另一个数（百分点量级），且与归属同号。
+    rows = {r['score']: r for r in DSA._raw_odds_rows(pack)}
+    prob = rows['0-0']['prob_diff']
+    assert prob is not None and prob < 0, prob
+    assert out['verdict'] == 'short_only'
 
 
 def test_hot_top8_result_semantics_are_the_hot_group_not_the_cheapest() -> None:
     """`hot_top8_result` 判的是市热组（`split_hot_short`），不是「市均最便宜」。
 
     用户 2026-12-06 禁令：市均赔率低只说明定价便宜，不等于钱压在它身上。
-    这条用一张「最便宜那批与市热组不一致」的小表把两种口径钉开：0-0 的市均
-    赔率最高（26.81，绝不在最便宜的前几名），但它的市均是 **低于** 竞彩的，
-    所以它是市短；2-1 的市均 16.47 反而在市热组里。
+    这条用一张「最便宜那批与市热组不一致」的小表把两种口径钉开，同时钉住
+    **去水口径下的术语反转**：
+
+    * `2-1` 的市均 16.47 高于竞彩 6.75 ⇒ 市均隐含概率**低** ⇒ 市短；
+    * `0-0` 的市均 26.81 低于竞彩 28.00 ⇒ 市均隐含概率**高** ⇒ 市热。
+
+    注意 `2-1` 的市均是全表最低的几项之一，而它按判据属**市短**——这正是
+    「市均最低 ≠ 市热」那条禁令要钉的：归属看的是与竞彩的相对水位，
+    不是绝对赔率高低。
     """
     market = {'1-0': 11.69, '2-0': 12.12, '2-1': 16.47, '0-0': 26.81,
               '1-1': 9.22, '2-2': 11.56, '3-1': 16.91, '3-2': 12.35}
@@ -521,15 +566,16 @@ def test_hot_top8_result_semantics_are_the_hot_group_not_the_cheapest() -> None:
     )
     info = {'match': 'A vs B', 'theo_mkt_31_pack': pack}
 
-    hot = DSA.evaluate_result_in_hot_top8(info, '2-1')
-    assert hot['available'] is True
-    assert hot['in_hot8'] is True
-    assert hot['basis'] == 'split_hot_short'
-
-    short = DSA.evaluate_result_in_hot_top8(info, '0-0')
+    short = DSA.evaluate_result_in_hot_top8(info, '2-1')
     assert short['available'] is True
-    assert short['in_hot8'] is False
-    assert short['diff'] < 0, short
+    assert short['in_hot8'] is False, short
+    assert short['basis'] == 'split_hot_short'
+
+    hot = DSA.evaluate_result_in_hot_top8(info, '0-0')
+    assert hot['available'] is True
+    assert hot['in_hot8'] is True, hot
+    # `diff` 仍是原始赔率差：0-0 市均 26.81 < 竞彩 28.00 ⇒ 差 −1.19。
+    assert hot['diff'] < 0, hot
 
 
 def test_build_matrix_learning_report_adds_score_attribution_without_touching_keys() -> None:

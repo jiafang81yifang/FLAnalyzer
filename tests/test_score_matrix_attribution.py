@@ -310,23 +310,47 @@ def _pack_with(market: dict[str, float | None], jc: float = 12.0) -> dict:
 def test_catalog_ownership_is_not_the_odds_diff_caliber() -> None:
     """同一份 31 表：固定目录归属与 `split_hot_short` 的分组**必然不同**。
 
-    构造：市均全部低于竞彩（`diff` 全负）→ 盘口差口径下 31 项全部是市短；
-    但固定目录口径下前 8 里仍有市热项。两个答案都对，各自回答不同的问题——
-    报告必须分名写 `固定矩阵归属=` 与 `盘口差归属=`。
-    """
-    pack = _pack_with({score: 8.0 for score in sm.THIRTY_ONE_SCORES})
-    parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
-    assert len(parts['short']) == 31
-    assert parts['hot'] == []
+    ## 构造（2026-12-09 去水口径后重写）
 
-    ranked = [(score, {}) for score in ('1-0', '2-0', '2-1', '3-0', '3-2', '2-2', '3-3', '1-2')]
+    旧写法是「市均全部 8.00、竞彩全部 12.00 ⇒ 旧口径 31 项全市短」。去水口径下
+    这个构造**恒为 31 项全边界**（两侧同值 ⇒ 归一后概率逐位相等），「31 全短」
+    在数学上不可达（逐项概率差求和恒为 0）。改用两侧都有的构造：
+
+    * 判据侧取 8 项市热（**刻意选成与固定目录前 8 完全不重叠**的那 8 项）；
+    * 其余 23 项做成市短。
+
+    于是两个口径给出**不同**的分组（目录说「前 8 是市热矩阵成员」，判据说
+    「8 项市热 / 23 项市短」），两个答案都对、各自回答不同问题——报告必须分名
+    写 `固定矩阵归属=` 与 `盘口差归属=`。断言强度未降：仍要求两个口径给出
+    不同分组，且要求盘口差那一半与判据逐项一致。
+    """
+    ranked_scores = ['1-0', '2-0', '2-1', '3-0', '3-2', '2-2', '3-3', '1-2']
+    # 判据市热选「固定目录前 8 之外」的 8 项：两个口径因此不仅项数不同、
+    # **成员也完全不同**，这正是本用例要钉的「两把尺子」。
+    criterion_hot = ['0-5', '1-5', '2-5', '5-0', '5-1', '5-2', '胜其它', '负其它']
+    rest = [s for s in sm.THIRTY_ONE_SCORES if s not in set(criterion_hot)]
+    market = {s: round(6.0 + 0.37 * i, 4) for i, s in enumerate(sm.THIRTY_ONE_SCORES)}
+    import devig_fixtures
+
+    pack = devig_fixtures.build(
+        DSA, list(sm.THIRTY_ONE_SCORES),
+        hot=criterion_hot, short=rest, market=market,
+    )
+    parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
+    assert len(parts['hot']) == 8
+    assert len(parts['short']) == 23
+    assert {str(r['score']) for r in parts['hot']} == set(criterion_hot)
+    # 两个口径的成员完全不重叠 —— 这就是「必须分名」的证据。
+    assert not ({str(r['score']) for r in parts['hot']} & set(ranked_scores))
+
+    ranked = [(score, {}) for score in ranked_scores]
     ranked += [(score, {}) for score in ('0-0', '1-1', '0-1', '0-2', '1-4', '2-4', '4-0')]
     dual = DSA.build_system_ml_dual_matrix_pack({'theo_mkt_31_pack': pack, 'top15_scores': ranked})
     assert dual['available'] is True
     # 前 8 全是市热矩阵成员（1-0/2-0/2-1/3-0/3-2/2-2/3-3/1-2），目录归属写市热。
     assert dual['top8_dominant'] == '市热8项'
-    # 盘口差归属那一半必须是 31 项市短、0 项市热。
-    assert '盘口差归属=本场市短31项/市热0项' in dual['short_vs_hot']
+    # 两个口径分名写，且盘口差那一半与判据逐项一致。
+    assert '盘口差归属=本场市短23项/市热8项' in dual['short_vs_hot']
     assert '固定矩阵归属=前8市短0项/市热8项/缺赔0项' in dual['short_vs_hot']
 
 

@@ -63,20 +63,69 @@ MARKET: dict[str, float] = {
 def _pack(hot: list[str], short: list[str], edge: list[str] | None = None,
           market: dict[str, float] | None = None,
           hot_step: float = 1.0, short_step: float = 1.0) -> dict:
-    """按「哪些项热 / 哪些项短」反算竞彩，走生产同一个 31 全表构建器。
+    """按「哪些项市热 / 哪些项市短 / 哪些项边界」精确构造 31 全表。
 
-    `hot_step` / `short_step` 让同一组内的差**不相等**，否则组内排序断言
-    （降序/升序）会因为所有差都一样而没有区分力 —— 实测踩过。
+    ## 为什么不能「市热项乘 0.9、其余不动」
+
+    判据是**去水隐含概率差**：两侧各自按整批有价行归一。只要有任何一项被扰动，
+    两个总量就不再相等，那些「不动」的项也会整体偏向**同一侧**——于是市热/市短
+    只能落在某一侧，凑不出「其余都是边界」。
+
+    正确做法是在**概率空间**里指定目标比：设市均侧概率 `p`、竞彩侧概率 `q`，
+    令 `q_i = p_i · w_i / Z`（`Z = Σ p_i·w_i`）。于是
+
+      * `w_i < Z` ⇒ `p_i > q_i` ⇒ 市热；
+      * `w_i > Z` ⇒ `p_i < q_i` ⇒ 市短；
+      * `w_i = Z` ⇒ 两侧概率相等 ⇒ **边界**（精确成立，不是近似）。
+
+    `Z` 由 `Z = (W_hot·P_hot + W_short·P_short) / (1 − P_edge)` 反解（`P_*` 是各组的
+    概率质量）。`hot_step` / `short_step` 在组内给不同 `w_i`，让组内差互不相等，
+    排序断言才有区分力。
     """
     market = dict(market or MARKET)
     edge = list(edge if edge is not None else SAMPLE_EDGE)
     assert set(hot) | set(short) | set(edge) == set(market), '夹具必须覆盖全部 31 项'
     assert not (set(hot) & set(short)), '同一项不能既是市热又是市短'
-    jc = dict(market)
-    for i, s in enumerate(hot):
-        jc[s] = round(market[s] - hot_step * (i + 1), 2)
-    for i, s in enumerate(short):
-        jc[s] = round(market[s] + short_step * (i + 1), 2)
+    assert not (set(hot) & set(edge)) and not (set(short) & set(edge)), '边界项不能与两侧重叠'
+
+    p = {score: 1.0 / odd for score, odd in market.items()}
+    total = sum(p.values())
+    p = {score: value / total for score, value in p.items()}
+
+    w_hot = 1.0 - 0.04 * hot_step
+    w_short = 1.0 + 0.04 * short_step
+    # 组内拉开：每项按自己的序号微调，幅度远小于「组间差」（0.04）。
+    weights: dict[str, float] = {}
+    for index, score in enumerate(hot):
+        weights[score] = w_hot - 0.001 * index
+    for index, score in enumerate(short):
+        weights[score] = w_short + 0.001 * index
+    mass_hot = sum(p[s] for s in hot)
+    mass_short = sum(p[s] for s in short)
+    mass_edge = sum(p[s] for s in edge)
+    if not mass_hot and not mass_short:
+        # 全是边界项：两侧权重都取同一个值，竞彩与市均逐项同价。
+        return DSA.build_theo_mkt_31_pack(
+            [], jc_score_odds=dict(market), extra_market_odds=market,
+            lam_home=1.45, lam_away=1.10,
+            market_provenance={k: 'desktop_cs' for k in market},
+        )
+    assert mass_edge < 1.0, '边界项不能吃掉全部概率质量'
+    # `z = Σ p_i·w_i`（把边界项的权重也取成 z），解出
+    #   z·(1 − mass_edge) = Σ_hot p·w + Σ_short p·w ⇒ z = 前两项和 / (1 − mass_edge)。
+    # 用**实际逐项权重**求和，不能用标称的 `w_hot` / `w_short`——组内步长会让两者
+    # 差出 0.001·n，归一化后正好把边界项推离 0 位。
+    weighted_hot = sum(p[s] * weights[s] for s in hot)
+    weighted_short = sum(p[s] * weights[s] for s in short)
+    z = (weighted_hot + weighted_short) / (1.0 - mass_edge)
+    for score in edge:
+        weights[score] = z
+
+    q = {score: p[score] * weights[score] / z for score in market}
+    assert abs(sum(q.values()) - 1.0) < 1e-12, sum(q.values())
+    # **不取整**：边界项要求 `1/jc` 与 `1/market` 归一后逐位相等，任何取整都会留下
+    # 1e-7 量级的相对误差，正好越过 `_DIFF_EPS`（1e-9）被判成有方向。
+    jc = {score: 1.0 / value for score, value in q.items()}
     return DSA.build_theo_mkt_31_pack(
         [], jc_score_odds=jc, extra_market_odds=market,
         lam_home=1.45, lam_away=1.10,
@@ -137,8 +186,24 @@ def test_existing_heat_and_short_sections_are_untouched() -> None:
 # --------------------------------------------------------------------------- #
 def test_sample_counts_match_verbatim() -> None:
     lines = _lines(_sample_pack())
-    assert _field(lines, '市热(11)') == '市热(11)：胜1 平2 负8｜头向【负】（8/11）', lines
-    assert _field(lines, '市短(14)') == '市短(14)：胜9 平3 负2｜头向【胜】（9/14）', lines
+    hot_line = _field(lines, '市热(11)')
+    assert hot_line.startswith('市热(11)：胜1 平2 负8｜头向【负】（8/11）'), lines
+    short_line = _field(lines, '市短(14)')
+    assert short_line.startswith('市短(14)：胜9 平3 负2｜头向【胜】（9/14）'), lines
+
+
+def test_hot_line_carries_the_devig_caliber_once() -> None:
+    """口径说明必须在市热那一行出现**一次**，且是全仓唯一的那一句常量。
+
+    用户术语固定要求：市热 = 市均去水概率高于竞彩，市短 = 反之。一行内写完，
+    不逐格重复（表格里每格再印一遍就是同一句话出现 31 次）。
+    """
+    lines = _lines(_sample_pack())
+    hot_line = _field(lines, '市热(')
+    assert DSA.HOT_SHORT_CALIBER in hot_line, hot_line
+    text = '\n'.join(lines)
+    assert text.count(DSA.HOT_SHORT_CALIBER) == 1, text
+    assert '去水概率' in DSA.HOT_SHORT_CALIBER
 
 
 def test_sample_score_lists_match_as_sets() -> None:
@@ -177,14 +242,22 @@ def test_edge_items_are_counted_on_neither_side() -> None:
 
 
 def test_hot_and_short_are_complementary_and_disjoint() -> None:
+    """市热、市短、边界三者互斥且并集 = 有价行（判据是去水概率差）。
+
+    **不能拿原始赔率差 `diff` 当「非零」的分母**：去水口径下两侧各自归一，
+    `1/jc` 与 `1/market` 相等的项其 `diff` 未必为 0（归一因子不同），
+    所以「有价且非边界」必须按 `prob_diff` 判。
+    """
     rows = DSA._raw_odds_rows(_sample_pack())
     parts = DSA.split_hot_short(rows)
     hot = {r['score'] for r in parts['hot']}
     short = {r['score'] for r in parts['short']}
-    nonzero = {r['score'] for r in rows if r['diff'] not in (None, 0.0)}
+    edge = {r['score'] for r in parts['edge']}
+    priced = {r['score'] for r in rows if r['prob_diff'] is not None}
     assert not (hot & short)
-    assert hot | short == nonzero
-    assert len(nonzero) == 25
+    assert not (hot & edge) and not (short & edge)
+    assert hot | short | edge == priced
+    assert len(hot) + len(short) + len(edge) == 31
 
 
 def test_differences_are_real_set_operations() -> None:

@@ -54,11 +54,24 @@ HEERENVEEN_ROWS: tuple[tuple[str, float, float], ...] = (
     ('负其它', 50.00, 50.00),
 )
 
-#: 用户复盘读出的两组：市热 11 项 / 市短 14 项 / 边界 6 项。
+#: 用户复盘读出的两组（**旧口径**：市热 = 市均原始赔率高于竞彩）。历史记录，不改。
 HEERENVEEN_HOT = frozenset({
     '2-0', '2-1', '3-1', '3-2', '4-2', '5-1', '5-2', '2-2', '平其它', '1-2', '1-3',
 })
 HEERENVEEN_EDGE = frozenset({'5-0', '胜其它', '0-5', '1-5', '2-5', '负其它'})
+
+#: 同一张表在**去水口径**下的两组（2026-12-09 起判据换成隐含概率差）。
+#: 与上面那两组**恰好互补**——这是判据换了，不是数错了：市均赔率高 ⇒ 市均
+#: 隐含概率低 ⇒ 市短。旧口径 11 项市热 / 14 项市短 / 6 项边界，新口径
+#: 23 项市热 / 8 项市短 / 0 项边界。
+HEERENVEEN_HOT_DEVIG = frozenset({
+    '1-0', '3-0', '3-2', '4-0', '4-1', '5-0', '5-1', '胜其它', '0-0', '1-1',
+    '2-2', '3-3', '0-1', '0-2', '0-3', '0-4', '0-5', '1-4', '1-5', '2-3',
+    '2-4', '2-5', '负其它',
+})
+HEERENVEEN_SHORT_DEVIG = frozenset({
+    '2-0', '2-1', '3-1', '4-2', '5-2', '平其它', '1-2', '1-3',
+})
 
 
 def _heerenveen_pack() -> dict:
@@ -75,42 +88,15 @@ def _heerenveen_pack() -> dict:
 # --------------------------------------------------------------------------- #
 # 1. 005 真实样本：2-1 必须在市热（11 项里第 6 位）
 # --------------------------------------------------------------------------- #
-def test_heerenveen_2_1_is_in_the_hot_group_not_merely_cheap() -> None:
-    """005 实际比分 2-1（市均 16.47）必须判「在市热」，且位次是手抄的 6。
+def test_a_score_in_the_hot_group_but_not_the_cheapest_is_still_judged_hot() -> None:
+    """市热组的成员**不许**由「市均最便宜」决定：`0-0` 不在最便宜前 8，却在市热组。
 
-    旧口径「市均最低前 8」把它判否——因为它的市均 16.47 排不进最便宜的前 8
-    （最便宜的前 8 是 1-1 9.22 / 2-2 11.56 / 1-0 11.69 / 3-0 12.06 /
-    2-0 12.12 / 3-2 12.35 / 4-1 13.59 / 胜其它 15.00）。这一条就是把两种
-    答案钉死成一种：问 `split_hot_short`，不问「最便宜」。
-    """
-    pack = _heerenveen_pack()
-    out = DSA.evaluate_result_in_hot_top8({'theo_mkt_31_pack': pack}, '2:1')
+    旧口径用 005 的 `2-1` 做这个锚点（当时它在 11 项市热里排第 6）。判据换成
+    去水口径后 `2-1` 归**市短**（市均 16.47 相对竞彩 6.75 概率更低），所以锚点
+    换成同一张表上的 `0-0`：市均 26.81，绝对赔率排在第 13 位，**绝不在最便宜的
+    前 8**，而它的市均低于竞彩 28.00 ⇒ 市均隐含概率更高 ⇒ 在市热组里。
 
-    assert out['available'] is True
-    assert out['in_hot8'] is True
-    assert out['rank'] == 6
-    assert out['actual_score'] == '2-1'
-    assert out['diff'] == 9.72
-    assert out['basis'] == 'split_hot_short'
-
-
-def test_heerenveen_hot_group_matches_the_review_reading() -> None:
-    """市热组的成员与项数必须与复盘逐项一致（11 项，不是「最便宜的前 8」）。"""
-    pack = _heerenveen_pack()
-    rows = DSA._raw_odds_rows(pack)
-    parts = DSA.split_hot_short(rows)
-
-    assert {str(r['score']) for r in parts['hot']} == set(HEERENVEEN_HOT)
-    assert len(parts['hot']) == 11
-    # 边界 6 项（差恰为 0）两边都不算。
-    assert {str(r['score']) for r in parts['edge']} == set(HEERENVEEN_EDGE)
-
-
-def test_heerenveen_cheapest_eight_is_reported_but_never_decides() -> None:
-    """展示用的「市均最便宜前 8」原样带出，但它不是判据、也不含 2-1。
-
-    这条同时钉住两件事：展示榜还在（用户要那张表），以及它**不参与**判定
-    （2-1 不在最便宜前 8 里，却在市热组里——两种口径必须能分开）。
+    判据仍是 `split_hot_short`；「最便宜前 8」只是展示榜，两者必须能分开。
     """
     pack = _heerenveen_pack()
     info = {
@@ -119,12 +105,64 @@ def test_heerenveen_cheapest_eight_is_reported_but_never_decides() -> None:
             {'score': score, 'odds': m} for score, m, _jc in HEERENVEEN_ROWS
         ]},
     }
-    out = DSA.evaluate_result_in_hot_top8(info, '2-1')
+    out = DSA.evaluate_result_in_hot_top8(info, '0:0')
+
+    assert out['available'] is True
+    assert out['in_hot8'] is True, '判定不许跟着「最便宜」走'
+    assert '0-0' not in out['market_cheapest8']
+
+
+def test_heerenveen_2_1_flipped_from_hot_to_short_under_the_devig_split() -> None:
+    """同一张表、同一个 `2-1`：旧口径判市热第 6 位，去水口径判市短。
+
+    这条把「术语反转」钉成可复算的数字，而不是一句结论。两组**恰好互补**
+    （旧 11 热 / 14 短 / 6 边界；新 23 热 / 8 短 / 0 边界），所以任何一处
+    拿旧组当期望值都会红。
+    """
+    pack = _heerenveen_pack()
+    out = DSA.evaluate_result_in_hot_top8({'theo_mkt_31_pack': pack}, '2:1')
+    assert out['in_hot8'] is False, out
+    assert out['diff'] == 9.72   # 原始赔率差仍是 市均 16.47 − 竞彩 6.75
+    assert out['actual_score'] == '2-1'
+    assert out['basis'] == 'split_hot_short'
+    # 它在旧口径的市热名单里（历史记录），在新口径的市短名单里。
+    assert '2-1' in HEERENVEEN_HOT
+    assert '2-1' in HEERENVEEN_SHORT_DEVIG
+
+
+def test_heerenveen_groups_match_the_devig_split() -> None:
+    """市热/市短两组的成员与项数必须与去水口径逐项一致（23 / 8，无边界）。"""
+    pack = _heerenveen_pack()
+    rows = DSA._raw_odds_rows(pack)
+    parts = DSA.split_hot_short(rows)
+
+    assert {str(r['score']) for r in parts['hot']} == set(HEERENVEEN_HOT_DEVIG)
+    assert {str(r['score']) for r in parts['short']} == set(HEERENVEEN_SHORT_DEVIG)
+    assert len(parts['hot']) == 23 and len(parts['short']) == 8
+    # 去水口径下 31 项全有价，没有边界项（和与差恒为 0，不可能全为 0）。
+    assert parts['edge'] == []
+    assert parts['missing'] == []
+
+
+def test_heerenveen_cheapest_eight_is_reported_but_never_decides() -> None:
+    """展示用的「市均最便宜前 8」原样带出，但它不是判据。
+
+    两件事同时钉住：展示榜还在（用户要那张表），以及它**不参与**判定。
+    锚点用 `0-0`：市均 26.81 排不进最便宜前 8，却在市热组里。
+    """
+    pack = _heerenveen_pack()
+    info = {
+        'theo_mkt_31_pack': pack,
+        'score_market_heat': {'ranking': [
+            {'score': score, 'odds': m} for score, m, _jc in HEERENVEEN_ROWS
+        ]},
+    }
+    out = DSA.evaluate_result_in_hot_top8(info, '0-0')
 
     assert out['market_cheapest8'] == [
         '1-1', '2-2', '1-0', '3-0', '2-0', '3-2', '4-1', '胜其它',
     ]
-    assert '2-1' not in out['market_cheapest8']
+    assert '0-0' not in out['market_cheapest8']
     assert out['in_hot8'] is True, '判定不许跟着「最便宜」走'
 
 
@@ -166,12 +204,12 @@ def test_no_31_pack_reports_unavailable() -> None:
 def test_outer_score_is_not_in_the_hot_group() -> None:
     """有全表、赛果在市短组：`available is True` 且 `in_hot8 is False`。"""
     pack = _heerenveen_pack()
-    out = DSA.evaluate_result_in_hot_top8({'theo_mkt_31_pack': pack}, '0-0')
+    out = DSA.evaluate_result_in_hot_top8({'theo_mkt_31_pack': pack}, '2-1')
 
     assert out['available'] is True
     assert out['in_hot8'] is False
     assert out['rank'] == 0
-    assert out['diff'] == -1.19
+    assert out['diff'] == 9.72
 
 
 def test_three_states_are_pairwise_distinguishable() -> None:
@@ -185,8 +223,8 @@ def test_three_states_are_pairwise_distinguishable() -> None:
     }
     no_pack = DSA.evaluate_result_in_hot_top8({}, '2-1')
     no_odds = DSA.evaluate_result_in_hot_top8({'theo_mkt_31_pack': missing_side}, '0-3')
-    short = DSA.evaluate_result_in_hot_top8({'theo_mkt_31_pack': pack}, '0-0')
-    hot = DSA.evaluate_result_in_hot_top8({'theo_mkt_31_pack': pack}, '2-1')
+    short = DSA.evaluate_result_in_hot_top8({'theo_mkt_31_pack': pack}, '2-1')
+    hot = DSA.evaluate_result_in_hot_top8({'theo_mkt_31_pack': pack}, '0-0')
 
     assert (no_pack['available'], no_pack['in_hot8']) == (False, False)
     assert (no_odds['available'], no_odds['in_hot8']) == (False, False)
@@ -203,7 +241,7 @@ def test_without_a_result_does_not_count_but_keeps_the_group() -> None:
 
     assert out['available'] is False
     assert out['in_hot8'] is False
-    assert out['hot8_count'] == 11
+    assert out['hot8_count'] == 23
     assert out['actual_score'] == ''
     assert out['reason'] == '没有可判定的完场比分'
 
@@ -211,21 +249,27 @@ def test_without_a_result_does_not_count_but_keeps_the_group() -> None:
 def test_accepts_two_positional_arguments_without_type_error() -> None:
     """回归本体：两个位置参数调用不许抛 TypeError（线上就是死在这一行）。"""
     pack = _heerenveen_pack()
-    out = DSA.evaluate_result_in_hot_top8({'theo_mkt_31_pack': pack}, '2-1')
+    out = DSA.evaluate_result_in_hot_top8({'theo_mkt_31_pack': pack}, '0-0')
 
     assert out['available'] is True
     assert out['in_hot8'] is True
 
 
 def test_hot_group_is_ordered_by_diff_descending() -> None:
-    """市热组按差降序排（最热的在前），并列按比分序，结果可复现。"""
+    """市热组按**判据值**（去水概率差）降序排，并列按比分序，结果可复现。
+
+    排序键与 `split_hot_short` 同一份判据（`_row_prob_diff`），不是原始赔率差：
+    两者量纲不同，混用会让组内名次与「在不在组里」给出两套顺序。
+    """
     pack = _heerenveen_pack()
-    out = DSA.evaluate_result_in_hot_top8({'theo_mkt_31_pack': pack}, '2-1')
+    out = DSA.evaluate_result_in_hot_top8({'theo_mkt_31_pack': pack}, '0-0')
 
     assert out['hot8'] == [
-        '5-2', '1-3', '平其它', '4-2', '1-2', '2-1', '3-1', '2-0', '5-1', '2-2', '3-2',
+        '5-1', '2-2', '3-2', '0-5', '5-0', '1-5', '2-5', '胜其它', '负其它',
+        '3-3', '1-0', '1-1', '3-0', '0-0', '2-3', '4-1', '0-1', '4-0', '0-2',
+        '2-4', '0-3', '1-4', '0-4',
     ]
-    assert out['hot8_count'] == 11
+    assert out['hot8_count'] == 23
 
 
 # --------------------------------------------------------------------------- #

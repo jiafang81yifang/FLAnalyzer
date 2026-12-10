@@ -203,11 +203,25 @@ def test_missing_values_render_as_the_shared_placeholder() -> None:
 
 
 def test_short_matrix_missing_odds_are_named_not_zeroed() -> None:
-    """缺赔的比分不进表体，只在「缺赔」行逐项点名——绝不写成 0 或 0.00。"""
-    pack = {'rows': [
-        {'score': '1-0', 'market_odds_raw': 6.0, 'jc_odds_raw': 8.0},
-        {'score': '2-0', 'market_odds_raw': None, 'jc_odds_raw': 8.0},
-    ]}
+    """缺赔的比分不进表体，只在「缺赔」行逐项点名——绝不写成 0 或 0.00。
+
+    夹具用完整 31 表（去水口径下两侧各自归一，行数太少会退化成全边界），
+    再把 `2-0` 的市均抹掉模拟缺赔。
+    """
+    import devig_fixtures
+
+    import blade_deepseek_pipeline as _pipe
+
+    order = list(_pipe.JCZQ_ODDS_ORDER)
+    market = {s: round(6.0 + 0.31 * i, 4) for i, s in enumerate(order)}
+    full = devig_fixtures.build(
+        DSA, order, hot=['1-0'], short=['0-0', '1-1'], market=market)
+    pack = {
+        'rows': [
+            {**row, 'market_odds_raw': None} if row.get('score') == '2-0' else row
+            for row in full['rows']
+        ],
+    }
     lines = DSA.format_short_score_matrix_tg_lines(pack)
     missing_line = next(ln for ln in lines if '缺赔' in ln)
     assert '2-0' in missing_line, missing_line

@@ -606,6 +606,71 @@ def audit_ml(audit: Audit, root: Path, workdir: Path) -> None:
     _audit_learning_judgement(audit, engine, root)
 
 
+def _flat_pack(analyse: Any, options: list[str]) -> dict[str, Any]:
+    """整列同价：31 项全部落边界（去水口径下唯一合法的「两套分布全空」构造）。"""
+    market = {option: round(10.0 + 0.5 * index, 4) for index, option in enumerate(options)}
+    return analyse.build_theo_mkt_31_pack(
+        [], jc_score_odds=dict(market), extra_market_odds=market,
+        lam_home=1.45, lam_away=1.10,
+        market_provenance={k: 'desktop_cs' for k in market},
+    )
+
+
+def _devig_build(analyse: Any, options: list[str], hot: list[str], short: list[str],
+                 edge: list[str], market: dict[str, float]) -> dict[str, Any]:
+    """按「市热 / 市短 / 边界」三组精确构造 31 全表（去水口径）。
+
+    ## 为什么不能逐项乘系数
+
+    判据是**去水隐含概率差**：两侧各自按同一批有价行归一。逐项乘系数会让
+    「没点名」的那批项在归一后整体偏向一侧，凑不出干净的边界组。
+
+    ## 精确三分的必要条件
+
+    归一后 `q_i = p_i·g_i / Σ(p·g)`。边界项要逐位相等就必须 `g_i = Σ(p·g)`，
+    于是 `1 − P_edge = (1−α)·P_hot + (1+β)·P_short`，代入 `P_edge = 1 − P_hot − P_short`
+    化简得 **α·P_hot = β·P_short**。按它取 `α`、`β`，三组符号对任何分布恒成立。
+
+    （与 `tests/devig_fixtures.py` 同一份构造；两处都改过就必须同步。）
+    """
+    p = {option: 1.0 / market[option] for option in options}
+    total = sum(p.values())
+    p = {option: value / total for option, value in p.items()}
+    if not hot and not short:
+        return analyse.build_theo_mkt_31_pack(
+            [], jc_score_odds=dict(market), extra_market_odds=market,
+            lam_home=1.45, lam_away=1.10,
+            market_provenance={k: 'desktop_cs' for k in market},
+        )
+    mass_hot = sum(p[s] for s in hot)
+    mass_short = sum(p[s] for s in short)
+    k = 0.04 * min(mass_hot, mass_short)
+    alpha = k / mass_hot
+    beta = k / mass_short
+
+    def _split(scores: list[str], total_delta: float) -> dict[str, float]:
+        raw_w = {s: 1.0 + 0.001 * (i - (len(scores) - 1) / 2.0)
+                 for i, s in enumerate(scores)}
+        denom = sum(p[s] * raw_w[s] for s in scores)
+        return {s: total_delta * raw_w[s] / denom for s in scores}
+
+    d_hot = _split(hot, alpha * mass_hot)
+    d_short = _split(short, beta * mass_short)
+    weights = {s: 1.0 for s in options}
+    for s in hot:
+        weights[s] = 1.0 - d_hot[s]
+    for s in short:
+        weights[s] = 1.0 + d_short[s]
+    raw = {s: p[s] * weights[s] for s in options}
+    raw_total = sum(raw.values())
+    jc = {s: raw_total / raw[s] for s in options}
+    return analyse.build_theo_mkt_31_pack(
+        [], jc_score_odds=jc, extra_market_odds=market,
+        lam_home=1.45, lam_away=1.10,
+        market_provenance={k2: 'desktop_cs' for k2 in market},
+    )
+
+
 def _learning_golden_matches(engine: Any, pipe: Any) -> list[dict[str, Any]]:
     """用户研判原文【1b】5 场的金标夹具（与 `tests/test_ml_learning_judgement.py` 同形）。"""
     market = {
@@ -620,16 +685,14 @@ def _learning_golden_matches(engine: Any, pipe: Any) -> list[dict[str, Any]]:
     dsa = pipe.DeepSeekAnalyzer
 
     def pack(hot: list[str], short: list[str]) -> dict[str, Any]:
-        jc = dict(market)
-        for index, score in enumerate(hot):
-            jc[score] = round(market[score] - 0.5 * (index + 1), 2)
-        for index, score in enumerate(short):
-            jc[score] = round(market[score] + 0.5 * (index + 1), 2)
-        return dsa.build_theo_mkt_31_pack(
-            [], jc_score_odds=jc, extra_market_odds=market,
-            lam_home=1.45, lam_away=1.10,
-            market_provenance={k: 'desktop_cs' for k in market},
-        )
+        """按「哪些项市热 / 哪些项市短」精确构造 31 全表（去水口径）。
+
+        市热 = 市均去水概率高于竞彩 ⟺ 市均赔率更低；其余项精确落边界。
+        逐项乘系数在去水口径下凑不出精确边界，故走 `tests/devig_fixtures.py`
+        的概率空间构造（推导见那个模块）。金标数字本身是历史记录，不改。
+        """
+        edge = [s for s in market if s not in set(hot) | set(short)]
+        return _devig_build(dsa, list(market), hot, short, edge, market)
 
     return [
         {'match': '周一001', 'actual_score': '2-1', 'predicted_score': '0-0',
@@ -748,21 +811,15 @@ def audit_score_attribution(audit: Audit, root: Path) -> None:
         '负其它': 41.07,
         '5-0': 80.0, '5-1': 70.0, '5-2': 88.0, '0-5': 60.0, '1-5': 44.0, '2-5': 52.0,
     }
-    jc = dict(market)
-    for i, score in enumerate(hot):
-        jc[score] = round(market[score] - 0.5 * (i + 1), 2)
-    for i, score in enumerate(short):
-        jc[score] = round(market[score] + 0.5 * (i + 1), 2)
-    pack = dsa.build_theo_mkt_31_pack(
-        [], jc_score_odds=jc, extra_market_odds=market,
-        lam_home=1.45, lam_away=1.10,
-        market_provenance={k: 'desktop_cs' for k in market},
-    )
+    pack = _devig_build(dsa, list(market), hot, short,
+                        [s for s in market if s not in set(hot) | set(short)], market)
     audit.check('attribution:short-only', lambda: dsa.attribute_actual_score(pack, '0-0')['verdict'],
                 lambda v: v == 'short_only')
     audit.check('attribution:hot-only', lambda: dsa.attribute_actual_score(pack, '1-1')['verdict'],
                 lambda v: v == 'hot_only')
-    audit.check('attribution:boundary', lambda: dsa.attribute_actual_score(pack, '5-0')['verdict'],
+    audit.check('attribution:boundary',
+                lambda: dsa.attribute_actual_score(
+                    _flat_pack(dsa, list(market)), '5-0')['verdict'],
                 lambda v: v == 'boundary')
     audit.check('attribution:no-pack', lambda: dsa.attribute_actual_score({}, '0-0')['verdict'],
                 lambda v: v == 'no_pack')

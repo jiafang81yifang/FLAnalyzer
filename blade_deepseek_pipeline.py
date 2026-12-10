@@ -2945,37 +2945,90 @@ def recognize_cs31_hot_short(rows: Any) -> dict[str, Any]:
     }
 
 
-def merge_cs31_hot_short(cs31_report: Any, heat_short_features: Any) -> dict[str, Any]:
-    """把 31 表识别结果并进 `split_hot_short` 的市热/市短（四条硬规则）。
+def merge_cs31_hot_short(cs31_report: Any, heat_short_features: Any,
+                          criterion_hot_scores: Any = None) -> dict[str, Any]:
+    """把 31 表识别结果并进 `split_hot_short` 的市热/市短（五条硬规则）。
+
+    ## 映射方向（2026-12-09 去水口径切换时交换，用户裁决 (a)）
+
+    31 表识别层产出两份名单，**名字是那一层的本名，不跟着市热/市短改名**：
+
+    * `cs31_heat_scores` —— 「市短压赔陷阱」：竞彩占比高于市均占比
+      （`delta_share_pct = 市均占比 − 竞彩占比 ≤ −0.45`）⇒ 市均的去水概率**低于**
+      竞彩 ⇒ 按 `split_hot_short` 的去水口径它是**市短**。
+    * `cs31_short_scores` —— 「国际真筹正偏离」：市均占比不低且显著高于理论
+      ⇒ 市均的去水概率**高于**竞彩 ⇒ 按去水口径它是**市热**。
+
+    交换前这两份名单被反向接入（陷阱 → 市热斩杀名单、真筹 → 市短保护名单），
+    于是第二刀在斩市短、第五步在保护市热，方向整个反过来。
+
+    ## 判据侧优先（用户 2026-12-09 裁决）
+
+    `criterion_hot_scores` 是 `split_hot_short` 的**完整**市热名单（未截断）。
+    只要一个比分被它判为市热，就**必须**留在 `market_heat_scores`，
+    cs31 陷阱侧的同名项不得把它摘到市短去——读方向的是判据侧，cs31 是旧分类器，
+    两者冲突时以判据侧为准。所以清洗用的是**完整判据市热集**，不是截断后的
+    合并名单：先截断再清洗会让「判据市热第 5 项」被截出市热、又被从市短摘掉，
+    两边都不在（实测过的 3-1）。
+
+    ## 五条硬规则
 
     1. 31 表识别结果**排在前面**，原有市热/市短在后，`dict.fromkeys` 去重保序；
-    2. **市热优先**：进了市热的比分必须从市短里剔除（单向清洗，不反向）；
+    2. **判据侧市热优先**：`criterion_hot_scores` 里的比分一律从市短里剔除
+       （单向清洗，不反向）；没给该参数时退回「合并后的市热名单」这一较弱口径；
     3. 两个名单各自截断到 4 个；
-    4. 平局倒挂时把 `draw` 插到市短方向列表最前（已存在则不重复插）。
+    4. 平局低赔倒挂时把 `draw` 插到**市热**方向列表最前（已存在则不重复插）——
+       倒挂 = `1-1` 的市均赔率同时低于 `1-0` 与 `2-0`，即市均把平局定得最贵，
+       按去水口径那是市均概率最高的一侧，归市热。交换前它插在市短一侧，
+       与「市短 = 市均概率低于竞彩」的定义相反。
+    5. 截断**先于**清洗：先把两侧各自截到 4 项，再按规则 2 清洗。反过来会让
+       被截出去的项从两侧同时消失。
+
+    方向集合不在这里由比分反推：`engine_ctx_from_pack` 另按 `split_hot_short`
+    的切分给 `market_heat_dirs` / `market_short_dirs`，这里只在倒挂时补 `draw`。
+    两处都算会得到两个方向集合，同一场比赛的方向因此可能分叉。
 
     `heat_short_features` 原样返回一份新字典，不改传入的对象。
     """
     report = cs31_report if isinstance(cs31_report, dict) else {}
     features = dict(heat_short_features) if isinstance(heat_short_features, dict) else {}
 
-    merged_heat_scores = list(dict.fromkeys(
-        list(report.get('cs31_heat_scores') or [])
-        + list(features.get('market_heat_scores') or [])
-    ))
-    merged_short_scores = list(dict.fromkeys(
-        list(report.get('cs31_short_scores') or [])
-        + list(features.get('market_short_scores') or [])
-    ))
-    # 严格互斥清洗：任何进入市热火坑的比分绝对不能出现在市短保护区。
-    merged_short_scores = [s for s in merged_short_scores if s not in merged_heat_scores]
+    #: 陷阱侧（竞彩占比高 = 市均概率低）= 市短。
+    trap_scores = list(report.get('cs31_heat_scores') or [])
+    #: 真筹侧（市均占比高 = 市均概率高）= 市热。
+    true_value_scores = list(report.get('cs31_short_scores') or [])
+    #: 判据侧完整市热集（未截断）。给了就以它为准，没给退回合并名单。
+    criterion_hot = {
+        str(s).strip() for s in (criterion_hot_scores or []) if str(s or '').strip()
+    }
 
-    features['market_heat_scores'] = merged_heat_scores[:4]
-    features['market_short_scores'] = merged_short_scores[:4]
+    #: 截断**之前**的两份完整合并名单。分区不变量（见下）必须在它们上面成立：
+    #: 截断是有意的丢失（各只留 4 项），拿截断后的名单去判「两边都不在」会把
+    #: 每一次正常的截断都误报成缺陷。
+    full_heat = list(dict.fromkeys(
+        true_value_scores + list(features.get('market_heat_scores') or [])
+    ))
+    full_short = list(dict.fromkeys(
+        trap_scores + list(features.get('market_short_scores') or [])
+    ))
+    # 清洗用**判据侧完整市热集**：判据说市热的比分一律不进市短，哪怕它落在
+    # 市热名单的第 5 位之后（截断只影响对外那 4 项，不影响归属判定）。
+    heat_guard = criterion_hot or set(full_heat)
+    full_short = [s for s in full_short if s not in heat_guard]
 
-    short_dirs = list(features.get('market_short_dirs') or [])
-    if report.get('is_draw_inverted') and 'draw' not in short_dirs:
-        short_dirs.insert(0, 'draw')
-    features['market_short_dirs'] = short_dirs
+    features['market_heat_scores'] = full_heat[:4]
+    features['market_short_scores'] = full_short[:4]
+    # 截断前的分区一并带出，供报告层与守卫核对「没有项在两边都消失」。
+    features['market_heat_scores_full'] = full_heat
+    features['market_short_scores_full'] = full_short
+
+    # 平局低赔倒挂 → `draw` 插到**市热**方向最前（交换前插在市短一侧）。
+    # 倒挂的定义是 `1-1` 的市均赔率同时低于 `1-0` 与 `2-0`：市均把平局定得最贵，
+    # 即市均概率最高，按去水口径属市热。
+    heat_dirs = list(features.get('market_heat_dirs') or [])
+    if report.get('is_draw_inverted') and 'draw' not in heat_dirs:
+        heat_dirs.insert(0, 'draw')
+    features['market_heat_dirs'] = heat_dirs
     return features
 
 
@@ -4091,11 +4144,13 @@ class DeepSeekAnalyzer:
         lines = [head]
         lines.extend(DeepSeekAnalyzer._team_pair_lines(
             kwargs.get('home'), kwargs.get('away'), kwargs.get('match_id')))
-        # 口径来源必须写在段里：这一段永远是**赔率差口径**（市均原始赔率 − 竞彩
-        # 原始赔率）。同一份报告里若还有资金口径的市短，两者各自成段、各自带来源行，
-        # 永不混排——混排会让读者以为「市短 8 项」是一个数，其实是两把尺子各数一遍。
+        # 口径必须写在段里，而且要说清**两件事**：市短按哪把尺子选（去水概率差），
+        # 以及下面那一列 `均市-竞` 是另一把尺子（原始赔率差，仅供核对）。
+        # 同一份报告里若还有资金口径的市短，两者各自成段、各自带来源行，永不混排。
         lines.append(
-            f' 资金来源={kwargs.get("funding_source") or "赔率差"}｜口径=市均原始赔率−竞彩原始赔率'
+            f' 资金来源={kwargs.get("funding_source") or "赔率差"}'
+            f'｜{DeepSeekAnalyzer.HOT_SHORT_CALIBER}'
+            f'｜均市-竞列为原始赔率差（仅供核对）'
         )
         abs_means: dict[str, float] = {}
         grid_rows: list[list[str]] = []
@@ -4882,7 +4937,7 @@ class DeepSeekAnalyzer:
         channel_text = str(channel_label or '').strip() or '—'
         return (
             f' 口径：胜→平→负排序｜市均={market_label}｜共{len(priced)}项/{len(rows)}'
-            f'｜源={source_text}｜通道={channel_text}｜市均−竞彩为负记市短'
+            f'｜源={source_text}｜通道={channel_text}｜{DeepSeekAnalyzer.HOT_SHORT_CALIBER}'
         )
 
     @staticmethod
@@ -5165,11 +5220,10 @@ class DeepSeekAnalyzer:
             market = _f(row.get('market_odds_raw'))
             jc = _f(row.get('jc_odds_raw'))
             exact = market - jc if market is not None and jc is not None else None
-            # `diff` 是**展示值**（2 位）；`diff_exact` 是**判据值**（不取整）。
-            # 二者分开是必须的：判据若读 2 位取整后的差，`market − jc = +0.004`
-            # 会变成 `0.0` 并被记成「两家同价」的边界项，而它其实是有方向的；
-            # 反过来 `hot_short_diagnostic` 用的是未取整的差，于是同一张表
-            # 两个口径给出不同的市热/市短项数（实测 市热 2 vs 市热 0）。
+            # `diff` 是**展示值**（2 位）；`diff_exact` 是**展示值的判据版**（不取整）。
+            # 二者分开是必须的：展示若读 2 位取整后的差，`market − jc = +0.004`
+            # 会印成 `0.00`，读者看不出方向。**两者都是原始赔率差，不是市热/市短判据**
+            # ——判据是下面的 `prob_diff`（去水隐含概率差），见 `_row_prob_diff`。
             out.append({
                 'score': option,
                 'wdl': _score_wdl(option),
@@ -5177,17 +5231,75 @@ class DeepSeekAnalyzer:
                 'jc': jc,
                 'diff': round(exact, 2) if exact is not None else None,
                 'diff_exact': exact,
+                'prob_diff': None,
                 'missing': market is None or jc is None,
             })
+        DeepSeekAnalyzer._attach_prob_diff(out)
         return out
 
     @staticmethod
-    def _row_diff(row: dict[str, Any]) -> float | None:
-        """一行 `市均 − 竞彩` 的**判据值**：优先未取整的 `diff_exact`。
+    def _attach_prob_diff(rows: list[dict[str, Any]]) -> None:
+        """就地补 `prob_diff`：两侧各自按**同一批有价行**归一后的隐含概率差（百分点）。
 
-        老行（外部塞进来的、只有 `diff`）照旧读 `diff`；两者都没有就是缺。
-        全仓所有「差的正负」判断都必须走这一个函数——各写一份 `diff > 0`
-        正是取整口径与未取整口径分叉的地方。
+        竞彩比分盘返奖率约 65%、境外主流 90% 以上，同一项竞彩赔率系统性偏低，
+        于是「市均原始赔率 − 竞彩原始赔率」恒为正（31 项几乎全判市热，市短恒 0）。
+        把两侧各自归一成隐含概率（等价于 31 表的 `market` / `jc_odds_pct` 两列），
+        返奖率的整体折价被约掉，剩下的才是逐项博弈偏好。
+
+        **全仓只有这一份去水实现**：`_raw_odds_rows` 造行时调它，
+        `split_hot_short` 拿到没有 `prob_diff` 的外部行（手搓的测试夹具）时也调它，
+        所以两处不可能给出不同的市热/市短项数。
+
+        原始赔率列的键名两种都认：`market` / `jc`（`_raw_odds_rows` 的行）
+        或 `market_odds_raw` / `jc_odds_raw`（外部行）。两侧都必须 > 1 才算有价。
+        """
+
+        def _num(value: Any) -> float | None:
+            if value is None or isinstance(value, bool):
+                return None
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            return number if math.isfinite(number) else None
+
+        priced: list[tuple[dict[str, Any], float, float]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if isinstance(row.get('prob_diff'), (int, float)) and not isinstance(
+                    row.get('prob_diff'), bool):
+                continue
+            market = _num(row.get('market'))
+            if market is None:
+                market = _num(row.get('market_odds_raw'))
+            jc = _num(row.get('jc'))
+            if jc is None:
+                jc = _num(row.get('jc_odds_raw'))
+            if market is None or jc is None or market <= 1 or jc <= 1:
+                continue
+            priced.append((row, market, jc))
+        market_total = sum(1.0 / market for _row, market, _jc in priced)
+        jc_total = sum(1.0 / jc for _row, _market, jc in priced)
+        if market_total <= 0 or jc_total <= 0:
+            return
+        for row, market, jc in priced:
+            row['prob_diff'] = (
+                1.0 / market / market_total - 1.0 / jc / jc_total
+            ) * 100.0
+
+    @staticmethod
+    def _row_diff(row: dict[str, Any]) -> float | None:
+        """一行 `市均原始赔率 − 竞彩原始赔率`：**展示值**，不是市热/市短判据。
+
+        优先未取整的 `diff_exact`，老行只有 `diff` 时读 `diff`；两者都没有就是缺。
+
+        **判据不在这里**：市热/市短只由 `_row_prob_diff`（去水隐含概率差）决定，
+        `split_hot_short` 只调那一个。这里保留原始赔率差，是因为几个既有消费点
+        的口径本来就写在**赔率**上、且已被 41 条守卫钉住：#129 的「均差 ≥ +1.00
+        进第一候选」（`diffs=`）、`diff_vote_weight` 的三档（0.05 / 1.0）、
+        三向共振的 `mean_abs_diff >= 2.00`、以及归因正文里的「差 +x.xx 元」。
+        把它们换算成百分点会静默改掉那些阈值，所以一个都不动。
         """
         exact = row.get('diff_exact')
         if isinstance(exact, (int, float)) and not isinstance(exact, bool):
@@ -5195,6 +5307,22 @@ class DeepSeekAnalyzer:
         value = row.get('diff')
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return float(value)
+        return None
+
+    @staticmethod
+    def _row_prob_diff(row: dict[str, Any]) -> float | None:
+        """一行「市均占比 − 竞彩占比」（去水隐含概率差，百分点）——**市热/市短唯一判据**。
+
+        取 `_raw_odds_rows` 的 `prob_diff`：两侧各自按**同一批有价行**把 1/odds
+        归一成 100，再相减。返奖率的整体折价（竞彩约 65% / 境外 90%+）在这一步
+        被约掉，剩下的才是逐项博弈偏好：市热 = 市均概率高于竞彩，市短 = 反之。
+
+        没有 `prob_diff` 的老行（外部手搓的、只有 `diff`）不猜、不折算，
+        一律返回 None（= 该项不可判）——拿原始赔率差顶替就是第二套口径。
+        """
+        prob_diff = row.get('prob_diff')
+        if isinstance(prob_diff, (int, float)) and not isinstance(prob_diff, bool):
+            return float(prob_diff)
         return None
 
     @staticmethod
@@ -5268,15 +5396,18 @@ class DeepSeekAnalyzer:
 
         raw_diffs: list[tuple[str, float]] = []
         prob_diffs: list[tuple[str, float]] = []
-        for row in rows:
-            market = _f(row.get('market_odds_raw'))
-            jc = _f(row.get('jc_odds_raw'))
-            if market is not None and jc is not None:
-                raw_diffs.append((str(row.get('score') or ''), market - jc))
-            market_pct = _f(row.get('market'))
-            jc_pct = _f(row.get('jc_odds_pct'))
-            if market_pct is not None and jc_pct is not None:
-                prob_diffs.append((str(row.get('score') or ''), market_pct - jc_pct))
+        # `prob` 组与 `split_hot_short` **同一份实现**：直接问 `_raw_odds_rows` 的
+        # `prob_diff`（`_attach_prob_diff` 是去水的唯一实现）。这里不再自己读
+        # `market` / `jc_odds_pct` 两列相减——那样在「市均取自竞彩」的填充行上
+        # 会得到 0 并计入分母，与判据的缺失语义（无独立市均报价 = 不可判）不同。
+        for row in DeepSeekAnalyzer._raw_odds_rows(p):
+            score = str(row.get('score') or '')
+            display = DeepSeekAnalyzer._row_diff(row)
+            if display is not None:
+                raw_diffs.append((score, display))
+            prob = DeepSeekAnalyzer._row_prob_diff(row)
+            if prob is not None:
+                prob_diffs.append((score, prob))
         return {'raw': _bucket(raw_diffs), 'prob': _bucket(prob_diffs)}
 
     @staticmethod
@@ -5454,12 +5585,18 @@ class DeepSeekAnalyzer:
         ))
         lines.append(
             f' 口径：胜→平→负排序｜市均={market_label}｜共{len(computed)}项/{len(rows)}'
-            f'｜源={source}｜通道={channel}｜市均−竞彩为负记市短'
+            f'｜源={source}｜通道={channel}｜{DeepSeekAnalyzer.HOT_SHORT_CALIBER}'
         )
         # 31 行走严格等宽网格。列头带单位（`赔率` / `差`），格子里只留数字。
         # 「向」列删掉：三向已由 `——【胜】——` 这类分组标题表达，逐行再印一遍
         # 是同一信息在同一张表里出现两次（简洁要求第 5/6 条）。
-        short_items: list[str] = []
+        #
+        # 市短清单**问判据**，不看 `diff < 0`：本段的 `市-竞差` 列是**原始赔率差**
+        # （展示口径），而市短是去水概率口径（`split_hot_short`）。拿原始赔率差
+        # 的符号数市短就是第二套判据，而且符号正好相反（原始赔率差为负 ⇒ 市均
+        # 隐含概率更高 ⇒ 市热）。
+        parts = DeepSeekAnalyzer.split_hot_short(rows)
+        short_items = [str(r['score']) for r in parts['short']]
         grid_rows: list[list[str]] = []
         for group in ('胜', '平', '负'):
             for row in rows:
@@ -5473,8 +5610,6 @@ class DeepSeekAnalyzer:
                     str(row['score']), f"{row['market']:.2f}",
                     f"{row['jc']:.2f}", f'{diff:+.2f}',
                 ])
-                if diff < 0:
-                    short_items.append(str(row['score']))
         cols = ['比分', '市均赔率', '竞彩赔率', '市-竞差']
         grid = build_grid_lines(
             cols, grid_rows, aligns=['center', 'right', 'right', 'right'],
@@ -5484,7 +5619,7 @@ class DeepSeekAnalyzer:
         if short_items:
             lines.append(f' 市短共{len(short_items)}项：' + ' / '.join(short_items))
         else:
-            lines.append(' 市短共0项：无（没有任何一项市均低于竞彩）')
+            lines.append(' 市短共0项：无（去水口径下没有一项市均概率低于竞彩）')
         return lines
 
     # 形态判定（`decide_market_shape` / `MARKET_SHAPE_THRESHOLDS`）与三向两两比对
@@ -5498,28 +5633,70 @@ class DeepSeekAnalyzer:
     # 市热 / 市短 的唯一判据（三段共用，不许各写一份）
     # ------------------------------------------------------------------ #
     @staticmethod
+    def _second_knife_heat_scores(hot_rows: list[dict[str, Any]],
+                                 cap: int | None = None) -> list[str]:
+        """第二刀（15 池市热剔除）的目标名单：市热里**去水概率差最大**的前 N 项。
+
+        ## 为什么第二刀必须跟着判据一起重标
+
+        旧口径（市均原始赔率 − 竞彩原始赔率）下 31 项几乎全是市热，名单按 31 表
+        行序取前 4 就够——因为「谁排前面」并不影响结论（反正整池都会被清空、
+        安全阀回灌）。新口径下市热是 13~23 项的真实分布，行序前 4 与「最热的 4 项」
+        完全是两批比分：实测 005 那份 31 行表按行序取前 4 得 `2-1/1-2/3-1/1-0`，
+        按差幅度取前 4 得 `2-1/3-1/1-2/4-2`，两者只重合 3 项。
+
+        排序键用**判据本身**（`_row_prob_diff`，与 `split_hot_short` 同一份），
+        不是原始赔率差——两把尺子排序会得到两个名单。
+
+        ## 为什么排除 `XX其它` 三个汇总桶
+
+        它们不是「某一比分」，而 15 池里也不会有它们（`candidates_15` 只取非「其它」
+        的前 15）。把它们放进名单占掉名额，等于让真正的比分少被剔除一项。
+        """
+        limit = DeepSeekAnalyzer.SECOND_KNIFE_HEAT_CAP if cap is None else int(cap)
+        ranked = [
+            r for r in (hot_rows or [])
+            if isinstance(r, dict) and str(r.get('score') or '').strip()
+            and not _is_other_bucket(str(r.get('score')))
+        ]
+        ranked.sort(key=lambda r: (
+            -(DeepSeekAnalyzer._row_prob_diff(r) or 0.0),
+            score_sort_key(str(r.get('score') or '')),
+        ))
+        return [str(r['score']) for r in ranked[:max(0, limit)]]
+
+    @staticmethod
     def split_hot_short(rows: list[dict[str, Any]]) -> dict[str, Any]:
-        """把 31 项按 `市均 − 竞彩` 的符号切成市热 / 市短 / 边界三组。
+        """把 31 项按「市均占比 − 竞彩占比」（去水隐含概率差）的符号切成市热 / 市短。
 
         这是全仓库**唯一**一处「市热/市短」判定。市短段、市热段、
-        冷门窗口段都调它：三处各自写一份 `diff > 0` / `diff < 0`，迟早在
-        某一处漏掉 None 或把 0 算进去，同一场比赛就会有两个答案。
+        冷门窗口段、只数归因都调它：三处各自写一份 `diff > 0` / `diff < 0`，
+        迟早在某一处漏掉 None 或把 0 算进去，同一场比赛就会有两个答案。
 
-        * 市热 = 差 > 0；
-        * 市短 = 差 < 0；
-        * 边界 = 差恰为 0（两家同价）——**两边都不算**，单列出来供读者核对；
+        * 市热 = 去水概率差 > 0（市均概率高于竞彩）；
+        * 市短 = 去水概率差 < 0（市均概率低于竞彩）；
+        * 边界 = 差恰为 0 ——**两边都不算**，单列出来供读者核对；
         * 差缺失（一项赔率没取到）三项都不进，`missing` 里点名。
 
-        判据读 `_row_diff`（未取整的 `diff_exact`），不读展示用的 2 位 `diff`：
-        后者会把 `+0.004` 取整成 `0.0` 并把该项改判成边界项，而
-        `hot_short_diagnostic` 用的是未取整值——同一张表两个项数就是这么来的。
+        ## 为什么不是「市均原始赔率 − 竞彩原始赔率」
+
+        竞彩比分盘返奖率约 65%、境外主流 90% 以上，同一项竞彩赔率系统性偏低，
+        原始赔率差因此恒为正：31 项几乎全判市热、市短常常是 0 项，第二刀于是
+        清空 15 池、安全阀回灌，第五步只剩极端项。两侧各自归一成隐含概率后，
+        返奖率的整体折价被约掉，剩下的才是逐项博弈偏好。
+
+        判据读 `_row_prob_diff`（未取整的去水概率差，百分点），不读展示用的
+        2 位 `diff`（原始赔率差）：后者是另一个量纲，拿它判符号就是双口径。
+        外部塞进来的行若只有 `market_odds_raw` / `jc_odds_raw`，先就地补
+        `prob_diff`（`_attach_prob_diff`，全仓唯一去水实现），保证与本表同一判据。
         """
+        DeepSeekAnalyzer._attach_prob_diff(rows)
         hot: list[dict[str, Any]] = []
         short: list[dict[str, Any]] = []
         edge: list[dict[str, Any]] = []
         missing: list[str] = []
         for row in rows:
-            bucket = DeepSeekAnalyzer._diff_bucket(DeepSeekAnalyzer._row_diff(row))
+            bucket = DeepSeekAnalyzer._diff_bucket(DeepSeekAnalyzer._row_prob_diff(row))
             if bucket == 'missing':
                 missing.append(str(row.get('score') or ''))
             elif bucket == 'hot':
@@ -5539,6 +5716,30 @@ class DeepSeekAnalyzer:
     # ------------------------------------------------------------------ #
     #: 「市热前 15」的项数（用户函数原文写的是「市热前15」）。
     THREE_COUNTS_HEAT_TOP_N: ClassVar[int] = 15
+
+    #: 第二刀（15 池市热剔除）的目标名单上限。
+    #:
+    #: ## 标定依据（2026-12-09 去水口径切换时重标）
+    #:
+    #: 旧口径（市均原始赔率 − 竞彩原始赔率）下 31 项几乎全是市热，第二刀拿到的
+    #: 是**整份**市热名单，15 池被一次清空、安全阀回灌，第五步只剩极端项 ——
+    #: 那正是「市热不是被屏蔽，是被阉割成平局」的病根之一。
+    #:
+    #: 新口径下市热是真实分布（真实样本上 9~23 项）。若不设上限，第二刀仍会
+    #: 一次剔掉池子的一半以上；若上限取 1~2，第二刀又等于不存在（池子几乎不动，
+    #: 市热剔除失去意义）。实测（`tests/test_devig_hot_short.py` 的样本表）：
+    #:
+    #: | 上限 | 真实抓包 15 池 → 第二刀后 | 005 样例 15 池 → 第二刀后 |
+    #: | 1    | 15 → 15（等于没砍）       | 15 → 15                    |
+    #: | 4    | 15 → 12                   | 15 → 11                    |
+    #: | 6    | 15 → 11                   | 15 → 10                    |
+    #: | 8    | 15 → 10                   | 15 → 9                     |
+    #: | 全部 | 15 → 8                    | 15 → 6                     |
+    #:
+    #: 取 4：池子只被削掉 3~4 项、留下的是**最热的那几项**，第四刀之后仍有
+    #: 3~6 个候选、且都含非极端项（不是只剩 5-0 这类）。这也是 #128/#129 之前
+    #: `merge_cs31_hot_short` 已经在用的截断长度（`[:4]`），不另立一个数。
+    SECOND_KNIFE_HEAT_CAP: ClassVar[int] = 4
 
     @staticmethod
     def _three_counts_wdl(rows: list[dict[str, Any]]) -> dict[str, int]:
@@ -5595,10 +5796,10 @@ class DeepSeekAnalyzer:
         hot, short = list(parts.get('hot') or []), list(parts.get('short') or [])
 
         short_wdl = DeepSeekAnalyzer._three_counts_wdl(short)
-        # 「市热前15」= 市热名单按 Δ 降序的前 15 项。Δ 降序即「市均比竞彩高得最多」，
-        # 与「市均赔率最低」是两把尺子；后者是用户明令禁止的那一把。
+        # 「市热前15」= 市热名单按 Δ 降序的前 15 项。Δ 是 `split_hot_short` 同一份
+        # 判据（去水隐含概率差），不是原始赔率差、更不是「市均赔率最低」。
         heat_sorted = sorted(
-            hot, key=lambda r: float(r.get('diff') or 0.0), reverse=True,
+            hot, key=lambda r: float(DeepSeekAnalyzer._row_prob_diff(r) or 0.0), reverse=True,
         )
         heat_top = heat_sorted[:DeepSeekAnalyzer.THREE_COUNTS_HEAT_TOP_N]
         heat15_wdl = DeepSeekAnalyzer._three_counts_wdl(heat_top)
@@ -6128,6 +6329,15 @@ class DeepSeekAnalyzer:
         )
 
 
+        #: 判据侧（`split_hot_short`）的完整切分，**本段只算一次**。
+        #: 第二刀名单、市短名单、以及 3b 的「判据侧优先」清洗都读它——
+        #: 各算一遍会在不同阈值上分叉，同一场比赛就会有两个市热项数。
+        _criterion_rows = DeepSeekAnalyzer._raw_odds_rows(p) if p else []
+        _criterion_parts = (
+            DeepSeekAnalyzer.split_hot_short(_criterion_rows) if _criterion_rows
+            else {'hot': [], 'short': [], 'edge': [], 'missing': []}
+        )
+
         if funding == '成交量盈亏' and fund:
             heat_dirs = fund.get('market_heat_dirs')
             heat_scores = fund.get('market_heat_scores')
@@ -6141,15 +6351,15 @@ class DeepSeekAnalyzer:
             # 以前这两格被资金口径的空列表直接顶掉，于是同一场比赛：
             #   阶段1（赔率差口径）算出市热 9/市短 13，
             #   报告块却写「缺 market_heat_scores，未启用第 2 刀」。
-            # 两个口径回答的是不同问题（钱压在哪个方向 / 哪个比分的市均赔率更低），
+            # 两个口径回答的是不同问题（钱压在哪个方向 / 哪个比分的市均占比更高），
             # 方向层用资金口径、比分层缺资金数据时回落赔率差口径，不是造数：
             # 回落用的就是报告里那张 31 表的同一列，口径写在 `score_funding` 里。
             if not heat_scores or not short_scores:
-                _raw_fund = DeepSeekAnalyzer._raw_odds_rows(p)
-                parts = DeepSeekAnalyzer.split_hot_short(_raw_fund)
-                _has_priced_rows = len(parts['missing']) < len(_raw_fund)
+                parts = _criterion_parts
+                _has_priced_rows = len(parts['missing']) < len(
+                    DeepSeekAnalyzer._raw_odds_rows(p))
                 if not heat_scores:
-                    heat_scores = [str(r['score']) for r in parts['hot']]
+                    heat_scores = DeepSeekAnalyzer._second_knife_heat_scores(parts['hot'])
                     if heat_scores:
                         score_funding['market_heat_scores'] = '赔率差'
                 if not short_scores:
@@ -6172,7 +6382,10 @@ class DeepSeekAnalyzer:
             if heat_dirs is None:
                 heat_dirs = [_score_wdl(r['score']) for r in parts['hot']]
             if heat_scores is None:
-                heat_scores = [str(r['score']) for r in parts['hot']]
+                # 第二刀的目标名单按**去水概率差幅度降序**取前 `SECOND_KNIFE_HEAT_CAP`
+                # 项（见 `_second_knife_heat_scores` 的标定依据），不是按 31 表行序取前 4：
+                # 新口径下市热有 13~23 项，行序前 4 与「最热的 4 项」完全不同。
+                heat_scores = DeepSeekAnalyzer._second_knife_heat_scores(parts['hot'])
             if short_dirs is None:
                 short_dirs = [_score_wdl(r['score']) for r in parts['short']]
             if short_scores is None:
@@ -6189,35 +6402,41 @@ class DeepSeekAnalyzer:
                 computed_groups = ()
 
         # ---- 3b. 并入 31 表识别结果（市热·市短）-------------------------
-        # 四条硬规则见 `merge_cs31_hot_short`：31 表在前、`dict.fromkeys` 去重保序、
-        # 市热优先单向清洗、各截 4、倒挂把 draw 插到市短方向最前。
+        # 五条硬规则见 `merge_cs31_hot_short`：31 表在前、`dict.fromkeys` 去重保序、
+        # **判据侧市热优先**单向清洗、各截 4、倒挂把 draw 插到市热方向最前。
+        # **映射方向**：陷阱侧（`cs31_heat_scores`）→ 市短，真筹侧（`cs31_short_scores`）
+        # → 市热（2026-12-09 去水口径切换，用户裁决交换；理由见那个函数）。
         # 只在识别真的产出名单时合并（有效行不足时识别作废，下游完全不受影响）。
         if cs31_report:
             merged = merge_cs31_hot_short(cs31_report, {
                 'market_heat_scores': heat_scores,
+                'market_heat_dirs': heat_dirs,
                 'market_short_scores': short_scores,
                 'market_short_dirs': short_dirs,
-            })
+            }, criterion_hot_scores=[
+                str(r['score']) for r in (_criterion_parts.get('hot') or [])
+            ] or None)
             # `score_funding` 记的是**基础名单**的口径（资金 / 赔率差），31 表识别
             # 是叠加在上面的一层，另记一个键。把基础口径改写成「31表识别」会让
             # 「资金口径下比分层来自赔率差」这条披露失真——那两个问题不是一回事。
-            if cs31_report.get('cs31_heat_scores'):
-                heat_scores = merged['market_heat_scores']
-                score_funding['market_heat_scores_cs31'] = '31表识别'
+            #
+            # 两份名单都从 `merged` 取：互斥清洗在里面做（市热优先），只取一边
+            # 会让「被清洗掉的那一项」留在原地。
             if cs31_report.get('cs31_short_scores'):
+                heat_scores = merged['market_heat_scores']
+                heat_dirs = merged['market_heat_dirs']
                 short_scores = merged['market_short_scores']
-                score_funding['market_short_scores_cs31'] = '31表识别'
-            elif cs31_report.get('cs31_heat_scores'):
-                # 只有陷阱侧命中、真筹侧一个都没命中时也必须清一次：31 表的陷阱判据
-                # （竞彩占比高于市均）与 `split_hot_short` 的市短判据（市均赔率低于
-                # 竞彩）指向的就是同一批比分，两个名单各说各话会把同一个比分同时
-                # 送进第二刀斩杀和第五步 +60 加权。这里只做剔除，不重排也不截断——
-                # 真筹侧没产出，调用方那份市短名单的其余内容不该被动。
-                _heat_set = set(heat_scores or [])
-                if _heat_set:
-                    short_scores = [s for s in (short_scores or []) if s not in _heat_set]
-            if cs31_report.get('is_draw_inverted'):
+                score_funding['market_heat_scores_cs31'] = '31表识别'
+            if cs31_report.get('cs31_heat_scores'):
+                # 陷阱侧 → 市短。市热名单只在真筹侧命中时才换成合并结果，
+                # 否则保持调用方原样（不被无谓截断）。
+                short_scores = merged['market_short_scores']
                 short_dirs = merged['market_short_dirs']
+                if cs31_report.get('cs31_short_scores'):
+                    heat_scores = merged['market_heat_scores']
+                score_funding['market_short_scores_cs31'] = '31表识别'
+            if cs31_report.get('is_draw_inverted'):
+                heat_dirs = merged['market_heat_dirs']
 
         for name, value in (
             ('market_heat_dirs', heat_dirs),
@@ -7390,8 +7609,12 @@ class DeepSeekAnalyzer:
     # ------------------------------------------------------------------ #
 
     #: 比分归因的两侧字面量。
-    MARKET_SIDE_SHORT: ClassVar[str] = '市短'
     MARKET_SIDE_HOT: ClassVar[str] = '市热'
+    MARKET_SIDE_SHORT: ClassVar[str] = '市短'
+    #: 报告里凡出现「市热 / 市短」的段，表头或首行必须附一次的口径说明。
+    #: 一行内写完，不逐格重复（用户术语固定要求：竞彩 = 31 项比分盘，
+    #: 市场 = 境外 25/26 项波胆，两者不混用）。
+    HOT_SHORT_CALIBER: ClassVar[str] = '口径=市热取市均去水概率高于竞彩、市短取低于竞彩'
     MARKET_SIDE_EVEN: ClassVar[str] = '均衡'
     MARKET_SIDE_MISSING: ClassVar[str] = '缺源'
     #: 每个候选比分必须带的池标签，取值只有这四个（用户 2026-12-08 指定）。
@@ -8602,7 +8825,6 @@ class DeepSeekAnalyzer:
         head = '【市热·市短分布｜冷门窗口】'
         if not hot and not short:
             return [head, '  未形成（市热与市短均无项）']
-
         hot_lead = DeepSeekAnalyzer.leading_direction(hot)
         short_lead = DeepSeekAnalyzer.leading_direction(short)
         hot_scores = {str(r['score']) for r in hot}
@@ -8644,7 +8866,10 @@ class DeepSeekAnalyzer:
         # 矩阵上方必须能单独看到这一场是谁（用户要求）：抬头行在段标题之后。
         lines.extend(DeepSeekAnalyzer._team_pair_lines(
             kwargs.get('home'), kwargs.get('away'), kwargs.get('match_id')))
-        lines.append(f' 市热({len(hot)})：{_counts_text(hot_lead)}｜{_head_text(hot_lead)}')
+        lines.append(
+            f' 市热({len(hot)})：{_counts_text(hot_lead)}｜{_head_text(hot_lead)}'
+            f'｜{DeepSeekAnalyzer.HOT_SHORT_CALIBER}'
+        )
         lines.append(' 市热比分：' + ('/'.join(hot_seq) if hot_seq else '无'))
         lines.append(f' 市短({len(short)})：{_counts_text(short_lead)}｜{_head_text(short_lead)}')
         lines.append(' 市短比分：' + ('/'.join(short_seq) if short_seq else '无'))
@@ -8787,7 +9012,8 @@ class DeepSeekAnalyzer:
         # 只有 6 项是市热，而「胜其它/负其它」根本不在前 15 内。所以口径只写
         # 市热的定义与项数，不写「前15」。
         lines.append(
-            f' 口径：市热=市均−竞彩为正，共{len(hot)}项。三向都列出，与市短比分矩阵对照。'
+            f' 口径：市热 = 市均去水概率高于竞彩，共{len(hot)}项。'
+            '三向都列出，与市短比分矩阵对照。'
         )
         return lines
 
@@ -11377,9 +11603,11 @@ class DeepSeekAnalyzer:
 
         rows = DeepSeekAnalyzer._raw_odds_rows(p)
         parts = DeepSeekAnalyzer.split_hot_short(rows)
-        # 排序键同样用未取整的判据值：`diff` 只用于展示，`+0.004` 与 `+0.9`
-        # 在 2 位取整后可能撞成同一个键，组内名次就会随展示精度漂。
-        diff_of = {str(r['score']): DeepSeekAnalyzer._row_diff(r) for r in rows}
+        # 组内名次按**判据本身**（去水概率差）排：它与 `split_hot_short` 同一份，
+        # 所以「第几位」不会与「在不在组里」分叉。展示用的原始赔率差另存
+        # `raw_diff_of`（归因正文里的「差 +x.xx 元」仍读它，量纲不变）。
+        diff_of = {str(r['score']): DeepSeekAnalyzer._row_prob_diff(r) for r in rows}
+        raw_diff_of = {str(r['score']): DeepSeekAnalyzer._row_diff(r) for r in rows}
         row_of = {str(r['score']): r for r in rows}
 
         def _order(scores: set[str], descending: bool) -> list[str]:
@@ -11397,11 +11625,13 @@ class DeepSeekAnalyzer:
         else:
             hot_order = [str(r['score']) for r in sorted(
                 parts['hot'],
-                key=lambda r: (-(DeepSeekAnalyzer._row_diff(r) or 0.0), score_sort_key(r['score'])),
+                key=lambda r: (-(DeepSeekAnalyzer._row_prob_diff(r) or 0.0),
+                               score_sort_key(r['score'])),
             )]
             short_order = [str(r['score']) for r in sorted(
                 parts['short'],
-                key=lambda r: (DeepSeekAnalyzer._row_diff(r) or 0.0, score_sort_key(r['score'])),
+                key=lambda r: (DeepSeekAnalyzer._row_prob_diff(r) or 0.0,
+                               score_sort_key(r['score'])),
             )]
         return {
             'explicit': explicit,
@@ -11410,6 +11640,7 @@ class DeepSeekAnalyzer:
             'hot_set': set(hot_order),
             'short_set': set(short_order),
             'diff_of': diff_of,
+            'raw_diff_of': raw_diff_of,
             'row_of': row_of,
             'missing': list(parts['missing']),
         }

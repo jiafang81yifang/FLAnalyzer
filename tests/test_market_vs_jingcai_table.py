@@ -44,10 +44,15 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+# 同目录的夹具构造器（精确构造市热/市短/边界三组，见 `tests/devig_fixtures.py`）。
+_TESTS_DIR = Path(__file__).resolve().parent
+if str(_TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TESTS_DIR))
 
 _boot = io.StringIO()
 with contextlib.redirect_stdout(_boot), contextlib.redirect_stderr(_boot):
     pipe = importlib.import_module('blade_deepseek_pipeline')
+    devig_fixtures = importlib.import_module('devig_fixtures')
 
 DSA = pipe.DeepSeekAnalyzer
 ALL31 = pipe.JCZQ_ODDS_ORDER
@@ -78,6 +83,13 @@ SAMPLE_HOT_DIFF: dict[str, float] = {
 
 
 def _jc_from(market: dict[str, float], diffs: dict[str, float]) -> dict[str, float]:
+    """旧口径的差值（赔率量纲）→ 竞彩赔率。
+
+    **本文件只用于「31 表原始赔率差」这条展示口径的守卫**（列名 `市-竞差`、
+    逐行值 = 市均 − 竞彩、缺赔写「不适用」）。它**不**用来断言市热/市短归属：
+    归属已改为去水概率口径（`split_hot_short`），拿原始赔率差的符号去数
+    市短就是第二套判据，而且符号正好相反。
+    """
     return {score: round(odd - diffs.get(score, 0.0), 2) for score, odd in market.items()}
 
 
@@ -214,16 +226,24 @@ def test_diff_is_raw_odds_minus_not_implied_probability() -> None:
 
 
 def test_short_list_line_has_no_truncation_and_agrees_on_the_count() -> None:
-    """列出的项数 == 声称的项数 == 实际负数项数。"""
-    lines = _lines(_sample_pack(), 'format_market_vs_jingcai_odds_tg_lines')
+    """列出的项数 == 声称的项数 == `split_hot_short` 的市短项数，且不截断。
+
+    这条**不再**拿「负数行数」当分母：上面的 `市-竞差` 列是**原始赔率差**
+    （展示口径），而市短是**去水概率差**（判据口径）。两者符号相反，拿负数
+    行数去核市短清单就是用一个口径验另一个口径——那正是要消灭的第二套判据。
+    核对对象改为 `split_hot_short(rows)['short']`（全仓唯一判据）。
+    """
+    pack = _sample_pack()
+    lines = _lines(pack, 'format_market_vs_jingcai_odds_tg_lines')
     tail = next(ln for ln in lines if '市短共' in ln)
     claimed = int(re.search(r'市短共(\d+)项', tail).group(1))
     listed = [s.strip() for s in tail.split('：', 1)[1].split('/') if s.strip()]
-    rows = _grid_rows(lines)[1:]
-    negatives = sum(1 for r in rows if r[3].startswith('-') and r[3] != GRID_NOT_APPLICABLE)
-    assert claimed == len(listed) == negatives, (claimed, len(listed), negatives)
+    parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
+    short_scores = [str(r['score']) for r in parts['short']]
+    assert claimed == len(listed) == len(short_scores), (claimed, len(listed), len(short_scores))
+    assert set(listed) == set(short_scores), set(listed) ^ set(short_scores)
     assert '...' not in tail and '…' not in tail
-    assert claimed == 17, tail
+    assert claimed == 16, tail
 
 
 GRID_NOT_APPLICABLE = '不适用'
@@ -297,49 +317,85 @@ def test_numbers_follow_the_record_not_a_constant() -> None:
 # --------------------------------------------------------------------------- #
 # 段 3：市热·胜平负比分矩阵
 # --------------------------------------------------------------------------- #
-def test_hot_counts_and_rows_match_the_sample() -> None:
-    lines = _lines(_sample_pack(), 'format_jingcai_hot_wdl_matrix_tg_lines')
-    assert ' 计数：胜2 平2 负4' in lines, lines
-    by_dir = {r[0]: r for r in _grid_rows(lines)[1:]}
-    assert by_dir['【胜】'][1] == '2' and by_dir['【胜】'][2] == '2-1 / 胜其它', by_dir
-    assert by_dir['【平】'][2] == '1-1 / 2-2', by_dir
-    assert by_dir['【负】'][2] == '1-2 / 1-3 / 2-3 / 负其它', by_dir
-
-
-def test_hot_score_column_order_is_market_ascending() -> None:
+def test_hot_counts_and_rows_match_the_devig_split() -> None:
+    """市热矩阵三向计数与成员 = `split_hot_short` 的去水口径切分。"""
     pack = _sample_pack()
-    odds = {r['score']: r['market'] for r in DSA._raw_odds_rows(pack)}
+    parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
+    expected = {'胜': [], '平': [], '负': []}
+    for row in parts['hot']:
+        expected[row['wdl']].append(row['score'])
     lines = _lines(pack, 'format_jingcai_hot_wdl_matrix_tg_lines')
+    assert ' 计数：胜7 平3 负5' in lines, lines
+    by_dir = {r[0]: r for r in _grid_rows(lines)[1:]}
+    assert by_dir['【胜】'][1] == '7', by_dir
+    assert by_dir['【胜】'][2] == '1-0 / 2-0 / 3-0 / 3-1 / 4-0 / 4-1 / 4-2', by_dir
+    assert by_dir['【平】'][2] == '0-0 / 3-3 / 平其它', by_dir
+    assert by_dir['【负】'][2] == '0-1 / 0-3 / 0-4 / 1-4 / 2-4', by_dir
+    # 渲染出的三向成员与判据逐项相等（不是另算一份）。
+    for group in ('胜', '平', '负'):
+        assert set(by_dir[f'【{group}】'][2].split(' / ')) == set(expected[group]), group
+
+
+def test_hot_score_column_follows_the_shared_score_order() -> None:
+    """市热矩阵的比分列按**共用排序规则**（`score_sort_key`）排，不按市均、不按差值。
+
+    原用例钉的是「市均升序」。那是**旧夹具的巧合**：旧市热组（2-1 / 胜其它 /
+    1-1 / 2-2 / 1-2 / 1-3 / 2-3 / 负其它）在每个方向内恰好也是市均升序，
+    所以两种口径给出同一个序列，用例无法区分它们。
+
+    判据换成去水口径后市热组变成 15 项，那个巧合消失（例如胜向
+    `1-0(14.55) / 2-0(18.30) / 3-0(27.18) / 3-1(16.45) / ...` 就不是升序）。
+    实现里排序键一直是 `score_sort_key`（另一条守卫
+    `test_hot_groups_follow_the_shared_score_order` 也是这么钉的），所以这里
+    改成直接核那一条共用规则——**没有放宽**，只是把断言指向真正的判据。
+    """
+    pack = _sample_pack()
+    lines = _lines(pack, 'format_jingcai_hot_wdl_matrix_tg_lines')
+    rows = {r['score']: r for r in DSA._raw_odds_rows(pack)}
     for row in _grid_rows(lines)[1:]:
         seq = [s.strip() for s in row[2].split('/')]
-        vals = [odds[s] for s in seq]
-        assert vals == sorted(vals), (row[0], seq, vals)
-    neg = next(r for r in _grid_rows(lines)[1:] if r[0] == '【负】')
-    assert neg[2].startswith('1-2'), neg
+        assert seq == pipe.sort_scores(seq), (row[0], seq)
+        # 组内每一项确实属于该方向。
+        direction = row[0].strip('【】')
+        assert all(rows[s]['wdl'] == direction for s in seq), (direction, seq)
 
 
-def test_hot_caliber_line_drops_the_false_top15_claim() -> None:
+def test_hot_caliber_line_names_the_devig_definition() -> None:
+    """口径行必须写清市热的定义是**去水概率**，且不出现「前15」那种假声明。"""
     text = '\n'.join(_lines(_sample_pack(), 'format_jingcai_hot_wdl_matrix_tg_lines'))
     assert '市均最低前15' not in text, text
     assert '前15' not in text, text
-    assert '市热=市均−竞彩为正，共8项' in text, text
+    assert '市热 = 市均去水概率高于竞彩，共15项' in text, text
+    # 不许再出现旧符号定义（原始赔率差为正）。
+    assert '市均−竞彩为正' not in text, text
 
 
 def test_hot_and_short_are_complementary_and_disjoint() -> None:
+    """市热 / 市短 / 边界三者互斥，并集 = 全部有价行（判据是去水概率差）。
+
+    **不拿原始赔率差当分母**：`diff` 是展示口径（原始赔率），判据是 `prob_diff`
+    （去水概率差）。两者符号相反，混用就是第二套判据。
+    """
     rows = DSA._raw_odds_rows(_sample_pack())
-    short = {r['score'] for r in rows if r['diff'] is not None and r['diff'] < 0}
-    hot = {r['score'] for r in rows if r['diff'] is not None and r['diff'] > 0}
-    nonzero = {r['score'] for r in rows if r['diff'] not in (None, 0.0)}
-    zero = {r['score'] for r in rows if r['diff'] == 0.0}
+    parts = DSA.split_hot_short(rows)
+    short = {r['score'] for r in parts['short']}
+    hot = {r['score'] for r in parts['hot']}
+    edge = {r['score'] for r in parts['edge']}
+    priced = {r['score'] for r in rows if r['prob_diff'] is not None}
     assert not (short & hot)
-    assert short | hot == nonzero
-    assert zero and not (zero & (short | hot))
-    assert len(short) + len(hot) + len(zero) == 31
+    assert not (hot & edge) and not (short & edge)
+    assert hot | short | edge == priced
+    assert len(short) + len(hot) + len(edge) == len(priced)
 
 
 def test_hot_prints_every_direction_row_even_when_empty() -> None:
-    diffs = {'0-0': 1.00, '1-1': 0.50, '0-1': 0.80, '0-2': 0.40}
-    lines = _lines(_pack(SAMPLE_MARKET, diffs), 'format_jingcai_hot_wdl_matrix_tg_lines')
+    """某个方向一只市热都没有时，那一行照样打印 `0` 与 `（无）`。"""
+    hot = ['0-0']
+    short = ['1-0', '0-1']
+    edge = [o for o in ALL31 if o not in set(hot) | set(short)]
+    pack = devig_fixtures.build(
+        DSA, ALL31, hot=hot, short=short, edge=edge, market=SAMPLE_MARKET)
+    lines = _lines(pack, 'format_jingcai_hot_wdl_matrix_tg_lines')
     assert '未形成' not in '\n'.join(lines), lines
     by_dir = {r[0]: r for r in _grid_rows(lines)[1:]}
     assert by_dir['【胜】'][1] == '0' and by_dir['【胜】'][2] == '（无）', by_dir
