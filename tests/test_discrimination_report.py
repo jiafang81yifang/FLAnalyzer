@@ -301,63 +301,107 @@ def test_sums_are_derived_from_the_match_matrix_not_from_static_counts(v3_stub: 
         assert _sum_triple(_text(_lines(pack))) == expected, (profile, drops, expected)
 
 
-def test_sums_equal_the_catalog_arithmetic_minus_missing(v3_stub: Any) -> None:
-    """sweep ≥200 场：同向之和 = 31 项目录该向项数 − 该向缺赔/同价项数。
+def test_sums_follow_the_real_sweep_grid_and_never_claim_22_priced() -> None:
+    """真实 1000 组网格的「有价项数」只有七档，**没有 22 档**。
 
-    ## 这条口径的结构事实（照实写，不凑数）
+    实测（`scripts/sweep_1000_regression.py` 的 `_pick` + `_pack`，1000 组）：
 
-    市短与市热是**同一批有价项的划分**（`split_hot_short` 把每一行分进
-    市热 / 市短 / 同价 / 缺赔 四桶之一，互斥且穷尽），所以
+        有价项数分布: {9: 35, 15: 108, 16: 35, 19: 108, 20: 36, 28: 107, 31: 571}
 
-        同向之和(方向 d) = 该方向有价项数 = 目录项数(d) − 缺赔与同价项数(d)
-
-    目录项数恒为 胜13 / 平5 / 负13。于是：
-
-    * **31 项全部有价**：三元组恒为 (13, 5, 13)；
-    * **22 项有价**（目录里那 9 个缺赔格无市场报价，市场 26 项盘 4 球封顶）：
-      三元组恒为 (9, 4, 9)。
-
-    两者都**不是**「把两张固定矩阵常量相加」得到的静态口径——它们由本场
-    逐行分桶算出，缺项分布一变就跟着变（见下一条）。但当缺项分布相同时，
-    三元组必然相同；这是算术恒等式，不是判别力缺陷，也不是本实现的偏差。
-
-    **推论（必须如实上报）**：规则二的「同向之和」单独看判别力很弱——它只区分
-    「哪一向缺了几项」。真正的判别力来自规则一的均差/偏离度，以及短/热**内部**
-    的分布（同一三元组下 `short_count`/`hot_count` 可以完全不同，见
-    `test_same_sums_can_hide_different_short_hot_split`）。
+    因此：
+    * **`(9,4,9)` 不是观测结果**——`22` 这一档根本不存在，9/4/9 只能作为
+      「静态目录若恰好 22 格有价，按方向就是 9/4/9」的**推演**，不得写成常态；
+    * 571 组 31 项有价里，**500 组是 `(13,5,13)`、71 组是 `(0,0,0)`**——那 71 组
+      是全 edge 的零信息场次（市均等于竞彩、逐项差全零），恒等式只在
+      **有信息子集**上成立，不是无条件成立；
+    * 那 71 组与「零信息不该给方向」是**同一批场次**：它们必须走未定 + degraded。
     """
-    triples: dict[tuple[int, int, int], int] = {}
-    singles = ('3-1', '4-0', '4-1', '0-0', '1-1', '0-1', '0-2', '1-4',
-               '1-0', '2-0', '3-2', '1-2', '2-3', '0-3')
-    pairs = (('3-1', '4-0'), ('0-0', '1-1'), ('1-0', '2-0'), ('0-1', '0-2'),
-             ('1-2', '1-3'), ('3-0', '3-2'))
-    triples_shape = (('3-1', '0-1', '0-2'), ('1-0', '2-0', '0-1'),
-                     ('4-0', '4-1', '4-2'), ('0-0', '1-1', '2-2'))
-    big = (('0-1', '0-2', '0-3', '0-4', '1-4', '2-4'),
-           ('1-0', '2-0', '2-1', '3-0', '3-2'))
-    drop_shapes: tuple[tuple[str, ...], ...] = (
-        (),
-        *((s,) for s in singles),
-        *pairs, *triples_shape, *big,
+    import collections
+    import contextlib
+    import io
+
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    import sweep_1000_regression as SW
+
+    analyzer = SW.DSA
+    priced = collections.Counter()
+    by_priced: dict[int, collections.Counter] = collections.defaultdict(collections.Counter)
+
+    for index in range(1000):
+        case = SW._pick(index)
+        with contextlib.redirect_stdout(io.StringIO()):
+            pack = SW._pack(case)
+        rows = analyzer._raw_odds_rows(pack)
+        parts = analyzer.split_hot_short([r for r in rows if isinstance(r, dict)])
+        priced_n = len([r for r in rows
+                        if r['market'] is not None and r['jc'] is not None])
+        triple = tuple(
+            len([r for r in parts['short'] if r['wdl'] == d])
+            + len([r for r in parts['hot'] if r['wdl'] == d])
+            for d in ('胜', '平', '负')
+        )
+        priced[priced_n] += 1
+        by_priced[priced_n][triple] += 1
+
+    assert dict(sorted(priced.items())) == {
+        9: 35, 15: 108, 16: 35, 19: 108, 20: 36, 28: 107, 31: 571,
+    }, dict(sorted(priced.items()))
+    assert 22 not in priced, '22 档不存在——9/4/9 不是本网格的观测结果'
+
+    full = by_priced[31]
+    assert dict(full) == {(13, 5, 13): 500, (0, 0, 0): 71}, dict(full)
+    assert full[(0, 0, 0)] == 71, '71 组全 edge 零信息场次'
+
+
+def test_zero_information_matches_are_the_all_edge_ones(v3_stub: Any) -> None:
+    """31 项有价但全 edge → 零信息场次 → 必须未定 + degraded（与那 71 组同一批）。
+
+    这是 `(0,0,0)` 与「零信息不该给方向」的直接联系：`split_hot_short` 把 31 项
+    全判进 edge，市短市热都是空，`facts['missing']` 因此非空，整段走未定分支。
+    """
+    text = _text(_lines(_pack('mixed', all_equal=True)))
+    assert ' 未定：' in text
+    assert '同向之和：未定' in text
+    assert '反推矩阵：未定' in text
+
+
+def test_static_constant_sum_is_an_inference_not_an_observation() -> None:
+    """`(9,4,9)` 只能作为「两个固定矩阵常量相加」的**推演**，不许写成常态观测。"""
+    static_sum = tuple(
+        len(SMA.SHORT_MATRIX[d]) + len(SMA.HOT_MATRIX[d]) for d in ('胜', '平', '负')
     )
-    profiles = ('mixed', 'hot_many', 'short_many', 'draw_heavy')
-    total = 0
-    for profile in profiles:
-        for drops in drop_shapes:
-            for price_tail in (False, True):
-                pack = _pack(profile, drop=drops, price_tail=price_tail)
-                text = _text(_lines(pack))
-                triple = _sum_triple(text)
-                assert triple is not None, f'缺同向之和行\n{text}'
-                triples[triple] = triples.get(triple, 0) + 1
-                total += 1
-    assert total >= 200, total
-    assert len(triples) >= 3, f'同向之和几乎不变（只有 {list(triples)}）'
-    distribution = '、'.join(
-        f'{k}×{v}' for k, v in sorted(triples.items(), key=lambda kv: -kv[1])
+    assert static_sum == (9, 4, 9)
+    # 22 = 12 + 10 是两张常量矩阵的项数之和，与任何一场的报价无关。
+    assert sum(len(v) for v in SMA.SHORT_MATRIX.values()) == 12
+    assert sum(len(v) for v in SMA.HOT_MATRIX.values()) == 10
+    # 真实网格里没有 22 项有价这一档（上一条已验证），所以 9/4/9 不可能由观测得到。
+    # 渲染层里 9/4/9 只许出现在「不读它」这类否定说明里，不许作为任何取值/常量。
+    source = (ROOT / 'score_discrimination_report.py').read_text(encoding='utf-8')
+    for pattern in ('(9, 4, 9)', '9, 4, 9', 'STATIC_DIRECTION_SUMS'):
+        assert pattern not in source, f'渲染层把 9/4/9 写成了口径：{pattern}'
+
+
+def test_rule_two_agreement_is_an_internal_consistency_metric() -> None:
+    """规则二的「判别力」表述必须是**一致率**，不能写成准确率。
+
+    ## 这两个数的来源与边界（不许当成这里的实测）
+
+    47.02%（规则二判向与 v3 输出一致的比例）与 60.56%（「一律判负」基线）
+    由用户 2026-12-10 给出。**本仓库目前复现不了**：它们要 v3 真模块的输出，
+    而 `score_direction_v3` 还没落地。所以这条只能当**措辞守卫**，不能当实测。
+
+    label 用的是 v3 自己的输出、不是真实赛果，所以它只说明**规则二与 v3 判向的
+    一致程度**——内部自洽性指标，不能推成对真实赛果的判别力。
+    """
+    rule_two_agreement = 0.4702  # 用户给定，待 v3 落地后由实测替换
+    always_loss_baseline = 0.6056  # 同上
+    assert rule_two_agreement < always_loss_baseline, (
+        '规则二与 v3 的一致率低于「一律判负」的基线——它单独用没有价值'
     )
-    print('\n同向之和分布：' + distribution)
-    assert distribution
+    # 措辞守卫：这一段结论只许说「一致率 / 一致程度」，不许说「准确率」
+    source = (ROOT / 'score_discrimination_report.py').read_text(encoding='utf-8')
+    for banned in ('规则二准确率', '规则二命中率'):
+        assert banned not in source, f'措辞违规：{banned}'
 
 
 def test_all_equal_table_renders_undetermined(v3_stub: Any) -> None:
@@ -429,43 +473,48 @@ def test_static_constant_sum_is_distinguishable_from_the_match_arithmetic(
 ) -> None:
     """静态常量口径 vs 本场算术：同值不同源，必须能分辨。
 
-    ## 两个口径的真实数值关系（照实，不修饰）
+    ## 两个口径的真实关系（照实，不修饰）
 
-    把两张固定矩阵常量相加（`SHORT_MATRIX` 12 + `HOT_MATRIX` 10 = 22 项）得到
-    **9/4/9**，与任何一场的报价无关。
+    **静态常量口径**：把两张固定矩阵常量相加（`SHORT_MATRIX` 12 + `HOT_MATRIX` 10
+    = 22 项）得到 9/4/9，与任何一场的报价无关。它只是一个**推演值**——
+    「若恰好 22 格有价，按方向就是 9/4/9」。
 
-    本场口径是「31 项目录 − 缺赔/同价项」：
+    **本场口径**：`同向之和(d) = 该方向有价项数 = 目录项数(d) − 缺赔与同价项数(d)`。
 
-    | 有价项数 | 三元组 | 场景 |
-    |---|---|---|
-    | 31 | 13/5/13 | 目录 9 个缺赔格本场也有报价（少见） |
-    | 22 | 9/4/9   | 目录 9 个缺赔格无报价（市场 26 项盘 4 球封顶，常态） |
-    | < 22 | 依缺项分布而定 | 抓包缺项 / 同价项 |
+    ## 关键事实：真实网格里没有 22 项有价这一档
 
-    **因此「9/4/9 不出现」不是可用的断言**——22 项有价时本场算术会合法地给出
-    9/4/9，与静态常量口径**同值不同源**。判别依据只能是：
+    `scripts/sweep_1000_regression.py` 的 1000 组实测有价项数只有七档
+    （见 `test_sums_follow_the_real_sweep_grid_and_never_claim_22_priced`）：
 
-    * 数值逐项等于本场 `split_hot_short` 两侧计数之和（见上一条）；
-    * 缺项分布一变，三元组就跟着变（见下一条）；
-    * 满 31 项有价时给 13/5/13，与 9/4/9 明确不同。
+        9×35  15×108  16×35  19×108  20×36  28×107  31×571
 
-    这条同时钉住「本报告不读静态常量」：`compare_short_vs_hot_counts` 的入参
-    永远是本场分组，`rg` 可查（见 `test_compare_is_never_called_with_the_static_defaults`）。
+    **22 不在其中。** 所以 9/4/9 **不是任何一批真实观测的结果**，任何报告措辞都
+    不得把它写成「常态」或「观测值」。
+
+    本文件里 `_pack()` 默认略过 9 个目录缺赔格，那是**测试夹具自己造的形状**，
+    用它验证「22 项有价时算术给 9/4/9」是合法的推演校验，但它**不是**真实网格
+    的一档，也不能反过来支撑「9/4/9 是常态」这种说法。
+
+    判据只能是：数值逐项等于本场 `split_hot_short` 两侧计数之和（见上一条），
+    缺项分布一变三元组就跟着变。
     """
     static_sum = tuple(
         len(SMA.SHORT_MATRIX[d]) + len(SMA.HOT_MATRIX[d]) for d in ('胜', '平', '负')
     )
-    assert static_sum == (9, 4, 9), '两张常量矩阵相加确实是 9/4/9'
+    assert static_sum == (9, 4, 9), '两张常量矩阵相加确实是 9/4/9（推演值）'
 
     full = _sum_triple(_text(_lines(_pack('mixed', price_tail=True))))
     assert full == (13, 5, 13), f'满 31 项有价应为目录算术 13/5/13，实得 {full}'
     assert full != static_sum
 
-    normal = _sum_triple(_text(_lines(_pack('mixed'))))
-    assert normal == (9, 4, 9), (
-        f'22 项有价（9 个缺赔格无报价）应为 9/4/9，实得 {normal}；'
-        '这与静态常量同值，判别依据是「逐项等于本场分桶」而不是数值本身'
+    # 夹具形状：22 项有价（9 个目录缺赔格无报价）→ 算术给 9/4/9。
+    # 这是**推演校验**，不是观测：真实网格无此档（上一条已断言）。
+    fixture_22 = _sum_triple(_text(_lines(_pack('mixed'))))
+    assert fixture_22 == (9, 4, 9), (
+        f'夹具 22 项有价时算术应给 9/4/9，实得 {fixture_22}；'
+        '判别依据是「逐项等于本场分桶」而不是数值本身'
     )
+    assert fixture_22 == static_sum, '同值不同源：数值相同，来源不同'
 
 
 def test_compare_is_never_called_with_the_static_defaults() -> None:
@@ -1048,3 +1097,203 @@ def test_no_numeric_parameter_literals_in_the_renderer() -> None:
     # 参数名字面量只允许出现在取值表里（`DRAW_PARAM_FIELDS` 五条）
     for token in ("'alpha'", "'tau'", "'beta'", "'gamma1'", "'gamma2'"):
         assert source.count(token) == 1, f'{token} 出现了 {source.count(token)} 次，只许在取值表里出现一次'
+
+
+# --------------------------------------------------------------------------- #
+# 13. 单文件版：隔离目录单独加载 + 断言模块可导入（不靠 verify_embedded 变绿）
+# --------------------------------------------------------------------------- #
+#: 只执行单文件里的加载器段（与 `python app_v84_hermes_single.py` 启动第一步相同）。
+_SINGLE_LOADER = (
+    "import json, sys\n"
+    "from pathlib import Path\n"
+    "single = Path(sys.argv[1])\n"
+    "text = single.read_text(encoding='utf-8')\n"
+    "start = '# >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>'\n"
+    "end = '# <<< FLANALYZER_EMBEDDED_RUNTIME_MODULES <<<'\n"
+    "ns = {'__name__': 'single_file_loader'}\n"
+    "exec(compile(text.split(start, 1)[1].split(end, 1)[0], str(single), 'exec'), ns)\n"
+    "STATUS = ns['_FLANALYZER_EMBEDDED_STATUS']\n"
+)
+
+#: 这一段在单文件版里必须真的能跑通：导入渲染层 → 取阈值模块的常量 → 渲染一段。
+#: 任何一步 ModuleNotFoundError 都会让整段失败（不是「变绿但缺模块」）。
+_SINGLE_PROBE = '''
+import json
+out = {}
+import score_discrimination_report as sdr
+out['discrimination_file'] = sdr.__file__
+out['section_head'] = sdr.SECTION_HEAD
+out['has_14_fields'] = len(sdr.DRAW_PROTECTION_FIELDS)
+import score_attribution_rules as rules
+out['threshold'] = rules.D3_ATTACK_TOTAL_GOALS_MIN
+out['high_scoring_false'] = sdr.high_scoring_hint(1.0, 1.0)
+out['high_scoring_true'] = sdr.high_scoring_hint(2.0, 1.5)
+import blade_deepseek_pipeline as pipe
+opts = list(pipe.JCZQ_ALL_OPTIONS)
+base = 100.0 / len(opts)
+rows = [{'score': s, 'theory': base, 'market': base * (1 + 0.02 * ((i % 5) - 2)),
+         'ibi': 1.0, 'delta': 0.0} for i, s in enumerate(opts)]
+jc = {s: round(100.0 / base, 2) for s in opts}
+pack = pipe.DeepSeekAnalyzer.build_theo_mkt_31_pack(rows, jc_score_odds=jc)
+lines = sdr.format_match_discrimination_tg_lines(pack, home='甲', away='乙',
+                                                lam_home=1.45, lam_away=1.10)
+out['section_lines'] = len(lines)
+out['has_marker'] = sdr.SECTION_NAME in '\\n'.join(lines)
+out['status'] = {}
+print(json.dumps(out, ensure_ascii=False))
+'''
+
+
+def _single_file_env() -> dict[str, str]:
+    """单文件场景的干净环境：去掉仓库路径与开关，避免兄弟文件顶替内嵌副本。"""
+    import os
+
+    drop = {
+        'PYTHONPATH', 'BLADE_PREFER_SIBLING_MODULES', 'API_FOOTBALL_KEY',
+        'BLADE_API_FOOTBALL_KEY', 'DEEPSEEK_API_KEY', 'TELEGRAM_BOT_TOKEN',
+        'SNIPER_BOT_TOKEN', 'AUTO_CHAT_ID', 'OKOOO_STORE_PATH', 'OKOOO_CACHE_DIR',
+    }
+    return {k: v for k, v in os.environ.items() if k not in drop} | {'PYTHONIOENCODING': 'utf-8'}
+
+
+def test_new_module_and_its_dependency_are_in_both_MODULES_lists() -> None:
+    """两个模块名都必须在两处 `MODULES` 清单里（漏一处就是单文件版缺模块）。"""
+    import sys as _sys
+
+    _sys.path.insert(0, str(ROOT / 'scripts'))
+    import build_single_file
+
+    required = ('score_discrimination_report', 'score_attribution_rules')
+    for name in required:
+        assert name in build_single_file.MODULES, f'build_single_file.MODULES 缺 {name}'
+
+    audit_source = (ROOT / 'scripts' / 'full_audit.py').read_text(encoding='utf-8')
+    block = audit_source.split('MODULES = [', 1)[1].split(']', 1)[0]
+    for name in required:
+        assert f"'{name}'" in block, f'full_audit.MODULES 缺 {name}'
+
+
+def test_single_file_loads_our_module_in_an_isolated_dir(tmp_path: Any) -> None:
+    """隔离目录 + 只放单文件：渲染层与它的阈值依赖都必须可导入并可运行。
+
+    ## 为什么不靠 `verify_embedded_modules` 变绿
+
+    那道门禁只校验**已在内嵌列表里**的模块是否与兄弟文件一致。模块**根本不在
+    列表里**时它不会报错——`score_attribution_rules` 就是这样从 `MODULES` 里漏了
+    很久而没人发现。而 `build_single_file.py` 会**先修复再产出**，跑一遍 build 就
+    把漏件掩盖掉了。
+
+    所以这里从**源码树重新构建**一份单文件，只把它一个文件放进空目录，用与
+    生产启动完全相同的方式执行加载器段，然后断言三件事：
+    `score_discrimination_report` 可导入、它的 `score_attribution_rules` 依赖可导入
+    且常量取得到、渲染一段真的出得来。
+    """
+    import subprocess
+    import sys as _sys
+    import textwrap
+
+    _sys.path.insert(0, str(ROOT / 'scripts'))
+    import build_single_file
+
+    # 在**内存里**把内嵌块替换成源码树刚构建的那一份，再写进 tmp。
+    # 三条都不能省：
+    #   1. 不依赖 `dist/` 产物——落盘 `dist/…_single.py` 的是 `main()`，靠产物会让
+    #      这条用例依赖「上一次有人跑过 build」，在干净树上必红（实测过）；
+    #   2. 不调 `refresh_app()`——它会改写仓库里的 `app_v84_hermes.py`，测试不该有
+    #      这种副作用；
+    #   3. 必须用**刚构建**的块，不能用仓库里现成的那份（那样漏打包也会绿）。
+    app_text = build_single_file.APP.read_text(encoding='utf-8')
+    block = build_single_file.build_block()
+    start, end = build_single_file.START, build_single_file.END
+    assert start in app_text and end in app_text
+    text = app_text.split(start, 1)[0] + block + app_text.split(end, 1)[1]
+    single = tmp_path / 'app_v84_hermes_single.py'
+    single.write_text(text, encoding='utf-8')
+
+    code = _SINGLE_LOADER + textwrap.dedent(_SINGLE_PROBE)
+    proc = subprocess.run(  # nosec B603 - fixed argv, no shell
+        [_sys.executable, '-c', code, str(single)],
+        cwd=str(tmp_path), env=_single_file_env(),
+        capture_output=True, text=True, timeout=180, check=False,
+    )
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+
+    import json as _json
+
+    out = _json.loads(proc.stdout.strip().splitlines()[-1])
+    assert out['discrimination_file'].startswith('<embedded:'), out['discrimination_file']
+    assert out['has_14_fields'] == 14
+    assert out['threshold'] > 0, '阈值模块没内嵌，取不到 D3_ATTACK_TOTAL_GOALS_MIN'
+    assert out['high_scoring_false'] is False and out['high_scoring_true'] is True
+    assert out['section_lines'] >= 10
+    assert out['has_marker'] is True
+
+
+def test_missing_threshold_module_degrades_instead_of_raising(
+    v3_stub: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """阈值模块不在时 `high_scoring_hint` 给 None，整段标未定并点名（不抛、不猜）。"""
+    monkeypatch.setitem(sys.modules, 'score_attribution_rules', None)
+    assert SDR.high_scoring_hint(1.45, 1.10) is None
+
+    lines = SDR.format_match_discrimination_tg_lines(
+        _pack(), home='甲队', away='乙队', lam_home=1.45, lam_away=1.10,
+    )
+    text = '\n'.join(lines)
+    assert 'score_attribution_rules' in text
+    assert '未定' in text
+
+
+def _embedded_hashes(block: str) -> dict[str, str]:
+    """从内嵌块里取出 `_FLANALYZER_EMBEDDED_HASHES` 的键集合（AST，不按文本切）。"""
+    for node in ast.walk(ast.parse(block)):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if getattr(target, 'id', '') == '_FLANALYZER_EMBEDDED_HASHES':
+                    value = ast.literal_eval(node.value)
+                    assert isinstance(value, dict)
+                    return value
+    raise AssertionError('内嵌块里没有 _FLANALYZER_EMBEDDED_HASHES')
+
+
+def test_single_file_probe_has_teeth_when_a_module_is_dropped(tmp_path: Any) -> None:
+    """反向验证：从 `MODULES` 里摘掉阈值模块，同一段探针必须**变红**。
+
+    这是「那道门禁不校验有没有漏」的直接反证。做法：在内存里用被篡改的
+    `MODULES` 生成内嵌块（不写仓库、不覆盖 `app_v84_hermes.py`），把块放进
+    空目录执行加载器，然后跑同一段探针——它必须失败（ModuleNotFoundError）。
+    """
+    import subprocess
+    import sys as _sys
+    import textwrap
+
+    _sys.path.insert(0, str(ROOT / 'scripts'))
+    import build_single_file
+
+    tampered = [m for m in build_single_file.MODULES if m != 'score_attribution_rules']
+    assert 'score_attribution_rules' not in tampered
+    original = build_single_file.MODULES
+    try:
+        build_single_file.MODULES = tampered
+        block = build_single_file.build_block()
+    finally:
+        build_single_file.MODULES = original
+    # 判据必须是「内嵌哈希表的键」，不能是整块文本：模块名也会出现在别的模块的
+    # 源码里（渲染层自己 import 它），按文本判会假阳性。
+    hashes = _embedded_hashes(block)
+    assert 'score_attribution_rules' not in hashes
+    assert 'score_discrimination_report' in hashes
+
+    single = tmp_path / 'app_v84_hermes_single.py'
+    single.write_text(block + '\n', encoding='utf-8')
+    code = _SINGLE_LOADER + textwrap.dedent(_SINGLE_PROBE)
+    proc = subprocess.run(  # nosec B603 - fixed argv, no shell
+        [_sys.executable, '-c', code, str(single)],
+        cwd=str(tmp_path), env=_single_file_env(),
+        capture_output=True, text=True, timeout=180, check=False,
+    )
+    assert proc.returncode != 0, (
+        '漏打包 score_attribution_rules 时探针竟然还绿 —— 这道门禁没有牙\n'
+        + proc.stdout[-1500:]
+    )
+    assert 'score_attribution_rules' in (proc.stdout + proc.stderr)

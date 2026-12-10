@@ -44,6 +44,10 @@ MODULES = [
     # `score_direction_v3`（外部依赖），但**本模块自己**必须内嵌，否则单文件版
     # 走到这一段就是 ModuleNotFoundError。
     'score_discrimination_report',
+    # 31 项归因规则层（方向/平局/候选定序的规则来源）。渲染层读它的
+    # `D3_ATTACK_TOTAL_GOALS_MIN` 导 `high_scoring_hint`；不内嵌时单文件版
+    # 这一路 import 直接 ModuleNotFoundError（历史上漏打包过，且被静默吞掉）。
+    'score_attribution_rules',
     'market_guardrails',
     'okooo_analysis_tabs',
     'live500_board',

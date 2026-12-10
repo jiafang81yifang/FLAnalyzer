@@ -230,19 +230,28 @@ def draw_balance_hint(metrics: dict[str, dict[str, float]]) -> bool:
     return abs(float(win['deviation']) - float(lose['deviation'])) <= DRAW_HINT_DEVIATION_TOL
 
 
-def high_scoring_hint(lam_home: Any, lam_away: Any) -> bool:
+def high_scoring_hint(lam_home: Any, lam_away: Any) -> bool | None:
     """由本场期望总进球导出 `high_scoring_hint`（本项目口径）。
 
     阈值复用 `score_attribution_rules.D3_ATTACK_TOTAL_GOALS_MIN`，不新造一个数；
     λ 缺失返回 False（没有 λ 就没有「高进攻」的证据）。
+
+    **返回 None 表示「算不出来」，不是 False**：阈值来源模块不在（单文件版漏打包
+    过 `score_attribution_rules`）时，这里不猜、不回落任何数字，由调用方把整段
+    标成未定并点名缺件。
     """
     home = _finite(lam_home)
     away = _finite(lam_away)
     if home is None or away is None:
         return False
-    import score_attribution_rules as rules
-
-    return (home + away) >= float(rules.D3_ATTACK_TOTAL_GOALS_MIN)
+    try:
+        import score_attribution_rules as rules
+    except ModuleNotFoundError:
+        return None
+    threshold = _finite(getattr(rules, 'D3_ATTACK_TOTAL_GOALS_MIN', None))
+    if threshold is None:
+        return None
+    return (home + away) >= threshold
 
 
 def _draw_rows(rows: Any) -> dict[str, dict[str, Any]]:
@@ -857,6 +866,17 @@ def build_match_discrimination_block(
         degraded.append(str(exc))
 
     res: Any = None
+    scoring: bool | None = None
+    if v3 is not None and not facts['missing']:
+        scoring = high_scoring_hint(facts['lam_home'], facts['lam_away'])
+        if scoring is None:
+            # 阈值来源模块不在（单文件版曾漏打包 `score_attribution_rules`）。
+            # 这个 hint 是 v3 的入参，缺它就不能假装算过——整段标未定并点名。
+            degraded.append(
+                'high_scoring_hint 无法导出：缺 score_attribution_rules 的 '
+                'D3_ATTACK_TOTAL_GOALS_MIN（阈值不在这里写默认值）'
+            )
+            v3 = None
     if v3 is not None and not facts['missing']:
         try:
             res = v3.identify_direction_and_matrix(
@@ -864,7 +884,7 @@ def build_match_discrimination_block(
                 short_matrix=facts['short_by_dir'],
                 hot_matrix=facts['hot_by_dir'],
                 draw_balance_hint=draw_balance_hint(facts['metrics']),
-                high_scoring_hint=high_scoring_hint(facts['lam_home'], facts['lam_away']),
+                high_scoring_hint=bool(scoring),
             )
         except (KeyError, TypeError, ValueError) as exc:  # v3 显式拒绝这组输入
             degraded.append(f'v3 拒绝本场输入：{type(exc).__name__}: {exc}')
