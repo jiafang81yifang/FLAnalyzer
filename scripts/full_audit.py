@@ -1538,16 +1538,27 @@ def audit_lambda_guard(audit: Audit, root: Path, workdir: Path) -> None:
             ),
         )
 
-    # 数值路径必须和以前一样产出两个真比分。
+    # 数值路径：矩阵**不再产出比分**（比分唯一出处是统一收敛仲裁），
+    # 所以它交回两个空比分 + 一段仍可用的博弈论日志，并自报比分出处。
     audit.check(
-        'lambda:matrix-numeric-still-works',
+        'lambda:matrix-numeric-defers-to-arbitration',
         lambda: call(1.4, 1.1),
         lambda v: (
             isinstance(v, tuple) and len(v) == 3
-            and str(v[0]) not in ('', 'None')
-            and str(v[1]) not in ('', 'None')
+            and v[0] == '' and v[1] == ''
             and 'lambda_not_formed' not in str(v[2])
+            and 'A5比分出处:统一收敛仲裁' in str(v[2])
         ),
+    )
+
+    # 引擎确实已整体删除：管线与模块层都不许再有那套入口。
+    audit.record(
+        'five-stage:engine-symbols-gone',
+        not any(hasattr(app.DeepSeekAnalyzer, name) for name in (
+            'run_critical_matrix', 'engine_ctx_from_pack',
+            'format_critical_matrix_tg_lines',
+        )) and not hasattr(app, 'build_theo_mkt_31_pack_for_engine'),
+        'still present',
     )
 
     # 契约助手本身。
