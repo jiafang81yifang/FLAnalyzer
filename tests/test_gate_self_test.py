@@ -443,6 +443,83 @@ def test_verifier_does_not_cry_stale_exemptions_on_a_partial_tree() -> None:
         assert not any('条目过时' in p for p in problems), problems
 
 
+def test_plant_refuses_a_new_file_that_is_already_there() -> None:
+    """A plant that means to create a file must abort when the file exists.
+
+    The completeness plant simulates "a module that was added but never listed" by
+    writing a brand-new sibling. If that sibling already exists in the copy, the
+    plant silently *overwrites* it — which can delete whatever made the case
+    interesting, or worse, write the same content and leave the case green while
+    the self-test still counts the category as proven.
+    """
+    sys.path.insert(0, str(SCRIPTS))
+    import tempfile
+
+    import verify_embedded_modules as vim
+
+    with tempfile.TemporaryDirectory(prefix='vim-newfile-') as tmp:
+        case = vim._copy_tree(ROOT, Path(tmp) / 'tree')
+        (case / 'score_direction_v3.py').write_text('"""pre-existing."""\n', encoding='utf-8')
+        try:
+            vim._plant(case, (), {'score_direction_v3.py': '"""planted."""\n'})
+        except LookupError as exc:
+            assert '已存在' in str(exc), exc
+        else:  # pragma: no cover - the guard must fire
+            raise AssertionError('_plant overwrote an existing file instead of aborting')
+        # And it must not have touched the existing content on the way out.
+        assert (case / 'score_direction_v3.py').read_text(encoding='utf-8') == '"""pre-existing."""\n'
+
+
+@pytest.mark.parametrize('which', ['verify', 'audit'])
+def test_a_plant_that_cannot_land_is_reported_as_a_failure(which: str, capsys) -> None:
+    """A broken plant must make the gate exit non-zero, never "nothing to report".
+
+    This is the false-green found on a sibling branch: the plant's anchor matched
+    twice, `str.replace` rewrote both occurrences, and the run still printed PASS
+    because *something* went red. The anchor guard now aborts — but a guard is only
+    worth anything if the driver turns the abort into a FAIL, so this drives the
+    real `self_test` with one deliberately impossible anchor and asserts the exit
+    code. Asserting only that `_plant` raises would leave the more important half
+    (does the gate notice?) unproven.
+    """
+    sys.path.insert(0, str(SCRIPTS))
+    import importlib
+
+    module = importlib.import_module(
+        'verify_embedded_modules' if which == 'verify' else 'full_audit')
+
+    if which == 'verify':
+        saved_v = (module.CATEGORIES, module.DEFECTS)
+        module.CATEGORIES = {'copy-drift': ('embedded copy differs',)}
+        module.DEFECTS = {
+            'copy-drift': [('selftest: 锚点不存在',
+                            (('score_books.py', 'NO SUCH ANCHOR HERE', ''),),
+                            {}, 'embedded copy differs')],
+        }
+        try:
+            rc = module.self_test(ROOT)
+        finally:
+            module.CATEGORIES, module.DEFECTS = saved_v
+    else:
+        saved = (module.CATEGORIES, module.CATEGORY_PREFIXES,
+                 module.DEFECTS, module.NOT_SELF_TESTABLE)
+        module.CATEGORIES = ('syntax',)
+        module.CATEGORY_PREFIXES = {'syntax': ('syntax:',)}
+        module.DEFECTS = (module.Defect('syntax', 'selftest: 锚点不存在',
+                                        (('score_books.py', 'NO SUCH ANCHOR', ''),)),)
+        module.NOT_SELF_TESTABLE = {}
+        try:
+            rc = module.self_test(ROOT)
+        finally:
+            (module.CATEGORIES, module.CATEGORY_PREFIXES,
+             module.DEFECTS, module.NOT_SELF_TESTABLE) = saved
+
+    out = capsys.readouterr().out
+    assert rc == 1, out[-2000:]
+    assert '缺陷没能落地' in out, out[-2000:]
+    assert '未变红 0' not in out, out[-2000:]
+
+
 def test_embedded_body_drift_is_caught_not_just_a_first_line_change() -> None:
     """The `embed-in-sync` probe must compare the whole body.
 
