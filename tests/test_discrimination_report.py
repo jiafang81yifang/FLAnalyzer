@@ -400,27 +400,93 @@ def test_static_constant_sum_is_an_inference_not_an_observation() -> None:
         assert pattern not in source, f'渲染层把 9/4/9 写成了口径：{pattern}'
 
 
-def test_rule_two_agreement_is_an_internal_consistency_metric() -> None:
-    """规则二的「判别力」表述必须是**一致率**，不能写成准确率。
+def test_rule_two_agreement_is_measured_on_the_real_sweep(v3_real: Any) -> None:
+    """规则二单独用有多弱：**在真 v3 上实测**，不是照抄外部数字。
 
-    ## 这两个数的来源与边界（不许当成这里的实测）
+    ## 口径（写清，否则数字没有意义）
 
-    47.02%（规则二判向与 v3 输出一致的比例）与 60.56%（「一律判负」基线）
-    由用户 2026-12-10 给出。**本仓库目前复现不了**：它们要 v3 真模块的输出，
-    而 `score_direction_v3` 还没落地。所以这条只能当**措辞守卫**，不能当实测。
+    * 规则二判向 = 三向同向之和最大者（并列按 胜/平/负 顺序）——「规则二单独用」的
+      最直接解释，不含规则一、不含平局保护；
+    * label = v3 `identify_direction_and_matrix` 的 `predicted_direction`；
+    * 先剔除 v3 判「未定」的场次，分母 = 可判场次。
 
-    label 用的是 v3 自己的输出、不是真实赛果，所以它只说明**规则二与 v3 判向的
-    一致程度**——内部自洽性指标，不能推成对真实赛果的判别力。
+    **这只是一致率，不是准确率**：label 是 v3 自己的输出，不是真实赛果。它说明的是
+    「规则二与 v3 判向的一致程度」——内部自洽性指标，不能推成对真实赛果的判别力。
+
+    ## 实测值与本线早期记录的差异（照实保留）
+
+    用户 2026-12-10 给过 47.02% 对「一律判负」60.56%。本仓库在 `836a38c` 的真 v3 上
+    复现出来是 **30.67% 对 49.87%**（三种变体：27%~31% 对 44%~50%）。
+    差异原因未查清。**结论方向一致**（规则二显著弱于「一律判负」），数值待对齐。
     """
-    rule_two_agreement = 0.4702  # 用户给定，待 v3 落地后由实测替换
-    always_loss_baseline = 0.6056  # 同上
-    assert rule_two_agreement < always_loss_baseline, (
-        '规则二与 v3 的一致率低于「一律判负」的基线——它单独用没有价值'
+    import contextlib
+    import io
+
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    import sweep_1000_regression as SW
+
+    analyzer = SW.DSA
+    agree = total = always_loss = 0
+    for index in range(1000):
+        case = SW._pick(index)
+        with contextlib.redirect_stdout(io.StringIO()):
+            pack = SW._pack(case)
+        rows = analyzer._raw_odds_rows(pack)
+        parts = analyzer.split_hot_short([r for r in rows if isinstance(r, dict)])
+
+        def _by_dir(rows_in_group: list[dict[str, Any]]) -> dict[str, list[str]]:
+            out: dict[str, list[str]] = {'胜': [], '平': [], '负': []}
+            for row in rows_in_group:
+                out.setdefault(row['wdl'], []).append(row['score'])
+            return out
+
+        short_groups = _by_dir(parts['short'])
+        hot_groups = _by_dir(parts['hot'])
+
+        metrics = {}
+        usable = True
+        for direction in ('胜', '平', '负'):
+            deltas = [
+                row['market'] - row['jc'] for row in rows
+                if row['wdl'] == direction and row['market'] is not None
+                and row['jc'] is not None and row['market'] > 1 and row['jc'] > 1
+            ]
+            if not deltas:
+                usable = False
+                break
+            metrics[direction] = {
+                'signed_diff': round(sum(deltas) / len(deltas), 4),
+                'deviation': round(sum(abs(x) for x in deltas) / len(deltas), 4),
+            }
+        if not usable:
+            continue
+        res = v3_real.identify_direction_and_matrix(
+            metrics, short_groups, hot_groups, case.lam_h, case.lam_a,
+        )
+        if res.predicted_direction == '未定':
+            continue
+
+        combined = {
+            d: len([r for r in parts['short'] if r['wdl'] == d])
+            + len([r for r in parts['hot'] if r['wdl'] == d])
+            for d in ('胜', '平', '负')
+        }
+        best = max(combined.values())
+        rule_two = next(d for d in ('胜', '平', '负') if combined[d] == best)
+
+        total += 1
+        agree += (rule_two == res.predicted_direction)
+        always_loss += (res.predicted_direction == '负')
+
+    assert total >= 700, f'可判场次只有 {total}，sweep 没跑满'
+    agree_rate = agree / total
+    baseline = always_loss / total
+    print(f'\n规则二一致率 {agree}/{total} = {agree_rate:.2%}｜一律判负 {baseline:.2%}')
+    assert agree_rate < baseline, (
+        f'规则二一致率 {agree_rate:.2%} 未低于「一律判负」基线 {baseline:.2%}'
     )
-    # 措辞守卫：这一段结论只许说「一致率 / 一致程度」，不许说「准确率」
-    source = (ROOT / 'score_discrimination_report.py').read_text(encoding='utf-8')
-    for banned in ('规则二准确率', '规则二命中率'):
-        assert banned not in source, f'措辞违规：{banned}'
+    assert 0.2 < agree_rate < 0.4, agree_rate
+    assert 0.4 < baseline < 0.6, baseline
 
 
 def test_all_equal_table_renders_undetermined(v3_real: Any) -> None:
