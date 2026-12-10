@@ -9884,6 +9884,35 @@ class DeepSeekAnalyzer:
         return ['📉【市热超理论专表】', f"  条数: {int(p.get('pos_count') or 0)}"]
 
     @staticmethod
+    def format_discrimination_lines_for_info(info: Any, score: Any = None) -> list[str]:
+        """完赛记录 → 「核心判别逻辑｜逐场拆解」段（学习报告 / 复盘报告共用）。
+
+        判别本体在外部依赖 `score_direction_v3`；本方法只从记录里取出 31 全表、
+        队名与 λ 交给渲染层。任何缺件都落成可读的「未定」段并点名，**不抛异常**、
+        不静默降级、不回落静态 9/4/9。
+        """
+        import score_discrimination_report as sdr
+
+        holder = info if isinstance(info, dict) else {}
+        lam_home = holder.get('lambda_home') or holder.get('lam_h')
+        lam_away = holder.get('lambda_away') or holder.get('lam_a')
+        home = str(holder.get('home_team') or '')
+        away = str(holder.get('away_team') or '')
+        if not (home and away):
+            pair = DeepSeekAnalyzer._team_pair_from_match_text(
+                holder.get('match') or holder.get('cn_name')
+            )
+            home = home or (pair[0] if pair else '')
+            away = away or (pair[1] if pair else '')
+        return sdr.format_match_discrimination_tg_lines(
+            DeepSeekAnalyzer.record_31_pack(holder),
+            home=home, away=away, match_id=holder.get('fixture_id') or holder.get('id') or '',
+            lam_home=lam_home, lam_away=lam_away,
+            actual_score=score if score is not None else holder.get('actual_score'),
+            indent='  ',
+        )
+
+    @staticmethod
     def format_matrix_learning_tg_lines(info: Any, score: Any) -> list[str]:
         """`📌【学习改进意见】` + 比分归因 / 研判对照 / 批判复盘。
 
@@ -9891,6 +9920,9 @@ class DeepSeekAnalyzer:
         到底出自市短还是市热、首选与次选各自的归属、以及由已落盘事实拼成的
         批判复盘。归因走 `attribute_actual_score`（唯一判据），缺 31 全表或
         缺赔时写「无法归因」，**任何分支都不写「未命中」**。
+
+        段末追加「核心判别逻辑｜逐场拆解」（本场六件事），见
+        `format_discrimination_lines_for_info`。
         """
         holder = info if isinstance(info, dict) else {}
         lines = ['📌【学习改进意见】', f'  完场比分 {score or "未形成"}，本地模块记录样本，不改首选/次选/方向锁。']
@@ -9898,6 +9930,7 @@ class DeepSeekAnalyzer:
         lines.extend(DeepSeekAnalyzer.format_actual_score_attribution_lines(
             pack, score, info=holder, indent='  ',
         ))
+        lines.extend(DeepSeekAnalyzer.format_discrimination_lines_for_info(holder, score))
         return lines
 
     @staticmethod
@@ -10483,6 +10516,33 @@ class DeepSeekAnalyzer:
         )
         sections.append('\n'.join(_research))
 
+        # 3e3) 核心判别逻辑｜逐场拆解：本场六件事（数量与层级、平局分流、规则一、
+        #     规则二、反推市热/市短、最终归属）。判别本体在外部依赖
+        #     `score_direction_v3`，本段只渲染它的返回值；缺该模块时整段落成
+        #     「未定」并点名缺件，**不静默降级成静态 9/4/9**，也不抛异常打断报告。
+        #     渲染器 `score_discrimination_report` 自带等宽自检与中文口径行。
+        _disc = _as_lines(kwargs.get('discrimination_tg_lines'))
+        if not _disc and isinstance(payload, dict):
+            _disc = _as_lines(payload.get('discrimination_tg_lines'))
+        if not _disc:
+            import score_discrimination_report as _sdr
+
+            # λ 只从 kwargs 与 payload 两处取（本场期望总进球 → high_scoring_hint）；
+            # 两处都没有就传 None，渲染层据此写「未定」而不是猜一个值。
+            _lam_h = kwargs.get('lam_home')
+            _lam_a = kwargs.get('lam_away')
+            if _lam_h is None and isinstance(payload, dict):
+                _lam_h = payload.get('lam_home') or payload.get('lambda_home') or payload.get('lam_h')
+            if _lam_a is None and isinstance(payload, dict):
+                _lam_a = payload.get('lam_away') or payload.get('lambda_away') or payload.get('lam_a')
+            _disc = _sdr.format_match_discrimination_tg_lines(
+                pack,
+                home=kwargs.get('home'), away=kwargs.get('away'),
+                match_id=kwargs.get('match_id'),
+                lam_home=_lam_h, lam_away=_lam_a,
+            )
+        sections.append('\n'.join(_disc))
+
         # 3e2) `💰【市热·市短｜资金口径】` 已按用户 2026-12-06 的要求整段关闭
         #     （不是隐藏开关）：装配点删除，`kwargs` / `payload` 两处入口
         #     `fund_hot_short` / `fund_hot_short_tg_lines` 一并摘掉，渲染器
@@ -10726,6 +10786,10 @@ class DeepSeekAnalyzer:
         # 唯一判定块。它夹在【五阶绞杀研判】与研判正文之间，不登记就会把
         # 【五阶绞杀研判】那一节的边界算到判定的行上去。
         '【最终判定】',
+        # 核心判别逻辑｜逐场拆解：本场六件事（数量与层级、平局分流、规则一、
+        # 规则二、反推市热/市短、最终归属）。登记为**可选**段：它依赖外部
+        # `score_direction_v3`，缺模块时整段写「未定」但段仍在，不得据此判残缺。
+        '核心判别逻辑｜逐场拆解',
     )
     REGISTERED_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
         REQUIRED_TG_SECTIONS + OPTIONAL_TG_SECTIONS

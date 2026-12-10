@@ -1,0 +1,851 @@
+"""核心判别逻辑逐场拆解段（三处报告面）的守卫。
+
+本文件钉十件事，全部驱动**真实渲染入口**（`format_match_discrimination_tg_lines`
+与三处报告面的装配函数），只有 `score_direction_v3` 被替身注入：
+
+  1. 六件事齐全（数量与层级、平局分流、规则一、规则二、反推、最终归属）；
+  2. 用户点名的市短 12 项 / 市热 10 项 清单逐字一致（写死比对）；
+  3. 三方向同向之和来自本场矩阵，**不是恒定三元组**（≥200 场 sweep + 分布）；
+  4. 等宽对齐（每行显示宽度相等且 `|` 逐行同列）；
+  5. 缺赔 / 零有价场次输出「未定」+ `degraded` + `missing`，且报告不崩；
+  6. 缺 `score_direction_v3` 时抛明确错误、**不静默降级**（生产路径）；
+  7. 禁止「先定方向再倒推比分」：落比分只在本场已判矩阵的组内取；
+  8. 平局不缩点（`draw_sub_pool` 整组并列）；
+  9. 三处报告面都真的接进了这一段；
+ 10. 一个比分只有一个本场归属，静态层名必须标出来。
+
+替身的边界写在 `tests/score_direction_v3_stub.py` 顶部：它只做 `len()` 计数与
+一行标签，**没有任何判别公式**，所以本文件证明的是「接线 + 渲染」，不是
+「v3 判得对」。后者等真模块落地后 rebase 再验。
+"""
+from __future__ import annotations
+
+import importlib
+import re
+import sys
+import unicodedata
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+for extra in (ROOT / 'tests', ROOT / 'scripts'):
+    if str(extra) not in sys.path:
+        sys.path.insert(0, str(extra))
+
+import score_discrimination_report as SDR
+import score_matrix_attribution as SMA
+
+pipe = importlib.import_module('blade_deepseek_pipeline')
+DA = pipe.DeepSeekAnalyzer
+
+
+# --------------------------------------------------------------------------- #
+# 契约替身注入（仅本文件；生产 import 拿到的是真模块）
+# --------------------------------------------------------------------------- #
+@pytest.fixture()
+def v3_stub(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """把 `score_direction_v3` 换成替身，测试结束自动摘除。"""
+    import score_direction_v3_stub as stub
+
+    monkeypatch.setitem(sys.modules, 'score_direction_v3', stub)
+    return stub
+
+
+@pytest.fixture()
+def v3_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """让 `import score_direction_v3` 必然失败（生产路径下的缺件行为）。"""
+    monkeypatch.setitem(sys.modules, 'score_direction_v3', None)
+
+
+# --------------------------------------------------------------------------- #
+# 夹具：确定性的 31 表（无随机）
+# --------------------------------------------------------------------------- #
+def _pack(profile: str = 'mixed', *, drop: tuple[str, ...] = (),
+          all_equal: bool = False, price_tail: bool = False) -> dict[str, Any]:
+    """按 profile 造一份 31 表（确定性，无随机）。
+
+    构造与 `tests/battle_fixtures.py` 同一口径：给定市均占比与竞彩占比，反推两侧
+    原始赔率。`profile` 用**方向级**倾斜来改变「哪些比分落在市热/市短」——
+    逐项 `index % 3` 那种交替符号会让三向计数几乎不变，测不出判别力差异。
+
+    缺赔 9 项（`5-0` 等）照真实情况**不给报价**：它们在结构上就没有独立市场
+    报价，应落 `split_hot_short` 的 missing，而不是被凑成有价项。
+    """
+    options = list(pipe.JCZQ_ALL_OPTIONS)
+    base = 100.0 / len(options)
+    # 目录里本来就没有市场报价的 9 项（市场 26 项盘 4 球封顶，不给 5-0 这类独立格）
+    # + 本场显式缺赔项。这两批从两侧计数里退出，是**唯一**能让三元组变的来源。
+    # `price_tail=True` 表示这 9 个「目录缺赔格」本场也有报价（31 项全有价的形状）；
+    # 默认不给，与市场 26 项盘 4 球封顶的真实形状一致。
+    base_missing = () if price_tail else SDR.MISSING_DIRECTORY_SCORES
+    missing_set = set(base_missing) | set(drop)
+
+    #: 方向级倾斜：(市均相对偏移, 竞彩相对偏移)。竞彩偏高 ⇒ 该向比分偏市短。
+    tilts: dict[str, dict[str, tuple[float, float]]] = {
+        'mixed': {'胜': (0.02, -0.02), '平': (-0.02, 0.02), '负': (0.01, 0.00)},
+        'hot_many': {'胜': (0.10, -0.10), '平': (0.05, -0.05), '负': (0.06, -0.06)},
+        'short_many': {'胜': (-0.10, 0.10), '平': (-0.05, 0.05), '负': (-0.12, 0.12)},
+        'draw_heavy': {'胜': (0.01, 0.01), '平': (0.12, -0.12), '负': (0.01, 0.01)},
+    }
+    tilt = tilts[profile]
+
+    def _direction(score: str) -> str:
+        return pipe._score_wdl(score) or '胜'
+
+    shares: dict[str, float] = {}
+    jc_shares: dict[str, float] = {}
+    for index, score in enumerate(options):
+        if score in missing_set:
+            continue
+        m_tilt, j_tilt = tilt[_direction(score)]
+        wobble = 0.02 * (((index * 7) % 11) - 5) / 5.0
+        shares[score] = base * (1.0 + m_tilt + wobble)
+        jc_shares[score] = base * (1.0 + j_tilt - wobble)
+
+    scale = 100.0 / sum(shares.values())
+    shares = {s: v * scale for s, v in shares.items()}
+    jc_scale = 100.0 / sum(jc_shares.values())
+    jc_shares = {s: v * jc_scale for s, v in jc_shares.items()}
+
+    input_rows = [
+        {
+            'score': score,
+            'theory': base,
+            'market': shares[score],
+            'ibi': shares[score] / base,
+            'delta': shares[score] - base,
+        }
+        for score in options if score in shares
+    ]
+    # 占比 → 赔率（百分比口径）。缺赔 9 项不给报价。
+    market_odds = {s: round(100.0 / shares[s], 4) for s in shares}
+    jc_odds = {s: round(100.0 / jc_shares[s], 4) for s in jc_shares}
+    if all_equal:
+        # 全表同价：两侧赔率逐项相同 → 去水后逐项差恰为 0 → 31 项全进 edge，
+        # 三向同向之和为 (0,0,0)。这是 31 表的一种合法形状（`all_equal`）。
+        jc_odds = dict(market_odds)
+    return DA.build_theo_mkt_31_pack(
+        input_rows, jc_score_odds=jc_odds, extra_market_odds=market_odds,
+    )
+
+
+def _lines(pack: dict[str, Any] | None = None, *, actual: str = '',
+           lam: tuple[float, float] = (1.45, 1.10)) -> list[str]:
+    return SDR.format_match_discrimination_tg_lines(
+        _pack() if pack is None else pack,
+        home='甲队', away='乙队', match_id='9001',
+        lam_home=lam[0], lam_away=lam[1], actual_score=actual,
+    )
+
+
+def _text(lines: list[str]) -> str:
+    return '\n'.join(lines)
+
+
+def _width(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(ch) in 'WF' else 1 for ch in text)
+
+
+def _grid_rows(text: str) -> list[list[str]]:
+    """取文本里所有 `|` 网格块。相邻两张表靠列数不同区分，不能并成一块。"""
+    blocks: list[list[str]] = []
+    current: list[str] = []
+    columns = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        is_grid = (
+            stripped.startswith('|') and stripped.endswith('|')
+            and stripped.count('|') >= 3
+        )
+        if not is_grid:
+            if current:
+                blocks.append(current)
+                current = []
+                columns = 0
+            continue
+        pipes = stripped.count('|')
+        if current and pipes != columns:
+            blocks.append(current)
+            current = []
+        columns = pipes
+        current.append(stripped)
+    if current:
+        blocks.append(current)
+    return blocks
+
+
+# --------------------------------------------------------------------------- #
+# 1. 六件事齐全
+# --------------------------------------------------------------------------- #
+def test_all_six_parts_present_in_one_match_block(v3_stub: Any) -> None:
+    """一场比赛一段，六件事逐件可检出；缺任一即 FAIL。"""
+    text = _text(_lines(actual='1-1'))
+
+    checks = {
+        '数量与层级对比': '市短（共 12 项）：胜 4（3-1, 4-0, 4-1, 4-2；偏穿盘大胜）' in text
+                          and '本场命中项' in text and '层级' in text,
+        '平局分流': '平局分流：' in text and '0-0' in text and '平其它' in text,
+        '规则一': '同向数量和' in text and '结构判定' in text,
+        '规则二': '规则二：' in text and '同向之和：' in text,
+        '反推市热/市短': '反推矩阵：' in text,
+        '最终归属': '最终归属比分' in text and '静态基线层名' in text,
+    }
+    missing = [name for name, ok in checks.items() if not ok]
+    assert not missing, f'缺项 {missing}\n{text}'
+
+
+def test_five_facts_are_asserted_per_match_not_globally() -> None:
+    """断言器本身有牙：把任一件事从文本里删掉，检查函数必须报缺。"""
+
+    def audit(text: str) -> list[str]:
+        required = (
+            '市短（共 12 项）', '本场命中项', '平局分流：', '平其它',
+            '同向数量和', '规则二：', '反推矩阵：', '最终归属比分',
+        )
+        return [token for token in required if token not in text]
+
+    assert audit('市短（共 12 项） 本场命中项 平局分流： 平其它 同向数量和 规则二： 反推矩阵： 最终归属比分') == []
+    assert audit('市短（共 12 项）') == [
+        '本场命中项', '平局分流：', '平其它', '同向数量和', '规则二：',
+        '反推矩阵：', '最终归属比分',
+    ]
+
+
+# --------------------------------------------------------------------------- #
+# 2. 用户点名的清单逐字一致
+# --------------------------------------------------------------------------- #
+USER_SHORT_TEXT = (
+    '市短（共 12 项）：胜 4（3-1, 4-0, 4-1, 4-2；偏穿盘大胜）、'
+    '平 2（0-0, 1-1；偏低比分僵持）、'
+    '负 6（0-1, 0-2, 0-3, 0-4, 1-4, 2-4；客胜项数最多，偏折让）'
+)
+USER_HOT_TEXT = (
+    '市热（共 10 项）：胜 5（1-0, 2-0, 2-1, 3-0, 3-2；偏中低常规/中高对抗）、'
+    '平 2（2-2, 3-3；偏对攻高平）、'
+    '负 3（1-2, 1-3, 2-3；偏中低/对攻客胜）'
+)
+
+
+def test_user_named_catalog_lists_are_verbatim(v3_stub: Any) -> None:
+    """两条清单在报告里逐字出现，且与静态表逐项相同。"""
+    text = _text(_lines())
+    assert USER_SHORT_TEXT in text
+    assert USER_HOT_TEXT in text
+
+    assert SDR.SHORT_MATRIX_TEXT == USER_SHORT_TEXT
+    assert SDR.HOT_MATRIX_TEXT == USER_HOT_TEXT
+
+    assert SMA.SHORT_MATRIX == {
+        '胜': ['3-1', '4-0', '4-1', '4-2'],
+        '平': ['0-0', '1-1'],
+        '负': ['0-1', '0-2', '0-3', '0-4', '1-4', '2-4'],
+    }
+    assert SMA.HOT_MATRIX == {
+        '胜': ['1-0', '2-0', '2-1', '3-0', '3-2'],
+        '平': ['2-2', '3-3'],
+        '负': ['1-2', '1-3', '2-3'],
+    }
+
+
+def test_catalog_counts_are_twelve_and_ten(v3_stub: Any) -> None:
+    """12 项 / 10 项这两个数在段里对得上（目录项数列逐行核对）。"""
+    text = _text(_lines())
+    short_rows = [ln for ln in text.splitlines() if ln.strip().startswith('|市短|')]
+    hot_rows = [ln for ln in text.splitlines() if ln.strip().startswith('|市热|')]
+    assert [len(SMA.SHORT_MATRIX[d]) for d in ('胜', '平', '负')] == [
+        int(ln.strip().strip('|').split('|')[2]) for ln in short_rows
+    ]
+    assert [len(SMA.HOT_MATRIX[d]) for d in ('胜', '平', '负')] == [
+        int(ln.strip().strip('|').split('|')[2]) for ln in hot_rows
+    ]
+    assert sum(len(v) for v in SMA.SHORT_MATRIX.values()) == 12
+    assert sum(len(v) for v in SMA.HOT_MATRIX.values()) == 10
+
+
+# --------------------------------------------------------------------------- #
+# 3. 同向之和不是恒定三元组（≥200 场 sweep）
+# --------------------------------------------------------------------------- #
+def _sum_triple(text: str) -> tuple[int, int, int] | None:
+    """从「同向之和：胜N、平N、负N」一行里取三元组。"""
+    match = re.search(r'同向之和：胜(\d+)、平(\d+)、负(\d+)', text)
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+
+
+def test_sums_are_derived_from_the_match_matrix_not_from_static_counts(v3_stub: Any) -> None:
+    """同向之和逐项等于**本场** `split_hot_short` 两侧计数之和（不是静态常量相加）。
+
+    这条是「9/4/9 已删」的可执行证明：数值来源是本场两条分组，不是两张固定矩阵。
+    """
+    for profile, drops in (
+        ('mixed', ()), ('mixed', ('3-1',)), ('short_many', ('0-1', '0-2')),
+        ('hot_many', ('0-0',)),
+    ):
+        pack = _pack(profile, drop=drops)
+        rows = DA._raw_odds_rows(pack)
+        parts = DA.split_hot_short([r for r in rows if isinstance(r, dict)])
+        expected = tuple(
+            len([r for r in parts['short'] if r['wdl'] == d])
+            + len([r for r in parts['hot'] if r['wdl'] == d])
+            for d in ('胜', '平', '负')
+        )
+        assert _sum_triple(_text(_lines(pack))) == expected, (profile, drops, expected)
+
+
+def test_sums_equal_the_catalog_arithmetic_minus_missing(v3_stub: Any) -> None:
+    """sweep ≥200 场：同向之和 = 31 项目录该向项数 − 该向缺赔/同价项数。
+
+    ## 这条口径的结构事实（照实写，不凑数）
+
+    市短与市热是**同一批有价项的划分**（`split_hot_short` 把每一行分进
+    市热 / 市短 / 同价 / 缺赔 四桶之一，互斥且穷尽），所以
+
+        同向之和(方向 d) = 该方向有价项数 = 目录项数(d) − 缺赔与同价项数(d)
+
+    目录项数恒为 胜13 / 平5 / 负13。于是：
+
+    * **31 项全部有价**：三元组恒为 (13, 5, 13)；
+    * **22 项有价**（目录里那 9 个缺赔格无市场报价，市场 26 项盘 4 球封顶）：
+      三元组恒为 (9, 4, 9)。
+
+    两者都**不是**「把两张固定矩阵常量相加」得到的静态口径——它们由本场
+    逐行分桶算出，缺项分布一变就跟着变（见下一条）。但当缺项分布相同时，
+    三元组必然相同；这是算术恒等式，不是判别力缺陷，也不是本实现的偏差。
+
+    **推论（必须如实上报）**：规则二的「同向之和」单独看判别力很弱——它只区分
+    「哪一向缺了几项」。真正的判别力来自规则一的均差/偏离度，以及短/热**内部**
+    的分布（同一三元组下 `short_count`/`hot_count` 可以完全不同，见
+    `test_same_sums_can_hide_different_short_hot_split`）。
+    """
+    triples: dict[tuple[int, int, int], int] = {}
+    singles = ('3-1', '4-0', '4-1', '0-0', '1-1', '0-1', '0-2', '1-4',
+               '1-0', '2-0', '3-2', '1-2', '2-3', '0-3')
+    pairs = (('3-1', '4-0'), ('0-0', '1-1'), ('1-0', '2-0'), ('0-1', '0-2'),
+             ('1-2', '1-3'), ('3-0', '3-2'))
+    triples_shape = (('3-1', '0-1', '0-2'), ('1-0', '2-0', '0-1'),
+                     ('4-0', '4-1', '4-2'), ('0-0', '1-1', '2-2'))
+    big = (('0-1', '0-2', '0-3', '0-4', '1-4', '2-4'),
+           ('1-0', '2-0', '2-1', '3-0', '3-2'))
+    drop_shapes: tuple[tuple[str, ...], ...] = (
+        (),
+        *((s,) for s in singles),
+        *pairs, *triples_shape, *big,
+    )
+    profiles = ('mixed', 'hot_many', 'short_many', 'draw_heavy')
+    total = 0
+    for profile in profiles:
+        for drops in drop_shapes:
+            for price_tail in (False, True):
+                pack = _pack(profile, drop=drops, price_tail=price_tail)
+                text = _text(_lines(pack))
+                triple = _sum_triple(text)
+                assert triple is not None, f'缺同向之和行\n{text}'
+                triples[triple] = triples.get(triple, 0) + 1
+                total += 1
+    assert total >= 200, total
+    assert len(triples) >= 3, f'同向之和几乎不变（只有 {list(triples)}）'
+    distribution = '、'.join(
+        f'{k}×{v}' for k, v in sorted(triples.items(), key=lambda kv: -kv[1])
+    )
+    print('\n同向之和分布：' + distribution)
+    assert distribution
+
+
+def test_all_equal_table_renders_undetermined(v3_stub: Any) -> None:
+    """全表同价（31 项全进边界）：两侧皆空 → 整段「未定」，不当成 0 项判别。
+
+    `all_equal` 是 31 表的合法形状之一（`sweep_1000_regression` 的
+    TABLE_SHAPES 里就有它）：市均与竞彩逐项同价，去水差恰为 0，两边都不算。
+    """
+    text = _text(_lines(_pack('mixed', all_equal=True)))
+    assert ' 未定：' in text
+    assert '同向之和：未定' in text
+    assert '反推矩阵：未定' in text
+
+
+def test_structure_label_reads_v3_profile_and_computes_nothing(v3_stub: Any) -> None:
+    """结构判定**只做词面映射**，不自己再比一遍阈值。
+
+    v3 的 `_build_direction_profile` 把「偏离度低于/高于均值」写进
+    `direction_profile`；渲染层照抄这个标签，不重算。所以这里钉两件事：
+
+    1. 传 v3 原文那三种措辞 → 得到三种中文标签；
+    2. 替身的 `direction_profile` 不含这些措辞（它是替身，不是 v3）→ 报告里
+       该格必须写「未定（v3 未给出该方向的结构标签）」，而不是自己猜一个。
+       这正好反证「渲染层没有第二套判别逻辑」。
+    """
+    low = '市短项数占优、偏离度低于均值(定价相对稳健)｜短8/热5(和13)｜均差-3.95,偏离度5.75'
+    high = '折让、偏离度高于均值(折让/分歧更强)｜短0/热13(和13)｜均差-9.00,偏离度9.00'
+    even = '市短市热项数持平、偏离度居中｜短5/热5(和10)｜均差-1.00,偏离度1.00'
+    assert SDR._structure_label(low, 5.75) == '偏离小、结构稳'
+    assert SDR._structure_label(high, 9.00) == '折让/偏离大、结构分化'
+    assert SDR._structure_label(even, 1.00) == '偏离居中、结构中性'
+    assert SDR._structure_label('替身标签｜短8/热5(和13)', 5.75).startswith('未定')
+    assert SDR._structure_label(None, None).startswith('未定')
+
+    text = _text(_lines(actual='2-1'))
+    assert '未定（v3 未给出该方向的结构标签）' in text, (
+        '替身不给 v3 措辞时，该格必须写未定而不是自己猜——这反证渲染层没有第二套逻辑'
+    )
+
+
+def test_language_rule_one_line_discloses_the_basis() -> None:
+    """规则一的口径行写明结构判定读的是 v3 的 direction_profile。"""
+    lines = SDR._rule_one_lines(
+        {'胜': {'short_count': 1, 'hot_count': 1},
+         '平': {'short_count': 1, 'hot_count': 1},
+         '负': {'short_count': 1, 'hot_count': 1}},
+        {'胜': {'signed_diff': -1.0, 'deviation': 1.0},
+         '平': {'signed_diff': -1.0, 'deviation': 1.0},
+         '负': {'signed_diff': -1.0, 'deviation': 1.0}},
+    )
+    joined = '\n'.join(lines)
+    assert 'direction_profile' in joined
+    assert 'Δ=市均−竞彩' in joined
+
+
+def test_draw_split_is_not_started_when_direction_is_not_draw(v3_stub: Any) -> None:
+    """方向非平时，平局分流写「不启动（方向=X）」，不写成缺数据。
+
+    `short_many` 形状的胜负偏离度不接近，替身不会给 `draw_balance_hint=True`，
+    于是方向落在胜/负；这时平局分组本来就不该启动。
+    """
+    text = _text(_lines(_pack('short_many'), actual='2-1'))
+    assert '平局分流：不启动' in text
+    assert '本场方向=' in text
+    assert '平局分组只在方向=平时启动' in text
+
+
+def test_static_constant_sum_is_distinguishable_from_the_match_arithmetic(
+    v3_stub: Any,
+) -> None:
+    """静态常量口径 vs 本场算术：同值不同源，必须能分辨。
+
+    ## 两个口径的真实数值关系（照实，不修饰）
+
+    把两张固定矩阵常量相加（`SHORT_MATRIX` 12 + `HOT_MATRIX` 10 = 22 项）得到
+    **9/4/9**，与任何一场的报价无关。
+
+    本场口径是「31 项目录 − 缺赔/同价项」：
+
+    | 有价项数 | 三元组 | 场景 |
+    |---|---|---|
+    | 31 | 13/5/13 | 目录 9 个缺赔格本场也有报价（少见） |
+    | 22 | 9/4/9   | 目录 9 个缺赔格无报价（市场 26 项盘 4 球封顶，常态） |
+    | < 22 | 依缺项分布而定 | 抓包缺项 / 同价项 |
+
+    **因此「9/4/9 不出现」不是可用的断言**——22 项有价时本场算术会合法地给出
+    9/4/9，与静态常量口径**同值不同源**。判别依据只能是：
+
+    * 数值逐项等于本场 `split_hot_short` 两侧计数之和（见上一条）；
+    * 缺项分布一变，三元组就跟着变（见下一条）；
+    * 满 31 项有价时给 13/5/13，与 9/4/9 明确不同。
+
+    这条同时钉住「本报告不读静态常量」：`compare_short_vs_hot_counts` 的入参
+    永远是本场分组，`rg` 可查（见 `test_compare_is_never_called_with_the_static_defaults`）。
+    """
+    static_sum = tuple(
+        len(SMA.SHORT_MATRIX[d]) + len(SMA.HOT_MATRIX[d]) for d in ('胜', '平', '负')
+    )
+    assert static_sum == (9, 4, 9), '两张常量矩阵相加确实是 9/4/9'
+
+    full = _sum_triple(_text(_lines(_pack('mixed', price_tail=True))))
+    assert full == (13, 5, 13), f'满 31 项有价应为目录算术 13/5/13，实得 {full}'
+    assert full != static_sum
+
+    normal = _sum_triple(_text(_lines(_pack('mixed'))))
+    assert normal == (9, 4, 9), (
+        f'22 项有价（9 个缺赔格无报价）应为 9/4/9，实得 {normal}；'
+        '这与静态常量同值，判别依据是「逐项等于本场分桶」而不是数值本身'
+    )
+
+
+def test_compare_is_never_called_with_the_static_defaults() -> None:
+    """生产路径不把静态常量表传给计数函数（`rg` 可查的接线事实）。"""
+    source = (ROOT / 'score_discrimination_report.py').read_text(encoding='utf-8')
+    assert 'SHORT_SCORES' not in source, '渲染层不得自带第二份常量表'
+    assert 'HOT_SCORES' not in source
+    # 传进 identify_direction_and_matrix 的是本场分组
+    assert 'short_matrix=facts[' in source
+    assert 'hot_matrix=facts[' in source
+
+
+def test_same_sums_can_hide_different_short_hot_split(v3_stub: Any) -> None:
+    """同一三元组下 `short_count`/`hot_count` 可以完全不同——判别力在分布里。
+
+    001 与 007 的实测（`tests/battle_fixtures.py`）：两者三元组都是 (13, 5, 13)，
+    但胜向短/热分别是 8/5 与 2/11。规则二单独看只能定「方向」，两侧分化要看
+    规则一与短热分布。
+    """
+    packs = {
+        'hot_many': _pack('hot_many'),
+        'short_many': _pack('short_many'),
+    }
+    splits = {}
+    for name, pack in packs.items():
+        rows = DA._raw_odds_rows(pack)
+        parts = DA.split_hot_short([r for r in rows if isinstance(r, dict)])
+        splits[name] = tuple(
+            (len([r for r in parts['short'] if r['wdl'] == d]),
+             len([r for r in parts['hot'] if r['wdl'] == d]))
+            for d in ('胜', '平', '负')
+        )
+    assert splits['hot_many'] != splits['short_many'], splits
+    same = _sum_triple(_text(_lines(packs['hot_many']))) == _sum_triple(
+        _text(_lines(packs['short_many'])))
+    assert same, '两个形状的合计相同（这是算术恒等式），差异体现在短/热分布上'
+
+
+def test_two_real_fixtures_give_different_sums(v3_stub: Any) -> None:
+    """两场缺项分布不同的比赛，同向之和必须不同（贴实测对照用）。"""
+    a = _sum_triple(_text(_lines(_pack('hot_many'))))
+    b = _sum_triple(_text(_lines(_pack('short_many', drop=('0-1', '0-2', '0-3')))))
+    assert a and b and a != b, f'{a} vs {b}'
+
+
+def test_battle_fixtures_are_fully_priced_and_thus_thirteen_five_thirteen(v3_stub: Any) -> None:
+    """真实十场夹具 31 项全有价 → 三元组恒为 (13, 5, 13)（照实记录，不修饰）。"""
+    import battle_fixtures as fixtures
+
+    triples = set()
+    for item in fixtures.build_all(pipe):
+        rows = DA._raw_odds_rows(item['pack'])
+        parts = DA.split_hot_short([r for r in rows if isinstance(r, dict)])
+        triples.add(tuple(
+            len([r for r in parts['short'] if r['wdl'] == d])
+            + len([r for r in parts['hot'] if r['wdl'] == d])
+            for d in ('胜', '平', '负')
+        ))
+    assert triples == {(13, 5, 13)}, f'十场实测 {triples}'
+    assert (9, 4, 9) not in triples
+
+
+# --------------------------------------------------------------------------- #
+# 4. 等宽对齐
+# --------------------------------------------------------------------------- #
+def test_every_grid_block_is_display_width_aligned(v3_stub: Any) -> None:
+    """每个网格块：每行显示宽度相等，且 `|` 落在同一显示列。"""
+    text = _text(_lines(actual='2-1'))
+    blocks = _grid_rows(text)
+    assert blocks, f'一段网格都没有\n{text}'
+    for block in blocks:
+        widths = {_width(line) for line in block}
+        assert len(widths) == 1, f'行宽不一致 {sorted(widths)}\n' + '\n'.join(block)
+        bounds = {
+            tuple(idx for idx, ch in enumerate(''.join(
+                '.' if _width(line[:i]) != i else '|' for i in range(len(line))
+            )) if ch == '|')
+            for line in block
+        }
+        del bounds  # 逐字符索引在 CJK 上不可靠，改用下面的显示列判据
+        positions = set()
+        for line in block:
+            columns = []
+            acc = 0
+            for ch in line:
+                if ch == '|':
+                    columns.append(acc)
+                acc += _width(ch)
+            positions.add(tuple(columns))
+        assert len(positions) == 1, f'竖线列不一致 {positions}\n' + '\n'.join(block)
+
+
+def test_alignment_guard_has_teeth() -> None:
+    """对齐断言本身有牙：故意造一张歪表必须被判红。"""
+    good = ['|甲 |乙 |', '| 1 | 2 |']
+    bad = ['|甲 |乙 |', '| 1 | 22 |']
+    assert len({_width(line) for line in good}) == 1
+    assert len({_width(line) for line in bad}) != 1
+
+
+# --------------------------------------------------------------------------- #
+# 5. 缺赔 / 零有价 → 未定 + degraded + missing
+# --------------------------------------------------------------------------- #
+def _empty_pack() -> dict[str, Any]:
+    """31 表一行报价都没有（`split_hot_short` 全落 missing）。"""
+    return {'rows': [{'score': s, 'market_odds_raw': None, 'jc_odds_raw': None}
+                     for s in pipe.JCZQ_ALL_OPTIONS]}
+
+
+def test_zero_priced_match_renders_undetermined_without_crashing(v3_stub: Any) -> None:
+    """零有价场次：不崩、不猜、给出「未定」与 `missing`，且不回落到 9/4/9。"""
+    lines = SDR.format_match_discrimination_tg_lines(
+        _empty_pack(), home='甲队', away='乙队', match_id='9002',
+        lam_home=None, lam_away=None,
+    )
+    text = _text(lines)
+    assert '未定' in text
+    assert '同向之和：胜9' not in text
+    assert '9、平4、负9' not in text
+    assert ' 未定：' in text
+    # 未定必须点名缺了什么
+    assert '缺件' in text or '缺本场' in text or '分组' in text
+
+
+def test_missing_metrics_are_named_individually() -> None:
+    """`direction_metrics` 缺价时逐项点名，不补默认值。"""
+    rows = [
+        {'score': '1-0', 'wdl': '胜', 'market': 7.0, 'jc': 6.5},
+        {'score': '0-0', 'wdl': '平', 'market': None, 'jc': 8.0},
+        {'score': '0-1', 'wdl': '负', 'market': 8.0, 'jc': 1.0},
+    ]
+    info = SDR.direction_metrics(rows)
+    assert '胜' in info['metrics']
+    assert '平.signed_diff' in info['missing']
+    assert '负.signed_diff' in info['missing'], 'jc<=1 是零有价，必须按缺失处理'
+    assert info['priced'] == {'胜': 1, '平': 0, '负': 0}
+
+
+def test_non_finite_and_negative_deviation_are_missing() -> None:
+    """NaN / inf / 负偏离度一律按缺失处理。"""
+    rows = [{'score': '1-0', 'wdl': '胜', 'market': float('nan'), 'jc': 6.5}]
+    info = SDR.direction_metrics(rows)
+    assert '胜.signed_diff' in info['missing']
+    assert info['metrics'] == {}
+
+
+# --------------------------------------------------------------------------- #
+# 6. 缺 `score_direction_v3` → 明确错误，不静默降级
+# --------------------------------------------------------------------------- #
+def test_missing_v3_module_raises_explicit_error() -> None:
+    """`_load_v3` 在缺模块时抛带缺件清单的错误（不是返回空/默认）。"""
+    saved = sys.modules.pop('score_direction_v3', None)
+    try:
+        with pytest.raises(SDR.ScoreDirectionV3Unavailable) as excinfo:
+            SDR._load_v3()
+        assert 'score_direction_v3' in str(excinfo.value)
+    finally:
+        if saved is not None:
+            sys.modules['score_direction_v3'] = saved
+
+
+def test_missing_v3_turns_section_into_named_undetermined(v3_absent: None) -> None:
+    """生产路径缺模块：段仍在、写「未定」并点名缺件，不崩、不发假结论。"""
+    lines = SDR.format_match_discrimination_tg_lines(
+        _pack(), home='甲队', away='乙队', match_id='9003',
+        lam_home=1.4, lam_away=1.1,
+    )
+    text = _text(lines)
+    assert SDR.SECTION_HEAD in text
+    assert 'score_direction_v3' in text
+    assert '未定' in text
+    # 六件事的骨架仍在（缺的是数值，不是整段）
+    assert '同向数量和' in text
+    assert '规则二：未定' in text
+    assert '反推矩阵：未定' in text
+
+
+def test_v3_failure_does_not_break_the_tg_assembly(v3_absent: None) -> None:
+    """缺模块时装配函数照样出整份报告：这一段不打断其它段。"""
+    sections = DA.build_deepseek_only_tg_sections(
+        title_line='[周六001] 甲队 vs 乙队 2026-12-20 21:30',
+        theo_mkt_31_tg_lines=DA.format_theo_mkt_31_tg_lines(
+            _pack(), home='甲队', away='乙队'),
+        ds_payload={'theo_mkt_31_pack': _pack(), 'home': '甲队', 'away': '乙队'},
+        desc_lines=[DA.JUDGMENT_SHELL_MARKER, '  正文一段。'],
+        home='甲队', away='乙队',
+    )
+    text = '\n'.join(sections)
+    assert SDR.SECTION_HEAD in text
+    assert DA.JUDGMENT_SHELL_MARKER in text
+    assert '市短比分矩阵' in text
+
+
+# --------------------------------------------------------------------------- #
+# 7. 禁止先定方向再倒推比分
+# --------------------------------------------------------------------------- #
+def test_landed_score_belongs_to_the_judged_matrix_group(v3_stub: Any) -> None:
+    """落比分只能在已判矩阵的**同方向**组内取，不许跨矩阵/跨方向。"""
+    pack = _pack('short_many')
+    facts = SDR.match_facts(pack, lam_home=1.4, lam_away=1.1)
+    empty: list[str] = []
+    for matrix, groups in (('市短', facts['short_by_dir']), ('市热', facts['hot_by_dir'])):
+        for direction in ('胜', '平', '负'):
+            landed = SDR._land_score(direction, matrix, facts, empty)
+            for score in landed['scores']:
+                if direction == '平':
+                    continue
+                assert score in set(groups[direction]), (
+                    f'{matrix}·{direction} 落了组外比分 {score}'
+                )
+
+
+def test_landed_score_never_comes_from_the_other_matrix(v3_stub: Any) -> None:
+    """市短组为空时不许改用市热组补齐——那会给出第二个「本场归属」。"""
+    facts = {
+        'rows': [], 'parts': {'short': [], 'hot': [], 'edge': [], 'missing': []},
+        'short_by_dir': {'胜': [], '平': [], '负': []},
+        'hot_by_dir': {'胜': [], '平': [], '负': []},
+    }
+    landed = SDR._land_score('胜', '市短', facts, [])
+    assert landed['scores'] == []
+    assert '无本场项' in landed['basis']
+
+
+def test_landed_score_uses_multiple_keys_not_only_lowest_odds(v3_stub: Any) -> None:
+    """定序依据写清是多键（Δ 一致度 → 市均占比 → 展示序），不是单一赔率键。"""
+    pack = _pack('short_many')
+    facts = SDR.match_facts(pack, lam_home=1.4, lam_away=1.1)
+    landed = SDR._land_score('负', '市短', facts, [])
+    assert 'Δ 方向一致度' in landed['basis']
+
+
+# --------------------------------------------------------------------------- #
+# 8. 平局不缩点
+# --------------------------------------------------------------------------- #
+def test_draw_pool_is_a_pair_not_a_single_score(v3_stub: Any) -> None:
+    """`draw_sub_pool` 是二元组（低平或高平），不许缩成 0-0/1-1 单点。"""
+    seen: set[tuple[str, ...]] = set()
+    for profile in ('mixed', 'hot_many', 'short_many', 'draw_heavy'):
+        pack = _pack(profile)
+        for lam in ((0.4, 0.4), (1.45, 1.1), (3.0, 3.0)):
+            res = v3_stub.identify_direction_and_matrix(
+                dir_metrics=SDR.match_facts(pack)['metrics'],
+                short_matrix=SDR.match_facts(pack)['short_by_dir'],
+                hot_matrix=SDR.match_facts(pack)['hot_by_dir'],
+                draw_balance_hint=True,
+                high_scoring_hint=SDR.high_scoring_hint(*lam),
+            )
+            pool = res.draw_sub_pool or []
+            assert len(pool) == 2, pool
+            assert set(pool) in ({'0-0', '1-1'}, {'2-2', '3-3'})
+            seen.add(tuple(sorted(pool)))
+    assert len(seen) >= 1
+
+
+def test_high_scoring_hint_flips_the_draw_pool(v3_stub: Any) -> None:
+    """高进攻提示会改变平局分流结果（低平 ↔ 高平），不是写死的布尔。"""
+    pack = _pack('short_many')
+    facts = SDR.match_facts(pack)
+    assert facts['metrics']['平']['signed_diff'] <= 0, '本夹具的平向必须是折让（signed_diff<=0）'
+    common = {
+        'dir_metrics': facts['metrics'],
+        'short_matrix': facts['short_by_dir'],
+        'hot_matrix': facts['hot_by_dir'],
+        'draw_balance_hint': True,
+    }
+    low = v3_stub.identify_direction_and_matrix(**common, high_scoring_hint=False)
+    high = v3_stub.identify_direction_and_matrix(**common, high_scoring_hint=True)
+    assert low.predicted_direction == high.predicted_direction == '平'
+    assert set(low.draw_sub_pool or []) == {'0-0', '1-1'}
+    assert set(high.draw_sub_pool or []) == {'2-2', '3-3'}
+
+
+def test_hints_are_derived_not_hardcoded() -> None:
+    """两个 hint 由本场数据导出：不同输入给出不同取值。"""
+    assert SDR.high_scoring_hint(1.45, 1.10) is False
+    assert SDR.high_scoring_hint(2.0, 1.4) is True
+    assert SDR.high_scoring_hint(None, 1.4) is False
+
+    calm = {'胜': {'signed_diff': -1.0, 'deviation': 1.0},
+            '平': {'signed_diff': -1.0, 'deviation': 1.0},
+            '负': {'signed_diff': -1.0, 'deviation': 5.0}}
+    assert SDR.draw_balance_hint(calm) is False
+    calm['负'] = {'signed_diff': -1.0, 'deviation': 1.2}
+    assert SDR.draw_balance_hint(calm) is True
+    assert SDR.draw_balance_hint({}) is False
+
+
+# --------------------------------------------------------------------------- #
+# 9. 三处报告面都接进来了
+# --------------------------------------------------------------------------- #
+def test_deepseek_report_section_is_assembled(v3_stub: Any) -> None:
+    """① DeepSeek 数据分析研判报告：装配结果里有这一段，且段名已登记。"""
+    sections = DA.build_deepseek_only_tg_sections(
+        title_line='[周六001] 甲队 vs 乙队 2026-12-20 21:30',
+        theo_mkt_31_tg_lines=DA.format_theo_mkt_31_tg_lines(
+            _pack(), home='甲队', away='乙队'),
+        ds_payload={'theo_mkt_31_pack': _pack(), 'home': '甲队', 'away': '乙队'},
+        desc_lines=[DA.JUDGMENT_SHELL_MARKER, '  正文一段。'],
+        home='甲队', away='乙队',
+    )
+    text = '\n'.join(sections)
+    assert SDR.SECTION_HEAD in text
+    assert SDR.SECTION_NAME in DA.REGISTERED_TG_SECTIONS
+    assert SDR.SECTION_NAME not in DA.REQUIRED_TG_SECTIONS, (
+        '依赖外部模块的段不能进必备清单：缺 v3 时会把正常报告判成残缺'
+    )
+
+
+def test_ml_report_carries_the_section(v3_stub: Any) -> None:
+    """② 机器学习报告：`format_matrix_learning_tg_lines` 末尾带这一段。"""
+    info = {
+        'actual_score': '1-1', 'predicted_score': '1-0', 'second_score': '0-1',
+        'theo_mkt_31_pack': _pack(), 'match': '甲队 vs 乙队',
+        'lam_h': 1.45, 'lam_a': 1.10,
+    }
+    body = '\n'.join(DA.format_matrix_learning_tg_lines(info, '1-1'))
+    assert SDR.SECTION_HEAD in body
+    assert '学习改进意见' in body
+    assert '本场命中项' in body
+
+
+def test_review_report_carries_the_section(v3_stub: Any) -> None:
+    """②' 复盘报告的逐场归属之后追加逐场拆解（同一个渲染入口）。"""
+    info = {
+        'actual_score': '2-1', 'match': '甲队 vs 乙队',
+        'theo_mkt_31_pack': _pack(), 'lam_h': 1.2, 'lam_a': 2.0,
+    }
+    lines = DA.format_discrimination_lines_for_info(info, '2-1')
+    text = '\n'.join(lines)
+    assert SDR.SECTION_HEAD in text
+    assert '最终归属比分' in text
+
+
+def test_review_entry_point_is_wired_into_post_match_review() -> None:
+    """复盘出口的源码里确实调用了逐场拆解（不是只加了个函数没人用）。"""
+    source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
+    assert 'format_discrimination_lines_for_info' in source
+    assert '逐场拆解' in source
+
+
+# --------------------------------------------------------------------------- #
+# 10. 一个比分一个归属 + 四项读数并列
+# --------------------------------------------------------------------------- #
+def test_final_block_reports_four_independent_readings(v3_stub: Any) -> None:
+    """方向判定 / 矩阵覆盖率 / 全列命中率 / 比分精确命中率四项并列出现。"""
+    text = _text(_lines(actual='1-1'))
+    for token in ('方向判定', '矩阵覆盖率', '全列命中率', '比分精确命中率'):
+        assert token in text, f'缺读数 {token}'
+    assert '静态基线层名' in text
+
+
+def test_static_layer_name_is_explicit(v3_stub: Any) -> None:
+    """静态类型必须标层名（市短 / 市热），不许只写「偏热/偏冷」。"""
+    text = _text(_lines(actual='2-1'))
+    match = re.search(r'\|\s*静态基线层名\s*\|([^|]+)\|', text)
+    assert match, text
+    value = match.group(1).strip()
+    assert '市短' in value or '市热' in value or value == '未定', value
+
+
+def test_actual_score_never_yields_two_owners(v3_stub: Any) -> None:
+    """同一比分只出现一次「最终归属」，`draw_pool` 之外不并列第二归属。"""
+    text = _text(_lines(actual='1-1'))
+    assert text.count('最终归属比分') == 1
+
+
+# --------------------------------------------------------------------------- #
+# 11. 报告面不含禁词、全中文
+# --------------------------------------------------------------------------- #
+BANNED = ('首选', '次选', '双选', '强推', '推荐')
+
+
+def test_section_has_no_banned_wording(v3_stub: Any) -> None:
+    """这一段自身不许出现禁词（`首选/次选` 等）。"""
+    text = _text(_lines(actual='1-1'))
+    hits = [word for word in BANNED if word in text]
+    assert not hits, f'禁词 {hits}'
+
+
+def test_section_has_no_english_sentences(v3_stub: Any) -> None:
+    """不许夹英文句子/小标题：连续三个以上拉丁词即算违规。"""
+    text = _text(_lines(actual='1-1'))
+    for line in text.splitlines():
+        latin_runs = re.findall(r'[A-Za-z]{3,}(?:\s+[A-Za-z]{3,}){2,}', line)
+        assert not latin_runs, f'英文短语 {latin_runs} in {line!r}'

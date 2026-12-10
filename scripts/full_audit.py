@@ -38,6 +38,7 @@ MODULES = [
     'tg_goal_table',
     'score_matrices',
     'score_matrix_attribution',
+    'score_discrimination_report',
     'market_guardrails',
     'okooo_analysis_tabs',
     'live500_board',
