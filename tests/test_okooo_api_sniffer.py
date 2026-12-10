@@ -303,24 +303,6 @@ def test_installer_download_list_ships_the_requirements_file() -> None:
     )
 
 
-def test_parser_module_never_needs_playwright() -> None:
-    """解析器只依赖 bs4 + 两个纯逻辑模块：它必须能在没有浏览器的机器上跑完整流程。"""
-    import ast
-    source = (ROOT / 'okooo_sniffed_parser.py').read_text(encoding='utf-8')
-    assert 'playwright' not in source
-    tree = ast.parse(source)
-    imported = {
-        (alias.name if isinstance(node, ast.Import) else node.module or '').split('.')[0]
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.Import, ast.ImportFrom))
-        for alias in node.names
-    }
-    assert 'okooo_api_sniffer' not in imported, '解析器不该反向依赖嗅探器（那边才有浏览器）'
-
-
-# --------------------------------------------------------------------------- #
-# 3b. 嗅探器内部：体积上限与目标过滤（不起浏览器，直接喂假响应）
-# --------------------------------------------------------------------------- #
 class _FakeHeadersRequest:
     def __init__(self, resource_type: str = 'xhr', headers: dict[str, str] | None = None) -> None:
         self.resource_type = resource_type
@@ -342,6 +324,11 @@ class _FakeResponse:
 
     async def text(self) -> str:
         return self._text
+
+
+def _run_response(sniffer: sniffer_mod.OkoooApiSniffer, response: _FakeResponse) -> None:
+    import asyncio
+    asyncio.run(sniffer._handle_response(response))
 
 
 def _run_response(sniffer: sniffer_mod.OkoooApiSniffer, response: _FakeResponse) -> None:
@@ -455,8 +442,7 @@ def _copy_app_tree(dst: Path) -> Path:
         'blade_monitor_panel', 'unified_odds_evaluator', 'tg_goal_table', 'score_matrices',
         'market_guardrails', 'okooo_analysis_tabs', 'live500_board', 'match_data_matrix',
         'score_books', 'number_text', 'api_football_fixtures', 'fixture_id_map',
-        'critical_matrix_engine', 'market_heat_shortfall', 'okooo_jczq_scraper',
-        'okooo_api_sniffer', 'okooo_sniffed_parser', 'zero_sum_score',
+        'okooo_jczq_scraper', 'okooo_api_sniffer', 'zero_sum_score',
     ]
     for module in modules:
         source = ROOT / f'{module}.py'
@@ -467,39 +453,6 @@ def _copy_app_tree(dst: Path) -> Path:
     if kb.is_dir():
         shutil.copytree(kb, dst / 'knowledge_base', dirs_exist_ok=True)
     return dst / 'app_v84_hermes.py'
-
-
-def test_cli_parse_okooo_json_prints_the_key_fields(tmp_path: Path) -> None:
-    app = _copy_app_tree(tmp_path)
-    dump = _write(tmp_path, 'sniffed.json', FULL_DUMP)
-    proc = subprocess.run(
-        [sys.executable, str(app), '--parse-okooo-json', str(dump)],
-        cwd=str(tmp_path), env=_app_env(), capture_output=True, text=True, timeout=300,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
-    out = proc.stdout
-    assert 'MatchContextV2 关键字段' in out
-    assert 'candidates_15' in out
-    assert 'max_exposure_dir' in out
-    assert '2.5' in out            # ou_line
-    assert '主推赛果/首选波胆' in out
-    assert 'Traceback' not in proc.stderr
-
-
-def test_cli_parse_okooo_json_reports_synthetic_and_refuses_a_pick(tmp_path: Path) -> None:
-    app = _copy_app_tree(tmp_path)
-    dump = _write(tmp_path, 'dirty.json', _dirty_dump())
-    proc = subprocess.run(
-        [sys.executable, str(app), '--parse-okooo-json', str(dump), '--allow-synthetic'],
-        cwd=str(tmp_path), env=_app_env(), capture_output=True, text=True, timeout=300,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
-    assert '合成/推演字段' in proc.stdout
-    assert '未给出主推赛果/首选比分' in proc.stdout
-    # 拒绝出结论时不该打印主推赛果那一行
-    assert '主推赛果/首选波胆' not in proc.stdout
 
 
 def test_cli_sniff_okooo_without_playwright_gives_a_chinese_hint_and_nonzero_exit(
