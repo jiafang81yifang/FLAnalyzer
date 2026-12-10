@@ -6812,6 +6812,40 @@ class DeepSeekAnalyzer:
         }
 
     @staticmethod
+    def assert_context_fields_known(run_ctx: Any, context_cls: Any = None) -> None:
+        """构造 `MatchContextV2` 前断言 `run_ctx` 的键**全部**是它的 dataclass 字段。
+
+        ## 为什么要有这一条
+
+        2026-12-10 的真缺陷：`ctx_dict['draw_sub_pool'] = ...` 被
+        `MatchContextV2(**run_ctx)` 展开成关键字参数，而该 dataclass 没有这个字段，
+        于是抛 `TypeError`，被 `except TypeError: return _empty('ctx_build_failed:...')`
+        吞成「引擎不可用」。**凡 v3 判平（给出 draw_sub_pool）的场次 100% 崩**，
+        报告出不来，而所有门禁全绿。
+
+        当时的修法是「把那一个键挪出去」——那是补丁。真正的洞是「**多塞字段会被
+        静默吞掉**」：下次谁再往 `run_ctx` 加一个字段，同样的静默崩溃会重演，
+        仍然表现为 `ctx_build_failed`，仍然与「本场缺赔」分不开。
+
+        所以这里把洞堵在入口：未知键**直接抛 `ValueError`**，不降级、不剔除。
+        抛错而不是静默剔除，是因为它属于**编程错误**（字段名写错/契约漂移），
+        不是运行时数据问题——数据问题已经由 `s5_missing` 那套显式停刀处理了。
+        """
+        if context_cls is None:
+            from critical_matrix_engine import MatchContextV2 as context_cls  # type: ignore[no-redef]
+        from dataclasses import fields as _dc_fields
+
+        allowed = {f.name for f in _dc_fields(context_cls)}
+        extra = set(run_ctx or {}) - allowed
+        if extra:
+            raise ValueError(
+                f'run_ctx 含 {context_cls.__name__} 不认识的字段: {sorted(extra)}；'
+                f'已知字段 {sorted(allowed)}。'
+                '多塞字段会被 MatchContextV2(**run_ctx) 静默吞成 ctx_build_failed，'
+                '所以这里直接失败——请把该键放在 ctx_dict 之外单独传给消费者。'
+            )
+
+    @staticmethod
     def run_critical_matrix(ctx_kwargs: Any = None, **kwargs: Any) -> dict[str, Any]:
         """调五阶绞杀引擎，返回它自己那份结果（**不改写任何比分**）。
 
@@ -7257,6 +7291,11 @@ class DeepSeekAnalyzer:
                 run_ctx['market_short_scores'] = []
             if 'defense_focus' in s5_missing:
                 run_ctx['defense_focus'] = 'neutral'
+
+        # 构造前先挡未知字段：多塞一个键会被 `MatchContextV2(**run_ctx)` 展开成
+        # 关键字参数，抛 TypeError 后被下面的 except 静默吞成 `ctx_build_failed`
+        # ——那是 2026-12-10 「v3 判平则整场引擎不可用」的成因。这里让它直接失败。
+        DeepSeekAnalyzer.assert_context_fields_known(run_ctx, MatchContextV2)
 
         try:
             ctx = MatchContextV2(**run_ctx)
