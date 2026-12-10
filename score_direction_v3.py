@@ -561,13 +561,13 @@ def _compute_draw_protection(
         # `available` = 平局这一节**能被完整评估**：保护项（C_draw / W_balance /
         # S_draw,raw / B_draw）与分流项（G_attack / ΔM_draw）都齐备。
         #
-        # 调用方据此决定平局这一臂能否参与三向比较。为什么分流也算在内：
-        # 分流给不出时就算判了「平」也拿不到比分池（`draw_sub_pool` 只能是
-        # 整组二元组），一个**无法落到比分**的臂不该赢下方向比较。
-        # 实测依据：002 那场 λ 缺失（`G_attack` 缺），若让仅保护可算的平局参与
-        # 比较，它会以 18.77 : 13.04 赢成「平」，但随后必然因缺分流而降级成
-        # 「平 + 侧别未定」—— 方向给出了却用不了。排除该臂则回到胜/负的正常
-        # 比较（实测 `胜 13.0353 / 负 12.2479` → 胜），与回归前 d1be3ab 的结论一致。
+        # 实测依据（002 那场：λ 缺失 → `derive_draw_split` 算不出）：
+        # 该场 `protected.available` 为 **True**、`S_draw,prot = 17.863`，
+        # 而竞争方向 `max(S_胜, S_负) = 13.0353`。若**只看** protected 就让平臂
+        # 参战，会判成「平」，但紧接着因缺分流而返回「平 + 侧别未定 + 无
+        # draw_sub_pool」—— 方向给出了却落不到任何比分。
+        # 两者都要（即只用本字段）时平臂退出，方向回到胜/负比较
+        # （`胜 13.0353 / 负 12.2479` → 胜），与回归前 d1be3ab 的结论一致。
         'available': not deduped and bool(protected.get('available', False)),
         'missing': deduped,
         'scarcity': scarcity,
