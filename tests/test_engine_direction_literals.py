@@ -216,14 +216,9 @@ def test_ctx_score_sets_are_left_untouched() -> None:
     assert set(short) <= known, set(short) - known
 
 
-def test_fund_path_directions_survive_the_conversion() -> None:
-    """资金口径的方向本来就是 home/draw/away，经过适配层后逐字不变。
-
-    这一场三向都满足资金口径的判据（主队成交超配且亏钱 → 市热；平局与客胜
-    成交萎缩且赚钱 → 市短），所以断言的不是「只有 draw」，而是**逐字透传**：
-    适配层交出的两个集合与 `extract_market_heat_and_shortfall` 的产出相等。
-    """
-    fund = fund_mod.extract_market_heat_and_shortfall(
+def _fund_sample() -> dict:
+    """资金口径样本：主队成交超配且亏钱 → 市热；平局与客胜成交萎缩且赚钱 → 市短。"""
+    return fund_mod.extract_market_heat_and_shortfall(
         [
             fund_mod.OutcomeMarketData('home', 0.48, 0.71, 85000, 12000, -42000),
             fund_mod.OutcomeMarketData('draw', 0.28, 0.14, 5000, 22000, 28000),
@@ -231,18 +226,68 @@ def test_fund_path_directions_survive_the_conversion() -> None:
         ],
         [],
     )
+
+
+def test_fund_reading_is_kept_as_a_separate_readout_not_a_direction_source() -> None:
+    """资金口径只提供**读数**，不定义方向层（2026-12-10 用户硬要求）。
+
+    旧行为是「资金口径取得到就用资金口径」定方向层 —— 那会让同一场出现两个
+    方向：方向层来自成交量盈亏、比分层来自比分归因。现在方向层唯一来源是
+    `split_hot_short`，资金读数另起 `fund_heat_dirs` / `fund_short_dirs`。
+    """
+    fund = _fund_sample()
     assert fund['market_heat_dirs'] == ['home']
     assert fund['market_short_dirs'] == ['draw', 'away']
+
     candidates, probs = _top15_005()
     built = DSA.engine_ctx_from_pack(
-        {}, candidates_15=candidates, poisson_probs=probs,
+        _pack_005(), candidates_15=candidates, poisson_probs=probs,
         max_exposure_dir='home', hot_score='2-1', defense_focus='draw',
         funding_source='成交量盈亏', fund_extract=fund,
         ou_line=OU_LINE, over_odds=1.90,
     )
+    # 资金读数原样带出（引擎字面量），但它不是方向层。
+    assert built['has_fund_reading'] is True
+    assert built['fund_heat_dirs'] == ['home']
+    assert built['fund_short_dirs'] == ['draw', 'away']
     ctx = built['ctx']
-    assert ctx['market_heat_dirs'] == fund['market_heat_dirs']
-    assert ctx['market_short_dirs'] == fund['market_short_dirs']
+    # 方向层逐项等于 `split_hot_short` 的比分归因，与资金口径无关。
+    parts = DSA.split_hot_short(DSA._raw_odds_rows(_pack_005()))
+    assert set(ctx['market_heat_dirs']) == {
+        DSA._WDL_TO_DIR[pipe._score_wdl(str(r['score']))] for r in parts['hot']
+    }, ctx['market_heat_dirs']
+    assert set(ctx['market_short_dirs']) == {
+        DSA._WDL_TO_DIR[pipe._score_wdl(str(r['score']))] for r in parts['short']
+    }, ctx['market_short_dirs']
+
+
+def test_direction_layer_ignores_the_fund_reading_when_odds_exist() -> None:
+    """有资金读数、有赔率：方向层仍逐项等于 `split_hot_short`（不被资金改写）。
+
+    反证：把资金读数换成另一组方向（故意与比分归因相反），方向层必须**不变**。
+    """
+    flipped = {
+        'market_heat_dirs': ['away'],
+        'market_short_dirs': ['home', 'draw'],
+        'heat_concentration_ratio': 0.9,
+    }
+    candidates, probs = _top15_005()
+    base = DSA.engine_ctx_from_pack(
+        _pack_005(), candidates_15=candidates, poisson_probs=probs,
+        max_exposure_dir='home', hot_score='2-1', defense_focus='draw',
+        ou_line=OU_LINE, over_odds=1.90,
+    )
+    with_fund = DSA.engine_ctx_from_pack(
+        _pack_005(), candidates_15=candidates, poisson_probs=probs,
+        max_exposure_dir='home', hot_score='2-1', defense_focus='draw',
+        funding_source='成交量盈亏', fund_extract=flipped,
+        ou_line=OU_LINE, over_odds=1.90,
+    )
+    assert with_fund['ctx']['market_heat_dirs'] == base['ctx']['market_heat_dirs']
+    assert with_fund['ctx']['market_short_dirs'] == base['ctx']['market_short_dirs']
+    # 集中度照旧由资金口径给（它唯一的合法用途），且不反过来改方向。
+    assert with_fund['ctx']['heat_concentration_ratio'] == 0.9
+    assert with_fund['fund_heat_dirs'] == ['away']
 
 
 # --------------------------------------------------------------------------- #
