@@ -427,66 +427,36 @@ def test_per_match_dir_metrics_accounts_for_every_priced_row() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 6. hint 由数据导出（不许写死）
+# 6. 布尔 hint 与其常量必须**不存在**（用户规则第 5 条：禁用布尔 hint 与常量兜底）
 # --------------------------------------------------------------------------- #
-def _metrics(win_dev: float, loss_dev: float) -> dict:
-    return {'胜': {'deviation': win_dev}, '负': {'deviation': loss_dev}}
+#: 已删除的名字（拼接构造，避免本文件自身被全仓 grep 命中）。
+_REMOVED_HINT_NAMES = (
+    'derive_' + 'draw_balance_hint',
+    'derive_' + 'high_scoring_hint',
+    'DRAW_BALANCE_' + 'SCORE_GAP',
+    'DRAW_BALANCE_' + 'DEV_GAP',
+    'HIGH_SCORING_' + 'GOALS_MIN',
+)
 
 
-def test_draw_balance_hint_depends_on_metrics() -> None:
-    """同一函数、不同输入 → 不同取值（不是写死的布尔）。
+@pytest.mark.parametrize('name', _REMOVED_HINT_NAMES)
+def test_boolean_hint_surface_is_gone(name: str) -> None:
+    """`derive_*_hint` 与它们的三个阈值常量必须**从模块上消失**。
 
-    ## 所有期望值都从常量算出来，不写魔数
-
-    真分支用 `DRAW_BALANCE_DEV_GAP * 0.5`、假分支用 `* 2`，边界用 `* 0.9` / `* 1.1`。
-    这样常量怎么改，测试都跟着走且仍然有效——它测的是「阈值语义」而不是
-    「某个特定数值恰好成立」。
-
-    ## 为什么边界不用「恰好等于」
-
-    `2.0 + 0.1 - 2.0` 在 float64 下是 `0.10000000000000009`，**大于** `0.1`。
-    用恰好相等构造假分支会红，那是浮点噪声不是逻辑错误。所以边界用
-    `0.9×/1.1×` 双侧夹逼。
+    这五样在模块里零内部调用者，唯一引用者是本文件原先那十来行断言 ——
+    也就是纯死代码，而用户规则第 5 条明令「禁用布尔 hint 与任何常量兜底」。
+    删除后改为正向断言「不存在」：谁把它们加回来都会红。
     """
-    gap = v3.DRAW_BALANCE_DEV_GAP
-    base = 3.0
-    # 真分支：差距 = 阈值的 50%
-    assert v3.derive_draw_balance_hint(_metrics(base, base + gap * 0.5))['value'] is True
-    # 假分支：差距 = 阈值的 200%
-    assert v3.derive_draw_balance_hint(_metrics(base, base + gap * 2))['value'] is False
-    # 边界夹逼：0.9× 真、1.1× 假
-    assert v3.derive_draw_balance_hint(_metrics(base, base + gap * 0.9))['value'] is True
-    assert v3.derive_draw_balance_hint(_metrics(base, base + gap * 1.1))['value'] is False
-    # basis 与 reason 也要自洽
-    close = v3.derive_draw_balance_hint(_metrics(base, base + gap * 0.5))
-    assert close['basis'] == 'deviation_gap', close
-    far = v3.derive_draw_balance_hint(_metrics(base, base + gap * 2))
-    assert far['basis'] == 'not_close', far
-    # 缺一侧 → missing，不猜
-    assert v3.derive_draw_balance_hint({'胜': {'deviation': 3.0}})['basis'] == 'missing'
-    assert v3.derive_draw_balance_hint({})['basis'] == 'missing'
+    assert not hasattr(v3, name), (
+        f'{name} 又出现了；布尔 hint / 常量兜底按用户规则第 5 条禁止'
+    )
 
 
-def test_high_scoring_hint_depends_on_lambda() -> None:
-    """λ 高 → True；λ 低 → False；缺 λ → False 且标 missing。
-
-    期望值全部从常量算：真分支 `thr * 1.1`、假分支 `thr * 0.9`，边界夹逼。
-    不写 4.05 / 3.4 这类魔数——阈值改了测试跟着走，仍然测「阈值语义」。
-    """
-    thr = v3.HIGH_SCORING_GOALS_MIN
-    high = thr * 1.1 / 2
-    low = thr * 0.9 / 2
-    assert v3.derive_high_scoring_hint(high, high)['value'] is True
-    assert v3.derive_high_scoring_hint(low, low)['value'] is False
-    # λtotal 读数精确
-    assert abs(v3.derive_high_scoring_hint(2.0, 2.0)['lambda_total'] - 4.0) < 1e-9
-    # 缺任一侧 → missing，不用默认 λ 顶替
-    assert v3.derive_high_scoring_hint(None, 1.5)['basis'] == 'missing'
-    assert v3.derive_high_scoring_hint(1.5, None)['basis'] == 'missing'
-    assert v3.derive_high_scoring_hint(None, None)['basis'] == 'missing'
-    # 恰好等于阈值算高（用两半相加，避免浮点偏差）
-    assert v3.derive_high_scoring_hint(thr / 2, thr / 2)['value'] is True
-    assert v3.derive_high_scoring_hint(thr / 2 * 0.999, thr / 2)['value'] is False
+def test_module_source_has_no_boolean_hint_reference() -> None:
+    """源码全文（含注释）也不该再出现那五样 —— 防「删了实现留了引用」。"""
+    src = inspect.getsource(v3)
+    for name in _REMOVED_HINT_NAMES:
+        assert name not in src, name
 
 
 # --------------------------------------------------------------------------- #
