@@ -69,6 +69,20 @@ def _survivor_sets() -> list[tuple[str, list[str]]]:
 
 
 CASES = _survivor_sets()
+
+
+def expected_after_gate_promotion(raw: list, promoted: str) -> list:
+    """闸门换位后的**严格置换**：promoted 提到首位，其余项保持原相对次序。
+
+    这条公式是第 2 项修复的核心：它把「只换首位」变成可证伪的等式。
+    任何「借闸门换位之名重排其余项」的实现都会偏离它。
+
+    反例演示（`raw=['a','b','c','d']`, `promoted='b'`）：
+      * 正确           → `['b','a','c','d']`
+      * 交换首位       → `['b','a','c','d']`（与正确相同，**不是**反例）
+      * 打乱其余       → `['b','c','a','d']`（≠ 正确，**会被抓到**）
+    """
+    return [promoted] + [x for x in raw if x != promoted]
 _IDS = [c[0] for c in CASES]
 
 
@@ -264,7 +278,7 @@ def test_rule_layer_never_rewrites_the_engine_ranking(index) -> None:
         # （实测 25/25 组吻合），不是「与首位交换」。所以整条 final 由 raw 与
         # promoted 完全决定，可以逐位断言 —— 这比「只看首位」强得多：
         # 任何层若借闸门换位之名重排其余项，这里立刻红。
-        expected = [promoted] + [r[0] for r in raw if r[0] != promoted]
+        expected = expected_after_gate_promotion([r[0] for r in raw], promoted)
         assert [r[0] for r in final] == expected, (
             f'case#{index}: 闸门换位后的排序不等于「promoted 提到首位 + 其余保持次序」\n'
             f'  final   ={[r[0] for r in final]}\n'
@@ -403,3 +417,66 @@ def test_gate_numbers_match_the_final_primary() -> None:
         )
         # 引擎原首位与原始概率必须留作追溯字段。
         assert 'engine_head' in gate and 'engine_head_prob' in gate, gate
+
+
+# --------------------------------------------------------------------------- #
+# 闸门换位：严格置换不变量（第 2 项修复）
+# --------------------------------------------------------------------------- #
+def test_gate_promotion_is_a_strict_permutation_of_the_raw_ranking() -> None:
+    """端到端：`final` 必须**精确等于** raw 的严格置换（promoted 提前）。
+
+    与 `test_rule_layer_never_rewrites_the_engine_ranking` 的分工：那条管
+    「闸门没换位时逐位相等」，这条管「换位后必须是置换」。两条合起来把
+    「借换位之名动第 2..n 位」这条缝隙堵死。
+    """
+    checked = 0
+    for _label, survivors in CASES:
+        case = _label
+        idx = int(case.split('#')[1])
+        c = sweep._pick(idx)
+        pack = sweep._pack(c)
+        probs = dict(sweep._raw_probability_vector(c))
+        if not probs:
+            continue
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = DSA.run_critical_matrix(
+                pack=pack, poisson_probs=probs, ou_line=2.5, over_odds=1.90,
+                max_exposure_dir='neutral', hot_score='', defense_focus='neutral',
+            )
+        if not out.get('available'):
+            continue
+        gate = out.get('plausibility_gate') or {}
+        if not gate.get('demoted'):
+            continue
+        final = [str(r[0]) for r in (out.get('完整推演排序') or [])]
+        raw = [str(r[0]) for r in (out.get('完整推演排序_raw') or [])]
+        promoted = str(gate.get('promoted'))
+        assert final == expected_after_gate_promotion(raw, promoted), (
+            f'{case}: 换位后不是严格置换\n  final={final}\n  expected='
+            f'{expected_after_gate_promotion(raw, promoted)}'
+        )
+        # 置换必然保持多重集（不删项、不新增）。
+        assert Counter(final) == Counter(raw), f'{case}: 多重集不相等'
+        checked += 1
+    assert checked >= 1, '样本里没有闸门换位的组，本测试会假绿'
+
+
+def test_permutation_formula_rejects_a_reordered_tail() -> None:
+    """反例必红：`[a,b,c,d]` + promoted=`b` 时，`[b,c,a,d]` 不是合法置换。
+
+    这条用纯逻辑钉住公式本身，不依赖 sweep 数据：
+      * 正确置换 `['b','a','c','d']` → 通过；
+      * 交换首位 `['b','a','c','d']` → 通过（**与正确相同，故「只查首位
+        也过」正是旧断言的漏洞所在，不是反例**）；
+      * 打乱其余 `['b','c','a','d']` → 必须被判为不等。
+    """
+    raw = ['a', 'b', 'c', 'd']
+    ok = expected_after_gate_promotion(raw, 'b')
+    assert ok == ['b', 'a', 'c', 'd'], ok
+
+    # 正确置换过。
+    assert ['b', 'a', 'c', 'd'] == ok
+    # 打乱其余：必须不等。
+    assert ['b', 'c', 'a', 'd'] != ok, '打乱其余项的排序没有被判红'
+    # 把 promoted 之后的项整体倒序：也必须不等。
+    assert ['b', 'd', 'c', 'a'] != ok

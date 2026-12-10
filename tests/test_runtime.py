@@ -17,6 +17,12 @@ os.environ.setdefault('BLADE_HEADLESS', '1')
 os.environ.setdefault('OKOOO_ROUTE', 'direct')
 
 ROOT = Path(__file__).resolve().parents[1]
+
+#: `scripts/full_audit.py` 的检查条数下限。
+#:
+#: **必须等于当前真实条数**（2026-12-10 实测 709），不许写成「历史上最小值」。
+#: 旧值 262 让 447 条静默退化仍能通过，等于没有守卫。
+AUDIT_MIN_CHECKS = 709
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -285,7 +291,15 @@ def test_full_audit_harness_passes() -> None:
     total, passed, failed = (int(part) for part in match.groups())
     assert failed == 0, proc.stdout[-2000:]
     assert total == passed
-    assert total >= 262, f'audit matrix shrank to {total} checks'
+    # 下限必须是**当前真实条数**，不是历史遗留的宽松值。
+    #
+    # 旧值是 262，而实际有 709 条：中间 447 条静默消失也能过（2026-12-10 复核
+    # 发现）。这类「下限远低于实际」的断言比没有断言更糟——它给了一种「有守卫」
+    # 的错觉。新增检查时请同步抬高本值；删检查时请在此处说明理由。
+    assert total >= AUDIT_MIN_CHECKS, (
+        f'audit matrix shrank to {total} checks（下限 {AUDIT_MIN_CHECKS}）：'
+        '要么有检查被误删，要么需要同步抬高本下限'
+    )
 
 
 class FakeTextNode:
