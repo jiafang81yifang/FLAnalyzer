@@ -65,10 +65,18 @@ FULL_EXPECTED_LINES = [
     '|         |    8.74    |            |    5.75    |            |   11.60    |            |            |            |',
     '| 【负】  |     —      |    0-1     |    0-2     | 1-2 / 0-3  |    1-3     |    2-3     |     —      |     —      |',
     '|         |            |    7.80    |   12.30    | 9.23/22.39 |   17.39    |   21.33    |            |            |',
-    # 球均赔（用户 2026-12-06 要求）：该列比分总赔率 ÷ 该列总进球数，0球列 ÷3。
-    #   0球 8.74÷3=2.9133→2.91；1球 (7.65+7.80)÷2=7.725→7.72（四舍六入五成双）
-    #   2球 (11.79+5.75+12.30)÷6=4.9733→4.97；3球 (9.12+22.02+9.23+22.39)÷12=5.23
-    #   4球 (16.82+11.60+17.39)÷12=3.8175→3.82；5球 (21.85+21.33)÷10=4.318→4.32
+    # 三个逐列汇总行（用户 2026-12-11 给的表版式）：分子 / 分母 / 商，顺序固定。
+    #   0球 8.74；1球 7.65+7.80=15.45；2球 11.79+5.75+12.30=29.84；
+    #   3球 9.12+22.02+9.23+22.39=62.76；4球 16.82+11.60+17.39=45.81；
+    #   5球 21.85+21.33=43.18；6球/7+ 无任何有价比分 → 三格全是 `—`。
+    '|赔率总和 |    8.74    |   15.45    |   29.84    |   62.76    |   45.81    |   43.18    |     —      |     —      |',
+    #   分母 = 该列有价比分各自主客进球之和的总和（0球列固定 ÷3）。
+    #   3 / 2 / 6 / 12 / 12 / 10；6球/7+ 没有分母，所以是 `—` 而不是 `0`。
+    '|除数分母 |     3      |     2      |     6      |     12     |     12     |     10     |     —      |     —      |',
+    # 球均赔（用户 2026-12-06 要求）= 上面两行相除，**不是**另一遍计算。
+    #   0球 8.74÷3=2.9133→2.91；1球 15.45÷2=7.725→7.72（四舍六入五成双）
+    #   2球 29.84÷6=4.9733→4.97；3球 62.76÷12=5.23
+    #   4球 45.81÷12=3.8175→3.82；5球 43.18÷10=4.318→4.32
     #   6球/7+ 该列无任何有价比分 → 分母 0 → `—`
     '| 球均赔  |    2.91    |    7.72    |    4.97    |    5.23    |    3.82    |    4.32    |     —      |     —      |',
 ]
@@ -97,13 +105,13 @@ def test_d1_all_ascii_table_lines_have_identical_display_width() -> None:
     lines = tgt.build_goal_table_lines(data)
     # 每格最小 9 宽，`进球` 列最小 9 宽；8 个球数列。
     assert lines[0] == (
-        "|  进球   |   0球   |   1球   |   2球   |   3球   |"
-        "   4球   |   5球   |   6球   |   7+    |"
+        "|  进球   |   0球    |   1球    |   2球    |   3球    |"
+        "   4球    |   5球    |   6球    |    7+    |"
     )
     assert lines[1].split("|")[1].strip() == "均"
     assert lines[1].split("|")[2].strip() == "9.99"
-    # 7 行旧结构 + 表尾 `球均赔` 一行 = 9 行。
-    assert len(lines) == 9
+    # 7 行比分结构 + 三个逐列汇总行（赔率总和 / 除数分母 / 球均赔）= 11 行。
+    assert len(lines) == 11
     assert lines[-1].split("|")[1].strip() == tgt.BALL_MEAN_LABEL
     assert _line_widths(lines) == {tgt.display_width(lines[0])}
     # 原生 len() 并不相等 —— 这正是 D1 的缺陷本身（'项' 1 字符占 2 列）。
@@ -572,12 +580,17 @@ def _ball_row(lines: list[str]) -> list[str]:
 
 
 def test_d7_ball_mean_is_last_row_of_the_whole_table() -> None:
-    """`球均赔` 是整张表的**最后一行**（7 行比分结构之后），不是某个方向的行。"""
+    """`球均赔` 是整张表的**最后一行**（7 行比分结构 + 2 行汇总之后），不是某个方向的行。
+
+    它上面依次是 `除数分母`、`赔率总和`：分子分母就压在自己的商旁边，读者能当场复核。
+    """
     lines = tgt.build_goal_table_lines(SAMPLE)
-    assert lines[-1].split("|")[1].strip() == "球均赔"
-    # 它前面一行是【负】方向的赔率行。
-    assert lines[-2].startswith("|         |")
-    assert lines[-3].split("|")[1].strip() == "【负】"
+    assert lines[-1].split("|")[1].strip() == tgt.BALL_MEAN_LABEL
+    assert lines[-2].split("|")[1].strip() == tgt.DIVISOR_LABEL
+    assert lines[-3].split("|")[1].strip() == tgt.ODDS_SUM_LABEL
+    # 再往上才是【负】方向的赔率行与标签行。
+    assert lines[-4].startswith("|         |")
+    assert lines[-5].split("|")[1].strip() == "【负】"
 
 
 def test_d7_column_formula_matches_hand_computation() -> None:
@@ -821,6 +834,82 @@ def test_section_keeps_gap_note_visible() -> None:
     assert "|  进球   |" in text
 
 
+# ============================================== 压缩说明的示例必须来自本场数据
+def test_compact_note_examples_come_from_this_match_not_a_frozen_sample() -> None:
+    """压缩说明里的两个示例数字 = 本场相邻两档的球均赔，不是写死的常量。
+
+    反向：把示例写死（旧实现就是一句固定的示例赔率）→ 换一组数据后这句
+    仍是同一组数字 → 本断言红。这里用两份差得远的夹具各断言一次。
+    """
+    first = tgt.compact_note(SAMPLE)
+    assert first is not None
+    # SAMPLE 里相邻两档球均赔最接近的一对是 2球/3球（差 0.26）。
+    assert "2球/3球" in first
+    assert "4.97" in first and "5.23" in first
+
+    data = _sample_copy()
+    for key in tgt.DATA_KEYS:
+        data[key] = {col: "-" for col in tgt.COLS}
+    data["draw_score"]["0球"] = "0-0"
+    data["draw_odds"]["0球"] = "9.00"
+    data["win_score"]["1球"] = "1-0"
+    data["win_odds"]["1球"] = "9.10"
+    second = tgt.compact_note(data)
+    assert second is not None
+    # 这一场相邻两档是 0球/1球，示例数字就是这一场的 3.00 / 9.10。
+    assert "0球/1球" in second
+    assert "3.00" in second and "9.10" in second
+    assert second != first
+
+
+def test_compact_note_uses_two_adjacent_tiers_with_two_decimals() -> None:
+    """示例一定是**相邻**两档、且都是两位小数（压缩后仍可区分才是重点）。"""
+    note = tgt.compact_note(SAMPLE)
+    assert note is not None
+    match = re.search(r"相邻(\S+球)/(\S+球) 两档球均赔 (\d+\.\d{2}) / (\d+\.\d{2})", note)
+    assert match is not None, note
+    left, right = match.group(1), match.group(2)
+    assert tgt.COLS.index(right) == tgt.COLS.index(left) + 1
+    left_mean = tgt.column_ball_mean(SAMPLE, left)
+    right_mean = tgt.column_ball_mean(SAMPLE, right)
+    assert match.group(3) == f"{left_mean:.2f}"
+    assert match.group(4) == f"{right_mean:.2f}"
+
+
+def test_compact_note_is_absent_when_no_two_adjacent_tiers_have_a_ball_mean() -> None:
+    """没有任何相邻两档都算出球均赔时不输出这句话（不许换一组假数字顶上）。"""
+    empty = {key: {col: "-" for col in tgt.COLS} for key in tgt.DATA_KEYS}
+    assert tgt.compact_note(empty) is None
+    messages = tgt.build_goal_table_section(empty, compact=True, use_html_pre=False)
+    joined = "\n".join(messages)
+    assert "窄屏压缩" not in joined
+    # 整段里也不许出现任何「示例赔率」式的两位小数：表里那一列全是 `—`。
+    assert "仍可区分" not in joined
+
+
+def test_compact_note_is_absent_when_the_closest_pair_collides_at_two_decimals() -> None:
+    """最接近的一对在两位小数下已经撞值时，那句话是假的 → 不输出，也不改说辞。
+
+    构造：`0球` 15.00÷3 = 5.000，`1球` 5.001÷1 = 5.001——相邻两档只差 0.001，
+    两位小数分不开（都印 5.00）。此时既不能拿这一对举例，也不许退回去用写死
+    的示例数字，所以整句不出现。
+    """
+    data = {key: {col: "-" for col in tgt.COLS} for key in tgt.DATA_KEYS}
+    data["draw_score"]["0球"] = "0-0"
+    data["draw_odds"]["0球"] = "15.000"
+    data["win_score"]["1球"] = "1-0"
+    data["win_odds"]["1球"] = "5.001"
+    # 前提自证：两档都算得出球均赔，而且四位小数上确实不同、两位上撞在一起。
+    zero = tgt.column_ball_mean(data, "0球")
+    one = tgt.column_ball_mean(data, "1球")
+    assert zero == pytest.approx(5.000) and one == pytest.approx(5.001)
+    assert f"{zero:.2f}" == f"{one:.2f}" == "5.00"
+    assert tgt.compact_note(data) is None
+    assert "窄屏压缩" not in "\n".join(
+        tgt.build_goal_table_section(data, compact=True, use_html_pre=False)
+    )
+
+
 def test_ball_mean_formula_note_appears_exactly_once_on_page_one() -> None:
     """球均赔的公式解释只在第 1 页出现一次，第 2/3 页不重复。"""
     messages = tgt.build_goal_table_section(SAMPLE, compact=True, use_html_pre=False)
@@ -872,6 +961,9 @@ PAGE1_EXPECTED_LINES = [
     '|         |    8.74    |            |    5.75    |',
     '| 【负】  |     —      |    0-1     |    0-2     |',
     '|         |            |    7.80    |   12.30    |',
+    # 汇总三行：分子 8.74 / 15.45 / 29.84，分母 3 / 2 / 6，商 2.91 / 7.72 / 4.97。
+    '|赔率总和 |    8.74    |   15.45    |   29.84    |',
+    '|除数分母 |     3      |     2      |     6      |',
     '| 球均赔  |    2.91    |    7.72    |    4.97    |',
 ]
 PAGE_WIDTH = 50
@@ -885,6 +977,8 @@ PAGE2_EXPECTED_LINES = [
     '|         |            |   11.60    |            |',
     '| 【负】  | 1-2 / 0-3  |    1-3     |    2-3     |',
     '|         | 9.23/22.39 |   17.39    |   21.33    |',
+    '|赔率总和 |   62.76    |   45.81    |   43.18    |',
+    '|除数分母 |     12     |     12     |     10     |',
     '| 球均赔  |    5.23    |    3.82    |    4.32    |',
 ]
 
@@ -897,12 +991,19 @@ PAGE3_EXPECTED_LINES = [
     '|         |            |            |',
     '| 【负】  |     —      |     —      |',
     '|         |            |            |',
+    # 两列都没有任何一个有赔率的比分：三格汇总全是 `—`，**不是** 0 / 0.00。
+    '|赔率总和 |     —      |     —      |',
+    '|除数分母 |     —      |     —      |',
     '| 球均赔  |     —      |     —      |',
 ]
 PAGE3_WIDTH = 37
 
-#: 行标签列：`进球` 行头 + `均` + 三向各一行（下半行标签留空）+ 表尾 `球均赔`。
-ROW_LABELS = ["进球", "均", "【胜】", "", "【平】", "", "【负】", "", "球均赔"]
+#: 行标签列：`进球` 行头 + `均` + 三向各一行（下半行标签留空）
+#: + 三个逐列汇总行（赔率总和 / 除数分母 / 球均赔，顺序固定、球均赔在最底）。
+ROW_LABELS = [
+    "进球", "均", "【胜】", "", "【平】", "", "【负】", "",
+    "赔率总和", "除数分母", "球均赔",
+]
 
 
 def test_page_specs_match_the_score_matrices_split() -> None:
@@ -962,12 +1063,19 @@ def test_each_page_carries_the_group_header_and_two_rows_per_direction() -> None
 
 
 def test_ball_mean_row_is_the_last_row_of_every_page() -> None:
-    """`球均赔` 必须压在整张表最底部——它是逐列汇总，不是第 4 个方向。"""
+    """`球均赔` 必须压在整张表最底部——它是逐列汇总，不是第 4 个方向。
+
+    它正上方是它的分母 `除数分母`、再上方是分子 `赔率总和`；三行之下才是
+    【负】方向的赔率行与标签行。汇总行夹在比分中间就会被读成又一个方向。
+    """
     for page_no in (1, 2, 3):
         lines = tgt.build_goal_table_page_lines(SAMPLE, page_no)
         assert lines[-1].split("|")[1].strip() == tgt.BALL_MEAN_LABEL, lines[-1]
-        # 它上面一行是【负】方向的赔率行，再上面才是【负】标签行。
-        assert lines[-3].split("|")[1].strip() == "【负】"
+        assert lines[-2].split("|")[1].strip() == tgt.DIVISOR_LABEL, lines[-2]
+        assert lines[-3].split("|")[1].strip() == tgt.ODDS_SUM_LABEL, lines[-3]
+        # 汇总行之上是【负】的赔率行与标签行。
+        assert lines[-4].split("|")[1].strip() == ""
+        assert lines[-5].split("|")[1].strip() == "【负】"
 
 
 def test_all_pages_share_one_set_of_column_widths() -> None:
@@ -1275,15 +1383,48 @@ def test_placeholder_is_the_em_dash_and_only_on_the_upper_row() -> None:
 
 
 def test_page_grids_are_structurally_identical_to_the_top15_matrix() -> None:
-    """行标签序列与市均前15 的网格逐行同形：进球 / 均 / 三向各两行 / 球均赔。
+    """方向行与市均前15 逐行同形，**并**多出三个固定位置的汇总行。
 
-    反向：把某一向并成一行（方向与赔率同行）→ 行数或行标签序列不等 → 红。
+    与市均前15 **同构的部分**（一个方向占两行：比分 / 赔率，`均` 紧随列头）：
+    `进球 / 均 / 【胜】 / "" / 【平】 / "" / 【负】 / ""` —— 这 8 行必须逐行
+    对得上，不许把某一向并成一行。
+
+    2026-12-11 用户给的 0球~7+ 均赔/比分表版式在表尾多出**三个逐列汇总行**
+    （`赔率总和` / `除数分母` / `球均赔`）：它们是版式扩展，不是「少写一行」
+    也不是「多写一行方向」。所以断言分两段：同构段逐行相等，汇总段位置固定。
+
+    反向：把某一向并成一行 → 同构段行标签不等 → 红；把汇总行插到方向中间或
+    去掉一行 → 汇总段序列不等 → 红。
     """
     lines = tgt.build_goal_table_page_lines(SAMPLE, 1)
     labels = [line.split("|")[1].strip() for line in lines]
-    assert labels == ["进球", "均", "【胜】", "", "【平】", "", "【负】", "", "球均赔"]
-    # 行数 = 2 + 3*2 + 表尾球均赔一行。
-    assert len(lines) == 9
+    structure = ["进球", "均", "【胜】", "", "【平】", "", "【负】", ""]
+    # 与市均前15 同构的前 8 行，逐行逐标签相等（不是「长度大致相同」）。
+    assert labels[:len(structure)] == structure
+    # 表尾三个汇总行，位置与顺序固定，且 `球均赔` 是最末一行。
+    assert labels[len(structure):] == list(tgt.SUMMARY_LABELS)
+    # 行数 = 2 + 3*2（方向）+ 3（汇总）。
+    assert len(lines) == 2 + 3 * 2 + 3
+
+
+def test_three_summary_rows_exist_in_fixed_order_on_every_page() -> None:
+    """每一页都带齐 `赔率总和` / `除数分母` / `球均赔`，顺序固定、`球均赔` 在最底。
+
+    这三行是逐列汇总，必须**每页**都有：只在第 1 页印、后两页省掉，读者翻到
+    第 2 页就不知道那些数字是怎么来的。方向行同构那条守卫管不到这一件事——
+    它只看前 8 行——所以这条单独把汇总段钉住。
+    """
+    expected_tail = list(tgt.SUMMARY_LABELS)
+    for page_no, cols in tgt.PAGE_SPECS:
+        lines = tgt.build_goal_table_page_lines(SAMPLE, page_no)
+        labels = [line.split("|")[1].strip() for line in lines]
+        assert labels[-3:] == expected_tail, (page_no, labels)
+        assert labels[-1] == tgt.BALL_MEAN_LABEL
+        # 汇总行的列数与本页列数一致（不是把别的页的格子拼进来）。
+        for line in lines[-3:]:
+            assert line.count("|") == len(cols) + 2
+        # 汇总行不许出现在方向行中间：第一次出现必须在最后三行里。
+        assert labels.index(tgt.ODDS_SUM_LABEL) == len(labels) - 3
 
 
 def _all_bucketed_scores(data: dict) -> set[str]:
