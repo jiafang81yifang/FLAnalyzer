@@ -39,6 +39,7 @@ if str(TESTS_DIR) not in sys.path:
 app = importlib.import_module('app_v84_hermes')
 pipe = importlib.import_module('blade_deepseek_pipeline')
 sdr = importlib.import_module('score_discrimination_report')
+sm = importlib.import_module('score_matrices')
 guard = importlib.import_module('tg_text_guard')
 
 DA = pipe.DeepSeekAnalyzer
@@ -194,6 +195,23 @@ def test_html_markup_is_not_counted_as_report_text() -> None:
     guard.assert_no_english('<b>[周五006] 曼城 vs 皇马 2026-12-11 03:00</b>\n<pre>|胜|平|</pre>')
 
 
+def test_legacy_candidate_letter_suffix_is_flagged() -> None:
+    """反例样本：旧的「候选A／候选B」必须被判红（已中文化成「候选一／候选二」）。
+
+    这两行是**故意喂的坏样张**，不是断言漏改：`候选A` 里的裸字母 A/B 正是
+    单字母令牌那一类，扫描器必须抓出来并点名行号。旧写法若悄悄回到渲染层，
+    这条会跟着真实正文用例一起红。
+    """
+    text = '候选A 2-0｜候选B 1-2｜方向 未形成\n候选一 2-0｜候选二 1-2｜方向 未形成'
+    findings = guard.latin_tokens(text)
+    assert findings == [(1, 'A'), (1, 'B')], findings
+    with pytest.raises(AssertionError) as err:
+        guard.assert_no_english(text, label='旧写法样张')
+    assert '候选' in str(err.value) or ' A' in str(err.value)
+    # 中文化后的那一行自身必须干净。
+    assert guard.latin_tokens('候选一 2-0｜候选二 1-2｜方向 未形成') == []
+
+
 def test_the_real_emit_body_has_no_english_outside_team_names(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
@@ -266,6 +284,83 @@ def test_combining_mark_guard_has_teeth() -> None:
     naive = sum(2 if unicodedata.east_asian_width(c) in 'WF' else 1 for c in composed)
     assert naive == 2, '前提变了：U+0304 的 east_asian_width 不再是单列'
     assert guard.display_width(composed) == 1
+
+
+#: 逐类覆盖的组合符样本：附加横线 / 锐音符 / 分音符 / 下加线 / 抑音符 / 组合长音符。
+#: 每个样本都配一个「去掉组合符」的对照串——两者在终端里显示宽度必须相同。
+_COMBINING_SAMPLES: tuple[tuple[str, str], ...] = (
+    ('N\u0304', 'N'),
+    ('e\u0301', 'e'),
+    ('u\u0308', 'u'),
+    ('a\u0332', 'a'),
+    ('A\u0300', 'A'),
+    ('o\u0304', 'o'),
+    ('Muller\u0308', 'Muller'),
+    ('N\u0304_non-draw', 'N_non-draw'),
+    ('Bayern Munchen\u0308', 'Bayern Munchen'),
+)
+
+
+def _assert_both_widths_match(text: str, expected: int) -> None:
+    """三把尺子对同一个串：pipeline / score_matrices / 守卫独立实现。"""
+    got_pipe = pipe._display_width(text)
+    got_matrix = sm._display_width(text)
+    assert got_pipe == expected, (
+        f'blade_deepseek_pipeline._display_width({text!r}) = {got_pipe}，应等于 {expected}'
+    )
+    assert got_matrix == expected, (
+        f'score_matrices._display_width({text!r}) = {got_matrix}，应等于 {expected}'
+    )
+    assert got_pipe == got_matrix, (
+        f'两处实现不一致：pipeline={got_pipe} / score_matrices={got_matrix}（串 {text!r}）'
+    )
+
+
+def test_both_display_width_implementations_agree_on_combining_marks() -> None:
+    """两处 `_display_width` 对同一批含组合符的串必须给出**完全相同**的宽度。
+
+    仓库里有两个宽度实现：`blade_deepseek_pipeline._display_width`（网格出口，
+    表格全走它）与 `score_matrices._display_width`（矩阵侧，且它 import 不到
+    pipeline，只能各写一份）。组合符 0 列这条修补是 r23 加上的——只改一处的
+    后果是「同一张表在两条渲染路径里宽度不同」，而这种偏差在单侧测试里看不见：
+    改的那一侧自洽，没改的那一侧也自洽，只有拿两处对**同一个串**比才暴露。
+    守卫再加第三把独立尺子（`guard.display_width`），三处必须一致。
+    """
+    for composed, plain in _COMBINING_SAMPLES:
+        expected = guard.display_width(plain)  # 独立实现：去掉组合符后的参照宽度
+        assert guard.display_width(composed) == expected, (
+            f'守卫自己的宽度函数把组合符算错了：{composed!r}'
+        )
+        _assert_both_widths_match(composed, expected)
+
+
+def test_both_display_width_implementations_agree_on_ordinary_text() -> None:
+    """普通文本（中文 / 全角 / ASCII / 混排）两处也必须一致，不只组合符那一条。"""
+    samples = (
+        '', 'abc', '比分', '胜其它', '1-0', '3.40%', '＋－×÷',
+        '|比分|市均|', '【胜】/ 平其它', 'a b c', '—', '（中文括号）',
+        'Müller', 'São Paulo', 'Ñuñez',
+    )
+    for text in samples:
+        _assert_both_widths_match(text, guard.display_width(text))
+
+
+def test_two_width_implementations_guard_has_teeth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """反向：只把 pipeline 那处改回「组合符算 1 列」，一致性守卫必须红。"""
+    def _naive(text: Any) -> int:
+        return sum(
+            2 if unicodedata.east_asian_width(ch) in 'WF' else 1 for ch in str(text or '')
+        )
+
+    monkeypatch.setattr(pipe, '_display_width', _naive)
+    composed, plain = _COMBINING_SAMPLES[0]
+    assert pipe._display_width(composed) != sm._display_width(composed), (
+        '前提：只改一处时两处必须不同，否则这条反向验证无效'
+    )
+    with pytest.raises(AssertionError):
+        _assert_both_widths_match(composed, guard.display_width(plain))
 
 
 def test_the_real_emit_body_is_fully_aligned(
