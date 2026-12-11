@@ -471,7 +471,7 @@ def test_six_board_gate_names_structural_vs_transient() -> None:
                       ('胜胜', '胜平', '胜负', '平胜', '平平', '平负', '负胜', '负平', '负负')},
     }
     gate = app.DeepSeekAnalyzer.ensure_judgment_standard_sections(
-        'DeepSeek 数据分析研判报告 正文', payload={'six_market_mobile': boards},
+        '数据分析研判报告 正文', payload={'six_market_mobile': boards},
     )
     assert gate['reject'] is False, '缺盘口不再阻止发送'
     assert gate['disclosure'] == 'missing_boards'
@@ -485,7 +485,7 @@ def test_six_board_gate_names_structural_vs_transient() -> None:
     boards2 = dict(boards, total_goals_odds={}, htft_odds={},
                    asian_handicap=-0.75, ou_line=2.75)
     gate2 = app.DeepSeekAnalyzer.ensure_judgment_standard_sections(
-        'DeepSeek 数据分析研判报告 正文', payload={'six_market_mobile': boards2},
+        '数据分析研判报告 正文', payload={'six_market_mobile': boards2},
     )
     assert gate2['reject'] is False
     assert '本次未解析出' in gate2['reject_reason']
@@ -1224,7 +1224,7 @@ def test_complete_record_passes_gate_through_real_builder() -> None:
     payload = pipe.DeepSeekAnalyzer.build_jc_cross_only_payload(rec)
     payload['cross_market_board'] = pipe.DeepSeekAnalyzer.build_cross_market_board(rec)
     gate = pipe.DeepSeekAnalyzer.ensure_judgment_standard_sections(
-        'DeepSeek 数据分析研判报告 正文', payload=payload,
+        '数据分析研判报告 正文', payload=payload,
     )
     assert gate['reject'] is False, gate['reject_reason']
     assert gate['missing_boards'] == []
@@ -1247,7 +1247,7 @@ def test_each_missing_board_is_disclosed_with_its_own_name(board_key, label) -> 
     payload = pipe.DeepSeekAnalyzer.build_jc_cross_only_payload(rec)
     payload['cross_market_board'] = pipe.DeepSeekAnalyzer.build_cross_market_board(rec)
     gate = pipe.DeepSeekAnalyzer.ensure_judgment_standard_sections(
-        'DeepSeek 数据分析研判报告 正文', payload=payload,
+        '数据分析研判报告 正文', payload=payload,
     )
     assert gate['reject'] is False, '缺盘口不该再阻止发送'
     assert gate['disclosure'] == 'missing_boards'
@@ -1280,7 +1280,7 @@ def _gate_with(top_lines, pack_lines):
     # 事实板只从「没有 ah/ou 的那份记录」构建，正是用户现场的形状
     pay['cross_market_board'] = pipe.DeepSeekAnalyzer.build_cross_market_board(dict(_GATE_REST))
     return pipe.DeepSeekAnalyzer.ensure_judgment_standard_sections(
-        'DeepSeek 数据分析研判报告 正文', payload=pay,
+        '数据分析研判报告 正文', payload=pay,
     )
 
 

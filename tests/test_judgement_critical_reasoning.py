@@ -2,7 +2,7 @@
 
 用户 2026-12-06 的原话（本文件逐条钉住）：
 
-  「DeepSeek 数据分析研判报告必须不以概率高低作为唯一研判比分标准，必须根据
+  「数据分析研判报告必须不以概率高低作为唯一研判比分标准，必须根据
    市热比分和市短比分的比较及严格运用批判性逻辑思维，第一步：证伪与剥离
    （排除市场一致性陷阱）…第二步：矛盾对立与风控防守校验…第三步：博弈论寻优
    （锁定最终波胆）…」
@@ -137,7 +137,7 @@ def _captured_prompt(monkeypatch: pytest.MonkeyPatch,
 
     def fake_completion(messages, **_kwargs):
         captured.extend(messages)
-        return '🧠【DeepSeek 数据分析研判报告】\n正文 2-1'
+        return '🧠【数据分析研判报告】\n正文 2-1'
 
     monkeypatch.setattr(pipe, 'deepseek_chat_completion', fake_completion)
     DSA.analyze_match_judgment(facts or {'home': '主队', 'away': '客队'})
@@ -212,7 +212,7 @@ def _prompt_with_judgement(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     def fake_completion(messages, **_kwargs):
         captured.extend(messages)
-        return '🧠【DeepSeek 数据分析研判报告】\n正文 2-1'
+        return '🧠【数据分析研判报告】\n正文 2-1'
 
     monkeypatch.setattr(pipe, 'deepseek_chat_completion', fake_completion)
     DSA.analyze_match_judgment(facts)
@@ -334,7 +334,7 @@ def test_deterministic_chain_reaches_the_report_body() -> None:
 # --------------------------------------------------------------------------- #
 def _complete_body() -> str:
     return (
-        '🧠【DeepSeek 数据分析研判报告】\n'
+        '🧠【数据分析研判报告】\n'
         f'{CONTRAST}：市热 1-1；市短 1-0；差值指向压短一侧。\n'
         f'{STEP_ONE}：市热方向项数占优且无阻力，判为顺水推舟式诱盘。\n'
         f'{STEP_TWO}：防守重点在主胜/平局，负方向必须截断。\n'
@@ -381,7 +381,7 @@ def test_contrast_is_not_required_when_there_is_no_contrast_data() -> None:
 def test_analysis_entry_reports_the_reasoning_gap(monkeypatch) -> None:
     """模型入口把退化结果写进返回结构（`reasoning_missing`），供调用点披露。"""
     monkeypatch.setattr(pipe, 'deepseek_chat_completion',
-                        lambda *a, **k: '🧠【DeepSeek 数据分析研判报告】\n只有一段结论。')
+                        lambda *a, **k: '🧠【数据分析研判报告】\n只有一段结论。')
     out = DSA.analyze_match_judgment({'home': 'A', 'away': 'B',
                                       'theo_mkt_31_pack': _pack()})
     assert out['available'] is True
@@ -483,7 +483,7 @@ def test_incomplete_model_body_is_disclosed_on_the_banner(
     """
     body, saved, console = _emit_body(
         monkeypatch, tmp_path,
-        '🧠【DeepSeek 数据分析研判报告】\n结论：主队小胜。\n',
+        '🧠【数据分析研判报告】\n结论：主队小胜。\n',
     )
     assert body.strip(), '正文没发出去，披露无从谈起'
     assert '研判方法论不合格' in body, body[:2000]
@@ -519,7 +519,7 @@ def test_incomplete_body_still_gets_the_three_step_chain(
     """
     body, _saved, _console = _emit_body(
         monkeypatch, tmp_path,
-        '🧠【DeepSeek 数据分析研判报告】\n结论：主队小胜。\n',
+        '🧠【数据分析研判报告】\n结论：主队小胜。\n',
     )
     assert '研判方法论不合格' in body
     # 补链声明 + 三个小标题都在正文里。

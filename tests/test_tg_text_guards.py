@@ -91,7 +91,7 @@ def _record(match: str = '曼城 vs 皇马', kickoff: str = '2026-12-11 03:00',
 
 MODEL_BODY = (
     '📌 模型表现自动分析报告\n'
-    '🧠【DeepSeek 数据分析研判报告】\n'
+    '🧠【数据分析研判报告】\n'
     '方向锁判定报告 台账01｜三者共同作用｜缺失判定｜命中率改进\n'
     '①比分 2-1 ②比分 1-0\n'
 )
@@ -215,13 +215,17 @@ def test_legacy_candidate_letter_suffix_is_flagged() -> None:
 def test_the_real_emit_body_has_no_english_outside_team_names(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    """真实渲染路径：整份 6 条正文除队名与段标识外零拉丁令牌。"""
+    """真实渲染路径：整份正文除队名之外零拉丁令牌，也没有希腊字母。"""
     body = _run_emit(monkeypatch, tmp_path, _record())
     assert body.strip(), '正文没发出去'
     findings = guard.latin_tokens(body, extra_names=('曼城', '皇马'))
     assert findings == [], f'英文泄漏（行号, 令牌）：{findings}'
     # 抬头与 `vs` 仍在（用户已批准的固定格式）。
     assert '[周五006] 曼城 vs 皇马 2026-12-11 03:00' in body
+    # 段标题里的品牌名已换成中文；希腊字母（Δ 等）也不再出现在报告面。
+    assert 'DeepSeek' not in body, '段标题还在印英文品牌名'
+    assert '【数据分析研判报告】' in body, '中文段标题没出现'
+    assert 'Δ' not in body, '报告面还在印希腊字母 Δ'
 
 
 def test_the_real_emit_body_passes_with_english_team_names(

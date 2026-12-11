@@ -177,7 +177,7 @@ def test_registry_name_kept_only_for_the_live_merged_table() -> None:
     ]
     text = '\n'.join([
         '📉【市热超理论专表】', '  未形成（缺市热超理论行）', *merged,
-        '🧠【DeepSeek 数据分析研判报告】', '  正文',
+        '🧠【数据分析研判报告】', '  正文',
     ])
     assert DSA._section_is_empty(text, '📉【市热超理论专表】'), (
         '同名合并表没有被当成段边界：摘掉登记就会这样，上一段的「未形成」被吞'

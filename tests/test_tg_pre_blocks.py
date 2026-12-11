@@ -327,7 +327,7 @@ def _report_html(limit_rows: int = 0) -> str:
         ds_payload={'theo_mkt_31_pack': pack},
         goal_table_tg_lines=tgt.build_goal_table_messages_text(GOAL_SAMPLE),
         heat_tg_lines=['🔥【市热对照】', '  市热 11 项｜市短 14 项'],
-        desc_lines=['🧠【DeepSeek 数据分析研判报告】', '  一、方向：负。'],
+        desc_lines=['🧠【数据分析研判报告】', '  一、方向：负。'],
         home='海牙', away='乌德勒支',
     )
     return DSA.format_matrix_dual_prejudge_html('\n\n'.join(sections))
@@ -375,7 +375,7 @@ def test_long_31_table_still_lands_in_pre_on_every_page() -> None:
     整张表就裸奔。这里用 200 行把它撑到 3 页。
     """
     long31 = ['📈【31项市均×竞彩对比表】',
-              '  序   比分      市均          竞彩      Δ对理论  来源',
+              '  序   比分      市均          竞彩     对理论差  来源',
               '               赔率  占比   赔率   占比               ']
     for i in range(200):
         long31.append(f'  {i % 99:02d}  1-0     14.55 4.60%  15.05 4.19%    -6.72  澳比')

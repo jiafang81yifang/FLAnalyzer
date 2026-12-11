@@ -217,7 +217,7 @@ def _run_emit(monkeypatch, tmp_path: Path, rec: dict[str, Any], model_body: str)
 
 
 #: 模型正文里的「①②比分」。刻意与引擎结果不同——对照行就是要报这个差。
-_BODY = '🧠【DeepSeek 数据分析研判报告】\n①比分 2-1 ②比分 3-2\n结论：主队小胜。\n'
+_BODY = '🧠【数据分析研判报告】\n①比分 2-1 ②比分 3-2\n结论：主队小胜。\n'
 
 _COMPARE_RE = re.compile(r'正文比分对照\].*?引擎给\s*(\d+-\d+)/(\d+-\d+)')
 

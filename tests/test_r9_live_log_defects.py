@@ -170,7 +170,7 @@ def test_a2_title_falls_back_to_the_match_text() -> None:
                 'match': '[竞彩-周日017] 埃沃斯堡 vs 斯图加特',
                 'theo_mkt_31_pack': _a2_pack(),
             },
-            deepseek_section_lines=['🧠【DeepSeek 数据分析研判报告】', '  正文'],
+            deepseek_section_lines=['🧠【数据分析研判报告】', '  正文'],
         )
     text = '\n'.join(lines)
     assert '埃沃斯堡 对 斯图加特' in text, text[:400]

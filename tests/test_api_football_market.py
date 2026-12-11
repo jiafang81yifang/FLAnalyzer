@@ -387,7 +387,7 @@ def test_api_football_source_renders_as_its_own_short_label() -> None:
     assert '澳比=5' not in text, text[-400:]
     assert '澳比=20' in text, text[-400:]
     # 2) 长名这一层没被删（只是不上表）。
-    assert pipe.SOURCE_LABELS['api_football'] == 'API-Football 市场'
+    assert pipe.SOURCE_LABELS['api_football'] == '接口足球源'
     assert pipe.SOURCE_SHORT_LABELS['api_football'] == '外比'
     # 3) 来源计数总数正确：三个来源加起来仍是 31 项。
     import re as _re

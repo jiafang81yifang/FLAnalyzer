@@ -152,7 +152,7 @@ def _run_direction_command(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
         first, second = directions[direction]
 
         def model(messages=None, *a, **k):  # noqa: F811 - 默认实现
-            return f'🧠【DeepSeek 数据分析研判报告】\n①比分 {first} ②比分 {second}\n'
+            return f'🧠【数据分析研判报告】\n①比分 {first} ②比分 {second}\n'
 
     monkeypatch.setattr(pipe, 'deepseek_chat_completion', model, raising=False)
     monkeypatch.setattr(pipe, '_LAST_COMPLETION_LOCAL', False, raising=False)
@@ -232,7 +232,7 @@ def test_apply_operator_direction_reaches_the_model_prompt(
 
     def _spy(messages=None, *a, **k):
         captured['messages'] = messages
-        return '🧠【DeepSeek 数据分析研判报告】\n①比分 0-1 ②比分 0-2\n'
+        return '🧠【数据分析研判报告】\n①比分 0-1 ②比分 0-2\n'
 
     _run_direction_command(monkeypatch, tmp_path, _record(), '负', model=_spy)
     messages = captured.get('messages')
@@ -336,7 +336,7 @@ def test_apply_operator_direction_overrides_a_stale_lock_already_in_the_payload(
 
     def _spy(messages=None, *a, **k):
         captured['messages'] = messages
-        return '🧠【DeepSeek 数据分析研判报告】\n①比分 0-1 ②比分 0-2\n'
+        return '🧠【数据分析研判报告】\n①比分 0-1 ②比分 0-2\n'
 
     rec = _record(
         operator_direction='负',

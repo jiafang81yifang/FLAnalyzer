@@ -574,7 +574,8 @@ def test_language_rule_one_line_discloses_the_basis() -> None:
     )
     joined = '\n'.join(lines)
     assert '方向画像' in joined
-    assert 'Δ=市均−竞彩' in joined
+    assert '差值=市均−竞彩' in joined
+    assert 'Δ' not in joined, f'规则一口径行还在印希腊字母：{joined}'
     assert 'direction_profile' not in joined
 
 
@@ -974,7 +975,7 @@ def test_renderer_defines_no_hint_function_of_its_own(v3_real: Any) -> None:
 # 9. 三处报告面都接进来了
 # --------------------------------------------------------------------------- #
 def test_deepseek_report_section_is_assembled(v3_real: Any) -> None:
-    """① DeepSeek 数据分析研判报告：装配结果里有这一段，且段名已登记。"""
+    """① 数据分析研判报告：装配结果里有这一段，且段名已登记。"""
     sections = DA.build_deepseek_only_tg_sections(
         title_line='[周六001] 甲队 vs 乙队 2026-12-20 21:30',
         theo_mkt_31_tg_lines=DA.format_theo_mkt_31_tg_lines(

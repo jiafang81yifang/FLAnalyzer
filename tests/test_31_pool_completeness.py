@@ -288,7 +288,7 @@ def _fake_model_completion(messages=None, *a, **k):
     """模型正文（不是本地占位）：让 analyze_match_judgment 走真实成功路径。"""
     return (
         '📌 模型表现自动分析报告\n'
-        'DeepSeek 数据分析研判报告\n'
+        '数据分析研判报告\n'
         '方向锁判定报告 台账01｜三者作用｜缺失判定｜命中率改进\n'
         '市短市热对照 台账01｜数据：已核｜策略：无\n'
         '①比分 2-1 ②比分 1-0\n'
@@ -457,7 +457,7 @@ def test_emit_reports_the_real_source_when_lambda_is_absent(
 def test_quality_gate_signature_matches_the_app_call() -> None:
     """app 用五个关键字调用，实现必须吃得下并返回 dict（曾经 TypeError 被吞）。"""
     gate = pipe_mod.DeepSeekAnalyzer.ensure_judgment_standard_sections(
-        '🧠【DeepSeek 数据分析研判报告】\n正文',
+        '🧠【数据分析研判报告】\n正文',
         payload={},
         jc_vs_hot_tg_lines=[],
         wdl_matrix_tg_lines=[],
@@ -481,7 +481,7 @@ def test_quality_gate_signature_matches_the_app_call() -> None:
 
 def test_quality_gate_accepts_a_complete_payload() -> None:
     """六盘口齐 + 有 DeepSeek 外壳 → 放行，且不改写正文。"""
-    body = '🧠【DeepSeek 数据分析研判报告】\n正文'
+    body = '🧠【数据分析研判报告】\n正文'
     gate = pipe_mod.DeepSeekAnalyzer.ensure_judgment_standard_sections(
         body, payload=_history_record(_jc31_odds(), lam_keys={}),
     )
@@ -541,7 +541,7 @@ def test_emit_sends_when_the_deepseek_shell_is_missing(
     real_sections = pipe_mod.DeepSeekAnalyzer.build_deepseek_only_tg_sections
 
     def without_shell(*args, **kwargs):
-        return [s for s in real_sections(*args, **kwargs) if 'DeepSeek 数据分析研判报告' not in s]
+        return [s for s in real_sections(*args, **kwargs) if '数据分析研判报告' not in s]
 
     monkeypatch.setattr(
         pipe_mod.DeepSeekAnalyzer, 'build_deepseek_only_tg_sections',

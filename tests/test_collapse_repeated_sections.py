@@ -95,16 +95,16 @@ def test_duplicated_match_title_line_collapses(deliver: list[str]) -> None:
 
 def test_repeated_model_section_is_collapsed(deliver: list[str]) -> None:
     body = '\n'.join([
-        '🧠【DeepSeek 数据分析研判报告】',
+        '🧠【数据分析研判报告】',
         '  方向 胜｜①2-1 ②1-0',
         '📈【31项市均×竞彩对比表】',
         '  01 1-0 市均 6.50',
-        '🧠【DeepSeek 数据分析研判报告】',
+        '🧠【数据分析研判报告】',
         '  方向 负｜①0-1 ②1-2',
     ])
     assert app.send_tg(body) is True
     delivered = _text_of(deliver)
-    assert delivered.count('🧠【DeepSeek 数据分析研判报告】') == 1, delivered
+    assert delivered.count('🧠【数据分析研判报告】') == 1, delivered
     assert '①2-1' in delivered
     assert '①0-1' not in delivered
 
@@ -197,7 +197,7 @@ def test_plaintext_stage_never_injects_html_markup() -> None:
     多出任何标签。旧文档串担心的正是「让它们注入 HTML 会把标签漏成字面量」，
     这条断言把那件事直接钉住，而不是靠「函数必须什么都不做」。
     """
-    sample = '🧠【DeepSeek 数据分析研判报告】\n  正文 2-1'
+    sample = '🧠【数据分析研判报告】\n  正文 2-1'
     for name in dir(DA):
         if not name.startswith(('strip_', 'pin_', 'sanitize_', 'align_', 'mark_', 'restrict_')):
             continue
@@ -225,7 +225,7 @@ def test_plain_text_send_path_keeps_the_body_and_adds_no_tags(
                         lambda url, payload: sent.append(str(payload.get('text') or '')) or True)
     app.reset_tg_delivery_state()
     try:
-        body = '🧠【DeepSeek 数据分析研判报告】\n  正文 2-1 ①比分 2-1 ②比分 1-0'
+        body = '🧠【数据分析研判报告】\n  正文 2-1 ①比分 2-1 ②比分 1-0'
         assert app.send_tg(body, parse_mode=None) is True
         delivered = '\n'.join(sent)
         for tag in ('<b>', '</b>', '<u>', '</u>', '<font', '</font>'):

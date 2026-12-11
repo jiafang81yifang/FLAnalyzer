@@ -389,7 +389,7 @@ def _delivered_messages(
         goal_table_tg_lines=pages,
         mkt_over_theo_tg_lines=["📉【市热超理论专表】", "  条数: 22"],
         heat_tg_lines=["🔥【市热对照】", "  市热 6 项｜市短 19 项"],
-        desc_lines=["DeepSeek 数据分析研判报告", "  正文一段。"],
+        desc_lines=["数据分析研判报告", "  正文一段。"],
     )
     html = pipe.DeepSeekAnalyzer.format_matrix_dual_prejudge_html("\n\n".join(sections))
 
@@ -1294,7 +1294,7 @@ def test_three_pages_stay_separate_messages_among_the_other_sections() -> None:
         mkt_over_theo_tg_lines=['📉【市热超理论专表】', '  条数: 22'],
         six_market_fact_tg_lines=['🔎【六盘口事实板】', '  亚盘让球 无数据'],
         heat_tg_lines=['HEATMARK'],
-        desc_lines=['DeepSeek 数据分析研判报告', '正文'],
+        desc_lines=['数据分析研判报告', '正文'],
     )
     report = "\n\n".join(sections)
     chunks = pipe.split_tg_html_preserving_pre(report, 4000)
@@ -1308,11 +1308,11 @@ def test_three_pages_stay_separate_messages_among_the_other_sections() -> None:
     assert len(page1) == 1 and len(page2) == 1 and len(page3) == 1
     # 第 2 页那条里不许混进别的段，也不许混进第 1/3 页。
     for marker in ('市均前15·进球赔率矩阵', '六盘口事实板', 'HEATMARK',
-                   'DeepSeek 数据分析研判报告', PAGE1_TITLE, PAGE3_TITLE):
+                   '数据分析研判报告', PAGE1_TITLE, PAGE3_TITLE):
         assert marker not in page2[0], f'第 2 页与 {marker} 挤在同一条'
     # 第 3 页那条同样不许吞掉别的段或前两页。
     for marker in ('市均前15·进球赔率矩阵', '六盘口事实板', 'HEATMARK',
-                   'DeepSeek 数据分析研判报告', PAGE1_TITLE, PAGE2_TITLE):
+                   '数据分析研判报告', PAGE1_TITLE, PAGE2_TITLE):
         assert marker not in page3[0], f'第 3 页与 {marker} 挤在同一条'
     # 第 1 页那条不许吞掉后两页或别的段。
     for marker in (PAGE2_TITLE, PAGE3_TITLE, '六盘口事实板', 'HEATMARK'):
@@ -1499,3 +1499,4 @@ def test_all_31_scores_survive_the_relayout() -> None:
         f"有值的比分被排版丢了：{sorted(expected - rendered)}；"
         f"多出来的：{sorted(rendered - expected)}"
     )
+

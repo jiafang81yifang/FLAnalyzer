@@ -56,14 +56,14 @@ ENGLISH_REASON_TOKENS = (
 
 MODEL_BODY_CHINESE = (
     '📌 模型表现自动分析报告\n'
-    '🧠【DeepSeek 数据分析研判报告】\n'
+    '🧠【数据分析研判报告】\n'
     '方向锁判定报告 台账01｜三者共同作用｜缺失判定｜命中率改进\n'
     '①比分 2-1 ②比分 1-0\n'
 )
 
 MODEL_BODY_ENGLISH = (
     '📌 模型表现自动分析报告\n'
-    '🧠【DeepSeek 数据分析研判报告】\n'
+    '🧠【数据分析研判报告】\n'
     'Score prediction\n'
     'The market implies a home win and the draw is underpriced.\n'
     '①比分 2-1 ②比分 1-0\n'
@@ -306,21 +306,24 @@ def test_chinese_model_body_is_not_touched(
 def test_numbers_scores_and_units_are_preserved(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    """数字/比分/百分比/Δ 一律原样——它们不算「非中文」。
+    """数字/比分/百分比一律原样；差值列写成中文名（`对理论差`），不再印 `Δ`。
 
     `pp` 这一条**随市热矩阵整段关闭一起下线**（用户 2026-12-06）：全仓唯一
-    在正文里印 `pp` 的地方就是那一段的 `Δ(pp)` 列头，31 表的同类列头是
+    在正文里印 `pp` 的地方就是那一段的 `Δ(pp)` 列头，31 表的同类列头原写
     `Δ对理论`。报告里不再有 `pp` 是那一段不存在，不是单位被转换器删了；
-    因此这里改成断言它**不出现**，并把「单位仍在渲染器里」交给
-    `tests/test_identity_helpers.py::test_english_markers_survive_in_the_delivered_report`
-    直调渲染器去钉。数值/百分比/Δ 三条原样保留。
+    因此这里改成断言它**不出现**。
+
+    2026-12-12 起差值列再中文化一步（用户硬约束：报告面除队名外不得出现
+    英文单词、英文缩写或非中文符号）：`Δ对理论` → `对理论差`。列的**读数**
+    一字未改（仍是定点 2 位的有符号差值），只是列名不再带希腊字母。
     """
     body = _run_emit(monkeypatch, tmp_path, _record(), MODEL_BODY_CHINESE)
-    # 31 全表的关键数字必须还在。占比与 Δ 现在是**定点 2 位**（全仓数值规范），
+    # 31 全表的关键数字必须还在。占比与差值现在是**定点 2 位**（全仓数值规范），
     # 所以是 `7.59%` / `7.24%` / `-3.73`，不是 `7.6%` / `-3.7`。
     for value in ('3.40', '7.59%', '7.24%', '-3.73'):
         assert value in body, f'数据被转换器改坏：{value} 不见了'
-    assert 'Δ' in body, 'Δ 列被删了'
+    assert '对理论差' in body, '差值列被删了'
+    assert 'Δ' not in body, f'报告面不该再出现希腊字母 Δ：{body[:1500]}'
     assert 'pp' not in body, f'市热矩阵已整段关闭，正文不该还有 pp 单位：{body[:1500]}'
 
 

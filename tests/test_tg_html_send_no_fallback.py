@@ -69,7 +69,7 @@ def _report_html() -> str:
         goal_table_tg_lines=pages,
         mkt_over_theo_tg_lines=['📉【市热超理论专表】', '  条数: 22'],
         heat_tg_lines=['🔥【市热对照】', '  市热 6 项｜市短 19 项'],
-        desc_lines=['DeepSeek 数据分析研判报告', '  正文一段。'],
+        desc_lines=['数据分析研判报告', '  正文一段。'],
     )
     report = '\n\n'.join(sections)
     return pipe.DeepSeekAnalyzer.format_matrix_dual_prejudge_html(report)

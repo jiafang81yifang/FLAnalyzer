@@ -267,5 +267,15 @@
     "captured": "2026-12-05",
     "used_by": "test_api_football_fixture_coverage.py (every English alias in knowledge_base/team_name_map.json must appear here as a real team.name); test_single_file_shipping.py indirect",
     "note": "One call per league in knowledge_base/league_map.json (61 leagues, every response errors=[]). Only team.id / team.name are kept; the file is a read-only oracle for the lookup table, never sent anywhere."
+  },
+  "tg_duplicate_pair_real.txt": {
+    "url": "tg-report://user-live-2026-12-11/page3-and-page4-verbatim",
+    "status": 200,
+    "captured": "2026-12-11",
+    "encoding": "utf-8",
+    "bytes": 3178,
+    "sha256": "67a2715e6198e25e551d90658275b3a5c5af1850318c8d0b58eb9bab57b513d4",
+    "note": "非抓取、非构造：这是用户 2026-12-11 实盘 TG 报告里第 3 页与第 4 页的**原文**（页面截图转录，逐字节照抄自 Project store 的 internal/2026-12-12-duplicate-pair.txt）。两条是同一个页面（⚽【0球~7+ 均赔/比分表】0球~2球（1/3））被发了两遍，唯一差异是第 4 条在「数据缺口…」行与表头之间多一个空行。`status: 200` 沿用本清单既有字段语义「取得成功」，**不代表发生过任何 HTTP 事务**——这份夹具不是从网上抓的。",
+    "used_by": "test_tg_duplicate_page_pair.py（判据：strip() 抓不到这对重复、行级归一键抓得到；发送层只发一次且不静默上报）"
   }
 }

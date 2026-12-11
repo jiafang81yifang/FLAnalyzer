@@ -102,7 +102,7 @@ def _render(title: str, **kwargs) -> tuple[str, str]:
             kickoff='2026-12-06 21:30',
             match_no='周日017',
             ds_payload={'match': title, 'theo_mkt_31_pack': _pack()},
-            deepseek_section_lines=['🧠【DeepSeek 数据分析研判报告】', '  正文'],
+            deepseek_section_lines=['🧠【数据分析研判报告】', '  正文'],
             **kwargs,
         )
     return '\n'.join(lines), buf.getvalue()

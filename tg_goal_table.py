@@ -729,6 +729,24 @@ def render_page_block(body: str, use_html_pre: bool) -> str:
     return body
 
 
+def _part_title(title_line: str, part_no: int, total: int) -> str:
+    """页内拆分后的续页标题：`…（1/3）第2段/共8段`。
+
+    **只在这一页真的被拆成多条时加**（``total <= 1`` 原样返回），所以正常三页的
+    报告标题一个字符都不变、逐字与改动前相同。
+
+    标记里同时写「第几段」与「共几段」：读者才知道这一页被切成几段、表在哪里断。
+    用中文写（`第2段/共8段`），不用 `·k/n` 那种简写，也不夹任何拉丁字符。
+
+    为什么必须有它：一页超过 Telegram 单条上限时 `_chunk_rows` 会把它切成 n 条，
+    改动前这 n 条**每条都重挂同一个页标题**——实机一页被切成 8 条就有 8 条顶着
+    「0球~2球（1/3）」，读者无法分辨是第几段，也无法知道表在哪里断。
+    """
+    if total <= 1:
+        return title_line
+    return f"{title_line}第{part_no}段/共{total}段"
+
+
 def _page_messages(
     page_rows: list[str],
     title_line: str,
@@ -740,28 +758,53 @@ def _page_messages(
 
     ``note_lines``（出处行 / 缺项说明）**只挂在本页第一条**：一页被拆成多条时
     它们也不会跟着复制，全仓同一信息仍然只出现一次。
+
+    一页真的被拆成 n>1 条时，各条标题带续页标记（见 ``_part_title``）；
+    n=1 时标题与改动前逐字相同。
     """
     header, rows = page_rows[0], page_rows[1:]
-
-    def heads(first: bool) -> list[str]:
-        lines = [title_line, *note_lines] if first else [title_line]
-        return [html.escape(line) if use_html_pre else line for line in lines]
 
     def rendered(chunk_text: str) -> str:
         return render_page_block(chunk_text, use_html_pre)
 
-    max_head_len = max(
-        len("\n".join(heads(first=True))), len("\n".join(heads(first=False)))
-    )
-    inner_limit = limit - (max_head_len + 1)
-    if inner_limit <= 0:
-        raise GoalTableTooLongError(
-            f"0球~7+ 表页标题 {max_head_len} 字符，已占满 {limit} 上限，无法容纳表体"
+    def heads(first: bool, part_no: int = 0, total: int = 0) -> list[str]:
+        title = _part_title(title_line, part_no, total)
+        lines = [title, *note_lines] if first else [title]
+        return [html.escape(line) if use_html_pre else line for line in lines]
+
+    def _chunks_for(part_no: int, total: int) -> list[list[str]]:
+        max_head_len = max(
+            len("\n".join(heads(first=True, part_no=part_no, total=total))),
+            len("\n".join(heads(first=False, part_no=part_no, total=total))),
         )
+        inner_limit = limit - (max_head_len + 1)
+        if inner_limit <= 0:
+            raise GoalTableTooLongError(
+                f"0球~7+ 表页标题 {max_head_len} 字符，已占满 {limit} 上限，无法容纳表体"
+            )
+        return _chunk_rows(header, rows, inner_limit, rendered)
+
+    # 先按「不拆」的抬头预算切一次：只有 1 条时标题必须与原样逐字相同。
+    chunks = _chunks_for(0, 0)
+    total = len(chunks)
+    if total > 1:
+        # 续页标记本身要占抬头预算（`第1段/共8段` 8 个字符），所以按**实际段数**
+        # 重算预算再切。段数可能因预算变化而变，迭代到不动点：标记只在
+        # 1~2 位数字上增长，一轮就收敛，最多几轮。
+        for _ in range(8):
+            chunks = _chunks_for(1, total)
+            if len(chunks) == total:
+                break
+            total = len(chunks)
+        # 标题里的「共几段」必须等于**实际**条数，绝不许对不上。
+        total = len(chunks)
+
     out: list[str] = []
-    for index, chunk in enumerate(_chunk_rows(header, rows, inner_limit, rendered)):
+    for index, chunk in enumerate(chunks, 1):
         table = rendered("\n".join([header, *chunk]))
-        out.append("\n".join([*heads(first=index == 0), table]))
+        out.append(
+            "\n".join([*heads(first=index == 1, part_no=index, total=total), table])
+        )
     return out
 
 
