@@ -598,6 +598,10 @@ def guardrail_2_neighborhood(abs_deltas: Any = None) -> dict[str, Any]:
     first, second, third = ordered[0][1], ordered[1][1], ordered[2][1]
     gap_low = second - first
     gap_high = third - second
+    # 浮点相减会留下 1e-17 级的残差（0.6−0.3 与 0.9−0.6 不逐位相等），
+    # 所以「两段一样宽」要按相对容差判，否则等宽会被误判成「前者更小」。
+    _tol = 1e-12 * max(abs(gap_low), abs(gap_high), 1.0)
+    equal_gaps = abs(gap_low - gap_high) <= _tol
     result.update({
         'status': 'ok',
         'first_min': round(first, 6),
@@ -608,7 +612,7 @@ def guardrail_2_neighborhood(abs_deltas: Any = None) -> dict[str, Any]:
         # 旧读数保留作对照：它不再参与判定。
         'ratio_second_over_first': round(second / first, 6),
     })
-    if gap_low < gap_high:
+    if not equal_gaps and gap_low < gap_high:
         note = (
             f'胜平负三向均差两个最小者间距 {gap_low:.4f} < 到第三通道的间距 '
             f'{gap_high:.4f}，两个最小通道挤在一起，非单边碾压，尾部冷门风险上升'

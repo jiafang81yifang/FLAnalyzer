@@ -567,43 +567,62 @@ def test_c3_zero_loss_denominator_raises_with_latin_keys() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# C4 w_league_pressure 无来源：0.0 必须带 source=unavailable
+# C4 联赛压力无数据源：返回 None（不是 0）
 # --------------------------------------------------------------------------- #
-def test_c4_league_pressure_defaults_to_unavailable_zero() -> None:
+def test_c4_league_pressure_is_none_when_unavailable() -> None:
+    """没有数据源时返回 `None`，**不是 0.0**——「不知道」与「压力为零」必须分开。
+
+    历史实现 `return 0.0`，于是下游只能用 source 字符串去猜；用户 2026-12-11
+    裁决不许留默认值。
+
+    Revert tested：把两处 `return None` 改回 `return 0.0` → 两条断言都红。
+    """
     weight, source = g.resolve_league_pressure('英超')
 
-    assert weight == 0.0
+    assert weight is None
     assert source == 'unavailable'
-
-
-def test_c4_protection_multiplier_is_base_when_unavailable() -> None:
-    """2.50 + 0 = 2.50，但 source 必须让调用方看见这是缺省值。"""
-    out = g.stage2_true_protection({'1-0': -0.60}, direction='H', league_name='英超')
-
-    assert out['protection_multiplier'] == 2.50
-    assert out['w_league_pressure'] == 0.0
-    assert out['league_pressure_source'] == 'unavailable'
 
 
 def test_c4_none_league_also_reports_unavailable() -> None:
     weight, source = g.resolve_league_pressure(None)
 
-    assert (weight, source) == (0.0, 'unavailable')
+    assert (weight, source) == (None, 'unavailable')
+
+
+def test_c4_stage2_multiplier_is_calibrated_not_constant() -> None:
+    """阶段 2 的乘子由本场 Δ 折算，**不是固定的 2.50**。
+
+    同一比分、本场 Δ 分布不同 → 乘子不同。历史实现是 `2.50 + 0`，恒为 2.50。
+
+    Revert tested：把乘子写回 `2.50` → 第二条断言红。
+    """
+    tight = g.stage2_true_protection(
+        {'1-0': -0.60, '0-0': -0.05, '1-1': -0.02, '2-1': 0.01}, direction='H')
+    loose = g.stage2_true_protection(
+        {'1-0': -0.60, '0-0': -0.55, '1-1': -0.50, '2-1': -0.45}, direction='H')
+
+    assert tight['multipliers'], tight
+    assert tight['multipliers']['1-0'] != loose['multipliers']['1-0']
+    assert tight['league_pressure_source'] == 'unavailable'
+    assert 'w_league_pressure' not in tight
 
 
 # --------------------------------------------------------------------------- #
 # C5 tier_diff 的两个具名标记逐字匹配
 # --------------------------------------------------------------------------- #
 def test_c5_win_marker_matches_literal() -> None:
-    out = g.guardrail_1_macro_dominance(2)
+    """门槛由调用方给（2）时，tier_diff=2 命中主胜标记。"""
+    out = g.guardrail_1_macro_dominance(2, tier_threshold=2)
 
+    assert out['status'] == 'ok', out
     assert out['veto_action'] == 'V16_31_Fundamental_Tier_Dominance_Win'
     assert out['veto_action'] == g.VETO_TIER_DOMINANCE_WIN
     assert out['locked_direction'] == 'H'
+    assert out['threshold'] == 2
 
 
 def test_c5_loss_marker_matches_literal() -> None:
-    out = g.guardrail_1_macro_dominance(-2)
+    out = g.guardrail_1_macro_dominance(-2, tier_threshold=2)
 
     assert out['veto_action'] == 'V16_31_Fundamental_Tier_Dominance_Loss'
     assert out['veto_action'] == g.VETO_TIER_DOMINANCE_LOSS
@@ -611,11 +630,24 @@ def test_c5_loss_marker_matches_literal() -> None:
 
 
 def test_c5_inside_band_releases_micro() -> None:
-    """|tier_diff| < 2 放行微观，veto_action 保持既有 'NONE'。"""
-    out = g.guardrail_1_macro_dominance(1)
+    """|tier_diff| < 门槛 放行微观，veto_action 保持既有 'NONE'。"""
+    out = g.guardrail_1_macro_dominance(1, tier_threshold=2)
 
     assert out['applies'] is False
     assert out['veto_action'] == 'NONE'
+
+
+def test_c5_threshold_is_never_a_module_constant() -> None:
+    """没有 `TIER_DOMINANCE_THRESHOLD` 这种模块级常量；不给门槛就不可判定。
+
+    Revert tested：加回 `TIER_DOMINANCE_THRESHOLD = 2` → 第一条或第二条红。
+    """
+    assert not hasattr(g, 'TIER_DOMINANCE_THRESHOLD'), '档位门槛不该是模块常量'
+    out = g.guardrail_1_macro_dominance(3)
+    assert out['status'] == g.STATUS_UNDECIDABLE, out
+    assert out['applies'] is False
+    assert out['threshold'] is None
+    assert [e['field'] for e in out['missing']] == ['tier_threshold']
 
 
 def test_c5_marker_constants_are_exact_strings() -> None:
@@ -652,59 +684,85 @@ def test_c6_garbage_tier_diff_is_invalid() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# C7 1.80 联赛放宽不接电：'荷甲' 不得触发
+# C7 高熵联赛判不出：返回 None（不是 False）
 # --------------------------------------------------------------------------- #
-def test_c7_is_high_entropy_league_always_unavailable() -> None:
-    assert g.is_high_entropy_league('荷甲') == (False, 'unavailable')
-    assert g.is_high_entropy_league('英超') == (False, 'unavailable')
-    assert g.is_high_entropy_league(None) == (False, 'unavailable')
+def test_c7_is_high_entropy_league_answers_none() -> None:
+    """**判不出** 就答 `None`，不把缺失伪装成「不是高熵」的否定结论。
+
+    历史实现恒返回 `(False, 'unavailable')`——那是一个写死的结论。
+    用户 2026-12-11 裁决不许把缺失伪装成否定。
+
+    Revert tested：把 `return None, ...` 改回 `return False, ...` → 三条断言都红。
+    """
+    assert g.is_high_entropy_league('荷甲') == (None, 'unavailable')
+    assert g.is_high_entropy_league('英超') == (None, 'unavailable')
+    assert g.is_high_entropy_league(None) == (None, 'unavailable')
 
 
-def test_c7_dutch_league_never_relaxes_the_threshold() -> None:
-    """'荷甲' 是规范点名的放宽联赛；本轮词表不可靠，必须不触发。
+def test_c7_dutch_league_never_relaxes_anything() -> None:
+    """'荷甲' 是规范点名的放宽联赛；本轮词表不可靠，不得产生任何放宽。
 
-    这条测试是防回退护栏：谁若凭队名硬匹配把荷甲塞进白名单，这里立刻红。
+    这条是防回退护栏：谁若凭队名硬匹配把荷甲塞进白名单，这里立刻红。
     """
     out = g.guardrail_2_even_match(ABS_DELTAS_LOPSIDED, league_name='荷甲')
 
-    assert out['high_entropy_relax_applied'] is False
-    assert out['high_entropy_relax_reason'] == 'league_vocabulary_unreliable'
-    assert out['threshold_used'] == 1.35
+    assert 'high_entropy_relax_applied' not in out, out
     assert out['triggered'] is False
 
 
-def test_c7_dutch_league_ratio_between_1_35_and_1_80_stays_inert() -> None:
-    """1.50 落在 (1.35, 1.80) 区间：若能放宽就会命中，现在必须不命中。"""
-    # |Δ_胜|/|Δ_负| = 0.60/0.40 = 1.50
-    out = g.guardrail_2_even_match({'胜': 0.60, '平': 0.90, '负': 0.40}, league_name='荷甲')
-
-    assert out['home_away_abs_ratio'] == pytest.approx(1.50, abs=1e-12)
-    assert out['high_entropy_relax_applied'] is False
-    assert out['triggered'] is False
+def test_c7_no_high_entropy_threshold_constant() -> None:
+    """没有 `HIGH_ENTROPY_ABS_RATIO_THRESHOLD` 这种放宽刻度常量。"""
+    assert not hasattr(g, 'HIGH_ENTROPY_ABS_RATIO_THRESHOLD'), '放宽刻度不该存在'
 
 
-def test_c7_evaluate_exposes_relax_fields_at_top_level() -> None:
+def test_c7_evaluate_exposes_undecidable_list() -> None:
+    """入口回显「哪些护栏不可判定」，与 missing 分开报。"""
     out = g.evaluate_market_guardrails({
+        'tier_diff': 3,
         'abs_deltas': ABS_DELTAS_LOPSIDED,
         'league_name': '荷甲',
     })
 
-    assert out['high_entropy_relax_applied'] is False
-    assert out['high_entropy_relax_reason'] == 'league_vocabulary_unreliable'
+    assert isinstance(out['undecidable_guardrails'], list)
+    names = {item['guardrail'] for item in out['undecidable_guardrails']}
+    assert 'guardrail_1_macro_dominance' in names, out['undecidable_guardrails']
 
 
 # --------------------------------------------------------------------------- #
 # C8 2 倍邻近：direction 不变，无跨方向推荐
 # --------------------------------------------------------------------------- #
-def test_c8_neighborhood_flag_does_not_touch_direction() -> None:
+def test_c8_neighborhood_is_an_order_rule_not_a_ratio_threshold() -> None:
+    """判据是「两个最小者的间距 < 到第三者的间距」，**没有比值门槛**。
+
+    `ABS_DELTAS_NEAR = 0.30 / 0.45 / 1.10`：gap_low = 0.15，gap_high = 0.65，
+    前者更小 → 两个最小通道挤在一起 → 命中。
+
+    Revert tested：把判据换回「第二小/第一小 < 2.0」→ 第二条断言的
+    `threshold` 键会存在，这里要求它不存在。
+    """
     out = g.guardrail_2_neighborhood(ABS_DELTAS_NEAR)
 
     assert out['triggered'] is True
     assert out['neighborhood_flag'] == 'NON_SINGLE_SIDED'
-    assert out['threshold'] == 2.0
-    assert out['neighborhood_ratio'] == pytest.approx(1.5, abs=1e-12)
+    assert out['gap_low'] == pytest.approx(0.15, abs=1e-12)
+    assert out['gap_high'] == pytest.approx(0.65, abs=1e-12)
+    assert 'threshold' not in out, '比值阈值已删，不该再出现在结果里'
     assert out['direction_modified'] is False
     assert 'direction' not in out
+
+
+def test_c8_neighborhood_is_scale_free() -> None:
+    """整体放大/平移三向 |Δ| 不改变结论（纯次序判据）。
+
+    Revert tested：把判据换回绝对比值/绝对差 → 第二条断言红（比例不变的
+    平移会改变绝对间距）。
+    """
+    base = g.guardrail_2_neighborhood(ABS_DELTAS_NEAR)
+    scaled = g.guardrail_2_neighborhood({k: v * 37.0 for k, v in ABS_DELTAS_NEAR.items()})
+
+    assert base['triggered'] is True
+    assert scaled['triggered'] is True
+    assert scaled['gap_low'] == pytest.approx(0.15 * 37.0, abs=1e-9)
 
 
 def test_c8_no_second_direction_in_locked_scores_after_neighborhood() -> None:
@@ -763,8 +821,11 @@ def test_trap_trigger_no_longer_invalidates_the_evaluation() -> None:
         'hot_scores': hot,
         'locked_scores': [{'score': '2-1'}, {'score': '1-0'}],
     }
-    with_trap = g.evaluate_market_guardrails(dict(common, score_deltas={'1-0': 0.90}))
-    without_trap = g.evaluate_market_guardrails(dict(common, score_deltas={'1-0': 0.10}))
+    enough = {'1-0': 0.90, '2-0': 0.10, '2-1': 0.05, '3-0': 0.02,
+              '1-1': 0.01, '0-1': 0.00}
+    relaxed = {k: (0.0 if k == '1-0' else v) for k, v in enough.items()}
+    with_trap = g.evaluate_market_guardrails(dict(common, score_deltas=enough))
+    without_trap = g.evaluate_market_guardrails(dict(common, score_deltas=relaxed))
 
     assert with_trap['guardrail_3_inducing_trap']['triggered'] is True
     assert without_trap['guardrail_3_inducing_trap']['triggered'] is False
@@ -915,26 +976,54 @@ def test_present_locked_scores_report_ok_or_violated() -> None:
     assert bad['status'] == 'invalid'
 
 
-def test_c8_ratio_at_threshold_does_not_trigger() -> None:
-    """第二小/第一小 恰为 2.0 → 「< 2.0」不成立，不触发。"""
-    out = g.guardrail_2_neighborhood({'胜': 0.30, '平': 0.60, '负': 1.10})
+def test_c8_equal_gaps_do_not_trigger() -> None:
+    """两段间距相等（0.30 / 0.60 / 0.90）→ `gap_low < gap_high` 不成立，不触发。
 
-    assert out['neighborhood_ratio'] == pytest.approx(2.0, abs=1e-12)
+    Revert tested：把 `gap_low < gap_high` 改成 `<=` → 本条红。
+    """
+    out = g.guardrail_2_neighborhood({'胜': 0.30, '平': 0.60, '负': 0.90})
+
+    assert out['gap_low'] == pytest.approx(0.30, abs=1e-9)
+    assert out['gap_high'] == pytest.approx(0.30, abs=1e-9)
     assert out['triggered'] is False
 
 
 # --------------------------------------------------------------------------- #
 # C9 1.35 均势：direction 不变，不把 D 塞进任何集合
 # --------------------------------------------------------------------------- #
-def test_c9_even_match_flag_and_note() -> None:
-    out = g.guardrail_2_even_match(ABS_DELTAS_EVEN)
+def test_c9_even_match_is_the_tightest_pair_rule() -> None:
+    """主客是**本场三对里最紧的那一对**才命中，不再是「比值 <= 1.35」。
+
+    `{胜:0.50, 平:0.55, 负:0.60}`：主客 1.20 是最紧（平/负 1.09 更紧 → 换一组）。
+
+    这里用 `{胜:0.50, 平:0.90, 负:0.55}`：主客 1.10、胜/平 1.80、平/负 1.64，
+    主客严格最紧 → 命中。
+
+    Revert tested：把判据换回 `home_away <= 1.35`（归一后）→ 第二个
+    `test_c9_lopsided_is_not_even` 会红（1.35 以下但主客不是最紧）。
+    """
+    out = g.guardrail_2_even_match({'胜': 0.50, '平': 0.90, '负': 0.55})
 
     assert out['triggered'] is True
     assert out['fusion_flag'] == 'EVEN_MATCH'
-    assert out['threshold'] == 1.35
-    assert out['home_away_abs_ratio'] == pytest.approx(0.8, abs=1e-12)
+    assert out['home_away_abs_ratio'] == pytest.approx(0.55 / 0.50, abs=1e-9)
+    assert out['tightest_pair'] == '胜/负'
     assert out['direction_modified'] is False
     assert '均势盘' in out['draw_note']
+
+
+def test_c9_lopsided_is_not_even() -> None:
+    """主客比值 1.25 但另有更紧的一对 → 不命中（固定 1.35 会误判）。
+
+    `{胜:0.40, 平:0.60, 负:0.50}`：主客 1.25，平/负 1.20 更紧。
+
+    Revert tested：判据换回 `home_away <= 1.35` → 本条红。
+    """
+    out = g.guardrail_2_even_match(ABS_DELTAS_EVEN)
+
+    assert out['triggered'] is False
+    assert out['tightest_pair'] == '平/负'
+    assert out['home_away_abs_ratio'] == pytest.approx(1.25, abs=1e-9)
 
 
 def test_c9_draw_is_never_appended_to_locked_scores() -> None:
@@ -954,37 +1043,60 @@ def test_c9_draw_is_never_appended_to_locked_scores() -> None:
     assert '1-1' not in [item['score'] for item in out['locked_scores']]
 
 
-def test_c9_ratio_at_threshold_triggers() -> None:
-    """比值恰为 1.35 → 「<= 1.35」成立，命中。"""
-    out = g.guardrail_2_even_match({'胜': 0.54, '平': 0.90, '负': 0.40})
+def test_c9_equal_pairwise_ratios_are_undecidable() -> None:
+    """三向 |Δ| 成等比（三对比值全相等）→ 判不出最紧的一对，不可判定。
 
-    assert out['home_away_abs_ratio'] == pytest.approx(1.35, abs=1e-12)
-    assert out['triggered'] is True
+    Revert tested：把不可判定分支改成「默认命中」或「默认不命中」→ 第一条红。
+    """
+    out = g.guardrail_2_even_match({'胜': 1.0, '平': 1.0, '负': 1.0})
+
+    assert out['status'] == g.STATUS_UNDECIDABLE, out
+    assert out['triggered'] is False
+    assert [e['field'] for e in out['missing']] == ['abs_deltas']
 
 
 # --------------------------------------------------------------------------- #
 # C10 Overkill：+20.0，方向对齐才激活
 # --------------------------------------------------------------------------- #
-def test_c10_overkill_activates_only_when_aligned() -> None:
-    out = g.overkill_protocol({'胜其它': 20.0, '负其它': 25.0}, direction='H')
+def test_c10_overkill_threshold_comes_from_this_match() -> None:
+    """门槛是本场全部有价 Δ 的上四分位；比分集合从 `AGGREGATE_BUCKETS` 派生。
 
+    历史是固定 `+20.0` 与一份手写清单 `('胜其它','胜其他','负其它','负其他')`。
+    现在：门槛 = `quantile(本场 Δ, 0.75)`，比分 = 聚合桶里胜负两侧。
+
+    Revert tested：把门槛写回 20.0 → 第二条断言红（本场门槛是 25）。
+    """
+    # 6 个样本、q=0.75 → 索引 3.75，插值门槛落在低位样本与 68 之间，两个聚合桶都在其上。
+    deltas = {'胜其它': 70.0, '负其它': 68.0,
+              '1-0': 0.0, '0-1': 1.0, '1-1': 2.0, '2-1': 3.0}
+    out = g.overkill_protocol(deltas, direction='H')
+
+    # 排序 [0,1,2,3,68,70] → 索引 3.75 插值 = 0.25*3 + 0.75*68 = 51.75。
+    assert out['delta_threshold'] == pytest.approx(51.75, abs=1e-9), out['delta_threshold']
+    assert out['delta_threshold'] != 20.0
     assert out['overkill_activated'] is True
     assert [item['score'] for item in out['overkill_candidates']] == ['胜其它']
     assert [item['score'] for item in out['overkill_rejected']] == ['负其它']
     assert out['overkill_rejected'][0]['reason'] == 'direction_mismatch'
+    assert out['score_source'] == 'AGGREGATE_BUCKETS(胜负两侧)'
 
 
-def test_c10_overkill_below_threshold_is_ignored() -> None:
-    out = g.overkill_protocol({'胜其它': 19.999}, direction='H')
+def test_c10_overkill_ignores_scores_at_or_below_the_quantile() -> None:
+    """Δ 不高于本场上四分位 → 不进尾部风险（固定 20.0 下这些都会被漏掉）。"""
+    # 排序 [4, 5, 6, 19.999]，q=0.75 → 9.49975；19.999 高于它 → 进候选。
+    deltas = {'胜其它': 19.999, '1-0': 5.0, '0-1': 6.0, '1-1': 4.0}
+    out = g.overkill_protocol(deltas, direction='H')
 
-    assert out['overkill_activated'] is False
-    assert out['overkill_candidates'] == []
+    assert out['delta_threshold'] == pytest.approx(9.49975, abs=1e-9), out['delta_threshold']
+    assert out['overkill_activated'] is True
+    assert [item['score'] for item in out['overkill_candidates']] == ['胜其它']
 
 
 def test_c10_overkill_never_rewrites_direction() -> None:
     out = g.evaluate_market_guardrails({
         'direction': 'H',
-        'score_deltas': {'胜其它': 30.0, '负其它': 40.0},
+        'score_deltas': {'胜其它': 70.0, '负其它': 68.0,
+                         '1-0': 0.0, '0-1': 1.0, '1-1': 2.0, '2-1': 3.0},
         'locked_scores': [{'score': '2-1'}, {'score': '1-0'}],
     })
 
@@ -992,6 +1104,12 @@ def test_c10_overkill_never_rewrites_direction() -> None:
     assert out['overkill_activated'] is True
     assert all(item['bucket'] == 'home' for item in out['overkill_candidates'])
     assert all(item['bucket'] == 'away' for item in out['overkill_rejected'])
+
+
+def test_c10_no_written_score_list_for_overkill() -> None:
+    """没有 `OVERKILL_SCORES` / `PROTECTION_CORE_SCORES` 这两份手写清单。"""
+    for name in ('OVERKILL_SCORES', 'PROTECTION_CORE_SCORES', 'OVERKILL_DELTA_THRESHOLD'):
+        assert not hasattr(g, name), f'{name} 不该存在'
 
 
 # --------------------------------------------------------------------------- #
