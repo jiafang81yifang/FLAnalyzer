@@ -61,6 +61,14 @@ MODULES = [
     'fixture_id_map',
     'okooo_api_sniffer',
     'zero_sum_score',
+    # 竞彩比分折价仲裁（折价率 Top N + 平局反超门控 + 首选/次选接管）。
+    # 阶段1 的仲裁与阶段2 的精简载荷都 import 它，不内嵌则单文件版直接
+    # ModuleNotFoundError。
+    'scoreline_arbitration',
+    # 逐比分统一指标：依赖 `scoreline_arbitration.jc_discount_rate`，排在其后。
+    'unified_scoreline_metric',
+    # 阶段2 精简载荷 + 中文约束。
+    'deepseek_compact_payload',
 
 ]
 START = '# >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>'

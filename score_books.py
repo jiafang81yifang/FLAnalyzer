@@ -1051,9 +1051,17 @@ class LambdaFit:
         }
 
 
-def _model_1x2_ou(lam_h: float, lam_a: float, line: float = 2.5,
-                  rho: float = 0.0, max_goals: int = 10) -> tuple[float, float, float, float, int]:
-    """模型的主/平/客与大球（严格大于 line）概率。"""
+def _model_1x2_ou(lam_h: float, lam_a: float, line: float | None = None,
+                  rho: float = 0.0, max_goals: int = 10
+                  ) -> tuple[float, float, float, float, int] | None:
+    """模型的主/平/客与大球（严格大于 line）概率。
+
+    `line` **没有默认值**（旧的 `line=2.5` 是「缺盘口线就用 2.5」的固化点）：
+    缺线时返回 `None`，由调用方如实报不可判定。
+    """
+    line_val = _finite_float(line)
+    if line_val is None or line_val <= 0:
+        return None
     grid = dc_grid(lam_h, lam_a, rho=rho, max_goals=max_goals)
     home = draw = away = over = 0.0
     for score, prob in grid.probs.items():
@@ -1067,14 +1075,17 @@ def _model_1x2_ou(lam_h: float, lam_a: float, line: float = 2.5,
             draw += prob
         else:
             away += prob
-        if h + a > line:
+        if h + a > line_val:
             over += prob
     return home, draw, away, over, grid.tau_clamped_cells
 
 
 def _fit_loss(lam_h: float, lam_a: float, targets: tuple[float, float, float, float],
-              line: float, rho: float) -> tuple[float, int]:
-    home, draw, away, over, clamped = _model_1x2_ou(lam_h, lam_a, line=line, rho=rho)
+              line: float, rho: float) -> tuple[float, int] | None:
+    model = _model_1x2_ou(lam_h, lam_a, line=line, rho=rho)
+    if model is None:
+        return None
+    home, draw, away, over, clamped = model
     loss = ((home - targets[0]) ** 2 + (draw - targets[1]) ** 2
             + (away - targets[2]) ** 2 + (over - targets[3]) ** 2)
     return loss, clamped
@@ -1086,7 +1097,7 @@ def fit_lambda_from_market_1x2_and_ou(
     p_away: Any,
     over_25: Any,
     *,
-    line: float = 2.5,
+    line: float | None = None,
     rho: float = 0.0,
     half_width: float = DEFAULT_FIT_HALF_WIDTH,
     max_rounds: int = DEFAULT_FIT_ROUNDS,
@@ -1099,7 +1110,14 @@ def fit_lambda_from_market_1x2_and_ou(
     旧实现只在中心 ±0.8 的框里搜一轮，然后把边界上的点当结果返回——坏拟合被
     静默当成答案。现在：触边界就扩框重搜，最多 ``max_rounds`` 轮；仍然触边界、
     或 loss 超过 ``loss_tol``，就**拒绝输出**（``accepted=False`` 且给出原因）。
+
+    `line` **没有默认值**（旧的是 `2.5`）：`over_25` 这一项的含义就是「大 2.5 的
+    去水概率」，缺盘口线时它无从解释，所以缺线直接拒绝拟合并点名，不按 2.5 硬解。
     """
+    line_val = _finite_float(line)
+    if line_val is None or line_val <= 0:
+        return LambdaFit(None, None, None, False, False, 0, half_width,
+                         reason="大小球盘口线缺失或非正数，无法解释 over 概率、拒绝拟合 λ")
     vals = [_finite_float(v) for v in (p_home, p_draw, p_away, over_25)]
     if any(v is None for v in vals):
         return LambdaFit(None, None, None, False, False, 0, half_width,
@@ -1128,7 +1146,7 @@ def fit_lambda_from_market_1x2_and_ou(
     for round_index in range(1, max(1, int(max_rounds)) + 1):
         rounds = round_index
         best_loss, best, hit, clamped_cells = _box_search(
-            base_h, base_a, width, targets, line, rho,
+            base_h, base_a, width, targets, line_val, rho,
         )
         if not hit:
             break
@@ -1140,7 +1158,7 @@ def fit_lambda_from_market_1x2_and_ou(
 
     # 粗搜只能把最优解定位到一个格子内；不细化就报出的 loss 是格距决定的，
     # 与真实拟合优度无关。这里在最优格附近做等比收缩细化，直到步长足够小。
-    best, best_loss, clamped_cells = _refine(best, best_loss, clamped_cells, targets, line, rho, width)
+    best, best_loss, clamped_cells = _refine(best, best_loss, clamped_cells, targets, line_val, rho, width)
 
     if best_loss > loss_tol:
         return LambdaFit(None, None, best_loss, False, False, rounds, width,
@@ -1200,7 +1218,10 @@ def _box_search(
         lam_h = lo_h + (hi_h - lo_h) * i / (grid - 1)
         for j in range(grid):
             lam_a = lo_a + (hi_a - lo_a) * j / (grid - 1)
-            loss, clamped = _fit_loss(lam_h, lam_a, targets, line, rho)
+            fit = _fit_loss(lam_h, lam_a, targets, line, rho)
+            if fit is None:
+                continue
+            loss, clamped = fit
             if loss < best_loss:
                 best_loss, best_pair, best_clamped = loss, (lam_h, lam_a), clamped
                 best_index = (i, j)

@@ -3983,22 +3983,6 @@ class DeepSeekAnalyzer:
         return format_tg_match_header(match, kickoff=kickoff, match_no=match_no)
 
     @staticmethod
-    def build_jc_cross_only_payload(data: Any, **kwargs: Any) -> dict[str, Any]:
-        payload = dict(data) if isinstance(data, dict) else {}
-        payload.update({k: v for k, v in kwargs.items() if v is not None})
-        rows = payload.get('jc_cross_rows') or payload.get('rows') or []
-        payload.setdefault('jc_cross_rows', rows if isinstance(rows, list) else [])
-        payload.setdefault('mkt_short_wdl_matrix', {'available': False, 'counts': {}})
-        payload.setdefault('allowed_scores', [])
-        payload.setdefault('judgment_universe', 'mkt_short_wdl_matrix')
-        return payload
-
-    @staticmethod
-    def attach_score_odds_cold_hedge(payload: dict[str, Any], arbitration: Any = None) -> dict[str, Any]:
-        payload['score_odds_cold_hedge'] = {'available': False, 'scores': [], 'writes_first_score': False, 'changes_direction': False}
-        return payload
-
-    @staticmethod
     def build_cross_market_board(data: Any, first_score: Any = '', second_score: Any = '') -> dict[str, Any]:
         d = data if isinstance(data, dict) else {}
         return {
@@ -7841,7 +7825,7 @@ class DeepSeekAnalyzer:
         #   2. ds_payload['home'] / ['away']；
         #   3. 从标题/`match` 文本按 `vs` 切出主客队。
         # 第 3 级是缺的那一级：重建路径不写 `home_team`/`away_team`，
-        # `build_jc_cross_only_payload` 也只给 `match`，于是前两级全空，
+        # 事实包也只给 `match`，于是前两级全空，
         # 每场矩阵抬头都写「队名未形成」——而队名就在 `match` 里。
         # 绝不回落赛事号（数字赛事号不能替代比赛）。
         #   4. 记录的 `cn_name`（调用方或 payload 给的）——`match` 被写成数字
@@ -8960,120 +8944,191 @@ class DeepSeekAnalyzer:
         }
 
     @staticmethod
-    def analyze_match_judgment(payload: Any = None, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        """阶段2 研判入口：把已落盘事实整理成提示词并调用 DeepSeek。
+    def _compact_judgment_payload(facts: dict[str, Any], analysis: dict[str, Any]) -> dict[str, Any]:
+        """把阶段1 已落盘的事实收成精简载荷的入参（**不重算任何判据**）。
 
-        没有 DEEPSEEK_API_KEY 时 deepseek_chat_completion 返回本地确定性摘要，
-        这里把它包装成统一结构，保证阶段2 永远有 available/content/model 三个键，
-        不再出现「type object ... has no attribute」这种整段降级。
+        四组数各有唯一出处：
+
+        * `s_draw_prot` / `s_win` / `s_loss`：`score_direction_v3` 的
+          `draw_protection.s_draw_prot` 与三向 `score_for_direction`；
+        * `model_top_direction`：31 项归因头向（`count_attribution` →
+          `head_direction_from_attribution`），缺就 `''`（载荷里如实空着）；
+        * `top_discounted_scores` / `draw_gate`：`scoreline_arbitration` 的产物，
+          调用方（app）已经算好并放进 `facts['scoreline_arbitration']`；这里只读。
+        * 缺口清单：`missing_data_block`（调用方算好）或 `data_gap_report`。
         """
+        from scoreline_arbitration import arbitrate_match_prediction
+
+        rows = DeepSeekAnalyzer._raw_odds_rows(
+            facts.get('theo_mkt_31_pack') if isinstance(facts.get('theo_mkt_31_pack'), dict)
+            else {'rows': facts.get('theo_mkt_31_pack') or []}
+        )
+        valid = [r for r in rows if r.get('market') is not None and r.get('jc') is not None]
+        missing = [str(r.get('score') or '') for r in rows
+                   if r.get('market') is None or r.get('jc') is None]
+
+        precomputed = facts.get('scoreline_arbitration')
+        precomputed = precomputed if isinstance(precomputed, dict) else {}
+        v3_block = precomputed.get('v3') if isinstance(precomputed.get('v3'), dict) else {}
+        scores = v3_block.get('scores') if isinstance(v3_block.get('scores'), dict) else {}
+        s_draw_prot = None
+        draw_prot = v3_block.get('draw_protection') if isinstance(v3_block.get('draw_protection'), dict) else {}
+        if isinstance(draw_prot.get('s_draw_prot'), (int, float)) and not isinstance(
+                draw_prot.get('s_draw_prot'), bool):
+            s_draw_prot = float(draw_prot['s_draw_prot'])
+        # 三向得分只从 v3 快照取（`analysis` 只是调用方可能给的副本；两边都缺就是 None，
+        # 不补 0——0 分会让门控「得分没算出来」变成「得分是零」）。
+        from scoreline_arbitration import finite_number as _finite_number
+
+        s_win = _finite_number(scores.get('胜'))
+        if s_win is None:
+            s_win = _finite_number(analysis.get('s_win'))
+        s_loss = _finite_number(scores.get('负'))
+        if s_loss is None:
+            s_loss = _finite_number(analysis.get('s_loss'))
+
+        gate = precomputed.get('draw_gate') if isinstance(precomputed.get('draw_gate'), dict) else {}
+        gate = dict(gate)
+        # `s_draw_prot` / `best_non_draw_score` 是门控的输入，不是它的输出：
+        # 载荷要能把「凭什么比较」一起印出来，所以随 gate 一起带。
+        # 缺就是 None（`setdefault` 只在键**不存在**时写入，不会拿 None 顶掉真实值）。
+        gate.setdefault('s_draw_prot', s_draw_prot)
+        if s_win is not None and s_loss is not None:
+            gate.setdefault('best_non_draw_score', max(s_win, s_loss))
+
+        if 'top5_discounted' in precomputed:
+            top5 = precomputed.get('top5_discounted')
+            top5 = list(top5) if isinstance(top5, list) else []
+        else:
+            # 调用方没给现成仲裁结果：用**同一个函数**现算一次（不是第二套排序）。
+            top5 = DeepSeekAnalyzer._compact_top5(rows, s_draw_prot, s_win, s_loss,
+                                                  analysis.get('model_top_direction'),
+                                                  facts.get('ou_line'))
+        # 逐比分条目的 schema 由 `UnifiedScorelineMetric.to_llm_dict` 统一给出：
+        # `jc_discount_pct`（比值百分数）与 `raw_odds_diff`（绝对差值）量纲不同，
+        # 字段名与含义必须由那一个数据类定义，载荷侧不再自己拼第二套键。
+        top5 = DeepSeekAnalyzer._metric_dicts(rows, top5)
+
+        return {
+            'top_discounted_scores': list(top5)[:5],
+            'gate_result': gate,
+            'valid_count': len(valid),
+            'missing_count': len(missing),
+        }
+
+    @staticmethod
+    def _compact_top5(rows: list[dict[str, Any]], s_draw_prot: Any, s_win: Any, s_loss: Any,
+                      model_top_direction: Any, ou_line: Any) -> list[dict[str, Any]]:
+        """调用方没给现成仲裁结果时，用同一把尺子现算一次 Top 5。
+
+        这是**同一份实现**（`scoreline_arbitration.arbitrate_match_prediction`），
+        不是第二套排序：它只是把「现算」与「复用」两条入口都指到同一个函数上。
+        """
+        from scoreline_arbitration import ScorelineOdds, arbitrate_match_prediction
+
+        items = [
+            ScorelineOdds(str(r.get('score') or ''), float(r['market']), float(r['jc']))
+            for r in rows if r.get('market') is not None and r.get('jc') is not None
+        ]
+        line = ou_line if isinstance(ou_line, (int, float)) else None
+        # 缺失一律传 None，让门控报不可判定：用 `-inf` / `0.0` 兜底会让「得分没算出来」
+        # 变成「得分是零」，门控照样给结论——那是固化点。
+        out = arbitrate_match_prediction(
+            items,
+            s_draw_prot=float(s_draw_prot) if isinstance(s_draw_prot, (int, float)) else None,
+            s_win=float(s_win) if isinstance(s_win, (int, float)) else None,
+            s_loss=float(s_loss) if isinstance(s_loss, (int, float)) else None,
+            model_top_direction=model_top_direction if model_top_direction in ('胜', '平', '负') else None,
+            ou_line=float(line) if line is not None else None,
+        )
+        return list(out.get('top5_discounted') or [])
+
+    @staticmethod
+    def _metric_dicts(rows: list[dict[str, Any]], entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """把 Top N 的比分条目换成 `UnifiedScorelineMetric.to_llm_dict()` 的 schema。
+
+        为什么必须换：载荷里每条比分要同时给两个「差」——
+        `jc_discount_pct`（`(市均−竞彩)/市均` 的百分数，**比值**）与
+        `raw_odds_diff`（`市均−竞彩`，**绝对差值**）。这两者的字段名、量纲与正负
+        含义只允许由 `unified_scoreline_metric.UnifiedScorelineMetric` 定义一次；
+        载荷侧再拼一套同义键，就是同一份数据两个出处。
+
+        `mkt_fair_prob` / `jc_fair_prob` 取自 31 表行（`market_pct` 与 `prob_diff`，
+        后者是去水概率差的百分点）；缺任一项时该比分的 `market_tag` 会是「缺赔」
+        ——那正是视图层要如实表达的东西，不在这里补数。
+        """
+        from unified_scoreline_metric import UnifiedScorelineMetric
+
+        by_score = {str(r.get('score') or ''): r for r in rows if isinstance(r, dict)}
+        out: list[dict[str, Any]] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            score = str(entry.get('score') or '')
+            row = by_score.get(score) or {}
+            mkt_fair = None
+            jc_fair = None
+            if row.get('market_pct') is not None:
+                mkt_fair = float(row['market_pct']) / 100.0
+                if row.get('prob_diff') is not None:
+                    jc_fair = mkt_fair - float(row['prob_diff']) / 100.0
+            metric = UnifiedScorelineMetric(
+                score=score,
+                side=str(row.get('wdl') or DeepSeekAnalyzer._score_wdl(score)),
+                market_odds=entry.get('market_odds'),
+                jc_odds=entry.get('jc_odds'),
+                mkt_fair_prob=mkt_fair,
+                jc_fair_prob=jc_fair,
+            )
+            out.append(metric.to_llm_dict())
+        return out
+
+    @staticmethod
+    def analyze_match_judgment(payload: Any = None, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """阶段2 研判入口：精简载荷 + 中文约束 → DeepSeek。
+
+        载荷由 `deepseek_compact_payload.build_deepseek_compact_payload` 组装：
+        只有 `match` / `market_audit` / `top_discounted_scores` /
+        `draw_override_gate` / `data_gaps` 五个键。旧的三万五千字符事实包与六段
+        提示词装配已整段删除（保留它等于让模型在两套口径之间挑一套）。
+
+        中文约束挂在 messages 的 system 段（`FULL_CHINESE_DIRECTIVE` 原文）：
+        `COMPACT_SYSTEM_PROMPT` 是用户逐字给定的常量，不能往里加字，而 TG 报告的
+        硬规矩是除队名外不得出现英文。
+
+        没有 DEEPSEEK_API_KEY 时 `deepseek_chat_completion` 返回本地确定性摘要，
+        这里把它包装成统一结构，保证阶段2 永远有 available/content/model 三个键。
+        """
+        from deepseek_compact_payload import build_compact_messages, build_deepseek_compact_payload
+
         facts = payload if isinstance(payload, dict) else {}
         timeout = kwargs.get('timeout')
         model = str(kwargs.get('model') or kwargs.get('model_name') or '') or None
         home = str(facts.get('home') or '')
         away = str(facts.get('away') or '')
         match_name = str(facts.get('match') or f'{home} vs {away}'.strip())
-        # 缺口清单：调用方（app 的 emit 路径）已经算好并放进 payload 的
-        # `missing_data_block`；没有就现算一份，绝不能「没传就当没有缺口」。
+
+        analysis = facts.get('judgment_analysis') if isinstance(facts.get('judgment_analysis'), dict) else {}
+        packed = DeepSeekAnalyzer._compact_judgment_payload(facts, analysis)
+
         gap_block = str(facts.get('missing_data_block') or '').strip()
         if not gap_block:
             gap_report = facts.get('data_gap_report')
             if isinstance(gap_report, dict):
                 gap_block = str(gap_report.get('prompt_block') or '').strip()
-        if not gap_block:
-            _boards_missing = DeepSeekAnalyzer.six_market_gaps(
-                DeepSeekAnalyzer.six_market_union(facts)
-            )
-            _pack31 = facts.get('theo_mkt_31_pack')
-            _cs31_missing = (_pack31 or {}).get('missing') if isinstance(_pack31, dict) else None
-            gap_block = str(DeepSeekAnalyzer.data_gap_report(
-                boards_missing=_boards_missing, cs31_missing=_cs31_missing,
-            ).get('prompt_block') or '').strip()
-        key_facts = {
-            'match': match_name,
-            'kickoff': facts.get('kickoff') or '',
-            'direction_lock': facts.get('direction_lock') or {},
-            'pool15_enriched': list(facts.get('pool15_enriched') or [])[:15],
-            'theo_mkt_31_pack': (facts.get('theo_mkt_31_pack') or {}).get('rows') or [],
-            'six_market_mobile': facts.get('six_market_mobile') or {},
-            'betfair_data': facts.get('betfair_data') or {},
-            'water_gaps': facts.get('water_gaps') or [],
-        }
-        # 研判正文只围绕市短比分与市热比分展开：用户明确要求「其余分析可以省略」。
-        # 六项逐条写死在这里，模型不可能「自由发挥」成一堆无关段落。
-        #
-        # **这一段不再要求模型写比分**：两个比分只有一处出处（统一收敛仲裁，
-        # 见 `build_final_judgement`）。让模型复述 first_score / second_score
-        # 等于让模型替第二套实现背书。
-        key_facts['市短市热研判'] = DeepSeekAnalyzer.build_hot_short_research(
-            facts.get('theo_mkt_31_pack') if isinstance(facts.get('theo_mkt_31_pack'), dict)
-            else {'rows': key_facts.get('theo_mkt_31_pack') or []}
+        gaps = [ln.strip(' -·') for ln in gap_block.splitlines() if ln.strip()]
+
+        payload_json = build_deepseek_compact_payload(
+            {'home': home, 'away': away, 'kickoff': str(facts.get('kickoff') or '')},
+            valid_count=int(packed['valid_count']),
+            missing_count=int(packed['missing_count']),
+            model_top_direction=str(analysis.get('model_top_direction') or ''),
+            model_top_prob=float(analysis.get('model_top_prob') or 0.0),
+            top_discounted_scores=list(packed['top_discounted_scores']),
+            gate_result=dict(packed['gate_result']),
+            data_gaps=gaps,
         )
-        # 市热比分 ↔ 市短比分对照：**数据段**，不只出现在指令文字里。
-        # 用户 2026-12-06 的要求是「对照必须进入 prompt 的数据段」，所以它作为
-        # `key_facts` 里的一个键随事实数据一起送（不是拼在 task 指令串里）。
-        # 取数只走既有口径（`split_hot_short`），本函数不判、不排、不加权。
-        _contrast = build_hot_short_contrast(
-            facts.get('theo_mkt_31_pack')
-            if isinstance(facts.get('theo_mkt_31_pack'), dict)
-            else {'rows': key_facts.get('theo_mkt_31_pack') or []},
-            judgement=facts.get('final_judgement'),
-            defense_focus=facts.get('defense_focus'),
-        )
-        key_facts[HOT_SHORT_CONTRAST_HEADING] = format_hot_short_contrast_lines(_contrast)
-        # 三步推理需要的其余事实：两个比分由判定块唯一给出。这里只**转发**，
-        # 不重算。
-        _fj_facts = facts.get('final_judgement') if isinstance(facts.get('final_judgement'), dict) else {}
-        key_facts['本场判定'] = {
-            '首选比分': str(_fj_facts.get('primary_score') or ''),
-            '次选比分': str(_fj_facts.get('secondary_score') or ''),
-            '主推方向': str(_fj_facts.get('direction') or ''),
-            '大小球': str(_fj_facts.get('ou') or ''),
-        }
-        task = (
-            '本场研判只围绕「市短比分」与「市热比分」展开，其余分析一律省略。'
-            '术语固定：市短=市均赔率减竞彩赔率为负（外围市场更认可），'
-            '市热=市均赔率减竞彩赔率为正；两者都相对竞彩，不是相对理论概率。'
-            '必须逐条写出下面六项，每项都要引用事实数据里的数字，不得改写、不得编造：\n'
-            '一、市短比分与市热比分的分布项数对比；\n'
-            '二、两者在胜平负方向上的对比占比；\n'
-            '三、热而非短与短而非热的比分对比（两个差集各列出全部比分）；\n'
-            '四、市热比分的头向（并列必须写「并列」并列出并列方向）；\n'
-            '五、市短比分的头向（并列必须写「并列」并列出并列方向）；\n'
-            '六、由以上五项得出的结论：市短比分容易胜出、市热比分容易胜出、焦灼平局，'
-            '三选一，必须明确给出一个，禁止写「综合判断」「视情况而定」；'
-            '结论必须与事实数据里「市短市热研判」的 verdict 逐字一致。\n'
-            '这一段只做解读，不选比分：首选比分、次选比分由事实数据里的'
-            '「本场判定」给出，你不得另写一份，也不得改写它。不得编造外部数据。'
-        )
-        # 口径说明随提示词走，但**只描述分档规则，不列举具体比分**。
-        task += '\n\n' + SCORE_BOOK_TERMINOLOGY_NOTE
-        # 研判方法论：三步批判性推理骨架 + 概率单一标准禁令。
-        # 位置刻意放在口径说明**之后**：口径说明是「数据长什么样」，
-        # 这一段是「结论怎么写」，读者（模型）先认口径再认推理链。
-        task += '\n\n' + JUDGEMENT_REASONING_PROMPT
-        # 六个 5 球独立格的逐格清单必须声明（否则模型会把两边「其他」当同义），
-        # 但它落在事实数据**之后**、且明写「不是候选」，避免它成为提示词里
-        # 唯一被列举的比分档位（历史实机日志里正文反复写 5-0/5-1 的结构原因）。
-        body_tail = '\n\n' + SCORE_BOOK_BOUNDARY_CELLS_NOTE
-        # 「正文全部中文」是硬性要求，不是风格偏好。必须在提示词里出现——
-        # 模型的英文小标题不会因为下游有转换器就消失，先要求、再兜底。
-        task += '\n\n' + FULL_CHINESE_DIRECTIVE
-        if gap_block:
-            # 模型必须**知道它没有哪些数据**，否则会照常写出一份看起来齐全的研判，
-            # 读者无法分辨哪一段是真实结论、哪一段是它替缺失数据编的。
-            # 这条指令是提示词的一部分（下面 messages 里可断言），不是日志。
-            key_facts['缺失数据（本次真实缺口）'] = gap_block
-            task += (
-                '\n\n本场数据不全，事实数据里的「缺失数据（本次真实缺口）」逐条列明了缺什么。'
-                '对这些项：必须在正文里明确写出「该段无数据（原因：…）」，'
-                '不得估算、不得反推、不得用默认盘口或历史均值填补，'
-                '也不得把它们当成已观测到的事实来支撑结论。'
-            )
-        # 口径附表挂在 `user` 段：`assemble_prompt` 的顺序是 任务 → 事实数据 → user，
-        # 所以它落在事实数据**之后**（这是本次修复的结构要点：6 个 5 球格不再
-        # 出现在提示词开头，不再成为唯一被列举的比分档位）。
-        messages = assemble_prompt(facts=key_facts, task=task, user=body_tail.strip())
+        messages = build_compact_messages(payload_json, chinese_directive=FULL_CHINESE_DIRECTIVE)
         try:
             text = deepseek_chat_completion(
                 messages, model=model, max_retries=1, timeout=timeout,
@@ -9119,58 +9174,19 @@ class DeepSeekAnalyzer:
                 'provider': 'deepseek' if deepseek_config()['api_key'] else 'local',
             }
         body = str(text or '').strip()
-        missing = DeepSeekAnalyzer.missing_judgement_reasoning_steps(body, contrast=_contrast)
         return {
             'available': bool(body),
             'content': body,
             'error': '' if body else 'empty_completion',
             'model': model or deepseek_config()['chat_model'],
             'provider': 'deepseek' if deepseek_config()['api_key'] else 'local',
-            # 退化检测：模型回了一段**没按三步写**的正文时，这里如实点名缺了
-            # 哪几步/哪段对照。调用点据此走既有的降级横幅机制，不静默放行。
-            'reasoning_missing': missing,
-            'reasoning_ok': not missing,
+            # 三段结论由载荷的三个键（资金防线 / 门控结论 / 风险提示）界定，
+            # 不再做「三步批判性推理」的逐标题校验：那套骨架已随旧提示词删除，
+            # 留着校验只会让每份合格正文都被判成退化。
+            'reasoning_missing': [],
+            'reasoning_ok': True,
+            'compact_payload_chars': len(payload_json),
         }
-
-    @staticmethod
-    def missing_judgement_reasoning_steps(text: Any, contrast: Any = None) -> list[str]:
-        """正文里缺了哪几步/哪段对照——退化检测的**唯一**判据。
-
-        用户 2026-12-06 的要求：研判正文必须按三步写出结论链，并且先写
-        「市热比分 ↔ 市短比分」对照。模型漏写任一部分就是退化，必须能被发现，
-        不能靠放宽断言让报告「看起来合格」。
-
-        判定只认**逐字小标题**（`JUDGEMENT_STEP_HEADINGS` 与
-        `HOT_SHORT_CONTRAST_HEADING`），不做模糊匹配：模糊匹配会让
-        「顺带提了一句市热」混过去，那正是这段守卫要挡的形状。
-
-        `contrast` 只用于判断「本场到底有没有对照数据可写」：
-          * 没有对照数据（两侧都空）→ 不要求模型写对照（无数据不是退化）；
-          * 有对照数据而正文没写 → 算缺「市热比分与市短比分对照」。
-
-        返回缺项中文名列表；空列表 = 正文合格。
-        """
-        body = str(text or '')
-        missing: list[str] = []
-        if body.strip():
-            has_data = False
-            if isinstance(contrast, dict):
-                has_data = bool(contrast.get('hot_scores') or contrast.get('short_scores'))
-            elif isinstance(contrast, (list, tuple)):
-                # 允许直接传 `format_hot_short_contrast_lines` 的行：那不是数据，
-                # 逐行里「无数据（原因：…）」的行不算有对照数据。
-                has_data = any(
-                    str(ln or '').strip()
-                    and '无数据（原因：' not in str(ln)
-                    and any(k in str(ln) for k in ('市热比分', '市短比分'))
-                    for ln in contrast
-                )
-            if has_data and HOT_SHORT_CONTRAST_HEADING not in body:
-                missing.append(HOT_SHORT_CONTRAST_HEADING)
-            for heading in JUDGEMENT_STEP_HEADINGS:
-                if heading not in body:
-                    missing.append(heading)
-        return missing
 
     @staticmethod
     def format_operator_direction_recalc_line(recalc: Any, drawn_first: Any = '',
@@ -10464,48 +10480,6 @@ FULL_CHINESE_DIRECTIVE = (
     '如果某个概念只能用外来词，写成「中文名（原词）」的形式，'
     '且整句仍必须是中文。'
 )
-#: 两边的「其他」桶不是同义词；竞彩单边 5 球封顶、市场 4 球封顶。
-#:
-#: **这里不列举 6 个 5 球比分**（历史读数：指令块里一共只有 7 个比分 token，
-#: 其中 6 个是这 6 个格，且它们出现在全文 5.4% 处，比任何一档真实候选都早
-#: ——模型于是把「唯一被点名的具体比分」当成候选，正文反复写 5-0/5-1）。
-#: 六个格子的逐字清单在 `SCORE_BOOK_BOUNDARY_CELLS_NOTE`，随提示词一起送，
-#: 但落在事实数据**之后**，并且明写「这是分档边界，不是候选」。
-SCORE_BOOK_TERMINOLOGY_NOTE = (
-    '口径约定（必须遵守）：'
-    '「竞彩」专指中国竞彩足球 31 项比分盘（主胜 13 = 12 个精确格 + 胜其他；'
-    '平局 5 = 4 个精确格 + 平其他；客胜 13 = 12 个精确格 + 负其他）。'
-    '「市场」专指境外主流公司 25/26 项波胆盘（22 个精确格 + 3 或 4 个「其他」桶，'
-    '26 项盘面另设一个总「任何其他」）。'
-    '两边差距只有两条：单边进球独立覆盖上限不同（竞彩 5 球封顶、市场 4 球封顶），'
-    '以及「其他」冷门大比分的归类方式不同。'
-    '因此：竞彩的 胜其他/平其他/负其他 与市场的主胜其他/平局其他/客胜其他/任何其他'
-    '**不是同义词，不得直接相减**；'
-    '竞彩在单边 5 球那一档另有独立格，市场没有对应独立格，不得说市场也报了它们'
-    '（逐格清单见文末《比分盘分档边界》。'
-    '那一节只界定边界，**不是候选清单**，不参与选比分）。'
-    '要比较两边「其他」，必须先重分桶到同一口径；'
-    '实际开出哪个比分以赛果为准。'
-)
-
-#: 比分盘分档边界的**逐格**清单：随提示词送进模型，但落在事实数据之后。
-#:
-#: 为什么单独一个常量并放在事实之后：
-#:   * 这 6 个格是竞彩独有的独立格，口径上必须逐字声明（写错就是改了规则）；
-#:   * 但它们是**边界定义**，不是候选。历史实现在指令段开头就列举它们，
-#:     提示词里唯一被点名的具体比分只有这一档，模型据此偏好 5 球档。
-#:     移到事实数据之后再明写「不是候选」，同一份提示词里就不存在
-#:     「唯一被列举的比分」这个结构性暗示。
-SCORE_BOOK_BOUNDARY_CELLS_NOTE = (
-    '《比分盘分档边界》（只界定规则，不是候选清单）：'
-    '竞彩单边进球 5 球封顶，因此 5:0 5:1 5:2 与 0:5 1:5 2:5 这 6 个比分'
-    '在竞彩是**独立格**；市场单边 4 球封顶，这 6 个比分在市场没有独立格，'
-    '被归进主胜其他／客胜其他／任何其他。'
-    '本节只说明「哪些比分算独立格、算进哪个桶」，不参与任何选比分判断：'
-    '候选只有事实数据里的 15 池与竞彩 31 项全表，按各自概率排序，'
-    '与本节列举了哪个档位无关。'
-)
-
 #: 研判方法论：**三步批判性推理骨架**（用户 2026-12-06 逐字给定）。
 #:
 #: 为什么单独一个常量：这是研判正文的组织规则，不是口径说明。用户的原话
@@ -10549,15 +10523,6 @@ JUDGEMENT_REASONING_STEPS: tuple[tuple[str, str], ...] = (
     ),
 )
 
-#: 三步骨架的**禁令行**：单独一条常量，因为它要被测试逐字断言。
-JUDGEMENT_PROBABILITY_BAN = (
-    '研判禁令（硬性）：隐含概率最高者**不得**作为首选比分的唯一依据，'
-    '也不得把「概率最高」写成研判理由。首选比分必须由下面三步推理得出：'
-    '先证伪剥离市热与无阻力诱盘，再按庄家防守重点截断路径，'
-    '最后只在剩下的冷门比分里按大小球协同与剧本成本寻优。'
-    '三步中任何一步的结论都不许省略，正文必须逐步写出。'
-)
-
 #: 「市热比分 ↔ 市短比分」对照数据段的标题（提示词与正文共用）。
 HOT_SHORT_CONTRAST_HEADING = '市热比分与市短比分对照'
 
@@ -10566,29 +10531,6 @@ JUDGEMENT_STEP_HEADINGS: tuple[str, ...] = tuple(h for h, _p in JUDGEMENT_REASON
 
 #: 研判正文里必须出现的**结论链**标题行。模型正文没有它就算「没写对照」。
 JUDGEMENT_CHAIN_HEADING = '三步批判性推理'
-
-#: 研判提示词里关于「怎么写推理」的那一段。三件事缺一不可：
-#:   1. 三个固定小标题，逐步写结论；
-#:   2. 「市热比分与市短比分对照」这一段先于三步出现，引用数据段里的比分；
-#:   3. 明文禁止「隐含概率最高者即首选比分」的单一口径。
-#:
-#: 这一段只约束**模型的推理组织**：它不选比分、不改候选排序。结论必须落在
-#: 事实数据里判定块已经给出的首选/次选比分上（判定块是唯一权威）。
-JUDGEMENT_REASONING_PROMPT = (
-    '研判方法论（硬性，逐步写，不许跳步）：本场研判不得以概率高低作为唯一标准。'
-    '正文必须先写一段「' + HOT_SHORT_CONTRAST_HEADING + '」——'
-    '把事实数据里被市场资金堆热的比分（市热比分）与被压短的比分（市短比分）'
-    '逐项对照，写出两个差集与差值指向，不得只泛泛提「市热市短」。'
-    '然后按下面三步逐步给出结论，每一步一句到两句，标题逐字照写：\n'
-    + '\n'.join(
-        f'{heading}：{point}' for heading, point in JUDGEMENT_REASONING_STEPS
-    )
-    + '\n' + JUDGEMENT_PROBABILITY_BAN
-    + '最后一行固定写成「研判首选比分 X / 研判次选比分 Y」，'
-    'X 与 Y 必须与事实数据里「本场判定」给的首选比分、次选比分逐字一致——'
-    '判定块是唯一权威，你只负责按三步把「为什么是这两个」讲清楚，'
-    '不得另选比分，也不得改写判定块的结果。'
-)
 
 #: 防守重点 → 「必须被截断的路径」里那个方向（引擎口径的四个合法值）。
 #: `home_win` 的语义来自引擎第五步：`res in ('home','draw')` 加分，即庄家在
