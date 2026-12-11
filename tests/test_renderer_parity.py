@@ -303,7 +303,10 @@ def _divergence_source() -> dict[str, Any]:
     }
 
 
-_PP_NUMBER = re.compile(r'Δ?([+-]?\d+\.\d+)pp')
+#: 百分点数字。单位在本仓库经历过一次迁移：报告面禁英文后 `pp` 改写成
+#: 「个百分点」（用户 2026-12-11）。两种写法都要认，否则对账会静默变成空集
+#: ——`extract` 返回空字典时，`assert got, '一个数字都没渲染出来'` 会红。
+_PP_NUMBER = re.compile(r'Δ?([+-]?\d+\.\d+)\s*(?:pp|个百分点)')
 
 
 def _divergence_extract(text: str) -> dict[str, float]:

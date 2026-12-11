@@ -8,7 +8,7 @@ Two independent rules, both violations counted as dirty:
   2. direction consistency — where a surface renders a candidate **pair**,
      the two candidates must be classifiable and share one direction; and any
      direction the surface states must agree with those candidates. A surface
-     that prints "候选A 2-0｜候选B 1-2" (主胜 + 客胜) or "候选A 2-0｜方向 负" is
+     that prints "候选一 2-0｜候选二 1-2" (主胜 + 客胜) or "候选一 2-0｜方向 负" is
      dirty even though it contains no banned word.
 
 Rule 2 exists because a wording-only scan called that output clean once already.
@@ -64,7 +64,7 @@ def _hits(text: str) -> dict[str, int]:
 # candidate", which is the correct outcome rather than a conflict.
 _SCORE = r'[0-9]+\s*[-:]\s*[0-9]+'
 _PAIR_PATTERNS = (
-    re.compile(rf'候选A\s*({_SCORE})[\s\S]{{0,60}}?候选B\s*({_SCORE})'),
+    re.compile(rf'候选一\s*({_SCORE})[\s\S]{{0,60}}?候选二\s*({_SCORE})'),
     re.compile(rf'①\s*({_SCORE})[\s\S]{{0,60}}?②\s*({_SCORE})'),
 )
 # `方向 X` stated near the pair.
@@ -99,7 +99,7 @@ def _direction_issues(name: str, text: str) -> dict[str, int]:
                     issues['stated_direction_contradicts_pair'] = (
                         issues.get('stated_direction_contradicts_pair', 0) + 1)
                 # The pair agrees, so any claim that it conflicts is false.
-                if '方向不一致' in line and ('候选B 因方向不一致未形成' in line
+                if '方向不一致' in line and ('候选二 因方向不一致未形成' in line
                                             or '不能作为同一注' in line):
                     issues['self_contradicting_conflict_claim'] = (
                         issues.get('self_contradicting_conflict_claim', 0) + 1)
@@ -255,7 +255,7 @@ def _review_report_text() -> str:
 
 def _hit_label_samples() -> list[str]:
     """The labels the review/audit UI assigns when a candidate matches the result."""
-    out = ['候选A', '候选B', '未中', '候选A命中✅', '候选B命中🟡']
+    out = ['候选一', '候选二', '未中', '候选一命中✅', '候选二命中🟡']
     source = Path(str(app.__file__)).read_text(encoding='utf-8')
     for match in re.finditer(r"return '([^']*(?:命中|未中|候选)[^']*)'", source):
         out.append(match.group(1))

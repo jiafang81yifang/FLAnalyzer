@@ -1196,8 +1196,10 @@ def build_learning_diagnosis(matches: Any) -> dict[str, Any]:
             '未落盘前对照恒为 0 场，不拿研判比分顶替。'
         )
     next_actions = next_actions[:LEARNING_NEXT_ACTIONS_MAX]
-    while len(next_actions) < LEARNING_NEXT_ACTIONS_MIN:
-        next_actions.append('继续按双口径分栏复算，两个分母不得互相替代。')
+    # 用户 2026-12-11：不许为了凑条数补一句与场次无关的固定话术。原来这里的
+    # `while len(next_actions) < MIN: append('继续按双口径分栏复算…')` 正是
+    # 「不管哪场都印同一句」的固化填充；现在条数由本场真实缺源/分母决定，
+    # 少就是少。
 
     # ---- 正文行 ---------------------------------------------------------
     lines: list[str] = ['【1】命中/未命中主因（3条内）']

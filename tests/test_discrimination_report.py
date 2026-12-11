@@ -208,9 +208,9 @@ def test_all_six_parts_present_in_one_match_block(v3_real: Any) -> None:
     checks = {
         '数量与层级对比': '市短（共 12 项）：胜 4（3-1, 4-0, 4-1, 4-2；偏穿盘大胜）' in text
                           and '本场命中项' in text and '层级' in text,
-        '平局专项': ('N_draw（平局有效具体比分数）' in text
-                     and 'S_draw,prot（受保护得分）' in text
-                     and 'P_hot｜draw（倾市热高平概率）' in text
+        '平局专项': ('平局项数（有效具体比分）' in text
+                     and '平局受保护得分' in text
+                     and '倾市热高平概率' in text
                      and '分流结论' in text and '平其它' in text),
         '规则一': '同向数量和' in text and '结构判定' in text,
         '规则二': '规则二：' in text and '同向之和：' in text,
@@ -226,14 +226,14 @@ def test_five_facts_are_asserted_per_match_not_globally() -> None:
 
     def audit(text: str) -> list[str]:
         required = (
-            '市短（共 12 项）', '本场命中项', 'N_draw', '平其它',
+            '市短（共 12 项）', '本场命中项', '平局项数', '平其它',
             '同向数量和', '规则二：', '反推矩阵：', '最终归属比分',
         )
         return [token for token in required if token not in text]
 
-    assert audit('市短（共 12 项） 本场命中项 N_draw 平其它 同向数量和 规则二： 反推矩阵： 最终归属比分') == []
+    assert audit('市短（共 12 项） 本场命中项 平局项数 平其它 同向数量和 规则二： 反推矩阵： 最终归属比分') == []
     assert audit('市短（共 12 项）') == [
-        '本场命中项', 'N_draw', '平其它', '同向数量和', '规则二：',
+        '本场命中项', '平局项数', '平其它', '同向数量和', '规则二：',
         '反推矩阵：', '最终归属比分',
     ]
 
@@ -556,7 +556,7 @@ def test_structure_label_reads_v3_profile_and_computes_nothing(v3_real: Any) -> 
 
 
 def test_language_rule_one_line_discloses_the_basis() -> None:
-    """规则一的口径行写明结构判定读的是 v3 的 direction_profile。"""
+    """规则一的口径行写明结构判定读的是判别模块的方向画像（中文，无英文令牌）。"""
     lines = SDR._rule_one_lines(
         {'胜': {'short_count': 1, 'hot_count': 1},
          '平': {'short_count': 1, 'hot_count': 1},
@@ -566,8 +566,9 @@ def test_language_rule_one_line_discloses_the_basis() -> None:
          '负': {'signed_diff': -1.0, 'deviation': 1.0}},
     )
     joined = '\n'.join(lines)
-    assert 'direction_profile' in joined
+    assert '方向画像' in joined
     assert 'Δ=市均−竞彩' in joined
+    assert 'direction_profile' not in joined
 
 
 def test_draw_split_is_marked_unused_when_direction_is_not_draw(v3_real: Any) -> None:
@@ -583,7 +584,7 @@ def test_draw_split_is_marked_unused_when_direction_is_not_draw(v3_real: Any) ->
     text = _text(_lines(_pack('hot_many'), actual='2-1'))
     assert '本场方向=' in text
     assert '不用于落比分' in text
-    assert 'P_hot｜draw（倾市热高平概率）' in text
+    assert '倾市热高平概率' in text
 
 
 def test_static_constant_sum_is_distinguishable_from_the_match_arithmetic(
@@ -638,8 +639,12 @@ def test_static_constant_sum_is_distinguishable_from_the_match_arithmetic(
 def test_compare_is_never_called_with_the_static_defaults() -> None:
     """生产路径不把静态常量表传给计数函数（`rg` 可查的接线事实）。"""
     source = (ROOT / 'score_discrimination_report.py').read_text(encoding='utf-8')
-    assert 'SHORT_SCORES' not in source, '渲染层不得自带第二份常量表'
-    assert 'HOT_SCORES' not in source
+    # 判据是「没有第二份**定义**」：渲染层不许自己写一张比分表；
+    # 通过 `getattr(模块, '…')` 读判别模块那一份是唯一合法用法
+    # （用户 2026-12-11：平局比分只读判别模块，不许回落任何清单）。
+    assert 'SHORT_SCORES =' not in source, '渲染层不得自带第二份常量表'
+    assert 'HOT_SCORES =' not in source
+    assert "DRAW_SPECIFIC_SCORES: tuple" not in source, '渲染层不得自带平局比分清单'
     # 传进 identify_direction_and_matrix 的是**本场分组**（五个位置参数里的第 2/3 个）
     assert "facts['short_by_dir']" in source
     assert "facts['hot_by_dir']" in source
@@ -1122,15 +1127,15 @@ def test_fourteen_quantities_are_all_real_numbers(v3_real: Any) -> None:
     assert all(v is not None for v in protection['params'].values())
 
 
-def test_draw_protection_values_are_rounded_to_four_places(v3_real: Any) -> None:
-    """数值一律 `round(...,4)` 原样输出，不做二次美化。"""
+def test_draw_protection_values_render_at_two_places(v3_real: Any) -> None:
+    """报告面数值一律 2 位小数（用户 2026-12-11）；判据侧仍是原值。"""
     res = _real_res(v3_real)
     protection = SDR._draw_protection(res)
     text = _protection_block(_pack(), res)
     for key, value in protection['values'].items():
         if value is None:
             continue
-        rendered = f'{round(value, 4):.4f}'
+        rendered = f'{value:.2f}'
         assert rendered in text, f'{key} 的 {rendered} 没出现在段里'
 
 
@@ -1140,16 +1145,16 @@ def test_draw_split_is_two_tables_with_distinct_purposes(v3_real: Any) -> None:
     prot_rows = SDR._protection_rows(protection)
     split_lines = SDR._draw_split_table(protection, '平')
     prot_labels = [row[0] for row in prot_rows]
-    assert 'N_draw（平局有效具体比分数）' in prot_labels
-    assert 'S_draw,prot（受保护得分）' in prot_labels
-    assert 'S_win（竞争方向·胜 得分）' in prot_labels
-    assert 'S_loss（竞争方向·负 得分）' in prot_labels
+    assert '平局项数（有效具体比分）' in prot_labels
+    assert '平局受保护得分' in prot_labels
+    assert '竞争方向·胜 得分' in prot_labels
+    assert '竞争方向·负 得分' in prot_labels
     split_text = '\n'.join(split_lines)
-    for label in ('G_attack（进球/对攻倾向指数）', 'ΔM_draw（平向 hot−short 差）',
-                  'P_hot｜draw（倾市热高平概率）', 'P_short｜draw（倾市短低平概率）',
+    for label in ('对攻倾向指数', '平向市热市短差',
+                  '倾市热高平概率', '倾市短低平概率',
                   '分流结论'):
         assert label in split_text, f'分流量缺 {label}'
-    for label in ('G_attack（进球/对攻倾向指数）', 'P_hot｜draw（倾市热高平概率）'):
+    for label in ('对攻倾向指数', '倾市热高平概率'):
         assert label not in '\n'.join('|'.join(r) for r in prot_rows)
 
 
@@ -1183,8 +1188,8 @@ def test_missing_quantity_renders_undetermined_and_is_named(v3_real: Any) -> Non
     """规范 §A：任何量缺失都写「未定」并点名，不补 0。"""
     res = _without_keys(_real_res(v3_real), 'C_draw', 'S_draw_prot')
     protection = SDR._draw_protection(res)
-    assert 'C_draw（稀疏度补偿系数）' in protection['missing']
-    assert 'S_draw,prot（受保护得分）' in protection['missing']
+    assert '稀疏度补偿系数' in protection['missing']
+    assert '平局受保护得分' in protection['missing']
     assert protection['values']['C_draw'] is None
     assert protection['values']['S_draw_prot'] is None
     text = _protection_block(_pack(), res)
@@ -1201,7 +1206,7 @@ def test_missing_competition_scores_make_the_overtake_undetermined(v3_real: Any)
 def test_overtake_verdict_states_the_numeric_relation() -> None:
     """反超判定只陈述数值关系，不改方向。"""
     verdict = SDR._overtake_verdict('平', 8.4461, 8.1012, 7.6890)
-    assert '高于' in verdict and '胜=8.1012' in verdict and '本场方向=平' in verdict
+    assert '高于' in verdict and '胜=8.10' in verdict and '本场方向=平' in verdict
     verdict_low = SDR._overtake_verdict('胜', 1.0, 8.1012, 7.6890)
     assert '低于' in verdict_low
 
@@ -1251,7 +1256,7 @@ def test_params_are_echoed_from_the_module_never_defined_here(v3_real: Any) -> N
     text = _protection_block(_pack(), res)
     assert '参数：' in text
     for key in ('alpha', 'tau', 'beta', 'gamma1', 'gamma2'):
-        assert f'{params[key]:.4f}' in text, f'{key} 没回显'
+        assert f'{params[key]:.2f}' in text, f'{key} 没回显'
 
     absent = _protection_block(_pack(), _without_keys(res, 'params'))
     assert '参数未形成' in absent
@@ -1331,8 +1336,8 @@ out['section_lines'] = len(lines)
 out['has_marker'] = sdr.SECTION_NAME in text
 # 单文件版里这一段必须**真出数**，不能是「未定」整段
 out['undetermined'] = ' 未定：' in text
-out['has_c_draw'] = 'C_draw（稀疏度补偿系数）' in text
-out['has_p_hot'] = 'P_hot｜draw（倾市热高平概率）' in text
+out['has_c_draw'] = '稀疏度补偿系数' in text
+out['has_p_hot'] = '倾市热高平概率' in text
 print(json.dumps(out, ensure_ascii=False))
 """
 
@@ -1449,7 +1454,7 @@ def test_renderer_does_not_depend_on_score_attribution_rules(
         _pack(), home='甲队', away='乙队', lam_home=1.45, lam_away=1.10,
     )
     text = '\n'.join(lines)
-    assert 'C_draw（稀疏度补偿系数）' in text
+    assert '稀疏度补偿系数' in text
     assert ' 未定：' not in text, '渲染层不该因为缺 score_attribution_rules 而整段未定' 
 
 
@@ -1531,6 +1536,7 @@ def test_split_unavailable_keeps_direction_and_names_the_gap(v3_real: Any) -> No
     text = _text(_lines(_pack('short_many'), lam=(None, None)))
     # 结论格：写「方向已定（平）、比分池给不出」，**不是**「未定」
     assert '方向已定（平）、比分池给不出' in text, text
+    assert '方向与分流' in text, text
     assert '未定（本场方向未定）' not in text, (
         '方向其实定了（平），不许写成整场未定'
     )
@@ -1553,19 +1559,20 @@ def test_split_available_true_still_gives_a_pool(v3_real: Any) -> None:
 
 
 def test_delta_m_draw_is_read_from_v3_when_split_is_down(v3_real: Any) -> None:
-    """分流不可用时 `ΔM_draw` 仍要有值——它是 v3 的 `matrix_comparison` 同一份输出。
+    """分流不可用时平向市热市短差仍要有值——它是判别模块 `matrix_comparison` 同一份输出。
 
-    渲染层不许自己算：取值来源必须标成 `v3 matrix_comparison.平.hot_minus_short`。
+    渲染层不许自己算：取值来源必须标出来（报告面用中文，不印英文路径），
+    且值必须逐位等于判别模块那一份（下面第三条断言就是这件事）。
     """
     res = _call_v3(v3_real, _pack('short_many'), (None, None))
     protection = SDR._draw_protection(res)
     assert protection['values']['delta_M_draw'] is not None
-    assert protection['derived'].get('delta_M_draw', '').startswith('v3 matrix_comparison')
+    assert '方向比对读数' in protection['derived'].get('delta_M_draw', '')
     comparison = res.matrix_comparison['平']
     assert protection['values']['delta_M_draw'] == float(comparison['hot_minus_short'])
 
     text = _text(_lines(_pack('short_many'), lam=(None, None)))
-    assert '取值来源：ΔM_draw 取自 v3 matrix_comparison' in text
+    assert '取值来源：平向市热市短差取自' in text
 
 
 # --------------------------------------------------------------------------- #

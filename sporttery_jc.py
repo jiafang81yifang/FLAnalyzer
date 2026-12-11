@@ -173,20 +173,24 @@ def _merged_score_text(score: Any) -> str:
 
 
 def _merged_scalar(value: Any) -> str:
-    """一个格子的显示值：数字原样、字典里取热度/赔率真值、缺就写「-」。
+    """一个格子的显示值：数字按报告面口径 **2 位小数**、字典里取热度/赔率真值、缺就写「-」。
 
     字典形状来自市热榜单行（`{'score', 'odds', 'heat', ...}`）。取不到
     单一数字时写「-」，绝不把整只 dict 的键名印进正文。
+
+    以前这里用 `{value:g}`：`0.126957` 原样印 6 位、`3.4` 只印 1 位，同一列
+    两种位数（用户 2026-12-11：报告面数值一律 2 位）。整数量（场次/项数）走
+    `_merged_count`，不经这里，不会被补成 `.00`。
     """
     if value is None or value == '':
         return '-'
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return f'{value:g}'
+        return f'{float(value):.2f}'
     if isinstance(value, dict):
         for key in ('heat', 'value', 'odds', 'pct', 'share_pct'):
             inner = value.get(key)
             if isinstance(inner, (int, float)) and not isinstance(inner, bool):
-                return f'{inner:g}'
+                return f'{float(inner):.2f}'
         return '-'
     text = str(value).strip()
     return text[:20] or '-'
