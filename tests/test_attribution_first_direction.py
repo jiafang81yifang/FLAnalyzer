@@ -3,7 +3,7 @@
 ## 这条规则要挡住的两条旧路径
 
 1. **先按方向锁收窄、再跑五刀**。旧流程在 `run_critical_matrix` 里先读锁、按锁
-   方向把 `candidates_15` 砍掉其它方向，然后才跑五阶绞杀。于是「方向」实际由
+   方向把 `candidates_15` 砍掉其它方向，然后才跑研判引擎。于是「方向」实际由
    锁决定：历史台账 8 场锁全部是「平」，其中 4 场与实际方向不符。锁是常量时
    它不携带任何信息。
 2. **归因算完即弃**。同一函数里 `count_attribution` → `attribution_direction`
@@ -45,8 +45,6 @@ import io
 import sys
 from pathlib import Path
 from typing import Any
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -190,155 +188,30 @@ def _probs(*strong: str, base: float = 0.01) -> dict[str, float]:
     return probs
 
 
-def _run(pack: dict[str, Any], probs: dict[str, float], *,
-         direction_lock: dict[str, Any] | None = None,
-         **kwargs: Any) -> dict[str, Any]:
-    # 第一刀按 `max_exposure_dir` 斩杀该方向全部比分；夹具不设敞口（neutral = 盲牌），
-    # 否则「池被收窄到方向内」之后会再被第一刀整批斩掉，测出来的空池与方向无关。
-    base = {
-        'pack': pack,
-        'poisson_probs': probs,
-        'ou_line': 2.5,
-        'over_odds': 1.90,
-        'max_exposure_dir': 'neutral',
-        'hot_score': '9-9',
-        'defense_focus': 'draw',
-    }
-    base.update(kwargs)
-    if direction_lock is not None:
-        base['direction_lock'] = direction_lock
-    with contextlib.redirect_stdout(io.StringIO()):
-        return DSA.run_critical_matrix(**base)
-
-
 def _decision(out: dict[str, Any]) -> dict[str, Any]:
     decision = out.get('direction_decision')
     assert isinstance(decision, dict) and decision, out.get('reason')
     return decision
 
 
-def _report(out: dict[str, Any]) -> str:
-    with contextlib.redirect_stdout(io.StringIO()):
-        return '\n'.join(DSA.format_critical_matrix_tg_lines(out, home='甲', away='乙'))
-
-
 # --------------------------------------------------------------------------- #
 # 1. 归因落市短 → 方向 = 市短头向（即使池内概率最高的是别的方向）
 # --------------------------------------------------------------------------- #
-def test_short_attribution_takes_the_short_head_even_when_the_pool_prefers_another() -> None:
-    """市短 5 只（头向 胜）、市热 3 只（头向 负）→ 方向必须是**胜**。
-
-    反证：池内 `0-1/0-2/1-2`（负）概率最高。旧流程里方向由锁/概率决定，会给出
-    「负」；新口径必须给「胜」，并且池被收窄到胜向。
-    """
-    hot = ['0-1', '0-2', '1-2']                       # 市热 3 只，全部负向
-    short = ['1-0', '2-0', '2-1', '3-1', '0-0']       # 市短 5 只：胜 4 / 平 1
-    pack = _pack(hot, short)
-    probs = _probs('0-1', '0-2', '1-2')               # 池内负向概率最高
-    out = _run(pack, probs)
-
-    decision = _decision(out)
-    assert decision['side'] == DSA.MARKET_SIDE_SHORT, decision
-    assert decision['short_counts'] == {'胜': 4, '平': 1, '负': 0}, decision['short_counts']
-    assert decision['hot_counts'] == {'胜': 0, '平': 0, '负': 3}, decision['hot_counts']
-    assert decision['head_count'] == 4, decision
-    assert decision['direction'] == '胜', decision
-    assert decision['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, decision
-    # 方向定下来之后才收窄：池内只剩胜向。
-    assert decision['pool_narrowed_by'] == '胜', decision
-    assert all(pipe._score_wdl(s) == '胜' for s in out['ctx']['candidates_15']), \
-        out['ctx']['candidates_15']
-    assert out['主推赛果'] == '胜', (out['主推赛果'], out.get('首选波胆'))
 
 
 # --------------------------------------------------------------------------- #
 # 2. 归因落市热 → 方向 = 市热头向
 # --------------------------------------------------------------------------- #
-def test_hot_attribution_takes_the_hot_head() -> None:
-    """市热 5 只（头向 负）、市短 2 只 → 方向必须是**负**。
-
-    反证：池内胜向概率最高（`1-0/2-0`），方向仍须是负。
-    """
-    hot = ['0-1', '0-2', '1-2', '0-3', '1-0']          # 市热 5 只：负 4 / 胜 1
-    short = ['3-2', '3-3']                             # 市短 2 只：胜 1 / 平 1
-    pack = _pack(hot, short)
-    probs = _probs('1-0', '2-0', '2-1')
-    out = _run(pack, probs)
-
-    decision = _decision(out)
-    assert decision['side'] == DSA.MARKET_SIDE_HOT, decision
-    assert decision['hot_counts'] == {'胜': 1, '平': 0, '负': 4}, decision['hot_counts']
-    assert decision['head_count'] == 4, decision
-    assert decision['direction'] == '负', decision
-    assert decision['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, decision
-    assert out['ctx']['candidates_15'], out['ctx']
-    assert all(pipe._score_wdl(s) == '负' for s in out['ctx']['candidates_15']), \
-        out['ctx']['candidates_15']
-    assert out['主推赛果'] == '负', out['主推赛果']
 
 
 # --------------------------------------------------------------------------- #
 # 3. 只数相抵 → 既有兜底链 + 报告写明「只数不指定方向」
 # --------------------------------------------------------------------------- #
-def test_even_counts_use_the_existing_fallback_and_say_counts_give_no_direction() -> None:
-    """两侧支撑 1:1 → 只数不指定方向；方向由既有兜底链给，报告必须写明。"""
-    hot = ['0-1']            # 市热 1 只（负）
-    short = ['1-0']          # 市短 1 只（胜）
-    pack = _pack(hot, short)
-    # 池内平向概率最高 → 兜底链（池内概率质量）取「平」。
-    probs = _probs('1-1', '0-0', '2-2')
-    out = _run(pack, probs)
-
-    decision = _decision(out)
-    assert decision['side'] == DSA.MARKET_SIDE_EVEN, decision
-    assert decision['side_support'] == {'short': 1, 'hot': 1}, decision
-    assert decision['from_counts'] is False, decision
-    assert decision['source'] != DSA.DIRECTION_SOURCE_ATTRIBUTION, decision
-    # 兜底方向必须来自既有 `pool_direction_mass` 那条链（取最大质量 → 平）。
-    assert decision['direction'] == '平', decision
-    assert decision['source'] == DSA.DIRECTION_SOURCE_FALLBACK, decision
-    text = _report(out)
-    assert '只数不指定方向' in text, text
-    assert '归因侧=均衡' in text, text
-
-
-def test_even_counts_report_names_the_existing_fallback_chain() -> None:
-    """兜底不是「另编一个方向」：报告要说明它来自既有兜底链。"""
-    pack = _pack(['0-1'], ['1-0'])
-    out = _run(pack, _probs('1-1'))
-    decision = _decision(out)
-    assert decision['source'] == DSA.DIRECTION_SOURCE_FALLBACK
-    assert decision['source_label'] == DSA.DIRECTION_SOURCE_LABELS[
-        DSA.DIRECTION_SOURCE_FALLBACK]
-    text = _report(out)
-    assert DSA.DIRECTION_SOURCE_LABELS[DSA.DIRECTION_SOURCE_FALLBACK] in text, text
 
 
 # --------------------------------------------------------------------------- #
 # 4. 缺源 → 不猜方向
 # --------------------------------------------------------------------------- #
-def test_missing_source_does_not_guess_a_direction() -> None:
-    """31 表没有竞彩报价（一只都算不出来）→ 方向留空、池不收窄、报告写缺源。"""
-    pack = _pack([], [], priced=False)
-    # 31 表没有竞彩列时识别层的 `candidates_15` 也建不出来，所以候选池显式给：
-    # 本条要测的是「方向与收窄」，不是「池从哪来」。
-    out = _run(
-        pack, _probs('1-0', '2-0'),
-        candidates_15=['1-0', '2-0', '1-1', '0-1', '0-0'],
-    )
-
-    decision = _decision(out)
-    assert decision['side'] == DSA.MARKET_SIDE_MISSING, decision
-    assert decision['missing_reason'] == 'no_priced_rows', decision
-    assert decision['direction'] == '', decision
-    assert decision['source'] == DSA.DIRECTION_SOURCE_UNFORMED, decision
-    assert decision['pool_narrowed_by'] == '', decision
-    assert decision['pool_after'] == decision['pool_before'], decision
-    # 池保持原样 = 引擎仍按自己的五刀出结论（不编方向，也不假装收窄过）。
-    assert out['direction_lock_applied'] in ('', None), out['direction_lock_applied']
-    assert len(out['ctx']['candidates_15']) == decision['pool_before'], decision
-    text = _report(out)
-    assert '缺源' in text and '不猜方向' in text, text
 
 
 # --------------------------------------------------------------------------- #
@@ -377,143 +250,19 @@ def test_short_side_empty_falls_to_hot_attribution_and_hot_head() -> None:
     assert decided['head_count'] == 3, decided
 
 
-def test_short_side_empty_at_table_level_does_not_guess() -> None:
-    """没有 31 表可数时（只数不采信），「只有市热」的输入**不猜方向**、也不崩。
-
-    这是同一条边界的整表层：调用方直接给两套比分集合、却没有 31 表可核算时，
-    `run_critical_matrix` 把 `priced` 置 False，归因落「缺源」，方向留空、
-    池不收窄。宁可不给方向，也不拿一份可能被截断的名单当读数。
-    """
-    hot_scores = ['1-0', '2-0', '2-1', '0-0']
-    out = _run(
-        {}, _probs('1-0', '2-0'),
-        candidates_15=['1-0', '2-0', '2-1', '0-0', '1-1'],
-        market_heat_scores=list(hot_scores),
-        market_short_scores=[],
-    )
-    decision = _decision(out)
-    assert decision['short_counts'] == {'胜': 0, '平': 0, '负': 0}, decision['short_counts']
-    assert decision['side'] == DSA.MARKET_SIDE_MISSING, decision
-    assert decision['missing_reason'] == 'no_priced_rows', decision
-    assert decision['direction'] == '', decision
-    assert decision['pool_narrowed_by'] == '', decision
-
-
-def test_both_distributions_empty_falls_to_missing_source() -> None:
-    """31 表有价、但市热与市短都算成空（全部边界项）→ 缺源，不猜方向。
-
-    整列同价是去水口径下**唯一**合法的「两套都空」构造（见 `_pack` 的推导）。
-    """
-    pack = _pack([], [])
-    parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
-    assert parts['hot'] == [] and parts['short'] == [], parts
-    assert len(parts['edge']) == len(pipe.JCZQ_ALL_OPTIONS), len(parts['edge'])
-    out = _run(pack, _probs('1-0'))
-    decision = _decision(out)
-    assert decision['side'] == DSA.MARKET_SIDE_MISSING, decision
-    assert decision['missing_reason'] == 'both_distributions_empty', decision
-    assert decision['direction'] == '', decision
-    assert decision['pool_narrowed_by'] == '', decision
-
-
 # --------------------------------------------------------------------------- #
 # 6. 人工锁：显式覆盖，报告标「方向来源=人工锁」
 # --------------------------------------------------------------------------- #
-def test_operator_lock_overrides_attribution_and_is_labelled() -> None:
-    """归因说「胜」，操作员 `/方向 负` → 方向=负、来源=人工锁。"""
-    hot = ['0-1', '0-2', '1-2']
-    short = ['1-0', '2-0', '2-1', '3-1', '0-0']       # 归因 → 胜
-    pack = _pack(hot, short)
-    lock = {'direction_lock': {'locked': True, 'direction': '负',
-                               'scores': ['0-1', '0-2'], 'source': 'operator'}}
-    out = _run(pack, _probs('1-0'), direction_lock=lock)
-
-    decision = _decision(out)
-    assert decision['side'] == DSA.MARKET_SIDE_SHORT, decision
-    assert decision['direction'] == '负', decision
-    assert decision['source'] == DSA.DIRECTION_SOURCE_OPERATOR, decision
-    assert decision['lock']['operator'] is True, decision['lock']
-    assert decision['lock']['source'] == 'operator', decision['lock']
-    assert out['direction_lock_applied'] == '负', out['direction_lock_applied']
-    assert all(pipe._score_wdl(s) == '负' for s in out['ctx']['candidates_15'])
-    text = _report(out)
-    assert '方向来源=人工锁' in text, text
-    assert '方向锁=负' in text, text
 
 
 # --------------------------------------------------------------------------- #
 # 7. 红线：非 operator 来源的锁不得覆盖归因
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize('source', [None, 'payload', 'market', 'seeded', ''])
-def test_a_non_operator_lock_never_overrides_the_attribution(source: Any) -> None:
-    """**本次核心红线**：锁方向「负」、归因「胜」→ 最终方向必须是「胜」。
-
-    `source` 为 None（载荷里压根没写）与任意非 operator 值都必须被归因压过。
-    """
-    hot = ['0-1', '0-2', '1-2']
-    short = ['1-0', '2-0', '2-1', '3-1', '0-0']
-    pack = _pack(hot, short)
-    inner: dict[str, Any] = {'locked': True, 'direction': '负', 'scores': ['0-1', '0-2']}
-    if source is not None:
-        inner['source'] = source
-    out = _run(pack, _probs('1-0'), direction_lock={'direction_lock': inner})
-
-    decision = _decision(out)
-    assert decision['direction'] == '胜', decision
-    assert decision['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, decision
-    assert decision['lock']['operator'] is False, decision['lock']
-    # 锁没有参与收窄：`direction_lock_applied` 只有人工锁才可能有值。
-    assert out['direction_lock_applied'] in ('', None), out['direction_lock_applied']
-    assert all(pipe._score_wdl(s) == '胜' for s in out['ctx']['candidates_15'])
-    # 被压过的痕迹必须留（不静默）。
-    assert decision['lock']['downgraded'].startswith('负→'), decision['lock']
-    text = _report(out)
-    assert '低于归因方向，未采用' in text, text
-
-
-def test_an_operator_lock_agrees_with_attribution_only_once() -> None:
-    """人工锁与归因同向时不产生「降级」痕迹，方向仍标人工锁。"""
-    hot = ['1-0', '2-0', '2-1']
-    short = ['0-1', '0-2']
-    pack = _pack(hot, short)          # 归因 → 市热头向 胜
-    lock = {'direction_lock': {'locked': True, 'direction': '胜', 'source': 'operator'}}
-    out = _run(pack, _probs('1-0'), direction_lock=lock)
-    decision = _decision(out)
-    assert decision['direction'] == '胜'
-    assert decision['source'] == DSA.DIRECTION_SOURCE_OPERATOR
-    assert decision['lock']['downgraded'] == '', decision['lock']
 
 
 # --------------------------------------------------------------------------- #
 # 8. 报告三问
 # --------------------------------------------------------------------------- #
-def test_report_answers_the_three_questions() -> None:
-    """报告必须回答：方向来源 / 两侧三向只数 / 归因侧头向多少只。"""
-    hot = ['0-1', '0-2', '1-2']
-    short = ['1-0', '2-0', '2-1', '3-1', '0-0']
-    out = _run(_pack(hot, short), _probs('1-0'))
-    text = _report(out)
-    assert '【方向来源】' in text, text
-    assert '方向=胜' in text, text
-    assert f'来源={DSA.DIRECTION_SOURCE_LABELS[DSA.DIRECTION_SOURCE_ATTRIBUTION]}' in text, text
-    assert '市短 胜4／平1／负0' in text, text
-    assert '市热 胜0／平0／负3' in text, text
-    assert '归因侧=市短，市短头向 胜 4 只' in text, text
-
-
-def test_payload_carries_the_counts_for_the_ledger() -> None:
-    """落盘要能回答同样三件事：`direction_decision` 在 payload 里带全读数。"""
-    out = _run(_pack(['0-1', '0-2', '1-2'], ['1-0', '2-0', '2-1', '3-1', '0-0']),
-               _probs('1-0'))
-    decision = _decision(out)
-    assert decision['short_counts'] == {'胜': 4, '平': 1, '负': 0}
-    assert decision['hot_counts'] == {'胜': 0, '平': 0, '负': 3}
-    assert decision['per_direction']['胜'] == {'hot': 0, 'short': 4, 'diff': 4}
-    # 支撑是**逐方向只数差**的和：市短 5 项各 +1 → 5；市热 3 项各 −1 → 3。
-    assert decision['side_support'] == {'short': 5, 'hot': 3}
-    assert decision['head_count'] == 4
-    assert decision['source_label'] == DSA.DIRECTION_SOURCE_LABELS[
-        DSA.DIRECTION_SOURCE_ATTRIBUTION]
 
 
 # --------------------------------------------------------------------------- #
@@ -542,93 +291,50 @@ def _narrowing_nodes(node: ast.AST) -> list[ast.ListComp]:
     return out
 
 
-def test_the_pool_is_never_narrowed_by_a_lock_direction() -> None:
-    """收窄判据里只许出现 `_direction`（归因/人工锁定下的方向），不许出现锁变量。
+def test_non_operator_lock_never_becomes_the_direction_source() -> None:
+    """源码级守卫：只有 `source == 'operator'` 的锁才允许决定方向。
 
-    旧路径的判据是 `_score_wdl(sc) == _lk_wdl`（直接读锁）。这条把它钉死：任何
-    收窄推导式若按锁方向筛，立即红。
+    这条不变式在引擎时代住在 `run_critical_matrix`，引擎删除后由**仲裁层**
+    （`UnifiedConvergenceArbitrator.arbitrate`）承接，判据一字未变：
+    非 operator 来源的锁必须被清空（`lock_side` / `lock_picks` 置空），
+    只作事实包留痕。
     """
-    node = _run_critical_matrix_node()
-    narrows = _narrowing_nodes(node)
-    assert narrows, '一条收窄推导式都没找到——本守卫会假绿'
-    offenders = [ast.unparse(n) for n in narrows if '_lk_wdl' in ast.unparse(n)]
-    assert offenders == [], f'候选池仍按锁方向收窄（旧路径残留）：{offenders}'
+    source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
+    assert "_lock_operator = _lock_source == 'operator'" in source, (
+        '操作员来源判据不见了：非 operator 的锁会重新变成方向来源')
+    assert 'if _lock_present and not _lock_operator:' in source, (
+        '非 operator 锁的降级分支不见了')
 
 
-def test_the_narrowing_happens_after_the_direction_is_decided() -> None:
-    """AST 顺序守卫：收窄必须在「归因 → 方向」之后。
+def test_attribution_direction_seam_still_exists() -> None:
+    """归因三件套是 v3 方向判别的指定接缝，不许被当孤儿删掉。
 
-    判据是行号：`count_attribution` 与 `attribution_direction` 的调用行必须
-    早于每一条收窄推导式。旧流程的收窄排在 `attribution` 之前，这条会红。
+    引擎删除后它们暂无生产调用者（`run_critical_matrix` 是唯一调用点，已删），
+    但 v3 要在此基础上接管方向判定，所以函数本体必须留着且行为不变。
     """
-    node = _run_critical_matrix_node()
-    decide_lines: list[int] = []
-    for child in ast.walk(node):
-        if (isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)
-                and child.func.attr in ('count_attribution', 'attribution_direction')):
-            decide_lines.append(child.lineno)
-    assert decide_lines, '没有找到归因/方向的调用点——本守卫会假绿'
-    last_decide = max(decide_lines)
-    narrows = _narrowing_nodes(node)
-    assert narrows, '一条收窄推导式都没找到——本守卫会假绿'
-    early = [n.lineno for n in narrows if n.lineno < last_decide]
-    assert early == [], f'候选池在方向定下来之前就被收窄（行号 {early} < {last_decide}）'
+    for name in ('three_way_counts', 'count_attribution', 'attribution_direction'):
+        assert hasattr(DSA, name), f'{name} 不见了——v3 就没有接缝可接'
+    counts = DSA.three_way_counts(['1-0', '2-0', '0-0', '1-1', '0-1'])
+    assert counts == {'胜': 2, '平': 2, '负': 1}, counts
+    attr = DSA.count_attribution(counts, {'胜': 0, '平': 0, '负': 0}, priced=True)
+    assert isinstance(attr, dict) and 'side' in attr, attr
+    decided = DSA.attribution_direction(attr, list(counts), None)
+    assert isinstance(decided, dict) and 'direction' in decided, decided
 
 
-def test_the_dead_count_direction_variable_is_gone_or_used() -> None:
-    """`_count_dir` 这个旧死变量必须要么接上、要么删掉。
+def test_no_dead_direction_variable_left_behind() -> None:
+    """旧死变量 `_count_dir` 必须彻底消失（它曾算完就丢、全仓零读侧）。
 
-    旧代码把它算出来就丢（全仓零读侧）。本轮的实现里它只在方向判定那一段被
-    读写，**绝不**允许它只出现一次赋值。
+    引擎删除后这条链整段不在，所以判据从「要么接上要么删掉」收紧为
+    「生产源码里不许再出现」。
     """
-    lines = [
-        (index, line) for index, line in enumerate(SOURCE.splitlines(), 1)
-        if '_count_dir' in line and not line.strip().startswith('#')
-    ]
-    assert len(lines) >= 2, f'_count_dir 只有一处出现（={lines}），说明它又被算完就丢'
-
-
-def test_the_lock_reader_requires_the_operator_source() -> None:
-    """源码级守卫：只有 `source == 'operator'` 才允许把锁方向当最终方向。"""
-    start = SOURCE.index('def run_critical_matrix')
-    body = SOURCE[start:start + 40000]
-    assert "_operator_lock = _lock_dir if _lock_source == 'operator' else ''" in body, (
-        '操作员来源判据不见了：非 operator 的锁会重新变成方向来源'
-    )
-
-
-def test_the_engine_file_is_untouched() -> None:
-    """本轮不许动 `critical_matrix_engine.py`（逐字给定，有独立守卫钉全文）。"""
-    import subprocess
-
-    changed: set[str] = set()
-    for args in (
-        ['git', 'diff', '--name-only', 'origin/master...HEAD'],
-        ['git', 'diff', '--name-only'],
-    ):
-        proc = subprocess.run(args, cwd=str(ROOT), capture_output=True, text=True,
-                              check=False)
-        changed |= {ln.strip() for ln in proc.stdout.splitlines() if ln.strip()}
-    assert 'critical_matrix_engine.py' not in changed, changed
+    for path in ('blade_deepseek_pipeline.py', 'app_v84_hermes.py'):
+        text = (ROOT / path).read_text(encoding='utf-8')
+        hits = [ln for ln in text.splitlines()
+                if '_count_dir' in ln and not ln.strip().startswith('#')]
+        assert hits == [], f'{path} 里仍有 _count_dir：{hits[:3]}'
 
 
 # --------------------------------------------------------------------------- #
 # 10. 收窄之后被五刀清空：不许拿引擎硬编码的 0-0 冒充方向内结论
 # --------------------------------------------------------------------------- #
-def test_when_the_narrowed_pool_is_emptied_the_conclusion_is_unformed() -> None:
-    """敞口方向与归因方向相同时，第一刀会把方向内候选整批斩掉。
-
-    这时引擎尾部是 `primary = ranked[0] if ranked else ("0-0", 0.0, "系统兜底")`，
-    它会照发 `0-0` —— 那是**方向外**的比分（归因方向是「胜」）。引擎本体改不得，
-    适配层必须把它收成「未形成」并写明原因，绝不许把 0-0 当成方向内结论。
-    """
-    pack = _pack(['0-1', '0-2', '1-2'], ['1-0', '2-0', '2-1', '3-1', '0-0'])  # 归因 → 胜
-    out = _run(pack, _probs('1-0'), max_exposure_dir='home', hot_score='2-0')
-    decision = _decision(out)
-    assert decision['direction'] == '胜', decision
-    assert decision['pool_emptied'] is True, decision
-    assert out['主推赛果'] == '', out['主推赛果']
-    assert out['首选波胆'] == '', out['首选波胆']
-    assert out['次选波胆'] == '', out['次选波胆']
-    text = _report(out)
-    assert '五刀把方向内候选全部清空' in text, text

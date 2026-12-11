@@ -40,6 +40,17 @@ MODULES = [
     # 31 项固定目录归属（市短矩阵 12 / 市热矩阵 10 / 缺赔 9）。无依赖、纯函数，
     # 位置只需保证不在本模块 import 的任何模块之前被需要。
     'score_matrix_attribution',
+    # 核心判别逻辑逐场拆解段的渲染层（三处报告面共用）。它惰性 import
+    # `score_direction_v3`（外部依赖），但**本模块自己**必须内嵌，否则单文件版
+    # 走到这一段就是 ModuleNotFoundError。
+    'score_discrimination_report',
+    # 31 项归因规则层（方向/平局/候选定序的规则来源）。渲染层读它的
+    # `D3_ATTACK_TOTAL_GOALS_MIN` 导 `high_scoring_hint`；不内嵌时单文件版
+    # 这一路 import 直接 ModuleNotFoundError（历史上漏打包过，且被静默吞掉）。
+    'score_attribution_rules',
+    # 核心判别逻辑 v3 的判别本体（方向 / 平局保护 / 分流）。渲染层按契约
+    # `import score_direction_v3` 取它；不内嵌则单文件版这一段永远「未定」。
+    'score_direction_v3',
     'market_guardrails',
     'okooo_analysis_tabs',
     'live500_board',
@@ -48,10 +59,7 @@ MODULES = [
     'number_text',
     'api_football_fixtures',
     'fixture_id_map',
-    'critical_matrix_engine',
-    'market_heat_shortfall',
     'okooo_api_sniffer',
-    'okooo_sniffed_parser',
     'zero_sum_score',
 
 ]

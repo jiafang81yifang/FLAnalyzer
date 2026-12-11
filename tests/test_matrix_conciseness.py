@@ -307,12 +307,24 @@ def test_user_named_number_anchors_are_all_present() -> None:
     #
     # 原先这里还钉着 `对次位` / `得分胜` / `对抗`——那是 `decide_market_shape` 与
     # `score_market_pairwise` 两个函数算出的「形态 / 落点 / 两两比对得分 / 对抗」。
-    # 用户 2026-12-04 决定只保留五阶绞杀引擎第五步那套博弈定性标签，这三个
+    # 用户 2026-12-04 决定只保留研判引擎第五步那套博弈定性标签，这三个
     # token 随那两个函数一起删除，所以它们**不该**再出现在正文里。
     for token in ('/13', '/5', '均市-竞'):
         assert token in body, token
+    # 用户 2026-12-10 逐字给定的两张目录清单里含「偏中低常规/中高对抗」——
+    # 那里的「对抗」是**层级定性**的一个字，不是被删掉的 `score_market_pairwise`
+    # 对抗得分字段。所以先剥掉这两行用户原文，再查遗留；不剥就是拿用户点名的
+    # 文本去撞禁词，守卫会永远红。
+    import score_discrimination_report as _sdr
+
+    body_without_user_catalog = body.replace(_sdr.SHORT_MATRIX_TEXT, '').replace(
+        _sdr.HOT_MATRIX_TEXT, '')
+    # 「层级」列的值也逐字取自用户原文（`偏中低常规/中高对抗` 等），同样要剥。
+    for _tag in _sdr.LAYER_TAGS.values():
+        body_without_user_catalog = body_without_user_catalog.replace(_tag, '')
     for gone in ('对次位', '得分胜', '对抗', '形态', '落点'):
-        assert gone not in body, f'{gone} 应随 decide_market_shape/score_market_pairwise 删除'
+        assert gone not in body_without_user_catalog, (
+            f'{gone} 应随 decide_market_shape/score_market_pairwise 删除')
     # 少球/多球均值与占比、15 项入选、均赔 —— 这些数字锚原本只由
     # `市均前15·进球赔率矩阵` 那一段提供。该段已按用户 2026-12-06 的要求整段
     # 关闭（4b2 装配点已删），所以它们**不该**再出现在装配后的正文里；

@@ -987,24 +987,47 @@ def test_stage2_candidates_never_span_two_directions(direction: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 方向铁律：任何推荐集合不得跨方向
+# 方向契约：头向唯一，允许至多一个并行平向（规则 D-2）
 # --------------------------------------------------------------------------- #
-def test_single_direction_contract_rejects_cross_direction_pair() -> None:
-    report = g.check_single_direction('H', [{'score': '2-1'}, {'score': '0-1'}])
+def test_direction_contract_rejects_cross_direction_pair() -> None:
+    """胜与负同时出现在推荐集里仍然违规——那才是真正的跨方向推荐。
+
+    这条取代旧的 `check_single_direction`：新契约允许「主方向 + 一个并行平向」，
+    但不允许 H 与 A 并列。所以同一份输入（H + away 比分）必须照样被判违规，
+    只是原因码从 `hedge_direction_in_locked` 换成 `cross_direction_in_recommendation`。
+    """
+    report = g.check_direction_contract('H', [], [{'score': '2-1'}, {'score': '0-1'}])
 
     assert report['ok'] is False
-    assert report['offending'] == [{'score': '0-1', 'bucket': 'away', 'reason': 'hedge_direction_in_locked'}]
+    assert report['offending'] == [{
+        'score': '0-1', 'bucket': 'away', 'direction': 'A',
+        'reason': 'cross_direction_in_recommendation',
+    }]
 
 
-def test_single_direction_contract_rejects_wrong_length() -> None:
-    report = g.check_single_direction('H', [{'score': '2-1'}])
+def test_direction_contract_allows_one_parallel_draw() -> None:
+    """规则 D-2：主方向 + 至多一个并行平向是合法的，且头向不被改写。"""
+    report = g.check_direction_contract('H', ['D'], [{'score': '2-1'}, {'score': '1-1'}])
 
-    assert report['ok'] is False
-    assert report['count'] == 1
+    assert report['ok'] is True, report['reasons']
+    assert report['offending'] == []
+    assert report['head_direction_unchanged'] == 'H', '并行平向不得改写头向'
+    assert report['parallel_directions'] == ['D']
 
 
-def test_single_direction_contract_accepts_aligned_pair() -> None:
-    report = g.check_single_direction('H', [{'score': '2-1'}, {'score': '1-0'}])
+def test_direction_contract_rejects_two_parallel_or_non_draw_parallel() -> None:
+    """并行方向至多一个，且只能是平：`['D','A']` 与 `['A']` 都违规。"""
+    both = g.check_direction_contract('H', ['D', 'A'], [])
+    assert both['ok'] is False
+    assert any('至多' in r for r in both['reasons']), both['reasons']
+
+    non_draw = g.check_direction_contract('H', ['A'], [])
+    assert non_draw['ok'] is False
+    assert any('只允许' in r for r in non_draw['reasons']), non_draw['reasons']
+
+
+def test_direction_contract_accepts_aligned_pair() -> None:
+    report = g.check_direction_contract('H', [], [{'score': '2-1'}, {'score': '1-0'}])
 
     assert report['ok'] is True
     assert report['offending'] == []

@@ -242,26 +242,34 @@ def test_falsified_abs_diff_swap_rule_is_absent() -> None:
     code = _code_only(ROOT / 'blade_deepseek_pipeline.py')
     assert 'swap_pick_by_abs_diff' not in code, '被证伪的规则以代码形式回来了'
     assert 'swap_by_abs_diff' not in code
-    # 行为面：同一形状的 02（该换）与 05（不该换）都不允许因 |Δ| 改序
-    out02 = DSA.select_by_market_attribution(
-        [('1-1', 100.0, ''), ('0-0', 90.0, '')], ['1-1', '0-0'],
-        {'1-1': 0.10, '0-0': 0.05}, ['1-1'], ['1-1', '0-0'],
-        priced=True, diffs={'1-1': -0.86, '0-0': -6.38},
-    )
-    assert out02.get('positive_diff_primary', '') == '', (
-        '负差场次不该被「正差 ≥ +1.00」规则接管')
 
 
-def test_positive_diff_rule_only_fires_on_positive_diffs() -> None:
-    """均差 ≥ +1.00 才进第一候选；负差一律不触发。"""
-    positive = DSA.select_by_market_attribution(
-        [('1-0', 100.0, ''), ('3-2', 90.0, '')], ['1-0', '3-2'],
-        {'1-0': 0.20, '3-2': 0.05}, ['3-2', '1-0'], [],
-        priced=True, diffs={'3-2': 1.33, '1-0': 0.10},
-    )
-    assert positive['positive_diff_primary'] == '3-2', positive.get('pick_basis')
-    assert positive['primary'] == '3-2'
-    assert positive['positive_diff_rule_unvalidated'] is True
+def test_head_force_scores_pulls_the_short_head_into_the_pool() -> None:
+    """001：实际比分是市短第 1 位，候选池（按市均占比取前 15）却不含它。
+
+    `head_force_scores` 负责把两侧头部、方向内有价的项交出来，供调用方补池。
+    这里直接问那一层：市短第 1 位必须在返回值里，方向外的项不许出现。
+    """
+    import devig_fixtures
+
+    hot = ['1-0', '2-0', '2-1']
+    short = ['3-1', '4-0', '0-0']
+    pack = devig_fixtures.build(DSA, pipe.JCZQ_ALL_OPTIONS, hot=hot, short=short)
+    rows = DSA._raw_odds_rows(pack)
+    bands = DSA.market_head_bands(rows)
+    assert set(bands['short']) == set(short), bands['short']
+    assert set(bands['hot']) == set(hot), bands['hot']
+    direction = pipe._score_wdl(bands['short'][0])
+    forced = DSA.head_force_scores(rows=rows, direction=direction)
+    assert bands['short'][0] in forced, forced
+    # 方向是硬约束：返回的每一项都必须与指定方向同向。
+    for score in forced:
+        assert pipe._score_wdl(score) == direction, forced
+    # 方向外的头部项不得混进来。
+    other = next(d for d in ('胜', '平', '负') if d != direction)
+    foreign = [s for s in bands['hot'] + bands['short'] if pipe._score_wdl(s) == other]
+    if foreign:
+        assert not (set(foreign) & set(forced)), (foreign, forced)
 
 
 # --------------------------------------------------------------------------- #
@@ -377,12 +385,16 @@ def test_recall_l3_reproduces_the_official_hit_count() -> None:
 
 
 def test_knockout_pool_is_read_from_its_own_key() -> None:
-    """给了 `完整推演排序` 就必须用它算 L2，且与 L1 分开。"""
+    """给了候选池排名就必须用它算 L2，且与 L1 分开。
+
+    键名从旧的 `完整推演排序` 改为 `candidate_pool_ranking`（研判引擎删除后
+    该字段不再由引擎产出，改由仲裁候选序落盘）。
+    """
     rec = {
         'match': 'X', 'actual_score': '2-1',
         'predicted_score': '1-1', 'second_score': '0-0',
         'top15_scores': [('1-1', {}), ('2-1', {})],
-        '完整推演排序': [('1-1', 90.0, ''), ('0-0', 80.0, ''), ('2-1', 70.0, '')],
+        'candidate_pool_ranking': [('1-1', 90.0, ''), ('0-0', 80.0, ''), ('2-1', 70.0, '')],
     }
     layers = ml.build_recall_layers([rec])
     row = layers['rows'][0]
@@ -394,68 +406,6 @@ def test_knockout_pool_is_read_from_its_own_key() -> None:
 # --------------------------------------------------------------------------- #
 # 8. 三路径席位逐场可验（01 → A、06 → C、08 → B）
 # --------------------------------------------------------------------------- #
-def test_seat_a_reserves_home_two_goal_candidate() -> None:
-    """A 路径：市热归因 + 敞口/盈亏 neutral → 必须留一个主队 ≥2 球比分（01 维京）。"""
-    probs = {'1-1': 0.12, '0-0': 0.10, '2-1': 0.08, '2-0': 0.07, '3-1': 0.04}
-    out = DSA.select_by_market_attribution(
-        [(s, 100.0 - i, '') for i, s in enumerate(['0-1', '1-1', '2-1', '2-0', '3-1'])],
-        ['0-1', '1-1', '2-1', '2-0', '3-1'], probs,
-        ['2-1', '2-0', '3-1', '1-0'], ['1-1', '0-1'], priced=True,
-        exposure_dir='neutral', profit_bias='neutral', dti=0.08,
-        lam_h=2.38, lam_a=1.53, ou_line=3.75,
-    )
-    seats = out['seats']['active']
-    a = [s for s in seats if s['path'] == 'A']
-    assert a, f'A 路径未触发: {seats}'
-    home_goals = int(str(a[0]['score']).split('-')[0])
-    assert home_goals >= 2, a[0]
-
-
-def test_seat_c_reserves_high_total_candidate() -> None:
-    """C 路径：市短 + DTI 组内最高 → 必须留 ≥5 球候选（06 雅典AEK 3-3）。"""
-    probs = {'1-1': 0.14, '0-0': 0.12, '3-3': 0.02, '2-2': 0.03, '0-1': 0.09}
-    out = DSA.select_by_market_attribution(
-        [(s, 100.0 - i, '') for i, s in enumerate(['1-1', '0-0', '3-3', '2-2', '0-1'])],
-        ['1-1', '0-0', '3-3', '2-2', '0-1'], probs,
-        ['1-1'], ['0-0', '3-3', '2-2'], priced=True,
-        exposure_dir='neutral', profit_bias='neutral', dti=0.11, dti_is_group_max=True,
-        lam_h=1.356, lam_a=1.394, ou_line=2.75,
-    )
-    seats = out['seats']['active']
-    c = [s for s in seats if s['path'] == 'C']
-    assert c, f'C 路径未触发: {seats}'
-    assert c[0]['score'] == '3-3', c[0]
-
-
-def test_seat_b_reserves_away_candidate() -> None:
-    """B 路径：方向校验判负 → 必须留客胜候选（08 女王巡游 0-1）。"""
-    probs = {'0-0': 0.12, '1-0': 0.11, '0-1': 0.10, '1-2': 0.06}
-    out = DSA.select_by_market_attribution(
-        [(s, 100.0 - i, '') for i, s in enumerate(['0-0', '1-0', '0-1', '1-2'])],
-        ['0-0', '1-0', '0-1', '1-2'], probs,
-        ['0-1', '1-2'], ['0-0', '1-0'], priced=True,
-        exposure_dir='neutral', profit_bias='neutral', dti=0.09,
-        lam_h=1.043, lam_a=1.349, ou_line=2.5,
-    )
-    seats = out['seats']['active']
-    b = [s for s in seats if s['path'] == 'B']
-    assert b, f'B 路径未触发: {seats}'
-    assert pipe._score_wdl(b[0]['score']) == '负', b[0]
-
-
-def test_seats_do_not_duplicate_each_other_or_primary() -> None:
-    """三条席位互不替代，也不与第一候选重复。"""
-    probs = {'1-1': 0.12, '0-0': 0.10, '2-1': 0.08, '3-3': 0.02, '0-1': 0.09}
-    out = DSA.select_by_market_attribution(
-        [(s, 100.0 - i, '') for i, s in enumerate(['1-1', '0-0', '2-1', '3-3', '0-1'])],
-        ['1-1', '0-0', '2-1', '3-3', '0-1'], probs,
-        ['2-1', '1-1'], ['0-0', '3-3', '0-1'], priced=True,
-        exposure_dir='neutral', profit_bias='neutral', dti=0.11, dti_is_group_max=True,
-        lam_h=1.5, lam_a=1.4, ou_line=2.75,
-    )
-    picked = [s['score'] for s in out['seats']['active']]
-    assert len(picked) == len(set(picked)), picked
-    assert out['primary'] not in picked or out['secondary'] in picked
 
 
 # --------------------------------------------------------------------------- #
@@ -635,14 +585,6 @@ def test_training_trace_carries_four_fields() -> None:
 # --------------------------------------------------------------------------- #
 # 15. 引擎零改动 + 内嵌顺序
 # --------------------------------------------------------------------------- #
-def test_engine_module_is_untouched() -> None:
-    import subprocess
-
-    proc = subprocess.run(
-        ['git', 'diff', '--stat', 'origin/master', '--', 'critical_matrix_engine.py'],
-        cwd=str(ROOT), capture_output=True, text=True, check=False,
-    )
-    assert proc.stdout.strip() == '', proc.stdout
 
 
 def test_embedded_module_order_keeps_ml_engine_first() -> None:

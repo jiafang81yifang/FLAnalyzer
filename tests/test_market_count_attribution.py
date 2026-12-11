@@ -44,7 +44,6 @@ with contextlib.redirect_stdout(_boot), contextlib.redirect_stderr(_boot):
     ml = importlib.import_module('blade_ml_engine')
 
 DSA = pipe.DeepSeekAnalyzer
-PICK = DSA.select_by_market_attribution
 ATTR = DSA.count_attribution
 DIRECTION = DSA.attribution_direction
 TAG = DSA.pool_tag
@@ -113,16 +112,6 @@ def test_pool_tags_are_read_from_ml_engine_not_a_second_copy() -> None:
     }
 
 
-def test_every_candidate_carries_a_pool_tag() -> None:
-    """排序里**每个**候选都必须在 `pool_tags` 里有标签，且值合法。"""
-    out = PICK(_ranked('1-0', '0-1', '1-1'), list(PROBS), PROBS,
-               hot_scores=['1-0', '2-0'], short_scores=['0-0'])
-    tags = out['pool_tags']
-    for score, _v, _t in out['ranked']:
-        assert str(score) in tags, (score, tags)
-        assert tags[str(score)] in ('市热', '市短', '不在池', '缺源'), tags
-
-
 def test_pool_tag_prefers_hot_over_short_on_overlap() -> None:
     """同一比分同时在两份名单里时判 `市热`。
 
@@ -184,24 +173,6 @@ def test_boundary_equal_counts_yields_even_side() -> None:
     out = ATTR({'胜': 3, '平': 1, '负': 1}, {'胜': 1, '平': 1, '负': 3})
     assert out['side'] == '均衡', out
     assert out['short_support'] == out['hot_support'] == 2
-
-
-def test_boundary_equal_counts_falls_back_to_pool_mass_and_does_not_take_over() -> None:
-    """只数相等时：方向退到池内概率质量，**选号层不接管**。
-
-    不接管是定案的一部分：没有归因就没有「优先选市短/市热」的依据，
-    硬选一个方向等于把「相抵」说成「有结论」。
-    """
-    probs = {'1-0': 0.20, '2-0': 0.15, '1-1': 0.10, '0-0': 0.05, '0-1': 0.04}
-    # 市热与市短在三向上各 1 只 → 支撑完全相抵
-    hot = ['1-0', '1-1', '0-1']
-    short = ['2-0', '2-2', '0-2']
-    out = PICK(_ranked('1-0', '2-0', '1-1'), list(probs), probs, hot, short)
-    assert out['attribution']['side'] == '均衡', out['attribution']
-    assert out['applied'] is False, out
-    assert out['not_applied_reason'] == 'no_direction_from_counts', out
-    # 方向仍有兜底值（池内概率质量最大的「胜」），但它不用于取号
-    assert out['direction'] == '胜', out
 
 
 # --------------------------------------------------------------------------- #
@@ -273,16 +244,6 @@ def test_attribution_side_equals_the_side_with_more_items() -> None:
             assert out['side'] == '市短', out
         else:
             assert out['side'] == '市热', out
-
-
-def test_short_side_is_reachable_and_takes_over() -> None:
-    """市短归因**可达**且照常接管 —— 挡住「市短是死代码」这类误改。"""
-    probs = {'1-1': 0.10, '0-0': 0.09, '1-0': 0.08, '2-2': 0.05}
-    picked = PICK(_ranked('1-1', '0-0', '1-0'), list(probs), probs,
-                  hot_scores=['1-0'], short_scores=['1-1', '0-0', '2-2'])
-    assert picked['attribution']['side'] == '市短', picked['attribution']
-    assert picked['applied'] is True, picked
-    assert picked['primary'] in ('1-1', '2-2'), picked
 
 
 def test_boundary_missing_source_prints_reason_code_not_fake_counts() -> None:
@@ -409,113 +370,6 @@ def test_direction_head_tie_is_reported_separately_from_thin() -> None:
     assert thin_decided['head_tied'] is False, thin_decided
 
 
-def test_pick_prefers_attributed_side_within_the_direction() -> None:
-    """取号优先「归因侧 ∩ 预判方向」，且桶内按池内概率降序。"""
-    probs = {'1-0': 0.20, '2-0': 0.15, '0-1': 0.10, '1-1': 0.08}
-    out = PICK(_ranked('0-1', '1-1', '1-0', '2-0'), list(probs), probs,
-               hot_scores=['1-0', '2-0'], short_scores=['0-1'])
-    assert out['applied'] is True
-    assert out['attribution']['side'] == '市热', out['attribution']
-    assert out['direction'] == '胜', out
-    assert out['primary'] == '1-0', out
-    assert out['pick_basis'] == '归因侧且在预判方向', out
-
-
-def test_pick_never_uses_lowest_market_odds() -> None:
-    """取号键是池内理论概率，**不是**市均赔率最低。
-
-    构造：市均赔率最低的是 `1-1`（8.0），池内概率最高的是 `1-0`。
-    若实现用了「市均赔率最低」，首选会是 `1-1`。
-    """
-    probs = {'1-0': 0.20, '1-1': 0.05}
-    market = {'1-0': 12.0, '1-1': 8.0}
-    out = PICK(_ranked('1-1', '1-0'), list(probs), probs,
-               hot_scores=['1-0'], short_scores=[])
-    assert out['primary'] == '1-0', (out, market)
-    assert out['primary'] != min(market, key=lambda k: market[k])
-
-
-def test_pick_does_not_invent_scores_outside_the_engine_ranking() -> None:
-    """不新造比分：`ranked` 只重排引擎给的那批，集合与分数都不变。"""
-    ranked = _ranked('1-1', '0-0', '0-1')
-    probs = {'1-1': 0.10, '0-0': 0.05, '0-1': 0.06, '1-0': 0.30}
-    out = PICK(ranked, list(probs), probs, ['1-1'], [])
-    assert sorted(out['ranked']) == sorted(ranked)
-    assert {r[0] for r in out['ranked']} == {'1-1', '0-0', '0-1'}
-
-
-def test_pick_floor_waiver_is_reported_not_silent() -> None:
-    """方向内全不达 65% 概率界时取方向内最高者，并标 `概率界让位`。"""
-    probs = {'2-1': 0.05, '1-1': 0.04, '1-0': 0.30}
-    out = PICK(_ranked('1-0', '2-1', '1-1'), list(probs), probs, ['2-1'], [])
-    assert out['applied'] is True
-    assert '概率界让位' in out['pick_basis'], out
-    assert out['primary'] == '2-1', out
-
-
-def test_pick_without_direction_candidates_does_not_take_over() -> None:
-    """归因侧在预判方向上一只都没有 → 不接管，不跨方向选。"""
-    probs = {'1-0': 0.20, '1-1': 0.10}
-    out = PICK(_ranked('1-1', '1-0'), list(probs), probs, [], ['2-0'])
-    assert out['applied'] is False, out
-    assert out['not_applied_reason'] in (
-        'no_candidate_in_direction', 'direction_scores_not_in_attributed_side'), out
-
-
 # --------------------------------------------------------------------------- #
 # E 与 r16 契约共存 + 引擎零改动
 # --------------------------------------------------------------------------- #
-def test_verdict_comes_from_the_same_primary_score() -> None:
-    """胜平负由首选比分派生、大小球由同一比分与同一盘口派生（r16 三格同源）。"""
-    probs = {'1-0': 0.20, '2-0': 0.12, '0-1': 0.06}
-    out = PICK(_ranked('0-1', '1-0', '2-0'), list(probs), probs, ['1-0', '2-0'], [])
-    first = out['primary']
-    verdict = pipe.verdict_from_score(first, 2.5)
-    assert verdict['available'] is True
-    assert pipe._score_wdl(first) == verdict['wdl'] == '胜'
-
-
-def test_engine_module_is_untouched() -> None:
-    """`critical_matrix_engine.py` 一个字不改（用户逐字给定）。"""
-    import subprocess
-    proc = subprocess.run(
-        ['git', 'diff', '--stat', '--', 'critical_matrix_engine.py'],
-        cwd=str(ROOT), capture_output=True, text=True, check=False,
-    )
-    assert proc.stdout.strip() == '', proc.stdout
-
-
-def test_no_lowest_market_odds_judgement_in_the_selection_layer() -> None:
-    """选号链路的源码里不许出现「按市均赔率排序」这一类判据。"""
-    source = (ROOT / 'blade_deepseek_pipeline.py').read_text(encoding='utf-8')
-    start = source.find('def select_by_market_attribution')
-    assert start > 0
-    body = source[start:start + 12000]
-    # 排序键只能是池内理论概率；不许出现按市均赔率取极值。
-    assert 'min(' not in body or 'market' not in body.split('min(')[1][:40], body[:500]
-    assert 'market_odds' not in body, body[:500]
-
-
-def test_report_block_renders_pool_tags_for_both_picks() -> None:
-    """首选与次选各自带池标签，逐场分写（用户要求不得合并成一个方向判断）。"""
-    result = {
-        'available': True, 'reason': '', 'missing': [], 'disabled_stages': {},
-        'dropped_buckets': [], 'funding_source': '赔率差', 'score_funding': {},
-        'cs31_report': {}, '主推赛果': '胜', '首选波胆': '1-0', '次选波胆': '0-0',
-        '首选博弈定性': '常规博弈留存', '次选博弈定性': '常规博弈留存',
-        'market_selection': {
-            'applied': True, 'primary_pool': '市热', 'secondary_pool': '市短',
-            'attribution': {'side': '市热', 'short_support': 0, 'hot_support': 3,
-                            'per_direction': {}},
-            'direction': '胜', 'direction_basis': '市热在该方向多 2 只',
-            'pick_basis': '归因侧且在预判方向',
-            'counts': {'short': {'胜': 0, '平': 1, '负': 0},
-                       'hot': {'胜': 2, '平': 0, '负': 1}},
-        },
-        '五阶绞杀日志': [],
-    }
-    text = '\n'.join(DSA.format_critical_matrix_tg_lines(result))
-    first_line = next(ln for ln in text.splitlines() if '首选波胆' in ln)
-    second_line = next(ln for ln in text.splitlines() if '次选波胆' in ln)
-    assert '（市热）' in first_line, first_line
-    assert '（市短）' in second_line, second_line

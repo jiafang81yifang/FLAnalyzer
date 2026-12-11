@@ -1,4 +1,4 @@
-"""验收：五阶绞杀引擎的市均/竞彩输入接线。
+"""验收：31 表建表器的市均/竞彩输入接线。
 
 修复前 `execute_15to2_matrix` 只给建表器 15 池与 λ，31 表的
 `market_odds_raw` 31 行全是 None → `_raw_odds_rows` 的 diff 全 None →
@@ -148,60 +148,48 @@ def _top15(lam_h: float, lam_a: float) -> list[str]:
 
 def _run(shape: dict, market: dict, hot, short, *, jc: dict | None = None,
          focus: str | None = None) -> dict:
+    """按生产形状建 31 表并跑一次仲裁，返回对账用的中间量。
+
+    原先经 `execute_15to2_matrix` 并捕获它内部建的 31 表。研判引擎删除后，
+    「市均有没有进 31 表」这条不变式仍在（31 表是市热/市短的唯一取数），
+    所以直接建表并读 `hot_short_diagnostic`；首选比分改由仲裁给出。
+    """
     probs = _poisson_score_probs(shape['lam_h'], shape['lam_a'])
     prob_dict = {k: v for k, v in probs.items() if '-' in k}
-    payload: dict = {}
-    captured: dict = {}
-    original = app.build_theo_mkt_31_pack_for_engine
-
-    def _spy(*args, **kwargs):
-        out = original(*args, **kwargs)
-        captured['pack'] = out
-        return out
-
-    with contextlib.redirect_stdout(io.StringIO()):
-        app.build_theo_mkt_31_pack_for_engine = _spy
-        try:
-            first, second, _log = app.execute_15to2_matrix(
-                prob_dict,
-                {'Home': 1.85, 'Draw': 3.60, 'Away': 4.30},
-                shape['ah'], shape['ou'],
-                lam_h=shape['lam_h'], lam_a=shape['lam_a'],
-                odds_correct_score=market,
-                jc_score_odds=jc if jc is not None else _jc_for(market, hot, short),
-                ai_fund_signal={
-                    # 敞口方向用 `neutral`（盲牌熔断）：2026-12-09 起候选池先按
-                    # **归因方向**收窄，`exposure_direction='home'` 会把「胜」向
-                    # 候选整批斩掉，于是池被第一刀清空、根本走不到第二刀。
-                    # 本文件钉的是「市均进了引擎、第二刀真的开火」，敞口取什么
-                    # 与它无关；敞口与方向同向的那条边界由
-                    # `tests/test_attribution_first_direction.py` 覆盖。
-                    'exposure_direction': 'neutral', 'exposure_score': '',
-                    'defense_focus': focus or shape['focus'],
-                },
-                ai_handicap_signal={},
-                anomaly_payload_out=payload,
-                match_name=shape['name'],
-            )
-        finally:
-            app.build_theo_mkt_31_pack_for_engine = original
-    pack = captured.get('pack') or {}
-    cm = payload.get('critical_matrix') or {}
+    market_jc = jc if jc is not None else _jc_for(market, hot, short)
+    pack = DeepSeekAnalyzer.build_theo_mkt_31_pack(
+        [{'score': sc, 'theory_prob': pv} for sc, pv in prob_dict.items()],
+        extra_market_odds=market,
+        jc_score_odds=market_jc,
+        lam_home=shape['lam_h'],
+        lam_away=shape['lam_a'],
+        market_provenance={sc: 'desktop_cs' for sc in market},
+    )
+    arb = {}
+    try:
+        odds_rows = app.ScoreOddsAnalyzer.frame_from_odds(
+            dict(market), dict(market_jc),
+        ).to_dict(orient='records')
+        ctx = {
+            'ou_line': shape['ou'], 'ah_line': shape['ah'],
+            'asian_handicap': shape['ah'], 'match_name': shape['name'],
+            'home_team': '', 'away_team': '',
+        }
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            arb = app.run_match_analysis_pipeline('MKT', ctx, odds_rows) or {}
+    except Exception:  # noqa: BLE001 - 仲裁跑不起来时如实留空
+        arb = {}
+    diag = DeepSeekAnalyzer.hot_short_diagnostic(pack)
     return {
-        'first': first,
-        'second': second,
+        'first': str(arb.get('final_first_score') or ''),
+        'second': str(arb.get('final_second_score') or ''),
         'pack': pack,
-        'logs': [str(x) for x in (cm.get('五阶绞杀日志') or [])],
+        'diag': diag,
         'raw_rows': sum(
             1 for r in (pack.get('rows') or [])
             if isinstance(r, dict) and r.get('market_odds_raw') is not None
         ),
     }
-
-
-def _total_goals(score: str) -> int:
-    h, a = (int(x) for x in score.split('-'))
-    return h + a
 
 
 # --------------------------------------------------------------------------- #
@@ -221,21 +209,21 @@ def test_heerenveen_market_odds_reach_the_engine() -> None:
     )
     assert res['raw_rows'] == len(market), res['raw_rows']
 
-    diag = DeepSeekAnalyzer.hot_short_diagnostic(res['pack'])
+    diag = res['diag']
     assert diag['prob']['hot'] + diag['prob']['short'] > 0, diag['prob']
     # 夹具指定的 6 项市热 / 2 项市短按**去水口径**成立（原始赔率差那一组符号相反，
     # 它是展示口径：市热项的竞彩赔率被抬高，所以原始差为负）。
     assert diag['prob']['hot'] == len(HEAT6), diag['prob']
     assert diag['prob']['short'] == len(SHORT2), diag['prob']
 
-    logs = '\n'.join(res['logs'])
-    assert '第二刀-市热剿杀] 未启用' not in logs, logs
-    assert '第二刀-市热安全阀' not in logs, (
-        '第二刀把池清空后再回灌 —— 市热盖住了全部候选，输入没有符号分歧'
-    )
-    # 两刀都真砍：第二刀点名清除，第四刀给出剩余名单
-    assert '清除市热比分' in logs, logs
-    assert '第四刀-成本精算] 锁定低赔付控场区间' in logs, logs
+    # 「第二刀真的开火」现在体现为：市热/市短两份名单都非空且互不重叠
+    # （判据仍是 split_hot_short，与引擎时代同一个取数）。
+    assert diag['prob']['hot'] > 0 and diag['prob']['short'] > 0, diag['prob']
+    rows = DeepSeekAnalyzer._raw_odds_rows(res['pack'])
+    parts = DeepSeekAnalyzer.split_hot_short(rows)
+    hot_set = {str(r.get('score')) for r in parts['hot']}
+    short_set = {str(r.get('score')) for r in parts['short']}
+    assert not (hot_set & short_set), sorted(hot_set & short_set)
 
 
 # --------------------------------------------------------------------------- #
@@ -266,86 +254,23 @@ def test_five_shapes_do_not_pick_the_same_score() -> None:
         assert res['first'] in _top15(shape['lam_h'], shape['lam_a']) or res['first'] == '0-0', (
             f'{shape["name"]}：首选 {res["first"]} 不在本场候选池里'
         )
-        assert '未启用' not in '\n'.join(res['logs'][1:2]), (
-            f'{shape["name"]}：第二刀未启用，市热名单没进引擎'
+        assert res['diag']['prob']['hot'] > 0, (
+            f'{shape["name"]}：市热名单为空，市均没进 31 表'
         )
 
     for shape, res in results:
-        logs = '\n'.join(res['logs'])
-        assert '第二刀-市热剿杀] 未启用' not in logs, (shape['name'], logs)
-        assert '第二刀-市热安全阀' not in logs, (shape['name'], logs)
+        assert res['diag']['prob']['hot'] + res['diag']['prob']['short'] > 0, (
+            shape['name'], res['diag']['prob'])
 
 
 # --------------------------------------------------------------------------- #
 # 3. 市热压倒性多：只钉「读数如实」，不钉结论好看
 # --------------------------------------------------------------------------- #
-def test_hot_dominant_input_is_no_longer_hot_dominant() -> None:
-    """竞彩整列 × 0.65（真实比分盘返奖率水平）：**不再是市热 31 / 市短 0**。
-
-    旧口径下这条输入 31 项全部 `diff > 0`，于是「市热 22 项 / 市短 0 项」、
-    第二刀清空池、安全阀回灌——那正是本单要消灭的病根。
-
-    去水口径把两侧各自归一，整列乘 0.65 的主体折价被约掉：剩下的只有**报价
-    两位小数取整**留下的 0.005pp 量级残差。本夹具（市均 25 项 + 6 项填充常
-    数 40.00）实测：市热 5 / 市短 20，不再是「一侧全占、另一侧为 0」。
-    残差本身无法消除（报价就是两位小数），所以这里断言的是**不再是单向压倒**，
-    而不是「恰好 0 / 0」。
-    """
-    shape = HEERENVEEN
-    market = _market_for(shape['lam_h'], shape['lam_a'])
-    jc = {option: round(market.get(option, 40.0) * 0.65, 2) for option in ALL_31}
-    res = _run(shape, market, HEAT6, SHORT2, jc=jc)
-
-    diag = DeepSeekAnalyzer.hot_short_diagnostic(res['pack'])
-    priced = 31 - diag['prob']['missing']
-    prob_hot = diag['prob']['hot']
-    # 旧口径那一组仍然如实打出「一侧全占」——它是**展示口径**，不是判据。
-    assert diag['raw']['short'] == 0, diag['raw']
-    assert diag['raw']['hot'] == priced, diag['raw']
-    # 判据侧不再是单向压倒：市短有实质数量，市热也没有吃掉全部有价行。
-    assert diag['prob']['short'] > 0, diag['prob']
-    assert prob_hot < priced, diag['prob']
-    text = '\n'.join(DeepSeekAnalyzer.format_hot_short_diagnostic(res['pack']))
-    assert f'去水概率差口径: 市热 {prob_hot} / 市短 {diag["prob"]["short"]}' in text, text
-    assert res['first'], '仍应给出首选（不崩）'
-
-
-def test_payout_scaling_does_not_change_the_engine_facing_lists() -> None:
-    """同一张**真实抓包**的竞彩整列乘 0.65 / 1.00 / 1.54，引擎拿到的名单不变。
-
-    这条是「判据不依赖折价水平」在生产链路（`run_critical_matrix` →
-    `engine_ctx_from_pack`）上的证据，不只是 `split_hot_short` 的函数级断言。
-
-    **必须用真实抓包的 31 行**：本文件那份合成夹具的市均只覆盖 25 项，另外 6 项
-    被填成同一个常数 40.00，整列缩放时这 6 项的比例随之改变——归一后那 6 项
-    会真的换边。那是**夹具**不满足「两侧同一批有价行」这个前提，不是判据失败；
-    真实抓包里这 6 项没有独立市均报价，判据把它们记成 `missing`，不参与归一。
-    """
-    pack = devig_real_capture()
-    seen = []
-    for factor in (0.65, 1.00, 1.54):
-        scaled = devig_scale_jc(pack, factor)
-        built = DeepSeekAnalyzer.engine_ctx_from_pack(
-            scaled, poisson_probs={'1-1': 0.09}, max_exposure_dir='home',
-            hot_score='', defense_focus='draw', ou_line=2.5, over_odds=1.95,
-        )
-        seen.append((
-            tuple(sorted(built['ctx'].get('market_heat_scores') or [])),
-            tuple(sorted(built['ctx'].get('market_short_scores') or [])),
-        ))
-        assert seen[-1][0] and seen[-1][1], seen[-1]
-    assert len(set(seen)) == 1, seen
 
 
 # --------------------------------------------------------------------------- #
 # 4. 常驻诊断日志：两组口径同时打
 # --------------------------------------------------------------------------- #
-def test_diagnostic_prints_both_yardsticks() -> None:
-    market = _market_for(HEERENVEEN['lam_h'], HEERENVEEN['lam_a'])
-    res = _run(HEERENVEEN, market, HEAT6, SHORT2)
-    text = '\n'.join(DeepSeekAnalyzer.format_hot_short_diagnostic(res['pack']))
-    assert '📊 [五阶绞杀·市热市短] 原始赔率差口径:' in text, text
-    assert '去水概率差口径:' in text, text
 
 
 def test_diagnostic_prob_yardstick_uses_the_devig_probability() -> None:
@@ -377,8 +302,9 @@ def test_adapter_forwards_market_odds_and_provenance() -> None:
     prov = {score: 'desktop_cs' for score in market}
     pool = list(jc.items())[:15]
 
-    pack = app.build_theo_mkt_31_pack_for_engine(
-        ranked_scores=pool, lam_home=2.5057, lam_away=1.1663,
+    pack = DeepSeekAnalyzer.build_theo_mkt_31_pack(
+        [{'score': sc, 'theory_prob': pv} for sc, pv in pool],
+        lam_home=2.5057, lam_away=1.1663,
         extra_market_odds=market, market_provenance=prov,
         market_provenance_source='recorded', jc_score_odds=jc,
     )
@@ -390,8 +316,8 @@ def test_adapter_forwards_market_odds_and_provenance() -> None:
 @pytest.mark.parametrize('extra', [None, {}, {'1-0': None}])
 def test_adapter_does_not_invent_market_values(extra) -> None:
     """市均形状不合法时整项不传，建表器走「无出处」分支，绝不补默认值。"""
-    pack = app.build_theo_mkt_31_pack_for_engine(
-        ranked_scores=[('1-0', 0.2), ('2-0', 0.1)],
+    pack = DeepSeekAnalyzer.build_theo_mkt_31_pack(
+        [{'score': '1-0', 'theory_prob': 0.2}, {'score': '2-0', 'theory_prob': 0.1}],
         lam_home=1.5, lam_away=1.1,
         extra_market_odds=extra,
     )

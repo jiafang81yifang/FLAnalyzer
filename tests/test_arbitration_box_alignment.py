@@ -59,7 +59,7 @@ def _box(result: dict, **kw) -> list[str]:
 
 
 def test_lock_speech_branch_is_closed_too() -> None:
-    speech = '市短主导·负向锁定，两市错位，五阶绞杀第五步定性为「一剑封喉冷门」'
+    speech = '市短主导·负向锁定，两市错位，研判第五步定性为「一剑封喉冷门」'
     plain = _box(_result())
     lines = _box(_result(lock_type='DEAD_LOCK', lock_speech=speech,
                          mean_gap_ratio_audit={'fuse': '均差比 1.85 熔断'}))

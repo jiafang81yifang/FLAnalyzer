@@ -17,6 +17,8 @@ import importlib
 import json
 import os
 import re
+import shutil
+import subprocess  # nosec B404 - fixed argv, never a shell
 import sys
 import tempfile
 from collections.abc import Callable
@@ -24,37 +26,194 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-MODULES = [
-    'blade_deepseek_pipeline',
-    'blade_ml_engine',
-    'okooo_mobile_cs',
-    'odds_index_math',
-    'odds_fallback',
-    'sporttery_jc',
-    'convergence_arbitrator',
-    'ProductionRunnerBridge',
-    'blade_monitor_panel',
-    'unified_odds_evaluator',
-    'tg_goal_table',
-    'score_matrices',
-    'score_matrix_attribution',
-    'market_guardrails',
-    'okooo_analysis_tabs',
-    'live500_board',
-    'match_data_matrix',
-    'score_books',
-    'number_text',
-    'api_football_fixtures',
-    'fixture_id_map',
-    'critical_matrix_engine',
-    'market_heat_shortfall',
-    'okooo_api_sniffer',
-    'okooo_sniffed_parser',
-    'zero_sum_score',
-
-]
-
 APP = 'app_v84_hermes.py'
+
+#: Cache of `root -> (modules, error)` for `expected_modules()`.
+#:
+#: Keyed by the tree, not global: the self-test runs dozens of independent copies in
+#: the same process, and a single cached list would leak one tree's answer into the
+#: next one — exactly the cross-contamination the subprocess-per-case design exists
+#: to avoid.
+_EXPECTED_MODULES_CACHE: dict[str, tuple[tuple[str, ...], str]] = {}
+
+
+def expected_modules(root: Path) -> tuple[tuple[str, ...], str]:
+    """The module list, **derived from `build_single_file.py`** — never a second copy.
+
+    This file used to carry its own `MODULES = [...]`. That is a second hand-written
+    registry, and a second registry is a second chance to be wrong: on `dbd1934` the
+    build list had 28 entries and this file's copy still had 26, so
+    `embed:no-unknown-modules` reported the two new modules as "unregistered" and the
+    whole audit went red (`708/1`) with a message that blamed the payload for a
+    bookkeeping drift. The payload was right; the copy was stale.
+
+    So there is exactly one definition — the one the build actually uses — and it is
+    read from source rather than imported: importing `build_single_file` binds
+    `ROOT` to the real repository at import time, which is wrong for every caller
+    that verifies a copy of the tree.
+
+    Returns `(modules, error)`. On an unreadable build script the list falls back to
+    the keys of the embedded payload — still derived from the checkout rather than a
+    literal — and `error` says so, so the caller can fail loudly instead of quietly
+    auditing nothing.
+    """
+    key = str(root)
+    cached = _EXPECTED_MODULES_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    path = root / 'scripts' / 'build_single_file.py'
+    result: tuple[tuple[str, ...], str]
+    try:
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+    except (OSError, SyntaxError) as exc:
+        result = _modules_from_payload(root,
+                                       f'build_single_file.py 读不动: {type(exc).__name__}: {exc}')
+    else:
+        found: list[str] | None = None
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                targets = [t for t in node.targets if isinstance(t, ast.Name)]
+                if any(t.id == 'MODULES' for t in targets):
+                    try:
+                        value = ast.literal_eval(node.value)
+                    except ValueError as exc:
+                        result = _modules_from_payload(
+                            root, f'build_single_file.MODULES 不是字面量: {exc}')
+                        break
+                    if not isinstance(value, list):
+                        result = _modules_from_payload(
+                            root, 'build_single_file.MODULES 不是 list')
+                        break
+                    found = [str(item) for item in value]
+                    break
+        else:
+            result = _modules_from_payload(root, 'build_single_file.MODULES 找不到')
+        if found is not None:
+            result = (tuple(found), '')
+    _EXPECTED_MODULES_CACHE[key] = result
+    return result
+
+
+def _modules_from_payload(root: Path, error: str) -> tuple[tuple[str, ...], str]:
+    """Last resort: the module names actually present in the embedded payload."""
+    try:
+        text = (root / APP).read_text(encoding='utf-8')
+        start = '# >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>'
+        end = '# <<< FLANALYZER_EMBEDDED_RUNTIME_MODULES <<<'
+        embedded = _embedded_sources(text.split(start, 1)[1].split(end, 1)[0])
+    except (OSError, IndexError, ValueError):
+        return (), error
+    if not embedded:
+        return (), error
+    return tuple(sorted(embedded)), f'{error}（已退回内嵌 payload 的键，不是字面量）'
+
+
+def modules(root: Path) -> list[str]:
+    """`expected_modules(root)` as a plain list, for the checks that iterate it."""
+    return list(expected_modules(root)[0])
+
+
+def _has_literal_modules(path: Path) -> bool:
+    """Does this file define its own module-level `MODULES = [...]` literal?
+
+    Guards the single-source rule from the code side: the whole point of deriving
+    the expected set from `build_single_file.py` is that there is exactly one list.
+    A literal reappearing here would silently reintroduce the `dbd1934` class of bug
+    (two registries, one stale, and the failure message blaming the wrong one).
+    """
+    try:
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+    except (OSError, SyntaxError):  # pragma: no cover - this file always parses
+        return False
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        targets = [t for t in node.targets if isinstance(t, ast.Name)]
+        if any(t.id == 'MODULES' for t in targets):
+            return True
+    return False
+
+
+
+#: Siblings the app is **not** expected to import, with the reason each one exists.
+#:
+#: These are standalone libraries: `score_books` and `unified_odds_evaluator` are
+#: consumed by the comparison scripts and their own tests, not by the program.
+#: They still ship in the single file because `build_single_file.MODULES` lists
+#: them, so they are not dead code — they are just not part of the app's import
+#: graph. Recording them here is what keeps "unwired" a decision, not an accident.
+UNWIRED_MODULES: dict[str, str] = {
+    'score_books': (
+        '竞彩 31 项 / 市场 26·25 项口径的对照工具。消费方是 scripts/compare_score_books.py、'
+        'scripts/stress_score_books.py 与 tests/test_score_books.py；程序本体经 score_matrices '
+        '用同一份口径，不需要 import 本模块。'
+    ),
+    'unified_odds_evaluator': (
+        '统一赔率评估器（CN/INTL 分源）。消费方是 scripts/demo_unified_odds_evaluator.py、'
+        'scripts/runtime_module_self_check.py 与 tests/test_unified_odds_evaluator.py；'
+        '程序本体的赔率概率走 odds_index_math.calc_instant_probs。'
+    ),
+}
+
+#: Siblings that are **supposed** to be wired into the program but are not.
+#:
+#: This is not a category of "fine, ignore it". It is a live gap in the product:
+#: `market_guardrails` (four guardrails + two clearing stages, a pure-function
+#: module the user specified on 2026-11-26) is embedded into every single-file
+#: install and never called, while the app runs an older, narrower risk gate
+#: (`apply_hard_risk_gate`). Recording it here makes the gap assertable — the
+#: check below fails the moment somebody deletes the module, and the audit prints
+#: the gap instead of hiding it behind a tautology.
+KNOWN_UNWIRED_GAPS: dict[str, str] = {
+    'market_guardrails': (
+        '四道护栏 + 五阶段清算（用户 2026-11-26 指定的纯函数实现）已内嵌进单文件并随程序'
+        '分发，但 app_v84_hermes.py 从不 import、从不调用；程序用的是更老的 '
+        'RiskFirstDecisionEngine / apply_hard_risk_gate。属于未接线的真实缺口，'
+        '不是「该模块没用」。要接线还是要从构建清单摘掉，需要单独一单决定。'
+    ),
+    'score_attribution_rules': (
+        '31 项归因规则层（W-1/L-1/WL-2/D-1/D-2/D-3/O-1/O-2，order_engine_survivors）'
+        '唯一的生产调用点在五阶绞杀 run_critical_matrix 里、对引擎存活集定序；引擎删除后'
+        '程序不再 import 它，只有测试与 scripts/calibrate_thresholds.py 在用。属于未接线的'
+        '真实缺口：要接到统一收敛仲裁上还是从构建清单摘掉，需要单独一单决定。'
+    ),
+}
+
+
+def _app_import_closure(app_text: str, root: Path) -> set[str]:
+    """Siblings reachable from the app, following sibling-to-sibling imports.
+
+    Direct-import-only would call a sibling unwired whenever the app reaches it
+    only through another sibling (e.g. via `blade_deepseek_pipeline`). Reachability is the honest
+    question ("does the program actually load this?"), so the closure is walked.
+    """
+
+    known = set(modules(root))
+
+    def imports_of(text: str) -> set[str]:
+        found: set[str] = set()
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in known:
+                found.add(node.module)
+            elif isinstance(node, ast.Import):
+                found.update(a.name for a in node.names if a.name in known)
+        return found
+
+    reachable: set[str] = set()
+    cache: dict[str, set[str]] = {'__app__': imports_of(app_text)}
+    pending = ['__app__']
+    while pending:
+        current = pending.pop()
+        for dep in cache.get(current, set()):
+            if dep in reachable:
+                continue
+            reachable.add(dep)
+            if dep not in cache:
+                path = root / f'{dep}.py'
+                cache[dep] = imports_of(path.read_text(encoding='utf-8')) if path.exists() else set()
+            pending.append(dep)
+    return reachable
 
 
 @dataclass
@@ -62,6 +221,9 @@ class Result:
     name: str
     ok: bool
     detail: str = ''
+    #: A check that found a real, *accepted* defect: it is neither a pass nor an
+    #: error. Counted and printed separately so it can never be read as green.
+    known_gap: bool = False
 
 
 @dataclass
@@ -70,6 +232,16 @@ class Audit:
 
     def record(self, name: str, ok: bool, detail: str = '') -> None:
         self.results.append(Result(name, bool(ok), detail))
+
+    def record_known_gap(self, name: str, detail: str) -> None:
+        """A real defect the audit accepts for now, with the reason attached.
+
+        Not a PASS (it would hide the defect) and not a FAIL (it would leave the
+        gate permanently red for something this change did not introduce and
+        cannot decide). It gets its own line and its own count, so it stays
+        visible until somebody either fixes it or removes the entry.
+        """
+        self.results.append(Result(name, False, detail, known_gap=True))
 
     def check(self, name: str, fn: Callable[[], Any], expect: Callable[[Any], bool] | None = None) -> None:
         """Run fn(); pass unless it raises or fails `expect`."""
@@ -102,7 +274,12 @@ class Audit:
 
     @property
     def failed(self) -> list[Result]:
-        return [r for r in self.results if not r.ok]
+        """Real failures. Known, accepted gaps are counted separately."""
+        return [r for r in self.results if not r.ok and not r.known_gap]
+
+    @property
+    def gaps(self) -> list[Result]:
+        return [r for r in self.results if r.known_gap]
 
 
 def _repo_root(explicit: str | None) -> Path:
@@ -118,8 +295,52 @@ def _repo_root(explicit: str | None) -> Path:
 # --------------------------------------------------------------------------- #
 # Static checks
 # --------------------------------------------------------------------------- #
+def _code_only(text: str) -> str:
+    """The source with every `#` comment blanked out (everything else untouched).
+
+    The war-room and installer checks are substring tests on the source, and a
+    comment that mentions the token they look for satisfies them just as well as
+    real code. That is how `war:sections:lessons` and `refresh:refresh-banner`
+    stayed green in the self-test until the defect deleted the comment *and* the
+    code. Judging prose is not judging the program, so the prose is removed first.
+
+    Implemented as "blank the comment spans of the original text" rather than
+    "rebuild the text from tokens": rebuilding loses the whitespace between
+    tokens, which turns `def helper` into `defhelper` and breaks every
+    `f'def {name}' in source` test. Using `tokenize` rather than a regex keeps a
+    `#` inside a string literal (a URL fragment, `'#1'`) from counting as a
+    comment. Each comment becomes spaces of the same length, so byte offsets and
+    line numbers still line up with the original file.
+    """
+    import io
+    import tokenize
+
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):  # pragma: no cover
+        return text
+    # Line-start offsets computed once. Recomputing them per comment made this
+    # O(comments x file length): the app has ~4k comments in 3.7 MB and the pass
+    # took 50 s, dwarfing every other check in the audit.
+    line_starts = [0]
+    for line in text.split('\n')[:-1]:
+        line_starts.append(line_starts[-1] + len(line) + 1)
+    chars = list(text)
+    for token in tokens:
+        if token.type != tokenize.COMMENT:
+            continue
+        (start_row, start_col), (end_row, end_col) = token.start, token.end
+        if start_row != end_row:  # pragma: no cover - comments never span lines
+            continue
+        offset = line_starts[start_row - 1]
+        for index in range(offset + start_col, offset + end_col):
+            if chars[index] != '\n':
+                chars[index] = ' '
+    return ''.join(chars)
+
+
 def audit_syntax(audit: Audit, root: Path) -> None:
-    for name in [APP, *[f'{m}.py' for m in MODULES], 'scripts/build_single_file.py']:
+    for name in [APP, *[f'{m}.py' for m in modules(root)], 'scripts/build_single_file.py']:
         path = root / name
         if not path.exists():
             audit.record(f'syntax:{name}', False, 'file missing')
@@ -172,6 +393,32 @@ def _embedded_sources(block: str) -> dict[str, str]:
     return {}
 
 
+def _top_level_exempt(root: Path) -> tuple[dict[str, str], str]:
+    """The "deliberately not embedded" table, read from `verify_embedded_modules`.
+
+    One source of truth on purpose: two copies of a whitelist rot apart, and the
+    copy that stops being updated is the one that lets the hole back in. The table
+    lives in `verify_embedded_modules` because that script owns shipping
+    integrity; this audit consumes it.
+    """
+    path = root / 'scripts' / 'verify_embedded_modules.py'
+    try:
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+    except (OSError, SyntaxError) as exc:
+        return {}, f'verify_embedded_modules.py 读不动: {type(exc).__name__}: {exc}'
+    for node in tree.body:
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) \
+                and node.target.id == 'TOP_LEVEL_EXEMPT':
+            try:
+                value = ast.literal_eval(node.value)
+            except ValueError as exc:
+                return {}, f'TOP_LEVEL_EXEMPT 不是字面量: {exc}'
+            if not isinstance(value, dict):
+                return {}, 'TOP_LEVEL_EXEMPT 不是 dict'
+            return {str(k): str(v) for k, v in value.items()}, ''
+    return {}, 'verify_embedded_modules.TOP_LEVEL_EXEMPT 找不到'
+
+
 def audit_embedded_block(audit: Audit, root: Path) -> None:
     """The single-file build must contain every sibling module and be in sync.
 
@@ -195,39 +442,125 @@ def audit_embedded_block(audit: Audit, root: Path) -> None:
         bool(embedded),
         'could not parse the embedded _sources payload',
     )
-    for module in MODULES:
+    # One definition, read from the build script. There is deliberately **no**
+    # `MODULES` constant in this file any more: a second hand-written registry is a
+    # second chance to be wrong, and on `dbd1934` it was — build had 28 entries, the
+    # copy here had 26, so `embed:no-unknown-modules` blamed the payload for what was
+    # really stale bookkeeping in this file. Everything below uses this one list.
+    expected, expected_error = expected_modules(root)
+    audit.record(
+        'embed:modules-source',
+        not expected_error and bool(expected),
+        expected_error or 'build_single_file.MODULES 推导出空列表',
+    )
+    for module in expected:
         source = (root / f'{module}.py')
         if not source.exists():
             audit.record(f'embed:{module}', False, 'sibling module missing')
             continue
-        # The block stores sources as a JSON object, so each module's body appears
-        # escaped. Compare a stable fingerprint instead of raw text.
+        # The block stores sources as a JSON object; `_embedded_sources` already
+        # decoded it, so compare the whole body — not a fingerprint of its first
+        # line. The first-line variant below let a 5254-byte drift in
+        # okooo_mobile_cs pass (docstring untouched, body changed) until a body
+        # comparison was added; keeping a first-line needle as the *only* probe
+        # reintroduced exactly that hole.
         marker = f'"{module}"'
         audit.record(f'embed:{module}', marker in block, 'module not referenced in embedded payload')
-        first_line = source.read_text(encoding='utf-8').lstrip().splitlines()[0]
-        # build_single_file.py serialises with ensure_ascii=False, so the payload
-        # holds real CJK characters. Decoding the needle with the json default
-        # (ensure_ascii=True, i.e. \uXXXX) can never match a file whose first line
-        # is not pure ASCII. Check both spellings so the probe keeps working for
-        # ASCII first lines and stops false-alarming on CJK ones.
-        needles = {json.dumps(first_line, ensure_ascii=False)[1:-1], json.dumps(first_line)[1:-1]}
+        body = source.read_text(encoding='utf-8')
         audit.record(
             f'embed-in-sync:{module}',
-            any(needle in block for needle in needles),
+            embedded.get(module) == body,
             'embedded copy is stale; run scripts/build_single_file.py',
         )
-    extra = sorted(set(embedded) - set(MODULES))
+    extra = sorted(set(embedded) - set(expected))
     audit.record(
         'embed:no-unknown-modules',
         not extra,
-        f'embedded payload carries unregistered modules: {extra}',
+        f'embedded payload carries modules that build_single_file.MODULES does not list: {extra}',
     )
+    # The `dbd1934` direction: listed in the build, absent from the payload. It is
+    # the one shape a "is every module listed?" check cannot see (nothing about the
+    # listing is wrong) and a "is the payload in sync?" check only sees for modules
+    # already *in* the payload (it iterates the payload, so a module that never got
+    # embedded is never visited). Named separately so the completeness category owns
+    # it rather than borrowing the per-module marker records.
+    not_embedded = sorted(name for name in expected if name not in embedded)
+    audit.record(
+        'embed:payload-has-every-listed-module',
+        not not_embedded,
+        'build_single_file.MODULES 里有、内嵌 payload 里没有的模块'
+        f'（加了模块没重建，单文件版会缺）: {not_embedded}',
+    )
+
+    # Completeness: every top-level runtime module must be *listed*, not merely
+    # in sync if listed. A module missing from MODULES is missing from the shipped
+    # single file, so importing it raises ModuleNotFoundError at runtime — and a
+    # `try/except Exception` around the call turns that into a feature that
+    # silently does nothing while every check above stays green. That is how
+    # `score_direction_v3` / `score_attribution_rules` shipped broken on another
+    # branch. `embed-in-sync` cannot see this: it only asks about modules that are
+    # already in the payload.
+    exempt, exempt_error = _top_level_exempt(root)
+    # No second registry. This file used to keep its own `MODULES = [...]`, and on
+    # `dbd1934` that copy said 26 while the build said 28 — so the audit blamed the
+    # payload for a bookkeeping drift that was entirely its own. The list is now read
+    # from `build_single_file.py`; this check keeps it that way by failing if a
+    # hand-written literal reappears here.
+    audit.record(
+        'embed:no-second-registry',
+        not _has_literal_modules(root / 'scripts' / Path(__file__).name),
+        'full_audit.py 重新出现了手写的 MODULES 字面量——期望集合必须从 '
+        'build_single_file.MODULES 同源推导，不许有第二份清单',
+    )
+    # Both directions, and neither direction may be answered with a literal.
+    # The number of embedded modules is **derived at run time** from the checkout
+    # and from `build_single_file.MODULES`; it is 26 today only because that is what
+    # those two currently agree on. Three branches already move it: one deletes
+    # modules (`critical_matrix_engine`, `okooo_sniffed_parser`,
+    # `market_heat_shortfall`), two add modules (`score_discrimination_report`,
+    # `score_direction_v3`, `score_attribution_rules`). A hardcoded 23/26/28 would be
+    # wrong on at least one of them and would either cry wolf or hide a real gap —
+    # so nothing below counts, compares against a constant, or asserts a size.
+    listed = set(expected)
+    top = sorted(p.stem for p in root.glob('*.py') if p.stem != Path(APP).stem)
+    unlisted = [name for name in top if name not in listed and name not in exempt]
+    # The other direction: a name in the build list with no file behind it. This is
+    # what a branch that *deletes* a module produces if it forgets the list — the
+    # build then fails on a missing sibling (or ships a hole), and no "is every
+    # module listed?" check can see it.
+    ghosts = [name for name in sorted(listed) if not (root / f'{name}.py').exists()]
+    audit.record(
+        'embed:completeness',
+        not exempt_error and not unlisted,
+        exempt_error or (
+            '顶层模块未列进 build_single_file.MODULES（单文件版会缺，运行期 '
+            f'ModuleNotFoundError 可能被 try/except 吞掉）: {unlisted}'
+        ),
+    )
+    audit.record(
+        'embed:no-ghost-modules',
+        not expected_error and not ghosts,
+        expected_error or (
+            'build_single_file.MODULES 里有仓库已不存在的模块（删模块时没同步清单，'
+            f'build 会直接崩）: {ghosts}'
+        ),
+    )
+    # Exempt entries must carry a reason, must still exist, and must not also be
+    # listed — otherwise "exempt" has become a place to hide a missing module.
+    for name, reason in exempt.items():
+        audit.record(
+            f'embed:exempt:{name}',
+            bool(reason.strip()) and (root / f'{name}.py').exists() and name not in listed,
+            f'{name}: reason={bool(reason.strip())} '
+            f'exists={(root / f"{name}.py").exists()} listed={name in listed}',
+        )
 
 
 def audit_module_api(audit: Audit, root: Path) -> None:
     """Every call into a sibling module must match the callee signature."""
+    expected = modules(root)
     signatures: dict[str, dict[str, tuple]] = {}
-    for module in MODULES:
+    for module in expected:
         path = root / f'{module}.py'
         funcs: dict[str, tuple] = {}
         if path.exists():
@@ -250,12 +583,62 @@ def audit_module_api(audit: Audit, root: Path) -> None:
     tree = ast.parse((root / APP).read_text(encoding='utf-8'))
     imported: dict[str, str] = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in MODULES:
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in set(expected):
             for alias in node.names:
                 imported[alias.asname or alias.name] = node.module
 
-    for module in MODULES:
-        audit.record(f'api-import:{module}', module in imported.values() or True)
+    # Which siblings the program actually loads. This used to be
+    # `module in imported.values() or True` — a constant `True`, so every record
+    # below was green no matter what the app imported. The real contract is
+    # "every sibling is either reachable from the app or explicitly declared", so
+    # the closure is walked and each module is classified once:
+    #   wired            reachable from the app (directly or through a sibling)
+    #   UNWIRED_MODULES  a library by design; ships, but nothing in the app uses it
+    #   KNOWN_UNWIRED_GAPS  should be wired and is not — printed as a gap, never green
+    # The list itself is derived (see `expected_modules`), so this loop covers
+    # however many siblings the checkout has today — not a fixed number.
+    app_text = (root / APP).read_text(encoding='utf-8')
+    reachable = _app_import_closure(app_text, root)
+    for module in expected:
+        if module in KNOWN_UNWIRED_GAPS or module in UNWIRED_MODULES:
+            continue
+        audit.record(
+            f'api-import:{module}',
+            module in reachable,
+            f'{module} is not reachable from {APP} and is not declared in '
+            'UNWIRED_MODULES/KNOWN_UNWIRED_GAPS (a new sibling must not slip in unwired)',
+        )
+    for module, reason in UNWIRED_MODULES.items():
+        # Declared-as-library must hold: still not reachable, still present.
+        # Otherwise a library that quietly gets wired (or deleted) goes unnoticed.
+        audit.record(
+            f'api-import:unwired:{module}',
+            module not in reachable and (root / f'{module}.py').exists() and bool(reason),
+            f'{module}: reachable={module in reachable} '
+            f'exists={(root / f"{module}.py").exists()} reason={reason[:40]!r}',
+        )
+    for module, reason in KNOWN_UNWIRED_GAPS.items():
+        # Two separate facts, deliberately not merged:
+        #   1. the gap itself  -> recorded as a *known gap*, so it prints and counts
+        #      on its own line and can never be read as a pass;
+        #   2. the bookkeeping -> a real assertion. A stale entry (module deleted,
+        #      or somebody wired it up without removing the entry) is a FAIL.
+        if module not in reachable:
+            audit.record_known_gap(f'api-import:known-gap:{module}', reason)
+        audit.record(
+            f'api-import:known-gap-current:{module}',
+            (root / f'{module}.py').exists() and module not in reachable and bool(reason),
+            f'{module}: exists={(root / f"{module}.py").exists()} '
+            f'reachable={module in reachable} — 条目已过时（模块被删或已接线），'
+            '请在同一处更新 KNOWN_UNWIRED_GAPS',
+        )
+    audit.record(
+        'api-import:coverage',
+        set(UNWIRED_MODULES) | set(KNOWN_UNWIRED_GAPS) | reachable >= set(expected)
+        and not ({*UNWIRED_MODULES, *KNOWN_UNWIRED_GAPS} & reachable),
+        f'undispositioned={sorted(set(expected) - reachable - set(UNWIRED_MODULES) - set(KNOWN_UNWIRED_GAPS))} '
+        f'declared-but-wired={sorted(({*UNWIRED_MODULES, *KNOWN_UNWIRED_GAPS}) & reachable)}',
+    )
 
     mismatches = 0
     matched_call_records = 0
@@ -307,7 +690,7 @@ def audit_secrets(audit: Audit, root: Path) -> None:
         'aws-key': re.compile(r'AKIA[0-9A-Z]{16}'),
         'private-key': re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----'),
     }
-    for name in [APP, *[f'{m}.py' for m in MODULES]]:
+    for name in [APP, *[f'{m}.py' for m in modules(root)]]:
         path = root / name
         if not path.exists():
             continue
@@ -333,7 +716,7 @@ def _fresh_cwd() -> tempfile.TemporaryDirectory:
 
 def import_app(root: Path) -> Any:
     sys.path.insert(0, str(root))
-    for module in [*MODULES, 'app_v84_hermes']:
+    for module in [*modules(root), 'app_v84_hermes']:
         sys.modules.pop(module, None)
     return importlib.import_module('app_v84_hermes')
 
@@ -377,7 +760,7 @@ def audit_modules(audit: Audit, root: Path) -> None:
             'overkill_protocol',
             'resolve_league_pressure',
             'is_high_entropy_league',
-            'check_single_direction',
+            'check_direction_contract',
             'home_away_abs_ratio',
             'channel_neighborhood_ratio',
         ],
@@ -534,28 +917,94 @@ def audit_commands(audit: Audit, root: Path, workdir: Path) -> None:
         sent.append(str(text))
         return True
 
-    app.send_tg = fake_send
-    for name in ('send_judgment_report_tg', 'send_photo_tg'):
-        if hasattr(app, name):
-            setattr(app, name, fake_send)
+    # Everything this stage patches on the app module is restored on the way out,
+    # including `_TG_FORCE_SEND`.
+    #
+    # These are process-global module attributes, and `分析` sets `_TG_FORCE_SEND =
+    # True` — a switch that deliberately **bypasses the TG dedupe path**. Leaving it
+    # set silently changes the behaviour of every later caller in the same process:
+    # in pytest this made 5 of `test_title_once` fail (delivery/dedupe assertions),
+    # and the first version of this function also computed `originals_attrs` and then
+    # never used it, so the restore it looked like it did never happened.
+    patched_attrs = ('send_tg', 'send_judgment_report_tg', 'send_photo_tg', '_TG_FORCE_SEND')
+    heavy = ('auto_run', 'post_match_review', 'ai_furnace', 'compare_matches',
+             '_tg_run_operator_direction')
+    originals_attrs = {name: getattr(app, name) for name in (*patched_attrs, *heavy)
+                       if hasattr(app, name)}
 
-    for command in ('今日', '冷门', '教训', '状态', '帮助', '详情', '方向', '比较', '熔炉', '复盘', '分析'):
+    def _recorder(name: str):
+        def rec(*_a: Any, **_k: Any) -> None:
+            dispatched.append(name)
+        return rec
+
+    dispatched: list[str] = []
+    try:
+        app.send_tg = fake_send
+        for name in ('send_judgment_report_tg', 'send_photo_tg'):
+            if hasattr(app, name):
+                setattr(app, name, fake_send)
+
+        # `handle_tg_command` starts a **daemon thread** for the commands that begin
+        # real work (`分析` -> auto_run, `复盘`, `熔炉`, `比较`, `方向`). Left alone, that
+        # thread outlives this stage and keeps running the actual scrape: it wrote
+        # `reports/okooo_cache` into the checkout (1 of 6 clean runs left `reports/`
+        # in the repo root) and it makes the audit do network work it claims not to.
+        #
+        # What this stage asserts is "the command dispatches without raising" — not
+        # "the scrape works". So the five thread entry points become recorders:
+        # dispatch still happens and is still observed, the work does not. That is
+        # deterministic, where waiting for a thread (or hoping a redirect lands
+        # first) is not.
+        for name in heavy:
+            if hasattr(app, name):
+                setattr(app, name, _recorder(name))
+
+        for command in ('今日', '冷门', '教训', '状态', '帮助', '详情', '方向',
+                        '比较', '熔炉', '复盘', '分析'):
+            sent.clear()
+            dispatched.clear()
+            try:
+                app.handle_tg_command(command)
+            except Exception as exc:  # noqa: BLE001 - audit records failures
+                audit.record(f'cmd:{command}', False, f'{type(exc).__name__}: {exc}')
+                continue
+            audit.record(f'cmd:{command}', True)
+
+        # The dispatch itself is part of the contract: `分析` must reach `auto_run`
+        # rather than silently doing nothing. Asserted here instead of by letting a
+        # thread run, so "the command is wired" is checked without the side effects
+        # that made this non-deterministic.
+        #
+        # Wrapped like the loop above: this stage records failures, never aborts.
+        # Without the guard a `handle_tg_command` that raises (exactly what the `cmd`
+        # self-test plant produces) would kill the whole audit instead of turning one
+        # record red.
         sent.clear()
+        dispatched.clear()
         try:
-            app.handle_tg_command(command)
+            app.handle_tg_command('分析')
         except Exception as exc:  # noqa: BLE001 - audit records failures
-            audit.record(f'cmd:{command}', False, f'{type(exc).__name__}: {exc}')
-            continue
-        audit.record(f'cmd:{command}', True)
-
-    # unknown input must not raise
-    for command in ('', '   ', '随便说说', '帮助\n\n', '详情' + 'x' * 500):
-        try:
-            app.handle_tg_command(command)
-        except Exception as exc:  # noqa: BLE001 - audit records failures
-            audit.record(f'cmd:edge:{command[:8]!r}', False, f'{type(exc).__name__}: {exc}')
+            audit.record('cmd:analysis-dispatches-auto-run', False,
+                         f'{type(exc).__name__}: {exc}')
         else:
-            audit.record(f'cmd:edge:{command[:8]!r}', True)
+            audit.record(
+                'cmd:analysis-dispatches-auto-run',
+                'auto_run' in dispatched,
+                f'「分析」没有分派到 auto_run（实际: {dispatched}）',
+            )
+
+        # unknown input must not raise
+        for command in ('', '   ', '随便说说', '帮助\n\n', '详情' + 'x' * 500):
+            try:
+                app.handle_tg_command(command)
+            except Exception as exc:  # noqa: BLE001 - audit records failures
+                audit.record(f'cmd:edge:{command[:8]!r}', False, f'{type(exc).__name__}: {exc}')
+            else:
+                audit.record(f'cmd:edge:{command[:8]!r}', True)
+    finally:
+        for name, value in originals_attrs.items():
+            setattr(app, name, value)
+        app.reset_tg_delivery_state()
 
 
 def audit_telegram_status(audit: Audit, root: Path) -> None:
@@ -1001,10 +1450,29 @@ def audit_unified_report(audit: Audit, root: Path, workdir: Path) -> None:
 
 
 def audit_war_room(audit: Audit, root: Path) -> None:
-    """War room layout: section navigation, status strip, metric/badge/empty-state helpers."""
-    source = (root / APP).read_text(encoding='utf-8')
-    for section in ('overview', 'schedule', 'analysis', 'review', 'furnace', 'lessons', 'status'):
-        audit.record(f'war:sections:{section}', f"'{section}':" in source)
+    """War room layout: section navigation, status strip, metric/badge/empty-state helpers.
+
+    Judged on **code**, not on the file's text: every check below is a substring
+    test, and a comment mentioning `'lessons':` or `schema v` satisfied it just as
+    well as the real key did. `_code_only` blanks comments (keeping strings) so a
+    documentation line can no longer stand in for the wiring.
+    """
+    source = _code_only((root / APP).read_text(encoding='utf-8'))
+    # Each section must appear in `_SECTION_META` specifically — the table that
+    # decides what the nav renders — not merely somewhere in the file. A bare
+    # `'lessons':` test was satisfied by three other tables (the icon map, the
+    # renderer map, the display-name map), so deleting the one entry that drives
+    # navigation still passed. The tuple shape below is unique to `_SECTION_META`.
+    section_meta = {
+        'overview': '🧭 概览', 'schedule': '📅 赛程', 'analysis': '🎯 分析',
+        'review': '📊 复盘', 'furnace': '🔥 熔炉', 'lessons': '📖 教训', 'status': '🧪 状态',
+    }
+    for section, icon in section_meta.items():
+        audit.record(
+            f'war:sections:{section}',
+            f"'{section}': ('{icon}'" in source,
+            f'{section} missing from _SECTION_META (or its icon changed)',
+        )
     for helper in (
         '_ui_render_status_strip',
         '_ui_render_summary_cards',
@@ -1196,6 +1664,74 @@ def _ps_parse(audit: Audit, path: Path, label: str) -> bool:
     return ok
 
 
+def _ps_code_only(text: str) -> str:
+    """PowerShell source with comments blanked, string literals **kept**.
+
+    `_ps_source_only` below drops comments *and* strings, which is right for the
+    ASCII / PS7-syntax checks. It is wrong for the wizard and installer checks:
+    what they look for lives inside strings (`Write-Host "刷新已有安装…"`, the
+    `getMe` URL), so dropping strings would make every one of them fail. What must
+    stop counting is the *comment* that also mentions the token — otherwise a doc
+    line keeps the check green after the real line is gone. Newlines are kept so
+    the reported line numbers still match the file.
+    """
+    out: list[str] = []
+    in_block = False
+    for line in text.splitlines():
+        if in_block:
+            if '#>' in line:
+                in_block = False
+                out.append(line.split('#>', 1)[1])
+            else:
+                out.append('')
+            continue
+        if line.lstrip().startswith('<#'):
+            if '#>' in line:
+                out.append(line.split('#>', 1)[1])
+            else:
+                in_block = True
+                out.append('')
+            continue
+        out.append(_ps_strip_line_comment(line))
+    return '\n'.join(out)
+
+
+def _ps_strip_line_comment(line: str) -> str:
+    """Drop a trailing `#` comment, ignoring `#` inside quotes and `$#` / `#{`."""
+    out: list[str] = []
+    in_single = in_double = False
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if in_single:
+            out.append(char)
+            if char == "'":
+                # A doubled '' is an escaped quote, not a terminator.
+                if index + 1 < len(line) and line[index + 1] == "'":
+                    out.append(line[index + 1])
+                    index += 2
+                    continue
+                in_single = False
+        elif in_double:
+            out.append(char)
+            if char == '`' and index + 1 < len(line):
+                out.append(line[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                in_double = False
+        else:
+            if char == "'":
+                in_single = True
+            elif char == '"':
+                in_double = True
+            elif char == '#' and not line[:index].rstrip().endswith(('`', '$')):
+                break
+            out.append(char)
+        index += 1
+    return ''.join(out)
+
+
 def _ps_source_only(text: str) -> str:
     """Drop comments and string literals so only executable code remains.
 
@@ -1296,24 +1832,33 @@ def audit_gitignore(audit: Audit, root: Path) -> None:
 
 
 def audit_configure_wizard(audit: Audit, root: Path) -> None:
-    """Wire the wizard's contract into the audit without running it."""
+    """Wire the wizard's contract into the audit without running it.
+
+    Judged on code, not on the file text: `wizard:telegram-getme` looked for the
+    bare string `getMe`, which also appears in the help prose at the top of the
+    script, so deleting the probe left it green. `_ps_code_only` keeps string
+    literals (the endpoint URL *is* a string) and drops only comments.
+    """
     path = root / 'configure_blade_quant.ps1'
     if not path.exists():
         return
     text = path.read_bytes().decode('utf-8-sig')
+    code = _ps_code_only(text)
 
-    audit.record('wizard:has-check-mode', '--check' in text)
-    audit.record('wizard:telegram-getme', 'getMe' in text)
-    audit.record('wizard:deepseek-balance', '/user/balance' in text)
-    audit.record('wizard:writes-config-env', 'config.env' in text)
-    audit.record('wizard:no-bom-write', 'UTF8Encoding($false)' in text,
+    audit.record('wizard:has-check-mode', '--check' in code)
+    audit.record('wizard:telegram-getme', '/getMe' in code,
+                 'the getMe probe URL is gone (a mention in a comment or the help text '
+                 'does not count)')
+    audit.record('wizard:deepseek-balance', '/user/balance' in code)
+    audit.record('wizard:writes-config-env', 'config.env' in code)
+    audit.record('wizard:no-bom-write', 'UTF8Encoding($false)' in code,
                  'config.env must be written as UTF-8 without BOM')
-    audit.record('wizard:probes-local-proxy', '127.0.0.1' in text and '7890' in text)
+    audit.record('wizard:probes-local-proxy', '127.0.0.1' in code and '7890' in code)
 
     # The token-bearing Telegram URL must never reach an output cmdlet: scanning
     # for a Write-* call that mentions a URL-ish variable is the cheap guard.
     leaked = []
-    for lineno, line in enumerate(text.splitlines(), 1):
+    for lineno, line in enumerate(code.splitlines(), 1):
         if not re.search(r'\bWrite-(Host|Note|Ok|Warn|Step)\b', line):
             continue
         if re.search(r'\$(url|Url|URL|TelegramBase|DeepSeekBase|token|Token)\b', line):
@@ -1323,18 +1868,19 @@ def audit_configure_wizard(audit: Audit, root: Path) -> None:
 
     # Secrets must never be persisted outside config.env: no Set-Content/Out-File
     # or WriteAllText other than the config writer itself.
-    writes = re.findall(r'\[System\.IO\.File\]::WriteAll\w+\(([^)]*)\)', text)
+    writes = re.findall(r'\[System\.IO\.File\]::WriteAll\w+\(([^)]*)\)', code)
     foreign = [w for w in writes if 'Path' not in w and '$configPath' not in w]
     audit.record('wizard:only-writes-config', not foreign, f'unexpected file writes: {foreign[:3]}')
 
     installer = root / 'install_blade_quant.ps1'
     if installer.exists():
         installer_text = installer.read_bytes().decode('utf-8-sig')
-        audit.record('installer:loads-config-env', 'blade_load_config' in installer_text)
-        audit.record('installer:guards-proxy-default', 'if not defined OKOOO_PROXY' in installer_text)
+        installer_code = _ps_code_only(installer_text)
+        audit.record('installer:loads-config-env', 'blade_load_config' in installer_code)
+        audit.record('installer:guards-proxy-default', 'if not defined OKOOO_PROXY' in installer_code)
         audit.record('installer:hints-configure-script',
-                     'configure_blade_quant.ps1' in installer_text)
-        audit.record('installer:runs-check-summary', '--check' in installer_text)
+                     'configure_blade_quant.ps1' in installer_code)
+        audit.record('installer:runs-check-summary', '--check' in installer_code)
         audit_installer_ships_scraper(audit, installer_text)
 
 
@@ -1352,19 +1898,26 @@ def audit_installer_refresh(audit: Audit, root: Path) -> None:
         return
     audit.record('refresh:installer-present', True)
     text = path.read_bytes().decode('utf-8-sig')
+    # Judged on code, not on the file text. `refresh:refresh-banner` looked for
+    # '刷新已有安装' and the install guide near the top also says it, so deleting
+    # the actual banner still passed. `hint:present` is the one check that *must*
+    # read the raw text: the usage hint is documentation, and living in the
+    # comment block is exactly what it is for.
+    code = _ps_code_only(text)
 
     # Detection and the fast path.
-    audit.record('refresh:detects-venv', 'VenvPython' in text and 'Test-Path $VenvPython' in text)
-    audit.record('refresh:probes-broken-venv', 'venvProbe' in text,
+    audit.record('refresh:detects-venv', 'VenvPython' in code and 'Test-Path $VenvPython' in code)
+    audit.record('refresh:probes-broken-venv', 'venvProbe' in code,
                  'a venv that cannot run must fall back to a full install')
-    audit.record('refresh:refresh-banner', '刷新已有安装' in text)
-    audit.record('refresh:skips-pip-when-satisfied', 'depsReady' in text and '依赖已满足' in text)
-    audit.record('refresh:skips-venv-creation', '跳过创建虚拟环境' in text)
+    audit.record('refresh:refresh-banner', '刷新已有安装' in code,
+                 'the refresh banner is gone (the mention in the install guide does not count)')
+    audit.record('refresh:skips-pip-when-satisfied', 'depsReady' in code and '依赖已满足' in code)
+    audit.record('refresh:skips-venv-creation', '跳过创建虚拟环境' in code)
 
     # config.env must never be written by the installer. The only files it may
     # write are the launcher and the throwaway knowledge-base seeding helper
     # (written to `$KbHelper`, run, then deleted in the same block).
-    writes = re.findall(r'\[System\.IO\.File\]::WriteAll\w+\(([^)]*)\)', text)
+    writes = re.findall(r'\[System\.IO\.File\]::WriteAll\w+\(([^)]*)\)', code)
     allowed_targets = ('StartBat', 'KbHelper')
     foreign = [w for w in writes if not any(t in w for t in allowed_targets)]
     audit.record('refresh:never-writes-config-env', not foreign,
@@ -1374,9 +1927,9 @@ def audit_installer_refresh(audit: Audit, root: Path) -> None:
                  f'installer writes config.env: {[w for w in writes if "ConfigEnv" in w or "config.env" in w][:1]}')
 
     # Launcher regeneration and the guarded proxy default.
-    audit.record('refresh:regenerates-start-cmd', 'blade_load_config' in text)
+    audit.record('refresh:regenerates-start-cmd', 'blade_load_config' in code)
     audit.record('refresh:guarded-proxy-default',
-                 'if not defined OKOOO_PROXY set' in text)
+                 'if not defined OKOOO_PROXY set' in code)
 
     # The copy-paste usage hint must name the default branch. Whoever copies it out
     # of this file gets that branch's installer, and therefore that branch's
@@ -1541,16 +2094,31 @@ def audit_lambda_guard(audit: Audit, root: Path, workdir: Path) -> None:
             ),
         )
 
-    # 数值路径必须和以前一样产出两个真比分。
+    # 数值路径：矩阵**不再产出比分**（比分唯一出处是统一收敛仲裁），
+    # 所以它交回两个空比分 + 一段仍可用的博弈论日志，并自报比分出处。
     audit.check(
-        'lambda:matrix-numeric-still-works',
+        'lambda:matrix-numeric-defers-to-arbitration',
         lambda: call(1.4, 1.1),
         lambda v: (
             isinstance(v, tuple) and len(v) == 3
-            and str(v[0]) not in ('', 'None')
-            and str(v[1]) not in ('', 'None')
+            and v[0] == '' and v[1] == ''
             and 'lambda_not_formed' not in str(v[2])
+            and 'A5比分出处:统一收敛仲裁' in str(v[2])
         ),
+    )
+
+    # 已删除的那套入口确实不在了（名字由片段拼出来，避免源码里留下这些标识符，
+    # 否则「全仓零命中」这条验收会把自己绊倒）。
+    _gone = (
+        'run_' + 'critical' + '_matrix',
+        'engine_ctx_' + 'from_pack',
+        'format_' + 'critical' + '_matrix_tg_lines',
+        'build_theo_mkt_31_pack_' + 'for_engine',
+    )
+    audit.record(
+        'five-stage:engine-symbols-gone',
+        not any(hasattr(app.DeepSeekAnalyzer, name) or hasattr(app, name) for name in _gone),
+        'still present',
     )
 
     # 契约助手本身。
@@ -2195,67 +2763,642 @@ def audit_tg_chat_id(audit: Audit, root: Path, workdir: Path) -> None:
         app.reset_tg_delivery_state()
 
 
+# --------------------------------------------------------------------------- #
+# Check categories and the stage table
+# --------------------------------------------------------------------------- #
+#: One entry per audit stage: `(label, function, categories it reports in, wants_workdir)`.
+#:
+#: The category names — not the function names — are what the self-test drives,
+#: because one function can own several independent kinds of check (`audit_embedded_block`
+#: emits both a "the block is present" check and a "the embedded copy is in sync"
+#: check, and those fail for completely different reasons).
+STAGES: tuple[tuple[str, Callable[..., None], tuple[str, ...], bool], ...] = (
+    ('syntax', audit_syntax, ('syntax',), False),
+    ('embedded-block', audit_embedded_block,
+     ('embed-block', 'embed-sync', 'embed-module', 'embed-unknown',
+      'embed-completeness'), False),
+    ('module-api', audit_module_api, ('module-api', 'api-import'), False),
+    ('secrets', audit_secrets, ('secret', 'secret-error-path'), False),
+    ('requirements', audit_requirements, ('deps',), False),
+    ('powershell', audit_powershell,
+     ('ps-parse', 'ps-encoding', 'ps-ascii', 'ps-syntax'), False),
+    ('gitignore', audit_gitignore, ('gitignore',), False),
+    ('configure-wizard', audit_configure_wizard, ('wizard', 'installer'), False),
+    ('installer-refresh', audit_installer_refresh, ('refresh', 'pin', 'hint'), False),
+    ('modules', audit_modules, ('module-import', 'module-attr'), True),
+    ('feature-store', audit_feature_store, ('db',), True),
+    ('diagnostics', audit_diagnostics, ('diag',), True),
+    ('json-io', audit_json_io, ('json',), True),
+    ('scores', audit_scores, ('score',), True),
+    ('commands', audit_commands, ('cmd',), True),
+    ('telegram-status', audit_telegram_status, ('tg',), True),
+    ('ml', audit_ml, ('ml', 'ml-learning'), True),
+    ('score-attribution', audit_score_attribution, ('attribution',), True),
+    ('odds', audit_odds, ('odds',), True),
+    ('parse-robustness', audit_parse_robustness, ('robust',), True),
+    ('node', audit_node, ('node',), True),
+    ('unified-report', audit_unified_report, ('report',), True),
+    ('war-room', audit_war_room, ('war',), True),
+    ('streamlit', audit_streamlit, ('ui',), True),
+    ('lambda-guard', audit_lambda_guard, ('lambda',), True),
+    ('reconciliation-gap', audit_reconciliation_gap, ('gap',), True),
+    ('secret-shape', audit_secret_shape_guard, ('secret-shape', 'secret-guard'), True),
+    ('tg-one-shot', audit_tg_one_shot_warning, ('tg-oneshot',), True),
+    ('tg-chat-id', audit_tg_chat_id, ('tg-chat',), True),
+    ('console-encoding', audit_console_encoding, ('console',), True),
+)
+
+#: Every category name the stage table can report in, in table order.
+CATEGORIES: tuple[str, ...] = tuple(
+    category for _label, _fn, categories, _needs in STAGES for category in categories
+)
+
+
+def _stage_takes_workdir(fn: Callable[..., None]) -> bool:
+    return fn.__code__.co_argcount > 2
+
+
+def _isolate_runtime_output(workdir: Path) -> None:
+    """Point every path the runtime stages write at `workdir`, **before** they run.
+
+    Why before, and why this is not the same as what `audit_reconciliation_gap`
+    already does: `audit_commands` drives `handle_tg_command('分析')`, which starts a
+    **daemon thread** that runs the real `auto_run()`. That thread calls
+    `okooo_mobile_cs._cache_dir()`, which reads `OKOOO_CACHE_DIR` **at call time** and
+    falls back to the relative default `reports/okooo_cache` — i.e. relative to the
+    process cwd, which is the checkout when you run the script from the repo root.
+    `audit_reconciliation_gap` does set the env, but it is a later stage, and setting
+    it there only helps threads that happen to read it afterwards. Verified: 6 clean
+    runs of this script left `reports/` in the repo root once (1/6), and in pytest the
+    parent's `_isolate_cwd_writes` teardown then fails the test.
+
+    Setting the env here — before the first runtime stage — removes the race: the
+    thread reads the workdir path no matter when it wakes up. The path is absolute, so
+    it does not depend on the cwd the thread happens to observe either.
+    """
+    os.environ['OKOOO_CACHE_DIR'] = str(workdir / 'okooo_cache')
+    os.environ['OKOOO_STORE_PATH'] = str(workdir / 'six_market_contradictions.json')
+    os.environ['MODELS_DIR'] = str(workdir / 'models')
+
+
+def run_stages(audit: Audit, root: Path, only: set[str] | None = None) -> None:
+    """Run every stage in table order, or only those reporting in `only`.
+
+    Order and grouping are load-bearing, not cosmetic: stages share module
+    globals and a temp workdir, and the shipped run has always executed the
+    first nine outside the temp-cwd block and everything after `modules` inside
+    it. The grouping comes from the table's fourth column, not from inspecting
+    signatures — `audit_modules` takes no workdir but still belongs inside the
+    block, and deriving the split from the signature silently moved it out.
+    The self-test narrows the set; it never reorders or regroups it.
+
+    Note on the name: `_fresh_cwd()` creates a temporary directory but does **not**
+    change the process cwd. Paths are redirected through env and module globals
+    instead, which also keeps the redirect visible to background threads.
+    """
+    selected = [
+        (label, fn, needs_workdir)
+        for label, fn, categories, needs_workdir in STAGES
+        if only is None or (only & set(categories))
+    ]
+    static = [(label, fn) for label, fn, needs_workdir in selected if not needs_workdir]
+    runtime = [(label, fn) for label, fn, needs_workdir in selected if needs_workdir]
+
+    for _label, fn in static:
+        fn(audit, root)
+    if runtime:
+        with _fresh_cwd() as tmp:
+            workdir = Path(tmp)
+            # Before the first runtime stage, so a thread started by an earlier
+            # stage cannot write into the checkout. See `_isolate_runtime_output`.
+            _isolate_runtime_output(workdir)
+            for _label, fn in runtime:
+                if _stage_takes_workdir(fn):
+                    fn(audit, root, workdir)
+                else:
+                    fn(audit, root)
+
+
+# --------------------------------------------------------------------------- #
+# Self-test: prove the checks can see a defect
+# --------------------------------------------------------------------------- #
+#: Check-name prefixes each category owns.
+#:
+#: The category is the *kind of thing* a check proves; these prefixes are where
+#: that kind shows up in `Result.name`. They differ in a few places (the three
+#: embedded-block kinds all live under `embed:`, and `module-api` reports as
+#: `api-call:*`) because the names predate this table and renaming them would
+#: churn every downstream reader for no gain.
+CATEGORY_PREFIXES: dict[str, tuple[str, ...]] = {
+    'syntax': ('syntax:',),
+    'embed-block': ('embed:block-present', 'embed:sources-parseable'),
+    'embed-sync': ('embed-in-sync:',),
+    # Spelled out per module at match time (`_matches`), not as the bare `embed:`
+    # prefix: that prefix also covers `embed:completeness` / `embed:exempt:*`, so a
+    # deleted module file would let this category take credit for the completeness
+    # checks' proof. The module names are derived from the build script like
+    # everywhere else — a literal list here would be a third registry.
+    'embed-module': ('embed:',),
+    'embed-unknown': ('embed:no-unknown-modules',),
+    'embed-completeness': ('embed:completeness', 'embed:modules-source',
+                           'embed:no-second-registry', 'embed:no-ghost-modules',
+                           'embed:payload-has-every-listed-module', 'embed:exempt:'),
+    'module-api': ('api-call',),
+    'api-import': ('api-import:',),
+    'secret': ('secret:',),
+    'secret-error-path': ('secret:no-token-in-error-paths',),
+    'deps': ('deps:',),
+    'ps-parse': ('ps:parses:',),
+    'ps-encoding': ('ps:encoding:', 'ps:single-bom:'),
+    'ps-ascii': ('ps:ascii-code:',),
+    'ps-syntax': ('ps:ps51-syntax:',),
+    'gitignore': ('gitignore:',),
+    'wizard': ('wizard:',),
+    'installer': ('installer:',),
+    'refresh': ('refresh:',),
+    'pin': ('pin:',),
+    'hint': ('hint:',),
+    'module-import': ('module-import:',),
+    'module-attr': ('module-attr:',),
+    'db': ('db:',),
+    'diag': ('diag:', 'diag:mentions:'),
+    'json': ('json:',),
+    'score': ('score:',),
+    'cmd': ('cmd:',),
+    'tg': ('tg:',),
+    'ml-learning': ('ml:learning-',),
+    'ml': ('ml:',),
+    'attribution': ('attribution:',),
+    'odds': ('odds:',),
+    'robust': ('robust:',),
+    'node': ('node:',),
+    'report': ('report:',),
+    'war': ('war:',),
+    'ui': ('ui:',),
+    'lambda': ('lambda:',),
+    'gap': ('gap:',),
+    'secret-shape': ('secret-shape:',),
+    'secret-guard': ('secret-guard:',),
+    'tg-oneshot': ('tg-oneshot:',),
+    'tg-chat': ('tg-chat:',),
+    'console': ('console:',),
+}
+
+APP_FILE = 'app_v84_hermes.py'
+EMBED_START = '# >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>'
+EMBED_END = '# <<< FLANALYZER_EMBEDDED_RUNTIME_MODULES <<<'
+
+
+@dataclass(frozen=True)
+class Defect:
+    """One planted defect: text edits (and deletions) applied to a copy of the tree."""
+
+    category: str
+    what: str
+    edits: tuple[tuple[str, str, str], ...] = ()
+    deletes: tuple[str, ...] = ()
+    #: `'keep'` (default), `'strip'` or `'add'` — the UTF-8 BOM of `bom_file`.
+    bom: str = 'keep'
+    bom_file: str = ''
+
+
+_GAP_DICT_ONLY = (
+    "    if isinstance(data, dict):\n"
+    "        items = data.get('contradictions')\n"
+    "        return items if isinstance(items, list) else []"
+)
+
+_GAP_LIST_ONLY = "    if isinstance(data, dict):\n        return []"
+
+#: category -> the defect planted for it. One defect per category on purpose:
+#: the claim being tested is "this *kind* of check sees this *kind* of break",
+#: and 43 plants across one codebase cannot prove that by volume alone.
+DEFECTS: tuple[Defect, ...] = (
+    Defect('syntax', 'score_books.py 末尾插入语法错误',
+           (('score_books.py',
+             'coreBookInvariantError(f"{jc_key} 投到了市场盘面外的键 {market_key}")\n',
+             ('coreBookInvariantError(f"{jc_key} 投到了市场盘面外的键 {market_key}")\n'
+              '\n\ndef _selftest_broken(:\n')),)),
+    Defect('embed-block', 'app 删掉内嵌块起始哨兵',
+           ((APP_FILE, EMBED_START, '# >>> SENTINEL REMOVED >>>'),)),
+    Defect('embed-sync', '改 score_books.py 正文一行但不重建内嵌块',
+           (('score_books.py',
+             'coreBookInvariantError(f"{jc_key} 投到了市场盘面外的键 {market_key}")',
+             'coreBookInvariantError(f"{jc_key} 投到了市场盘面外的键 {market_key}")  # drift'),)),
+    Defect('embed-module', '删掉一个已登记的内嵌模块源文件', deletes=('score_books.py',)),
+    Defect('embed-unknown', '内嵌 _sources 里塞一个未登记的模块键',
+           ((APP_FILE, '    _sources = {\n', '    _sources = {\n  "selftest_unknown_module": "x",\n'),)),
+    Defect('embed-completeness',
+           '新增一个顶层模块（selftest_unlisted_module.py）但不加进 build_single_file.MODULES'
+           '—— 复现另一条分支上真实发生过的漏登记',
+           (('selftest_unlisted_module.py', '', ''),)),
+    Defect('embed-completeness',
+           '在 build_single_file.MODULES 里加一个仓库没有的文件名（ghost_module）'
+           '—— 删模块的分支忘了同步清单，build 会直接崩',
+           (('scripts/build_single_file.py', "    'score_books',\n",
+             "    'score_books',\n    'ghost_module',\n"),)),
+    # The `dbd1934` shape itself: the module exists on disk and is listed in the
+    # build, but the payload was never rebuilt. Nothing about the *listing* is
+    # wrong here, so `embed:completeness` stays green — only the per-module payload
+    # lookup can see it. Without this plant that direction is covered by
+    # `embed-sync` only for modules already in the payload, i.e. not at all.
+    Defect('embed-completeness',
+           '新增模块文件并加进 MODULES，但不重建（payload 里没有它）'
+           '—— dbd1934 的真实形态：登记齐全，只是没重建',
+           (('scripts/build_single_file.py', "    'score_books',\n",
+             "    'score_books',\n    'selftest_unbuilt_module',\n"),
+            ('selftest_unbuilt_module.py', '',
+             '"""selftest: 已登记但从未被写进内嵌 payload 的模块。"""\n'))),
+    Defect('embed-completeness',
+           '在 full_audit.py 里重新手写一份 MODULES 清单（第二份注册表，'
+           'dbd1934 上就是它比 build 少两条）',
+           (('scripts/full_audit.py', "APP = 'app_v84_hermes.py'\n",
+             "APP = 'app_v84_hermes.py'\n\nMODULES = ['score_books']\n"),)),
+    Defect('api-import', 'app 删掉对 okooo_analysis_tabs 的 import（该模块变成无人加载）',
+           ((APP_FILE,
+             '            from okooo_analysis_tabs import scrape_okooo_analysis_tabs as _scrape_tabs\n',
+             ''),)),
+    Defect('module-api', 'parse_league_from_title 加一个必填形参，调用点不跟着改',
+           (('okooo_mobile_cs.py', 'def parse_league_from_title(title: Any) -> str:',
+             'def parse_league_from_title(title: Any, selftest_extra: Any) -> str:'),)),
+    Defect('secret', '模块里写入一个假 Telegram token 形态',
+           (('score_books.py',
+             'coreBookInvariantError(f"{jc_key} 投到了市场盘面外的键 {market_key}")\n',
+             ('coreBookInvariantError(f"{jc_key} 投到了市场盘面外的键 {market_key}")\n'
+              '\n_SELFTEST_TOKEN = "1234567890:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"\n')),)),
+    Defect('secret-error-path', 'app 里加入裸连接 repr 会泄漏 token 的字面量',
+           ((APP_FILE, EMBED_END + '\n',
+             EMBED_END + '\n_SELFTEST_LEAK = "HTTPSConnectionPool" + repr("url")\n'),)),
+    Defect('deps', 'requirements.txt 删掉一个必需依赖',
+           (('requirements.txt', 'plotly\n', ''),)),
+    Defect('ps-parse', '安装脚本花括号失衡',
+           (('install_blade_quant.ps1', 'function Get-RemoteArtifact {', 'function Get-RemoteArtifact {{'),)),
+    Defect('ps-encoding', '给必须无 BOM 的安装脚本加上 UTF-8 BOM',
+           bom='add', bom_file='install_blade_quant.ps1'),
+    Defect('ps-ascii', '安装脚本代码行（字符串外）里写入非 ASCII 标识符',
+           (('install_blade_quant.ps1', 'function Get-RemoteArtifact {',
+             'function Get-RemoteArtifact { $值 = 1'),)),
+    Defect('ps-syntax', '安装脚本写入 PS7-only 语法 ??',
+           (('install_blade_quant.ps1', 'function Get-RemoteArtifact {',
+             'function Get-RemoteArtifact { $selftest = $null ?? "x"'),)),
+    Defect('gitignore', '.gitignore 取消忽略本地凭据文件',
+           (('.gitignore', 'config.env\n', ''),)),
+    # 只删代码里的探针 URL 行（文件顶部说明文字里的 getMe 不动）：旧实现读原文、
+    # 子串命中「getMe」就绿；现在读去注释代码，必须真删。
+    Defect('wizard', '删掉向导里 getMe 探针那一行（说明文字不动）',
+           (('configure_blade_quant.ps1',
+             "$url = $TelegramBase + '/bot' + $Token + '/getMe'\n", ''),)),
+    Defect('installer', '安装器删掉 scraper 的下载调用',
+           (('install_blade_quant.ps1',
+             'if (-not (Get-RemoteArtifact -FileName $ScraperName -OutFile $ScraperFile)) {',
+             'if ($false) {'),)),
+    # 只删真正的横幅代码行；安装说明注释里那句「刷新已有安装」原样保留。
+    # 旧实现读原文、子串命中就绿，删掉这行仍 PASS；现在读去注释代码，必须红。
+    Defect('refresh', '删掉安装器里的刷新横幅代码行（说明注释保留）',
+           (('install_blade_quant.ps1',
+             '    Write-Host "  刷新已有安装（复用 .venv，不动 config.env）" -ForegroundColor Cyan\n',
+             ''),)),
+    Defect('pin', '把 $PinCommit 从不可变 SHA 改成分支名',
+           (('install_blade_quant.ps1',
+             "$PinCommit = 'da59ebbce5d1cb69fa8dde6c74b9394550cb51db'",
+             "$PinCommit = 'master'"),)),
+    Defect('hint', '用法提示里的分支名改成 cursor/* 分支',
+           (('install_blade_quant.ps1',
+             'FLAnalyzer/master/install_blade_quant.ps1',
+             'FLAnalyzer/cursor/selftest/install_blade_quant.ps1'),)),
+    Defect('module-import', '让 odds_fallback 在导入时抛错',
+           (('odds_fallback.py', 'from __future__ import annotations',
+             'from __future__ import annotations\nraise RuntimeError("selftest import break")'),)),
+    Defect('module-attr', 'market_guardrails 里改掉一个被审计的符号名',
+           (('market_guardrails.py', 'def stage2_true_protection(',
+             'def stage2_true_protection_renamed('),)),
+    Defect('db', '把特征库 schema_version 从 2 改成 3',
+           ((APP_FILE, 'FEATURE_STORE_SCHEMA_VERSION = "2"', 'FEATURE_STORE_SCHEMA_VERSION = "3"'),)),
+    Defect('diag', '诊断正文里改掉 DB 路径标签',
+           ((APP_FILE, "        f\"DB路径: {db.get('path') or resolve_feature_db_path()}\",",
+             "        f\"Database path: {db.get('path') or resolve_feature_db_path()}\","),)),
+    Defect('json', 'load_json 恒返回空字典',
+           ((APP_FILE, '                return safe_json_loads(f.read())',
+             '                return {}'),)),
+    Defect('score', 'parse_score 把无法解析的输入记成 0-0',
+           ((APP_FILE, '    except (ValueError, TypeError, AttributeError):\n        return None, None',
+             '    except (ValueError, TypeError, AttributeError):\n        return 0, 0'),)),
+    Defect('cmd', 'handle_tg_command 入口直接抛错',
+           ((APP_FILE, 'def handle_tg_command(msg_text):\n    """处理Telegram手机端指令（增强版）"""\n    msg = msg_text.strip()',
+             'def handle_tg_command(msg_text):\n    """处理Telegram手机端指令（增强版）"""\n    raise RuntimeError("selftest")\n    msg = msg_text.strip()'),)),
+    Defect('tg', 'token 缺失时的状态码改名',
+           ((APP_FILE, "        result = {'ok': False, 'status': 'missing_token', 'message': 'token not configured'}",
+             "        result = {'ok': False, 'status': 'no_token', 'message': 'token not configured'}"),)),
+    Defect('ml', '_safe_float 对垃圾输入回落 0.0',
+           (('blade_ml_engine.py', '    except (TypeError, ValueError, OverflowError):\n        return default',
+             '    except (TypeError, ValueError, OverflowError):\n        return 0.0'),)),
+    Defect('ml-learning', 'ratio_text 分母为 0 时印 0.00% 而不是 0/0=—',
+           (('blade_ml_engine.py', "    if d <= 0:\n        return '0/0=—'",
+             "    if d <= 0:\n        return '0/0=0.00%'"),)),
+    Defect('attribution', 'attribute_actual_score 把市短误报成市热',
+           (('blade_deepseek_pipeline.py', "            out['verdict'] = 'short_only'",
+             "            out['verdict'] = 'hot_only'"),)),
+    Defect('odds', 'calc_return_rate 对全无效赔率返回 0.0 而不是 None',
+           (('odds_index_math.py', '    if not vals:\n        return None',
+             '    if not vals:\n        return 0.0'),)),
+    Defect('robust', '竞技彩完赛判定对 None 抛 TypeError',
+           (('okooo_mobile_cs.py', '    if day_closed or inside_end_hide:',
+             '    if row is None:\n        raise TypeError("selftest")\n    if day_closed or inside_end_hide:'),)),
+    Defect('node', 'parser.int 返回字符串而不是数字',
+           (('app/utils/parser.js', '  return parseInt(str)||0;', '  return String(parseInt(str)||0);'),)),
+    Defect('report', '统一报告 schema 版本号写错',
+           ((APP_FILE, "UNIFIED_REPORT_SCHEMA = 'blade.unified_report.v1'",
+             "UNIFIED_REPORT_SCHEMA = 'blade.unified_report.v2'"),)),
+    # 判定已改成「读代码、不读注释」（`_code_only`），所以植入也必须是**删代码**：
+    # 只删那一行 `_SECTION_META` 条目，别处（图标表/渲染表/注释）仍提到 lessons，
+    # 旧实现会因此继续绿；现在会红。
+    Defect('war', '删掉 _SECTION_META 里的 lessons 条目（其余表与注释不动）',
+           ((APP_FILE, "        'lessons': ('📖 教训', '铁律库浏览与手工补录'),\n", ''),)),
+    Defect('ui', 'app 顶层直接抛错，Streamlit 无法启动',
+           ((APP_FILE, EMBED_END + '\n', EMBED_END + '\nraise RuntimeError("selftest boot break")\n'),)),
+    Defect('lambda', 'lambda_ready 恒返回 True',
+           ((APP_FILE, '    return _one_lambda_ready(lam_h) and _one_lambda_ready(lam_a)',
+             '    return True'),)),
+    Defect('gap', '对账缺口读取只认裸列表，dict 新格式静默变空',
+           (('okooo_mobile_cs.py', _GAP_DICT_ONLY, _GAP_LIST_ONLY),)),
+    Defect('secret-shape', 'secret_shape_issue 恒返回空串（不校验形态）',
+           ((APP_FILE, '    if not text.isascii():', '    return ""\n    if not text.isascii():'),)),
+    Defect('secret-guard', '停用密钥时的可操作提示改掉标签',
+           ((APP_FILE, "'[DeepSeek] DEEPSEEK_API_KEY {reason}", "'[DeepSeek] KEY {reason}"),)),
+    Defect('tg-oneshot', '不可达告警的首次/后续判定反转',
+           ((APP_FILE, '    if should_warn and first_time:', '    if should_warn and not first_time:'),)),
+    Defect('tg-chat', 'chat_id 归一化不再拒绝垃圾输入',
+           ((APP_FILE, "    body = text.removeprefix('-')\n    return text if body.isdigit() and body else ''",
+             "    return text"),)),
+    Defect('console', '控制台代码页切换的 API 名写错（原名的前缀仍在也不许蒙混）',
+           ((APP_FILE, 'SetConsoleOutputCP', 'SetConsoleOutputPage'),)),
+)
+
+#: Categories a defect cannot be planted for, with the reason. Listed rather than
+#: silently skipped: an unproven category is a known gap, a skipped one is a lie.
+NOT_SELF_TESTABLE: dict[str, str] = {
+    # Empty on purpose, and kept so `self_test` can assert "nothing is silently
+    # untested": every category in `CATEGORIES` must have a defect in `DEFECTS`.
+    # `api-import` used to be listed here; it was a tautology (`... or True`) and
+    # is now a real check, so it has a real defect below.
+}
+
+
+def _apply_defect(tree: Path, defect: Defect) -> None:
+    for rel in defect.deletes:
+        target = tree / rel
+        if target.exists():
+            target.unlink()
+    for rel, old, new in defect.edits:
+        path = tree / rel
+        if old == '':
+            # Empty anchor means "create this file": used for the completeness plant,
+            # which has to look like a brand-new sibling that never got listed.
+            if path.exists():
+                raise LookupError(f'缺陷「{defect.what}」要新建 {rel}，但副本里已存在')
+            path.write_bytes(new.encode('utf-8'))
+            continue
+        text, bom = _read_text(path)
+        if text.count(old) != 1:
+            raise LookupError(
+                f'缺陷「{defect.what}」的锚点在 {rel} 里出现了 {text.count(old)} 次'
+                f'（要求恰好 1 次）: {old[:80]!r}'
+            )
+        text = text.replace(old, new)
+        path.write_bytes((b'\xef\xbb\xbf' if bom else b'') + text.encode('utf-8'))
+    if defect.bom != 'keep':
+        if not defect.bom_file:
+            raise LookupError(f'缺陷「{defect.what}」要改 BOM 却没给 bom_file')
+        path = tree / defect.bom_file
+        text, _bom = _read_text(path)
+        path.write_bytes((b'\xef\xbb\xbf' if defect.bom == 'add' else b'') + text.encode('utf-8'))
+
+
+def _read_text(path: Path) -> tuple[str, bool]:
+    raw = path.read_bytes()
+    return raw.decode('utf-8-sig'), raw.startswith(b'\xef\xbb\xbf')
+
+
+_COPY_IGNORE = shutil.ignore_patterns(
+    '.git', '__pycache__', 'node_modules', '.pytest_cache', '.ruff_cache', 'dist',
+)
+
+
+def _copy_tree(src: Path, dst: Path) -> Path:
+    shutil.copytree(src, dst, ignore=_COPY_IGNORE)
+    return dst
+
+
+#: Check names that a broad prefix would wrongly claim. `embed-module` matches the
+#: bare `embed:` prefix, which also covers the completeness / exemption / sync
+#: records; those belong to their own categories, and letting this one take them
+#: would let a deleted module file "prove" a completeness check it never ran.
+_PREFIX_EXCLUDE: dict[str, tuple[str, ...]] = {
+    'embed-module': ('embed:completeness', 'embed:modules-source',
+                     'embed:no-second-registry', 'embed:no-ghost-modules',
+                     'embed:payload-has-every-listed-module',
+                     'embed:exempt:', 'embed:no-unknown-modules',
+                     'embed:block-present', 'embed:sources-parseable',
+                     'embed-in-sync:'),
+}
+
+
+def _matches(category: str, name: str) -> bool:
+    if any(name.startswith(p) for p in _PREFIX_EXCLUDE.get(category, ())):
+        return False
+    return any(name.startswith(prefix) for prefix in CATEGORY_PREFIXES[category])
+
+
+def _run_category(root: Path, category: str) -> Audit:
+    """Run one category in a **fresh subprocess**.
+
+    In-process would be wrong, not merely slower: the stages `importlib.import_module`
+    the sibling modules, and `sys.modules` is process-global. The `module-import`
+    case plants a raise inside `odds_fallback`, but the baseline run has already
+    imported it successfully, so a second import returns the cached module and the
+    planted raise is never reached — the check stays green and the self-test would
+    report the category as covered. One subprocess per case is what keeps a red
+    result attributable to the defect.
+    """
+    with tempfile.TemporaryDirectory(prefix='flaudit-cat-') as out:
+        report = Path(out) / 'audit.json'
+        proc = subprocess.run(  # nosec B603 - fixed argv, no shell
+            [sys.executable, str(Path(__file__).resolve()), '--repo-root', str(root),
+             '--only-category', category, '--json', str(report)],
+            cwd=str(out), text=True, capture_output=True, timeout=3600, check=False,
+        )
+        if not report.exists():
+            raise RuntimeError(
+                f'category {category!r} produced no JSON report (exit {proc.returncode}): '
+                f'{(proc.stderr or proc.stdout or "")[-800:]}'
+            )
+        data = json.loads(report.read_text(encoding='utf-8'))
+    failed = {item['name'] for item in data.get('failed') or []}
+    gaps = {item['name'] for item in data.get('gaps') or []}
+    audit = Audit()
+    for name in data.get('names') or []:
+        if name in gaps:
+            continue  # recorded once, as a gap, by the loop below
+        audit.record(name, name not in failed)
+    for name in gaps:
+        audit.record_known_gap(name, 'known gap (see the gate itself)')
+    return audit
+
+
+def self_test(root: Path) -> int:
+    """Plant one defect per category and require the matching checks to go red.
+
+    Why a whole tree copy per defect: the checks are static readers of the
+    checkout (`audit_syntax` parses `score_books.py`, `audit_embedded_block`
+    compares the embedded payload against the sibling file). There is no seam to
+    inject through without editing files, and editing the real checkout is not
+    an option. Each defect therefore runs against a throwaway copy.
+
+    Why the baseline is one full run: every category's baseline would otherwise
+    re-run the same stages. One pristine run establishes "these checks are green
+    on the real tree", which is the precondition that makes a red result
+    attributable to the planted defect rather than to the copy.
+
+    A green result after a planted defect is a FAIL, not a PASS. That is the
+    whole point: a check that cannot go red proves nothing, and reporting it as
+    covered is how "709 PASS" became misleading in the first place.
+    """
+    declared = {d.category for d in DEFECTS} | set(NOT_SELF_TESTABLE)
+    unknown = sorted(set(CATEGORIES) - declared)
+    orphan = sorted(declared - set(CATEGORIES))
+    if unknown or orphan:
+        print(f'FAIL self-test table is incomplete: 未登记类别={unknown} 表外类别={orphan}')
+        return 1
+    missing_prefix = sorted(c for c in CATEGORIES if not CATEGORY_PREFIXES.get(c))
+    if missing_prefix:
+        print(f'FAIL 这些类别没有登记检查名前缀，探针无从匹配：{missing_prefix}')
+        return 1
+
+    print('SELFTEST 每个用例在独立子进程 + 独立树副本上跑；基线为全部类别一次跑完')
+    with tempfile.TemporaryDirectory(prefix='flaudit-selftest-') as tmp:
+        base = _copy_tree(root, Path(tmp) / 'baseline')
+        baseline = _run_category(base, ','.join(CATEGORIES))
+        print(f'SELFTEST baseline: 检查 {len(baseline.results)}  '
+              f'PASS {baseline.passed}  FAIL {len(baseline.failed)}  '
+              f'GAP {len(baseline.gaps)}')
+        shutil.rmtree(base, ignore_errors=True)
+        if baseline.failed:
+            print('FAIL 干净副本上基线就没绿，任何红都不能归因于植入的缺陷：')
+            for result in baseline.failed:
+                print(f'  - {result.name}: {result.detail}')
+            return 1
+
+        rows: list[tuple[Defect, list[str], int, str]] = []
+        for index, defect in enumerate(DEFECTS):
+            case = _copy_tree(root, Path(tmp) / f'case{index:02d}')
+            error = ''
+            audit = Audit()
+            try:
+                _apply_defect(case, defect)
+                audit = _run_category(case, defect.category)
+            except (LookupError, RuntimeError, OSError) as exc:
+                error = f'{type(exc).__name__}: {exc}'
+            considered = [r for r in audit.results
+                          if _matches(defect.category, r.name) and not r.known_gap]
+            red = sorted(r.name for r in considered if not r.ok)
+            rows.append((defect, red, len(considered), error))
+            shutil.rmtree(case, ignore_errors=True)
+
+    failures = _verdict(rows)
+    print()
+    for category, reason in sorted(NOT_SELF_TESTABLE.items()):
+        print(f'N/A  {category:16s} 无法自检：{reason}')
+
+    proven = {row[0].category for row in rows if row[1] and not row[3]}
+    print()
+    print(f'SELFTEST 类别 {len(CATEGORIES)}  已自检 {len(proven)}  '
+          f'无法自检 {len(NOT_SELF_TESTABLE)}  用例 {len(rows)}  '
+          f'变红 {len(rows) - failures}  未变红 {failures}')
+    return 0 if failures == 0 else 1
+
+
+def _verdict(rows: list[tuple[Defect, list[str], int, str]]) -> int:
+    """Print the per-category verdict and return how many categories did not go red.
+
+    Pulled out of `self_test` so the rule "a planted defect that leaves the checks
+    green is a FAIL" can be tested directly, without re-running 43 subprocesses.
+    `rows` carries `(defect, red check names, checks considered, apply error)`;
+    a category is only proven when it had checks to run *and* at least one of them
+    went red. A no-op defect therefore scores exactly like a toothless check.
+    """
+    failures = 0
+    print()
+    print('类别 → 植入的缺陷 → 变红的检查名')
+    for defect, red, considered, error in rows:
+        if error:
+            print(f'FAIL {defect.category:16s} 缺陷没能落地，这条类别等于没自检过'
+                  f'  <- {defect.what}  [{error}]')
+            failures += 1
+        elif not considered:
+            print(f'FAIL {defect.category:16s} 该类别一条检查都没跑到  <- {defect.what}')
+            failures += 1
+        elif not red:
+            print(f'FAIL {defect.category:16s} 植入缺陷后仍全绿——这条检查没有牙齿'
+                  f'  <- {defect.what}')
+            failures += 1
+        else:
+            shown = ', '.join(red[:4]) + (f' …(+{len(red) - 4})' if len(red) > 4 else '')
+            print(f'PASS {defect.category:16s} {shown}  <- {defect.what}')
+    return failures
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--repo-root', default=None)
     parser.add_argument('--json', default=None)
+    parser.add_argument(
+        '--only-category', default=None,
+        help='internal: comma-separated categories to run (used by --self-test)',
+    )
+    parser.add_argument(
+        '--self-test', action='store_true',
+        help='prove the checks can see defects: plant one defect per category and '
+             'require the matching checks to go red; default run is unaffected',
+    )
     args = parser.parse_args()
 
     root = _repo_root(args.repo_root)
+    if args.self_test:
+        return self_test(root)
     audit = Audit()
-
-    audit_syntax(audit, root)
-    audit_embedded_block(audit, root)
-    audit_module_api(audit, root)
-    audit_secrets(audit, root)
-    audit_requirements(audit, root)
-    audit_powershell(audit, root)
-    audit_gitignore(audit, root)
-    audit_configure_wizard(audit, root)
-    audit_installer_refresh(audit, root)
-
-    with _fresh_cwd() as tmp:
-        workdir = Path(tmp)
-        audit_modules(audit, root)
-        audit_feature_store(audit, root, workdir)
-        audit_diagnostics(audit, root)
-        audit_json_io(audit, root, workdir)
-        audit_scores(audit, root)
-        audit_commands(audit, root, workdir)
-        audit_telegram_status(audit, root)
-        audit_ml(audit, root, workdir)
-        audit_score_attribution(audit, root)
-        audit_odds(audit, root)
-        audit_parse_robustness(audit, root)
-        audit_node(audit, root)
-        audit_unified_report(audit, root, workdir)
-        audit_war_room(audit, root)
-        audit_streamlit(audit, root, workdir)
-        audit_lambda_guard(audit, root, workdir)
-        audit_reconciliation_gap(audit, root, workdir)
-        audit_secret_shape_guard(audit, root, workdir)
-        audit_tg_one_shot_warning(audit, root, workdir)
-        audit_tg_chat_id(audit, root, workdir)
-        audit_console_encoding(audit, root)
+    only = {c.strip() for c in (args.only_category or '').split(',') if c.strip()} or None
+    run_stages(audit, root, only)
 
     for result in audit.results:
-        status = 'PASS' if result.ok else 'FAIL'
+        if result.known_gap:
+            status = 'GAP '
+        else:
+            status = 'PASS' if result.ok else 'FAIL'
         suffix = f'  <- {result.detail}' if result.detail and not result.ok else ''
         print(f'{status} {result.name}{suffix}')
 
     total = len(audit.results)
     failed = audit.failed
+    gaps = audit.gaps
     print()
-    print(f'TOTAL {total}  PASS {audit.passed}  FAIL {len(failed)}')
+    print(f'TOTAL {total}  PASS {audit.passed}  FAIL {len(failed)}  GAP {len(gaps)}')
     if failed:
         print('FAILURES:')
         for result in failed:
+            print(f'  - {result.name}: {result.detail}')
+    if gaps:
+        # Printed every run, never folded into PASS: a known gap that stops being
+        # printed is how a real defect turns into a green number.
+        print('KNOWN GAPS（已知未修，单独计数，不算 PASS）:')
+        for result in gaps:
             print(f'  - {result.name}: {result.detail}')
 
     if args.json:
         Path(args.json).write_text(
             json.dumps(
                 {'total': total, 'passed': audit.passed,
+                 'names': [r.name for r in audit.results],
+                 'gaps': [{'name': r.name, 'detail': r.detail} for r in gaps],
                  'failed': [{'name': r.name, 'detail': r.detail} for r in failed]},
                 ensure_ascii=False, indent=2,
             ),

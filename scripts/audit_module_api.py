@@ -38,10 +38,7 @@ MODULES = [
     'number_text',
     'api_football_fixtures',
     'fixture_id_map',
-    'critical_matrix_engine',
-    'market_heat_shortfall',
     'okooo_api_sniffer',
-    'okooo_sniffed_parser',
     'zero_sum_score',
 
 ]

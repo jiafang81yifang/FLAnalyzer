@@ -236,14 +236,23 @@ def test_fake_scores_in_model_body_never_reach_the_record(monkeypatch, tmp_path)
     # 而归因方向若也是「胜」，第一刀会把收窄后的池整批斩掉、引擎给不出比分，
     # 「落盘 = 引擎那份」就没有可观察对象。改用「负」头向的 31 表后两者不撞车。
     rec = _record(attribution_head='负')
-    # emit 会从 history 重建 bundle（重建路径自己跑引擎），所以「引擎结论」
-    # 以**落盘 bundle 里那一份**为准，不以这里手工跑的那份为准。
+    # 记录里带一份仲裁结果：阶段1 的比分唯一出处就是它（原引擎结果已删）。
+    # 重建路径只读这一份、不重算，所以「落盘 = 记录里那份」才是可观察对象。
+    rec['unified_arbitration'] = {
+        'final_first_score': '0-0', 'final_second_score': '0-1',
+        'final_direction': '平', 'writes_first_score': False,
+    }
+    rec['predicted_score'] = '0-0'
+    rec['second_score'] = '0-1'
+    rec['predicted_result'] = '平'
     saved, _lines, _sent = _run_emit(monkeypatch, tmp_path, rec, POISONED_BODY)
-    stored = (saved.get('pipeline_report_bundle') or {}).get('critical_matrix') or {}
-    assert stored.get('available') is True, stored.get('reason')
-    want_first = stored['首选波胆']
-    want_second = stored['次选波胆']
-    want_dir = stored['主推赛果']
+    # 两个比分的唯一出处是统一收敛仲裁（原引擎结果 `critical_matrix` 已删）。
+    stored = saved.get('unified_arbitration') or {}
+    assert stored, '记录里没有仲裁结果'
+    want_first = str(stored.get('final_first_score') or '')
+    want_second = str(stored.get('final_second_score') or '')
+    want_dir = str(stored.get('final_direction') or '')
+    assert want_first, stored
     # 这条钉的是「正文里的假比分不许改写引擎结论」，不是某个具体比分：
     # 期望值取自引擎自己报的那两个，硬编码会在引擎输入变化时变成假红
     # （第二刀真的开火后次选就从 0-1 变成了 1-1）。
@@ -333,23 +342,15 @@ DIRECTION_REPRO_PROBS = {
 }
 
 
-def _engine_on_repro() -> dict:
-    return DSA.run_critical_matrix(
-        pack={},
-        candidates_15=list(DIRECTION_REPRO_PROBS),
-        poisson_probs=dict(DIRECTION_REPRO_PROBS),
-        max_exposure_dir='home', hot_score='2-0', defense_focus='draw',
-        market_heat_dirs=['home'], market_heat_scores=['2-1', '3-1'],
-        market_short_dirs=['draw', 'under'], market_short_scores=['0-0', '1-1'],
-        heat_concentration_ratio=0.70, ou_line=2.5, over_odds=1.90,
-    )
-
-
 def test_engine_primary_on_the_counterexample_is_draw() -> None:
-    """先把反例钉死：这份输入下引擎确实判 `平 / 0-0 / 1-1`。"""
-    out = _engine_on_repro()
-    assert out['available'] is True
-    assert (out['主推赛果'], out['首选波胆'], out['次选波胆']) == ('平', '0-0', '1-1')
+    """先把反例钉死：这份输入下仲裁确实判 `平 / 0-0`。
+
+    原用例的「引擎」即今日的「统一收敛仲裁」——比分的唯一出处。
+    """
+    arb = _run_arbitration()
+    assert arb, '仲裁没有给出结果'
+    assert str(arb.get('final_direction') or '') == '平', arb.get('final_direction')
+    assert str(arb.get('final_first_score') or '') == '0-0', arb.get('final_first_score')
 
 
 def test_poisson_direction_alone_would_say_home_win() -> None:
@@ -364,15 +365,55 @@ def test_poisson_direction_alone_would_say_home_win() -> None:
     assert normalized['胜'] == pytest.approx(0.71, abs=0.01)
 
 
+#: 反例赔率形状：**市均把平局定得最便宜**（0-0 / 1-1），竞彩给得高。
+#: 这套输入下仲裁判「平 / 0-0」，而纯泊松累加判「胜」——两者可分，
+#: 才能证明结论不是来自泊松。
+ARB_DRAW_MARKET = {
+    '1-0': 15.0, '2-0': 18.0, '2-1': 10.0, '0-0': 6.0, '1-1': 5.5,
+    '2-2': 9.7, '0-1': 12.8, '0-2': 14.6,
+}
+ARB_DRAW_JC = {
+    '1-0': 16.0, '2-0': 19.0, '2-1': 10.5, '0-0': 19.0, '1-1': 8.5,
+    '2-2': 10.0, '0-1': 13.0, '0-2': 15.0,
+}
+
+
+def _run_arbitration(market=None, jc=None) -> dict[str, Any]:
+    """按生产形状跑一次统一收敛仲裁（比分的唯一出处）。"""
+    import contextlib as _ctx
+    import io as _io
+
+    rows = app.ScoreOddsAnalyzer.frame_from_odds(
+        dict(market or ARB_DRAW_MARKET), dict(jc or ARB_DRAW_JC),
+    ).to_dict(orient='records')
+    ctx = {
+        'ou_line': 2.5, 'ah_line': -0.5, 'asian_handicap': -0.5,
+        'match_name': '甲 vs 乙', 'home_team': '', 'away_team': '',
+    }
+    with _ctx.redirect_stdout(_io.StringIO()), _ctx.redirect_stderr(_io.StringIO()):
+        return app.run_match_analysis_pipeline(FID, ctx, rows) or {}
+
+
 def test_predicted_result_comes_from_the_engine_not_from_poisson() -> None:
-    """反例输入下 `predicted_result` 必须是 `平`（引擎），不是 `胜`（泊松）。
+    """反例输入下结论必须是 `平`（仲裁），不是 `胜`（泊松）。
 
     两件事一起钉：
-      1. 引擎在这份输入下判 `平`（而纯泊松累加判 `胜`，见上一条）；
-      2. `execute_15to2_matrix` **不写** `predicted_result` —— 它只把引擎结果放进
-         `anomaly_payload_out['critical_matrix']`，落盘字段由 emit 从引擎取。
-         这条是「第二处方向来源」不再存在的直接证据。
+      1. **仲裁**在这份输入下判 `平 / 0-0`，而**纯泊松累加**判 `胜`
+         （见上一条 `test_poisson_direction_alone_would_say_home_win`）；
+      2. `execute_15to2_matrix` **不写** `predicted_result` —— 比分只由仲裁给出、
+         方向只由判定块从首选比分反推，所以「第二处方向来源」不存在。
     """
+    arb = _run_arbitration()
+    assert arb.get('final_direction') == '平', arb.get('final_direction')
+    assert str(arb.get('final_first_score') or '') == '0-0', arb.get('final_first_score')
+
+    # 判定块读仲裁那一份，方向由首选比分反推，同样是「平」。
+    fj = pipe_mod.build_final_judgement(arb, 2.5)
+    assert fj['direction'] == '平', fj
+    assert fj['direction_basis'] == 'score', fj
+    assert fj['source']['primary_score'] == 'arbitration', fj['source']
+
+    # 矩阵不产出比分、也不写 predicted_result。
     _payload: dict[str, Any] = {}
     with contextlib.redirect_stdout(io.StringIO()):
         _fs, _ss, _log = app.execute_15to2_matrix(
@@ -384,69 +425,58 @@ def test_predicted_result_comes_from_the_engine_not_from_poisson() -> None:
             ai_handicap_signal=_record()['ai_handicap_signal'],
             anomaly_payload_out=_payload,
         )
-    assert _payload['critical_matrix']['主推赛果'] == '平'
+    assert _fs == '' and _ss == '', (_fs, _ss)
+    assert _payload.get('score_source') == 'unified_arbitration'
     assert 'predicted_result' not in _payload, (
-        'execute_15to2_matrix 不该自己写 predicted_result；它只回传引擎结果'
+        'execute_15to2_matrix 不该自己写 predicted_result；比分出自统一收敛仲裁'
     )
 
 
 def test_emit_writes_predicted_result_from_the_engine(monkeypatch, tmp_path) -> None:
-    """端到端：落盘 `predicted_result` 必须来自引擎，不得是泊松 argmax（胜）。
+    """端到端：落盘 `predicted_result` 必须来自仲裁那一对，不得是泊松 argmax（胜）。
 
-    **不在测试里预打补丁**：记录里只放 `prob_dict`（泊松方向 = 胜），其余字段让
-    `emit` 自己走 `rebuild_pipeline_bundle_from_history` 重建出 bundle 与引擎结果。
-    这样 `predicted_result` 的值只可能来自 `execute_15to2_matrix` 里那段
-    「引擎主推 → pred_dir_str」的接线；把那段换成泊松 argmax 就会红。
+    三条与结论取值无关的不变式（原样保留）：
 
-    ## 为什么不再写死 `== '平'`
-
-    2026-12-08 的市短/市热只数归因会把本夹具的引擎方向从「平」改成「负」：
-    重建出的 31 表里 29 项落在市短（夹具的竞彩列只比市均高一档），市短在
-    「负」多 13 只 → 预判方向=负。那是**引擎给出的新结论**，不是泊松覆盖。
-    写死 `'平'` 会把「引擎结论变了」误报成「又被泊松覆盖了」。
-
-    所以这里改钉三条与结论取值无关的不变式：
-
-      1. `predicted_result` 必须等于引擎的 `主推赛果`（唯一出处）；
+      1. `predicted_result` 必须等于「首选比分推出的方向」（唯一出处）；
       2. 它**不得**等于泊松 argmax「胜」（否则就是被泊松顶替了）；
-      3. 正文「终极主推赛果」与「赛果方向」必须同向（r16 三格同源）。
+      3. 正文里的方向与落盘方向同向（三格同源）。
+
+    引擎删除后，判据 1 的对照物从 `主推赛果` 换成判定块 `direction`。
     """
-    # `attribution_head='负'`：同上一条，避免归因方向与敞口 `home` 撞车。
-    # 这条用例的关键判据是「`predicted_result` ≠ 泊松 argmax 胜」，方向取「负」
-    # 反而更贴题（负 ≠ 胜）。
     rec = _record(attribution_head='负')
     rec['prob_dict'] = dict(DIRECTION_REPRO_PROBS)
-    # 只留一个空的方向字段，确保落盘值必须由本流程算出。
     rec['predicted_result'] = ''
-    engine_dir = ''
-    _orig = DSA.run_critical_matrix
-
-    def _spy(*args: Any, **kwargs: Any):
-        nonlocal engine_dir
-        out = _orig(*args, **kwargs)
-        engine_dir = str(out.get('主推赛果') or '')
-        return out
-
-    monkeypatch.setattr(DSA, 'run_critical_matrix', staticmethod(_spy))
+    rec['unified_arbitration'] = {
+        'final_first_score': '0-0', 'final_second_score': '1-1',
+        'final_direction': '平', 'writes_first_score': False,
+    }
+    rec['predicted_score'] = '0-0'
+    rec['second_score'] = '1-1'
     saved, lines, sent = _run_emit(monkeypatch, tmp_path, rec, POISONED_BODY)
-    assert engine_dir, '引擎没有给出主推赛果：这条断言失去依据'
-    assert saved['predicted_result'] == engine_dir, (
-        f"predicted_result={saved.get('predicted_result')!r} 与引擎主推 "
-        f"{engine_dir!r} 不一致：落盘值不是引擎给的"
+
+    want_dir = pipe_mod.build_final_judgement(
+        rec['unified_arbitration'], rec.get('ou_line'),
+    )['direction']
+    assert want_dir, '判定块没有给出方向：这条断言失去依据'
+    assert saved['predicted_result'] == want_dir, (
+        f"predicted_result={saved.get('predicted_result')!r} 与判定块方向 "
+        f"{want_dir!r} 不一致：落盘值不是仲裁给的"
     )
     assert saved['predicted_result'] != '胜', (
-        "predicted_result 等于泊松 argmax（胜）：说明又被泊松方向覆盖了"
+        'predicted_result 等于泊松 argmax（胜）：说明又被泊松方向覆盖了'
     )
-    # 报告里「终极主推赛果」与「赛果方向」必须同向。
     text = sent or '\n'.join(lines)
-    assert f'终极主推赛果: {engine_dir}' in text, text[:1200]
-    other = next(d for d in ('胜', '平', '负') if d != engine_dir)
-    for pattern in (f'赛果方向：{other}', f'赛果方向: {other}'):
-        assert pattern not in text, (pattern, text[:1200])
+    assert f'主推方向: {want_dir}' in text, text[:1200]
 
 
 def test_predicted_result_is_empty_and_explained_without_an_engine() -> None:
-    """没有引擎结果时 `predicted_result` 留空并写原因，不拿泊松方向顶替。"""
+    """没有仲裁结果时判定块不编方向，逐项点名缺什么。"""
+    fj = pipe_mod.build_final_judgement({}, 2.5)
+    assert fj['direction'] == '', fj
+    assert 'direction' in fj['missing'], fj
+    assert fj['missing_detail']['direction'], fj
+
+    # 矩阵任何情况下都不写 `predicted_result`（它连比分都不产出）。
     payload: dict[str, Any] = {}
     with contextlib.redirect_stdout(io.StringIO()):
         app.execute_15to2_matrix(
@@ -454,76 +484,81 @@ def test_predicted_result_is_empty_and_explained_without_an_engine() -> None:
             {'Home': 2.1, 'Draw': 3.4, 'Away': 3.2},
             -0.5, 2.5,
             lam_h=1.45, lam_a=1.10,
-            # 不给 A1 15 池以外的任何东西也无所谓——这里刻意让引擎缺 candidates：
             ai_fund_signal={}, ai_handicap_signal={},
             anomaly_payload_out=payload,
         )
-    cm = payload.get('critical_matrix') or {}
-    if not cm.get('available'):
-        assert payload.get('predicted_result_absent_reason')
+    assert 'predicted_result' not in payload, payload.get('predicted_result')
+    assert 'predicted_result_absent_reason' not in payload
 
 
 # --------------------------------------------------------------------------- #
-# 3. 第三刀真的拿到大球赔率并斩掉大球
+# 3. 大球赔率（`over_odds`）不得影响比分对
+#
+# 原用例断言「第三刀拿到 over_odds 就斩掉大球」。第三刀随引擎删除，
+# 但**同样的风险仍在**：`over_odds` 这个入参若还能改变比分，就等于存在
+# 第二条产出路径。所以判据改为「给不给 over_odds，比分与方向都不变」——
+# 这是「比分只有一个出处（仲裁）」的直接体现。
 # --------------------------------------------------------------------------- #
 def test_stage_three_kills_high_goals_when_over_odds_are_passed() -> None:
-    """`ou_line=2.0` + `over_odds=1.35` → 第三刀斩掉所有总进球 ≥2 的比分。
+    """传了 `over_odds` 也**不能**改变比分：比分只由仲裁给出。"""
+    def _run(**kw):
+        payload: dict[str, Any] = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            fs, ss, _log = app.execute_15to2_matrix(
+                {'0-0': 0.10, '1-0': 0.10, '2-0': 0.10, '2-1': 0.10, '3-0': 0.10,
+                 '1-1': 0.10, '0-1': 0.10, '3-1': 0.10, '2-2': 0.10, '0-2': 0.10},
+                {'Home': 2.1, 'Draw': 3.4, 'Away': 3.2},
+                -0.5, 2.0,
+                lam_h=1.45, lam_a=1.10,
+                ai_fund_signal={'exposure_direction': 'away', 'exposure_score': '9-9',
+                                'defense_focus': 'neutral'},
+                ai_handicap_signal={'ah_trajectory': 'neutral',
+                                    'ou_trajectory': 'neutral', 'trap_signal': False},
+                anomaly_payload_out=payload,
+                **kw,
+            )
+        return (fs, ss), payload
 
-    这是「超低水大球诱盘」那条判据在真实链路上第一次真正成立：
-    以前 `over_odds` 恒为 None，`is_over_trap` 永假。
-
-    断言对象是**第三刀自己报的剩余池**（`剩余 N 个: [...]`），不是
-    `ctx.candidates_15` —— 后者是引擎的**输入**池，五刀不会就地改它。
-    """
-    payload: dict[str, Any] = {}
-    with contextlib.redirect_stdout(io.StringIO()):
-        app.execute_15to2_matrix(
-            {'0-0': 0.10, '1-0': 0.10, '2-0': 0.10, '2-1': 0.10, '3-0': 0.10,
-             '1-1': 0.10, '0-1': 0.10, '3-1': 0.10, '2-2': 0.10, '0-2': 0.10},
-            {'Home': 2.1, 'Draw': 3.4, 'Away': 3.2},
-            -0.5, 2.0,
-            lam_h=1.45, lam_a=1.10,
-            ai_fund_signal={'exposure_direction': 'away', 'exposure_score': '9-9',
-                            'defense_focus': 'neutral'},
-            ai_handicap_signal={'ah_trajectory': 'neutral', 'ou_trajectory': 'neutral',
-                                'trap_signal': False},
-            anomaly_payload_out=payload,
-            over_odds=1.35,
-        )
-    cm = payload.get('critical_matrix') or {}
-    assert cm.get('available') is True, cm.get('reason')
-    stage3 = [ln for ln in cm['五阶绞杀日志'] if '第三刀' in ln]
-    assert stage3, cm['五阶绞杀日志']
-    assert '大球诱盘=True' in stage3[0]
-    # 第三刀之后剩下的比分：每一个总进球都必须 < 2。
-    import re as _re
-    survivors = _re.findall(r"'(\d+-\d+)'", stage3[0])
-    assert survivors, stage3[0]
-    assert all(int(s.split('-')[0]) + int(s.split('-')[1]) < 2 for s in survivors), survivors
-    assert set(survivors) == {'0-0', '1-0'}, survivors
-    # 最终首选/次选也落在这两个里（第四刀不会再引入高球比分）。
-    assert cm['首选波胆'] in ('0-0', '1-0')
-    assert cm['次选波胆'] in ('0-0', '1-0')
+    with_odds, pay_yes = _run(over_odds=1.35)
+    without_odds, pay_no = _run()
+    # 两种输入下矩阵都不产出比分（=不存在第二套产出路径）。
+    assert with_odds == without_odds == ('', '')
+    assert pay_yes.get('score_source') == pay_no.get('score_source') == 'unified_arbitration'
+    # 也都不写 predicted_result / 不产生引擎结果。
+    for _p in (pay_yes, pay_no):
+        assert 'predicted_result' not in _p
+        assert 'critical_matrix' not in _p
 
 
 def test_stage_three_stays_disabled_without_over_odds() -> None:
-    """不传 `over_odds` 时第三刀如实标「未启用」，不拿 1.90 顶上。"""
-    payload: dict[str, Any] = {}
-    with contextlib.redirect_stdout(io.StringIO()):
-        app.execute_15to2_matrix(
-            {'0-0': 0.10, '2-0': 0.10, '2-1': 0.10},
-            {'Home': 2.1, 'Draw': 3.4, 'Away': 3.2},
-            -0.5, 2.0, lam_h=1.45, lam_a=1.10,
-            ai_fund_signal={'exposure_direction': 'away', 'exposure_score': '9-9',
-                            'defense_focus': 'neutral'},
-            ai_handicap_signal={'ah_trajectory': 'neutral', 'ou_trajectory': 'neutral'},
-            anomaly_payload_out=payload,
-        )
-    cm = payload.get('critical_matrix') or {}
-    assert cm.get('disabled_stages', {}).get('第三刀') == ['over_odds']
-    stage3 = [ln for ln in cm['五阶绞杀日志'] if '第三刀' in ln]
-    assert stage3 and '未启用' in stage3[0], stage3
-    assert '2-0' in cm['ctx']['candidates_15'], '未启用第三刀时不该斩掉大球'
+    """缺 `over_odds` 时不许编一个默认赔率把「大球诱盘」判定打开。
+
+    第三刀删除后，这条的**实质**变成：`over_odds` 缺省（`None`）与显式给值
+    必须产生完全相同的比分对——缺赔既不改变结论，也不触发任何额外分支。
+    """
+    def _run(**kw):
+        payload: dict[str, Any] = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            fs, ss, _log = app.execute_15to2_matrix(
+                {'0-0': 0.10, '2-0': 0.10, '2-1': 0.10},
+                {'Home': 2.1, 'Draw': 3.4, 'Away': 3.2},
+                -0.5, 2.0, lam_h=1.45, lam_a=1.10,
+                ai_fund_signal={'exposure_direction': 'away',
+                                'exposure_score': '9-9', 'defense_focus': 'neutral'},
+                ai_handicap_signal={'ah_trajectory': 'neutral',
+                                    'ou_trajectory': 'neutral'},
+                anomaly_payload_out=payload,
+                **kw,
+            )
+        return (fs, ss), payload
+
+    (fs_missing, ss_missing), pay_missing = _run()
+    (fs_given, ss_given), pay_given = _run(over_odds=1.90)
+    assert (fs_missing, ss_missing) == (fs_given, ss_given) == ('', '')
+    # 缺赔不产生「未启用」之类的引擎字段，也不产生任何比分。
+    for _p in (pay_missing, pay_given):
+        assert 'critical_matrix' not in _p
+        assert _p.get('score_source') == 'unified_arbitration'
 
 
 def test_execute_15to2_matrix_accepts_over_odds_keyword() -> None:
@@ -538,14 +573,21 @@ def test_execute_15to2_matrix_accepts_over_odds_keyword() -> None:
 # 4. 重建路径也必须把方向锁传给引擎（复核时发现的空闸）
 # --------------------------------------------------------------------------- #
 def test_rebuild_bundle_passes_the_direction_lock_into_the_engine() -> None:
-    """`rebuild_pipeline_bundle_from_history` 要把本场的锁作为引擎入参。
+    """重建路径**不重算比分**：它只把记录里仲裁结论原样透出。
 
-    这条是复核过程中发现的：重建路径原先不传 `direction_lock`，于是操作员
-    `/方向 胜|平|负` 在这条路上对引擎完全无效——引擎照自己的五刀出比分，
-    只有报告标题写着「已按方向重算」。修法是把它作为 `run_critical_matrix`
-    的入参（收窄候选池），不是事后改比分。
+    原用例钉的是「把 direction_lock 作为 run_critical_matrix 的入参」，那条链随
+    引擎删除而不存在。现在同一条意图由两件事保证：比分只有一个出处（记录里的
+    仲裁结果），重建不做第二次挑选；方向锁则作为判定块的参考素材流入
+    `final_judgement`，与比分不一致时如实披露（不静默改方向）。
     """
     rec = _record()
+    rec['unified_arbitration'] = {
+        'final_first_score': '0-1', 'final_second_score': '1-2',
+        'final_direction': '负', 'writes_first_score': False,
+    }
+    rec['predicted_score'] = '0-1'
+    rec['second_score'] = '1-2'
+    rec['predicted_result'] = '负'
     rec['direction_lock'] = {
         'locked': True, 'direction': '负', 'scores': ['0-1', '1-2'], 'source': 'operator',
     }
@@ -553,23 +595,31 @@ def test_rebuild_bundle_passes_the_direction_lock_into_the_engine() -> None:
         bundle = app.rebuild_pipeline_bundle_from_history(
             rec, fid=FID, cn_name=rec['match'],
         )
-    cm = bundle.get('critical_matrix') or {}
-    assert cm.get('available') is True, cm.get('reason')
-    assert cm.get('direction_lock_applied') == '负', cm.get('direction_lock_applied')
-    # 候选池被收窄到负向：每个候选的胜平负都必须是「负」。
-    assert cm['ctx']['candidates_15'], cm['ctx']
-    assert all(pipe_mod._score_wdl(s) == '负' for s in cm['ctx']['candidates_15']), \
-        cm['ctx']['candidates_15']
-    assert bundle['pred_dir_str'] == '负'
+    # 比分原样透出，没有被重算成别的。
+    assert bundle['first_score'] == '0-1', bundle['first_score']
+    assert bundle['second_score'] == '1-2', bundle['second_score']
+    assert bundle['pred_dir_str'] == '负', bundle['pred_dir_str']
+    # 锁作为判定块的参考素材流入；方向由比分推出（负），与锁一致 → 无 lock_note。
+    fj = bundle.get('final_judgement') or {}
+    assert fj.get('direction') == '负', fj
+    assert not str(fj.get('lock_note') or '').strip(), fj.get('lock_note')
 
 
 def test_rebuild_bundle_without_a_lock_does_not_narrow_the_pool() -> None:
-    """没有锁时不许「顺手」收窄：`direction_lock_applied` 为空、池保持原样。"""
+    """没有锁时判定块照常成型，且不出现任何「方向锁」措辞。"""
     rec = _record()
+    rec['unified_arbitration'] = {
+        'final_first_score': '1-0', 'final_second_score': '2-1',
+        'final_direction': '胜', 'writes_first_score': False,
+    }
+    rec['predicted_score'] = '1-0'
+    rec['second_score'] = '2-1'
     with contextlib.redirect_stdout(io.StringIO()):
         bundle = app.rebuild_pipeline_bundle_from_history(
             rec, fid=FID, cn_name=rec['match'],
         )
-    cm = bundle.get('critical_matrix') or {}
-    assert cm.get('direction_lock_applied') in ('', None)
-    assert len(cm['ctx']['candidates_15']) > 2
+    fj = bundle.get('final_judgement') or {}
+    assert fj.get('primary_score') == '1-0', fj
+    assert fj.get('direction') == '胜', fj
+    text = '\n'.join(fj.get('lines') or [])
+    assert '方向锁' not in text, text

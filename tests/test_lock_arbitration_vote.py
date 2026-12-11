@@ -376,140 +376,14 @@ def test_an_off_direction_score_is_dropped_when_the_lock_has_no_spare() -> None:
     assert DA.snap_score_pair('1-0', '1-1', lock) == ('1-1', '')
 
 
-def test_the_engine_pair_is_not_shrunk_by_a_narrow_lock_list() -> None:
-    """端到端：锁负 + 清单只有 `0-1` + 池里还有 `0-2` → 引擎首选 `0-2` 不被改小。
-
-    修复前 `snap_score_pair('1-0','0-1', 锁负/scores=['0-1','0-2'])` 这类**相邻
-    一对**会被压成单个（异向那位先吃掉备用，同向那位随后被去重），于是判定块
-    回落仲裁时，报告里的一对候选会少一个。这里对引擎的真实产出跑一遍吸附，
-    钉住「引擎那一对不再被改小」。
-    """
-    lock = _payload('负', ['0-1'])
-    probs = {'0-1': 0.05, '0-2': 0.20, '1-2': 0.12}
-    with contextlib.redirect_stdout(io.StringIO()):
-        out = DA.run_critical_matrix(
-            pack={}, candidates_15=['0-1', '0-2', '1-2'], poisson_probs=probs,
-            max_exposure_dir='home', hot_score='9-9', defense_focus='away',
-            market_heat_dirs=[], market_heat_scores=[],
-            market_short_dirs=[], market_short_scores=[],
-            ou_line=2.5, over_odds=1.90, direction_lock=lock,
-        )
-    assert out['direction_lock_applied'] == '负', out['direction_lock_applied']
-    assert out['首选波胆'] == '0-2', out['完整推演排序'][:3]
-    snapped = DA.snap_score_pair(out['首选波胆'], out['次选波胆'], lock)
-    assert snapped[0] == '0-2', (
-        f"引擎首选 {out['首选波胆']!r} 是负向、在锁的方向内，"
-        f'却被锁内清单改成了 {snapped[0]!r}'
-    )
-    assert snapped == ('0-2', '0-1'), snapped
-
-
 # --------------------------------------------------------------------------- #
 # 缺陷 3：锁读不出来 ≠ 本场没锁
 # --------------------------------------------------------------------------- #
-def _run(payload=None) -> dict:
-    kwargs = dict(
-        pack={}, candidates_15=['0-1', '1-0'],
-        poisson_probs={'0-1': 0.10, '1-0': 0.12},
-        max_exposure_dir='home', hot_score='9-9', defense_focus='away',
-        market_heat_dirs=[], market_heat_scores=[],
-        market_short_dirs=[], market_short_scores=[],
-        ou_line=2.5, over_odds=1.90,
-    )
-    if payload is not None:
-        kwargs['direction_lock'] = payload
-    with contextlib.redirect_stdout(io.StringIO()):
-        return DA.run_critical_matrix(**kwargs)
-
-
-def _report(result: dict) -> str:
-    with contextlib.redirect_stdout(io.StringIO()):
-        return '\n'.join(DA.format_critical_matrix_tg_lines(result, home='甲', away='乙'))
-
-
-@pytest.mark.parametrize(('payload', 'reason'), [
-    ({'direction_lock': {'locked': True, 'direction': 'away'}}, 'direction_not_wdl:away'),
-    ({'direction_lock': {'locked': True, 'direction': ''}}, 'direction_not_wdl:empty'),
-    ({'direction_lock': {'locked': False}}, 'no_lock_in_payload'),
-    ({'wdl_discrete_vector': {}}, 'no_lock_in_payload'),
-])
-def test_an_unreadable_lock_leaves_a_reason_code(payload: dict, reason: str) -> None:
-    """四个 reason 原样留在 `direction_lock_unreadable` 里（字面量是既有契约）。"""
-    out = _run(payload)
-    assert out['direction_lock_applied'] in ('', None), out['direction_lock_applied']
-    assert out['direction_lock_unreadable'] == reason, out['direction_lock_unreadable']
-
-
-def test_a_payload_with_no_lock_at_all_says_which_reason() -> None:
-    """`no_derivation_rule` 与 `no_lock_in_payload` 都要能读出来，不许合并成同一句。"""
-    out = _run({'wdl_discrete_vector': {'1-0': 0.4}, 'mkt_short_wdl_matrix': {'counts': {}}})
-    assert out['direction_lock_unreadable'] == 'no_derivation_rule', out['direction_lock_unreadable']
-    # 两个 reason 的报告行必须不同字（否则读者仍分不清「有矩阵但无规则」与「没锁」）。
-    other = _run({'direction_lock': {'locked': False}})
-    assert _report(out) != _report(other)
-
-
-def test_no_lock_supplied_prints_nothing_extra() -> None:
-    """本场**没传**锁时不许凭空冒出一行「锁读不出来」——那是正常状态。"""
-    out = _run()
-    assert out['direction_lock_unreadable'] == '', out['direction_lock_unreadable']
-    assert '方向锁' not in _report(out), _report(out)
-
-
-def test_a_readable_lock_never_sets_the_unreadable_field() -> None:
-    """锁读得出来时 `direction_lock_unreadable` 必须是空串（两个字段互斥）。"""
-    out = _run(_payload('负', ['0-1']))
-    assert out['direction_lock_applied'] == '负'
-    assert out['direction_lock_unreadable'] == ''
-    assert '方向锁=负' in _report(out)
-
-
-def test_the_report_says_the_lock_was_not_applied_instead_of_disabled() -> None:
-    """「有锁但读不出来」必须单独一行，且**不许**写成「本场未启用锁」了事。
-
-    措辞判据：那一行要同时说清「锁读不出来」与「结论没有按锁方向收窄」。
-    """
-    out = _run({'direction_lock': {'locked': True, 'direction': 'away'}})
-    text = _report(out)
-    line = next((ln for ln in text.splitlines() if '方向锁' in ln), '')
-    assert line, text
-    assert '方向锁未生效' in line, line
-    assert 'direction_not_wdl:away' in line, line
-    assert '没有按锁的方向收窄' in line or '没有按锁方向收窄' in line, line
-    # 反面：不许出现「未启用锁」这种把「你下了锁」说成「你没下锁」的写法。
-    assert '未启用方向锁' not in line, line
-
-
-def test_a_raised_lock_read_is_recorded_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """读锁抛异常：以前 `except: _lk = {}` 一行日志都没有，现在必须留原因码。"""
-    def _boom(*args, **kwargs):
-        raise RuntimeError('lock reader exploded')
-
-    monkeypatch.setattr(DA, 'matrix_direction_lock', staticmethod(_boom))
-    out = _run(_payload('负', ['0-1']))
-    assert out['direction_lock_unreadable'] == 'lock_read_error:RuntimeError', (
-        out['direction_lock_unreadable']
-    )
-    assert out['direction_lock_applied'] in ('', None)
-    line = next((ln for ln in _report(out).splitlines() if '方向锁' in ln), '')
-    assert 'lock_read_error:RuntimeError' in line, line
 
 
 # --------------------------------------------------------------------------- #
 # 边界：引擎文件一个字不改
 # --------------------------------------------------------------------------- #
-def test_the_engine_file_is_not_touched() -> None:
-    """本轮修法全部在适配层与仲裁层：`critical_matrix_engine.py` 不得出现在改动里。"""
-    import subprocess
-
-    changed: set[str] = set()
-    for args in (
-        ['git', 'diff', '--name-only', 'origin/master...HEAD'],
-        ['git', 'diff', '--name-only'],
-    ):
-        out = subprocess.run(args, cwd=str(ROOT), capture_output=True, text=True, check=False).stdout
-        changed |= {ln.strip() for ln in out.splitlines() if ln.strip()}
-    assert 'critical_matrix_engine.py' not in changed, changed
 
 
 def test_the_four_reason_literals_are_still_the_contract() -> None:

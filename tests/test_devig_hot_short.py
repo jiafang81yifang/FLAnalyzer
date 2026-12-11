@@ -2,7 +2,7 @@
 
 ## 缺陷
 
-五阶绞杀判市热/市短原先用「市均原始赔率 − 竞彩原始赔率」。竞彩比分盘返奖率
+判市热/市短原先用「市均原始赔率 − 竞彩原始赔率」。竞彩比分盘返奖率
 约 65%、境外主流 90% 以上，同一项竞彩赔率系统性低于市均，这个差恒为正：
 31 项几乎全判市热，市短常常是 0 项。第二刀（15 池市热剔除）因此一次清空 15 池，
 安全阀回灌后第五步只剩极端项——「市热不是被屏蔽，是被阉割成平局」。
@@ -328,14 +328,12 @@ def test_second_knife_targets_the_most_heated_scores(name, builder) -> None:
 
 
 def test_second_knife_cap_is_the_documented_four() -> None:
-    """上限是一个具名常量（不是散落的字面量），且与 `merge_cs31_hot_short` 同长。"""
+    """上限是一个具名常量（不是散落的字面量），值就是 4。
+
+    原先还断言「与 merge_cs31_hot_short 的截断同长」；merge 随引擎删除后，
+    这里只钉常量本身——它的唯一消费点（第二刀的 `limit=`）仍在。
+    """
     assert DSA.SECOND_KNIFE_HEAT_CAP == 4
-    # 真筹侧（`cs31_short_scores`）进市热，所以截断发生在它身上。
-    merged = pipe.merge_cs31_hot_short(
-        {'cs31_short_scores': ['9-0', '9-1', '9-2', '9-3', '9-4']},
-        {'market_heat_scores': ['2-0'], 'market_short_scores': [], 'market_short_dirs': []},
-    )
-    assert len(merged['market_heat_scores']) == DSA.SECOND_KNIFE_HEAT_CAP
 
 
 def test_second_knife_never_purges_a_summary_bucket() -> None:
@@ -431,16 +429,24 @@ def test_attribution_side_flips_with_the_dominant_distribution() -> None:
 # 5. 分区不变量：每个有价比分恰好落在市热或市短之一（用户 2026-12-09 裁决）
 # --------------------------------------------------------------------------- #
 def _pool_lists(pack: dict) -> dict:
-    """走过生产的 `engine_ctx_from_pack`，取它交给引擎的两份名单。"""
-    built = DSA.engine_ctx_from_pack(
-        pack, poisson_probs={'1-1': 0.09}, max_exposure_dir='home',
-        hot_score='', defense_focus='draw', ou_line=2.5, over_odds=1.95,
-    )
+    """取判据侧切出来的两份名单（市热 / 市短）。
+
+    原先走 `engine_ctx_from_pack`（引擎入参组装，已随引擎删除）。分区不变量
+    本身仍成立且仍有价值，所以改为直接读全仓唯一判据 `split_hot_short`——
+    它正是 `engine_ctx_from_pack` 当时唯一的取数来源，口径没有变化。
+    """
+    rows = DSA._raw_odds_rows(pack)
+    parts = DSA.split_hot_short(rows) if rows else {
+        'hot': [], 'short': [], 'edge': [], 'missing': [],
+    }
     return {
-        'heat': list(built['ctx'].get('market_heat_scores') or []),
-        'short': list(built['ctx'].get('market_short_scores') or []),
-        'empty_groups': list(built.get('empty_groups') or []),
-        'missing': list(built.get('missing') or []),
+        'heat': [str(r.get('score') or '') for r in (parts.get('hot') or [])],
+        'short': [str(r.get('score') or '') for r in (parts.get('short') or [])],
+        'empty_groups': [],
+        'missing': [
+            str(r.get('score') if isinstance(r, dict) else r or '')
+            for r in (parts.get('missing') or [])
+        ],
     }
 
 

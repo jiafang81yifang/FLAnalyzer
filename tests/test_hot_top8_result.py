@@ -259,17 +259,28 @@ def test_hot_group_is_ordered_by_diff_descending() -> None:
     """市热组按**判据值**（去水概率差）降序排，并列按比分序，结果可复现。
 
     排序键与 `split_hot_short` 同一份判据（`_row_prob_diff`），不是原始赔率差：
-    两者量纲不同，混用会让组内名次与「在不在组里」给出两套顺序。
+    两者量纲不同，混用会让组内名次与「在不在组里」给出两套顺序——2026-12-10
+    复盘里 003 的「全列第 14 热 / 归因第 4 位」正是这两套键并存的产物。这条
+    以前只把期望列表钉住，列表本身却是按原始赔率差生成的（与它自己 docstring
+    写的判据相反）；现在连同「逐项非增」一起钉住，改口径时不会再静默通过。
     """
     pack = _heerenveen_pack()
     out = DSA.evaluate_result_in_hot_top8({'theo_mkt_31_pack': pack}, '0-0')
 
     assert out['hot8'] == [
-        '5-1', '2-2', '3-2', '0-5', '5-0', '1-5', '2-5', '胜其它', '负其它',
-        '3-3', '1-0', '1-1', '3-0', '0-0', '2-3', '4-1', '0-1', '4-0', '0-2',
-        '2-4', '0-3', '1-4', '0-4',
+        '4-0', '4-1', '1-1', '3-0', '1-0', '0-1', '0-2', '2-3', '胜其它',
+        '3-2', '0-3', '2-4', '1-4', '0-0', '0-4', '3-3', '5-0', '负其它',
+        '2-2', '5-1', '2-5', '1-5', '0-5',
     ]
     assert out['hot8_count'] == 23
+    rows = {str(r['score']): r for r in DSA._raw_odds_rows(pack)}
+    diffs = [DSA._row_prob_diff(rows[s]) for s in out['hot8']]
+    assert all(d is not None for d in diffs), diffs
+    import itertools
+    assert all(a >= b - 1e-12 for a, b in itertools.pairwise(diffs)), diffs
+    # 与归因层同一把尺子：`attribute_actual_score` 的组内位次必须与此处一致。
+    att = DSA.attribute_actual_score(pack, '0-0')
+    assert att['hot_rank'] == out['rank'], (att['hot_rank'], out['rank'])
 
 
 # --------------------------------------------------------------------------- #

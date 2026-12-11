@@ -301,12 +301,16 @@ def test_direction_lock_drops_ghost_and_restores_the_evicted_original(monkeypatc
     monkeypatch.setattr(
         app.DeepSeekAnalyzer,
         'matrix_direction_lock',
-        staticmethod(lambda *a, **k: {'available': True, 'locked': True, 'direction': '胜'}),
+        # 2026-12-10：只有 operator 人工锁能收窄幽灵节点；台账锁不再参与。
+        staticmethod(lambda *a, **k: {'available': True, 'locked': True,
+                                      'direction': '胜', 'source': 'operator'}),
     )
     current = pool_records(HOME_POOL)  # 已满 15，注入必然挤出尾部项
     result = app.apply_ghost_node_injection(
         current, full_31_pool(), {'counter_direction': 'away'},
-        extra_lock_payload={'direction_lock': {'locked': True, 'direction': '胜'}},
+        # 锁必须标 operator：2026-12-10 起台账锁不再收窄幽灵节点。
+        extra_lock_payload={'direction_lock': {'locked': True, 'direction': '胜',
+                                               'source': 'operator'}},
     )
     out = capsys.readouterr().out
 
@@ -534,3 +538,20 @@ def test_viscosity_multiplier_is_applied_literally(monkeypatch):
 @pytest.mark.skip(reason='TODO(等用户给出粘度乘数公式规格): 真乘数实现后放开；此刻不许写占位公式')
 def test_viscosity_multiplier_once_formula_spec_lands():
     raise AssertionError('等粘度公式规格，见 spec 的 B 段')
+
+
+def test_ledger_lock_no_longer_drops_ghosts(capsys) -> None:
+    """2026-12-10：非 operator 来源的锁不得收窄幽灵节点（方向来源=归因）。
+
+    这条与上一条互为反例：同一份输入，锁来源从 operator 换成 seeded，
+    幽灵节点就必须**照常注入**，而不是被台账锁丢掉。
+    """
+    current = pool_records(HOME_POOL)
+    result = app.apply_ghost_node_injection(
+        current, full_31_pool(), {'counter_direction': 'away'},
+        extra_lock_payload={'direction_lock': {'locked': True, 'direction': '胜',
+                                               'source': 'seeded'}},
+    )
+    out = capsys.readouterr().out
+    assert result.injected, '台账锁不得丢弃幽灵节点'
+    assert '幽灵节点丢弃方向外' not in out, out

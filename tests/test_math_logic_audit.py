@@ -216,57 +216,6 @@ def test_hot_with_empty_short_is_structurally_impossible() -> None:
     assert len(parts['edge']) == 31
 
 
-def test_empty_short_list_does_not_disable_stage_five() -> None:
-    """市短名单为空时第五步照常跑：`defense_focus` 不许被抹成 neutral。"""
-    pool = _pool(1.4, 1.1)
-    out = DSA.run_critical_matrix(
-        pack=_all_edge_pack(),
-        candidates_15=list(pool),
-        poisson_probs=dict(pool),
-        max_exposure_dir='home', hot_score='1-0', defense_focus='draw',
-        ou_line=2.5, over_odds=1.95,
-    )
-    assert out['empty_groups'], out
-    assert 'market_short_scores' in out['empty_groups'], out['empty_groups']
-    assert '第五步' not in out['disabled_stages'], out['disabled_stages']
-    assert out['ctx']['defense_focus'] == 'draw', out['ctx']
-    # 空列表仍然进了 ctx（引擎要的是空列表，不是「这个键不存在」）
-    assert out['ctx']['market_short_scores'] == []
-
-
-def test_empty_groups_are_disclosed_to_the_reader() -> None:
-    """报告必须写「本场无此类比分（已算过）」——读者不能把它读成取数失败。"""
-    pool = _pool(1.4, 1.1)
-    out = DSA.run_critical_matrix(
-        pack=_all_edge_pack(),
-        candidates_15=list(pool), poisson_probs=dict(pool),
-        max_exposure_dir='home', hot_score='1-0', defense_focus='draw',
-        ou_line=2.5, over_odds=1.95,
-    )
-    text = '\n'.join(DSA.format_critical_matrix_tg_lines(out))
-    assert '本场无此类比分' in text, text
-    assert '市短比分' in text, text
-    # 不许把它写成「缺 market_short_scores」
-    assert '缺 market_short_scores' not in text, text
-
-
-def test_truly_missing_sets_still_disable_and_report() -> None:
-    """**整表没有有价行**仍是「没取到」：那时空名单照旧进 missing 并停刀。
-
-    这条是上一条的反向守卫：把「算出来是空」放宽成「什么都不缺」,
-    就会让真正缺数据的一场也打绿灯。
-    """
-    out = DSA.run_critical_matrix(
-        pack={},
-        candidates_15=list(_pool(1.4, 1.1)), poisson_probs=dict(_pool(1.4, 1.1)),
-        max_exposure_dir='home', hot_score='1-0', defense_focus='draw',
-        ou_line=2.5, over_odds=1.95,
-    )
-    assert 'market_heat_dirs' in out['missing'], out['missing']
-    assert out['disabled_stages']['第二刀'] == ['market_heat_dirs', 'market_heat_scores']
-    assert out['empty_groups'] == []
-
-
 # --------------------------------------------------------------------------- #
 # C. 「其它」两种写法都要认
 # --------------------------------------------------------------------------- #
