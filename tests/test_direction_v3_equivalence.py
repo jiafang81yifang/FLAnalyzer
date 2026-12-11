@@ -20,6 +20,7 @@ import contextlib
 import importlib
 import inspect
 import io
+import math
 import sys
 from pathlib import Path
 
@@ -472,40 +473,245 @@ def test_module_source_has_no_boolean_hint_reference() -> None:
 REMOVED_BOOLEAN_HINT_NAMES: tuple[str, ...] = _REMOVED_HINT_NAMES
 
 
+def _production_sources() -> dict[str, str]:
+    """仓库顶层与 `scripts/` 下的全部生产 `.py`（不含 `tests/`）。"""
+    files = sorted(ROOT.glob('*.py')) + sorted((ROOT / 'scripts').glob('*.py'))
+    return {p.relative_to(ROOT).as_posix(): p.read_text(encoding='utf-8') for p in files}
+
+
+#: 布尔 hint 的**形状**：`{'value': <布尔>, 'basis': ...}`。已删的两个 `derive_*_hint`
+#: 每个返回分支都是这个形状。按形状认，不按名字认——改名写回同样会红。
+def _boolean_hint_shapes(src: str) -> list[str]:
+    import ast
+
+    found: list[str] = []
+    for node in ast.walk(ast.parse(src)):
+        if not isinstance(node, ast.Dict):
+            continue
+        keys = {k.value: v for k, v in zip(node.keys, node.values)
+                if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+        if 'value' not in keys:
+            continue
+        value = keys['value']
+        is_bool = isinstance(value, ast.Compare) or (
+            isinstance(value, ast.Constant) and isinstance(value.value, bool))
+        if 'basis' in keys or is_bool:
+            found.append(f'L{node.lineno}')
+    return found
+
+
+#: 只在方向链路的模块里按名字查 `hint`：`app_v84_hermes` 的 `_tg_permanent_failure_hint`
+#: 一类是 TG 投递提示，与布尔 hint 层无关。
+_DIRECTION_MODULES = ('score_direction_v3.py', 'score_discrimination_report.py',
+                      'score_attribution_rules.py', 'convergence_arbitrator.py')
+
+
 def test_boolean_hint_layer_is_gone() -> None:
-    """布尔 hint 层必须整条不存在——它是被「连续数学」取代的旧口径。"""
+    """布尔 hint 层必须整条不存在——它是被「连续数学」取代的旧口径。
+
+    三道，各挡一种写回：
+    1. 原名写回：模块属性 + 全部生产源码里五个原名零命中；
+    2. 改名写回（函数体照抄、名字换掉）：方向链路模块里不许有名字含 `hint` 的
+       函数或常量，`identify_direction_and_matrix().hints` 只许有 `draw_protection`；
+    3. 改名且换掉 `hint` 字样：全部生产源码里不许出现布尔 hint 的返回形状
+       `{'value': <比较式/布尔>, 'basis': …}`。
+
+    Revert tested（一次性副本里逐条变异）：把 `836a38c` 的 `derive_draw_balance_hint`
+    原样追加 → 1 红；同一函数体改名 `derive_draw_hint_v2` → 2、3 红；
+    再改名 `draw_tilt_v2` → 3 红。
+    """
     present = [name for name in REMOVED_BOOLEAN_HINT_NAMES if hasattr(v3, name)]
     assert not present, f'布尔 hint 层被写回来了：{present}'
 
+    sources = _production_sources()
+    by_name = {f: [n for n in REMOVED_BOOLEAN_HINT_NAMES if n in src]
+               for f, src in sources.items()}
+    assert not {f: n for f, n in by_name.items() if n}, by_name
+
+    import ast
+    import re
+
+    renamed: list[str] = []
+    for fname in _DIRECTION_MODULES:
+        src = sources.get(fname)
+        if src is None:
+            continue
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and re.search(
+                    'hint', node.name, re.IGNORECASE):
+                renamed.append(f'{fname}:L{node.lineno} def {node.name}')
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and (
+                    node.id.isupper() and 'HINT' in node.id):
+                renamed.append(f'{fname}:L{node.lineno} {node.id}')
+    assert not renamed, f'方向链路里出现了名字含 hint 的定义（改名写回？）：{renamed}'
+
+    metrics, short, hot = _nonzero_inputs()
+    res = v3.identify_direction_and_matrix(
+        dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
+        lam_home=1.4, lam_away=1.1,
+    )
+    assert set(res.hints) == {'draw_protection'}, res.hints.keys()
+
+    shaped = {f: hits for f, src in sources.items() if (hits := _boolean_hint_shapes(src))}
+    assert not shaped, f'生产源码里出现了布尔 hint 的返回形状（换名写回？）：{shaped}'
+
+
+def test_boolean_hint_shape_detector_is_not_vacuous() -> None:
+    """第 3 道不能是假绿：两个已删函数的返回形状都必须被认出来。"""
+    draw_like = (
+        "def anything(m):\n"
+        "    gap = abs(m['a'] - m['b'])\n"
+        "    if gap <= LIMIT:\n"
+        "        return {'value': True, 'basis': 'deviation_gap'}\n"
+        "    return {'value': False, 'basis': 'not_close'}\n"
+    )
+    goals_like = (
+        "def other(h, a):\n"
+        "    return {'value': h + a >= LIMIT, 'lambda_total': h + a}\n"
+    )
+    assert len(_boolean_hint_shapes(draw_like)) == 2
+    assert len(_boolean_hint_shapes(goals_like)) == 1
+    assert _boolean_hint_shapes("x = {'value': 1.5, 'unit': 'odds'}\n") == []
+
+
+def _nonzero_inputs() -> tuple[dict, dict, dict]:
+    short = {'胜': ['3-1', '2-0'], '平': ['0-0'], '负': ['0-1']}
+    hot = {'胜': ['1-0'], '平': ['2-2', '1-1'], '负': ['1-2', '0-2']}
+    metrics = {'胜': {'signed_diff': -4.0, 'deviation': 4.0},
+               '平': {'signed_diff': -3.0, 'deviation': 3.0},
+               '负': {'signed_diff': -2.5, 'deviation': 2.5}}
+    return metrics, short, hot
+
+
+#: 五个参数的标定值（用户 2026-12-10 定稿）。钉值而不是钉 `> 0`：β 换成 0、
+#: α 换成别的数都不许悄悄过。要改标定必须同时改这里——那是一次显式决定。
+_CALIBRATED = {
+    'ALPHA_DRAW_SCARCITY': 0.35,
+    'TAU_BALANCE': 1.60,
+    'BETA_DRAW_PROTECT': 8.71,
+    'GAMMA1_ATTACK': 0.90,
+    'GAMMA2_DM_DRAW': 0.22,
+}
+
+
+def _c_draw(nd: float, nw: float, nl: float) -> float:
+    return round(1 + _CALIBRATED['ALPHA_DRAW_SCARCITY'] * math.log(1 + ((nw + nl) / 2) / nd), 4)
+
 
 def test_draw_protection_replaces_the_hint_layer() -> None:
-    """取代者必须在位：四条连续数学的量都能算，且缺项不补。"""
-    # C_draw：稀疏度补偿
-    scarcity = v3.draw_scarcity_compensation(n_draw=4, n_win=13, n_loss=13)
-    assert scarcity['available'] is True
-    assert scarcity['c_draw'] > 1.0, '平局项数少时补偿系数必须 > 1'
+    """取代者必须在位，且**是公式本身**：四式逐位对拍，参数钉值，缺项不补。
 
-    # W_balance：胶着权重，Δ_wl 越小越接近 1
-    close = v3.draw_balance_weight(0.0)['w_balance']
-    far = v3.draw_balance_weight(50.0)['w_balance']
-    assert close == pytest.approx(1.0, abs=1e-9)
-    assert far < 0.01
+    只断言 `c_draw > 1` / `s_draw_prot > raw·c` 是形状守卫：`c_draw = 1.35` 常量、
+    `β = 0` 都过得去（2026-12-10 独立复核实测）。这里改为逐位对拍。
+
+    Revert tested：`c_draw = 1.35`、`BETA_DRAW_PROTECT = 0.0`、`ALPHA` 改值，各自红。
+    """
+    for name, value in _CALIBRATED.items():
+        assert getattr(v3, name) == value, f'{name} 被改成 {getattr(v3, name)!r}（标定值 {value}）'
+
+    # C_draw = 1 + α·ln(1 + N̄_non-draw / N_draw)：多组输入逐位对拍，且随输入变化。
+    grid = ((4, 13, 13), (1, 9, 9), (9, 4, 4), (3, 7, 11), (13, 1, 2))
+    seen_c: set[float] = set()
+    for nd, nw, nl in grid:
+        scarcity = v3.draw_scarcity_compensation(n_draw=nd, n_win=nw, n_loss=nl)
+        assert scarcity['available'] is True, (nd, nw, nl, scarcity)
+        assert scarcity['c_draw'] == _c_draw(nd, nw, nl), (nd, nw, nl, scarcity)
+        seen_c.add(scarcity['c_draw'])
+    assert len(seen_c) == len(grid), f'C_draw 不随输入变化：{seen_c}'
+
+    # W_balance = exp(−Δ²/(2τ²))
+    tau = _CALIBRATED['TAU_BALANCE']
+    for d in (0.0, 0.4, 1.6, 3.2, 50.0):
+        w = v3.draw_balance_weight(d)
+        assert w['available'] is True
+        assert w['w_balance'] == round(math.exp(-(d ** 2) / (2 * tau ** 2)), 6), (d, w)
     assert v3.draw_balance_weight(None)['available'] is False, 'Δ_wl 缺失不许补 0'
 
-    # S_draw,prot：四项缺任一都不可计算
-    score = v3.protected_draw_score(s_draw_raw=5.0, c_draw=1.4, w_balance=0.9, b_draw=0.2)
-    assert score['available'] is True
-    assert score['s_draw_prot'] > 5.0 * 1.4
+    # S_draw,prot = raw·C + β·W + B：β 项单独对拍，W 变化时得分按 β 斜率变化。
+    beta = _CALIBRATED['BETA_DRAW_PROTECT']
+    for raw, c, w, b in ((5.0, 1.4, 0.9, 0.2), (2.0, 1.1, 0.3, -0.7), (0.0, 1.5, 1.0, 0.0)):
+        score = v3.protected_draw_score(s_draw_raw=raw, c_draw=c, w_balance=w, b_draw=b)
+        assert score['available'] is True
+        assert score['gain_term'] == round(beta * w, 4), score
+        assert score['s_draw_prot'] == round(raw * c + beta * w + b, 4), score
+    lo = v3.protected_draw_score(5.0, 1.4, 0.2, 0.2)['s_draw_prot']
+    hi = v3.protected_draw_score(5.0, 1.4, 0.7, 0.2)['s_draw_prot']
+    assert hi - lo == pytest.approx(beta * 0.5, abs=1e-3), (lo, hi)
     assert v3.protected_draw_score(5.0, 1.4, 0.9, None)['available'] is False, (
         'B_draw 缺失不许补 0'
     )
 
-    # P_hot|draw：Sigmoid 分流
-    hot = v3.derive_draw_split(g_attack=2.0, d_m_draw=3.0)
-    assert hot['available'] is True
-    assert hot['p_hot_draw'] + hot['p_short_draw'] == pytest.approx(1.0, abs=1e-9)
-    assert hot['high_draw'] is True
+    # P_hot|draw = σ(γ1·G + γ2·ΔM)
+    g1, g2 = _CALIBRATED['GAMMA1_ATTACK'], _CALIBRATED['GAMMA2_DM_DRAW']
+    for g, dm in ((2.0, 3.0), (-0.4, -2.0), (0.1, 0.0)):
+        split = v3.derive_draw_split(g_attack=g, d_m_draw=dm)
+        assert split['available'] is True
+        p = 1 / (1 + math.exp(-(g1 * g + g2 * dm)))
+        assert split['p_hot_draw'] == round(p, 6), (g, dm, split)
+        assert split['p_hot_draw'] + split['p_short_draw'] == pytest.approx(1.0, abs=1e-9)
+        assert split['high_draw'] is (p >= 0.5)
     assert v3.derive_draw_split(None, 3.0)['available'] is False, 'G_attack 缺失不许默认低平'
+
+
+@pytest.mark.parametrize(('nd', 'nw', 'nl'), [
+    (None, 13, 13), (0, 13, 13), (-1, 13, 13),
+    (4, 0, 13), (4, 13, 0), (4, None, 13), (4, 13, None),
+])
+def test_scarcity_missing_inputs_never_yield_a_c_draw(nd, nw, nl) -> None:
+    """缺项三条分支：`available=False`、点名缺什么、**不给 `c_draw`**。
+
+    这三条分支在 sweep 1000 组里一次都不触发（零信息短路挡在前面，平向有项时
+    `N_draw > 0`），所以全量回归看不见它们被改成常量兜底——只能在这里钉。
+
+    Revert tested：缺项分支改成 `return {'available': True, 'c_draw': 1.35}` → 红。
+    """
+    out = v3.draw_scarcity_compensation(n_draw=nd, n_win=nw, n_loss=nl)
+    assert out['available'] is False, out
+    assert 'c_draw' not in out, f'缺项却给出了 C_draw：{out}'
+    assert out.get('missing'), out
+
+
+def test_a_draw_side_with_no_priced_scores_takes_the_draw_arm_out() -> None:
+    """端到端：平向两组都空、胜/负有项 → `C_draw` 不可算，平局这一臂退出比较。
+
+    这是缺项分支在真实调用链上唯一的入口（平向 31 项全落 edge，胜/负没有），
+    不是零信息——胜/负有判别信息，方向照常判，但不许判成「平」，并如实标缺。
+    """
+    short = {'胜': ['3-1', '2-0'], '平': [], '负': ['0-1']}
+    hot = {'胜': ['1-0'], '平': [], '负': ['1-2', '0-2']}
+    metrics = {'胜': {'signed_diff': -4.0, 'deviation': 4.0},
+               '平': {'signed_diff': 0.0, 'deviation': 0.0},
+               '负': {'signed_diff': -2.5, 'deviation': 2.5}}
+    res = v3.identify_direction_and_matrix(
+        dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
+        lam_home=1.4, lam_away=1.1,
+    )
+    calc = res.hints['draw_protection']
+    assert calc['scarcity']['available'] is False, calc['scarcity']
+    assert 'c_draw' not in calc['scarcity'], calc['scarcity']
+    assert calc['available'] is False, calc
+    assert calc['protected'] == {'available': False}, calc['protected']
+    assert res.predicted_direction in ('胜', '负'), res.predicted_direction
+    assert res.degraded is True
+    assert v3.DRAW_MATH_MISSING['N_draw'] in res.missing, res.missing
+
+
+def test_end_to_end_c_draw_follows_the_formula_on_this_match() -> None:
+    """端到端：调用链里的 `C_draw` 就是本场三向计数代进公式，不是常量。"""
+    metrics, short, hot = _nonzero_inputs()
+    res = v3.identify_direction_and_matrix(
+        dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
+        lam_home=1.4, lam_away=1.1,
+    )
+    comp = res.matrix_comparison
+    calc = res.hints['draw_protection']
+    expect = _c_draw(comp['平']['combined_sum'], comp['胜']['combined_sum'],
+                     comp['负']['combined_sum'])
+    assert calc['scarcity']['c_draw'] == expect, (calc['scarcity'], expect)
+    prot = calc['protected']
+    assert prot['gain_term'] == round(_CALIBRATED['BETA_DRAW_PROTECT'] * prot['w_balance'], 4)
+    assert prot['s_draw_prot'] == pytest.approx(
+        prot['s_draw_raw'] * prot['c_draw'] + prot['gain_term'] + prot['b_draw'], abs=2e-4)
 
 
 # --------------------------------------------------------------------------- #
