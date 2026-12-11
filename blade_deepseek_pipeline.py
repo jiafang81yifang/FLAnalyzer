@@ -5025,7 +5025,7 @@ class DeepSeekAnalyzer:
         def _render_groups() -> str:
             """列组行：每组名居中在它跨的那几列上。"""
             out = '  ' + _cell_fit(groups[0][0], col_widths[0], 'center')
-            for index, (label, span) in enumerate(groups[1:], 1):
+            for label, span in groups[1:]:
                 out += seps[span[0] - 1] + _cell_fit(
                     label, _group_span(span[0], span[-1]), 'center')
             return out
