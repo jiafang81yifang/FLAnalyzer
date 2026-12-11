@@ -3903,6 +3903,11 @@ def format_final_judgement_section(judgement: Any, **kwargs: Any) -> list[str]:
 class DeepSeekAnalyzer:
     """Deterministic analyzer/formatter surface used by app_v84_hermes."""
 
+    #: app 侧以 `DeepSeekAnalyzer._score_wdl(score)` 调用（`app_v84_hermes.py`
+    #: 第 44085 行终裁落盘、第 41428 行方向锁过滤）。判据的唯一出处仍是本模块
+    #: 顶层的 `_score_wdl`，这里只是把它挂到类面上，不复制任何逻辑。
+    _score_wdl = staticmethod(_score_wdl)
+
     @staticmethod
     def _classify_score_wdl(score: Any) -> tuple[str, str]:
         """Score → `(normalised_score, wdl_direction)`.
