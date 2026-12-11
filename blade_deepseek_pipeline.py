@@ -10830,11 +10830,33 @@ def format_judgement_reasoning_lines(contrast: Any, judgement: Any = None) -> li
         # 「无阻力」的判据只认已算出来的事实：市热项多于市短项、且市热头向
         # 不比市短头向弱 —— 这种形状下庄家没有在市热方向上设阻力。
         #
-        # 用户 2026-12-11：原来这里是一对**写死的定性模板**（一句讲「顺水推舟」，
-        # 另一句讲「压制读数」），不管哪场都印同一句话，属于必须清除的固化特征。
-        # 处置是**删**——不再换成新句式；读者要的是上面的 `crowd` 读数
-        # （本场项数与头向），那已经有值了。
-        lines.append(f' {JUDGEMENT_STEP_HEADINGS[0]}：{crowd}')
+        # 用户 2026-12-11 两次指出同一处：这里**不能删**。原先它是一对写死的
+        # 定性句（一句「顺水推舟式诱盘」、一句「保留冷门候选」）。我第一版把
+        # 整段删了，那是错的——`no_resistance` 是**本场**由项数与头向比出来的
+        # 判据，删掉它就等于让报告不再说明「为什么这个方向没有阻力」。
+        #
+        # 正确处置：判据保留（它本来就是本场的），但**结论不再印固定定性词**，
+        # 改成把判据自己的读数写出来——市热项数 vs 市短项数、两个头向的计数，
+        # 读者据此自己看出有没有阻力，而不是读一句套话。
+        hot_n = len(hot_scores)
+        short_n = len(short_scores)
+        hot_c = int(hot_lead.get('count') or 0)
+        short_c = int(short_lead.get('count') or 0)
+        no_resistance = hot_n > short_n and hot_c >= short_c
+        # 措辞必须跟着实际比较结果走：相等时不能写「多于」。
+        if hot_n > short_n:
+            count_phrase = f'市热 {hot_n} 项多于市短 {short_n} 项'
+        elif hot_n < short_n:
+            count_phrase = f'市热 {hot_n} 项少于市短 {short_n} 项'
+        else:
+            count_phrase = f'市热与市短各 {hot_n} 项持平'
+        head_cmp = '不低于' if hot_c >= short_c else '低于'
+        verdict = (
+            f'{count_phrase}，市热头向 {hot_head} 计 {hot_c} {head_cmp}'
+            f'市短头向 {short_head} 计 {short_c}，'
+            + ('该方向未见反向阻力' if no_resistance else '两侧均未取得无阻力优势')
+        )
+        lines.append(f' {JUDGEMENT_STEP_HEADINGS[0]}：{crowd}；{verdict}')
     else:
         lines.append(
             f' {JUDGEMENT_STEP_HEADINGS[0]}：无数据（原因：31 全表市热市短两组均未形成，'
