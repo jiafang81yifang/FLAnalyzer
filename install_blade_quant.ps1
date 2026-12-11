@@ -109,7 +109,10 @@ try {
 #           + λ 补偿顺序修正：offset 只作用于融合前的市场隐含 λ，不再在融合后
 #           叠加一次（旧实现会把历史先验精确抵消），报告按真实权重回报 alpha
 #           + 退役从未生效的 ML 融合分支：ML 只出参考读数，不参与概率矩阵
-$PinCommit = 'da59ebbce5d1cb69fa8dde6c74b9394550cb51db'
+# b32bcf4 = r21（r20 未单独钉）：删除五阶绞杀引擎，比分只由统一收敛仲裁给出
+#           + score_direction_v3 独立模块（方向唯一出处）+ 报告逐场拆解 + 门禁自检
+#           + 31 项归因规则层接回统一收敛仲裁，只在仲裁候选内定序
+$PinCommit = 'b32bcf48c513cbcac5c4ec9c8db82370e9dc1ffc'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'

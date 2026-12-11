@@ -1,6 +1,6 @@
-# r20 发布准备（2026-12-11）
+# r20 已上线构建（2026-12-11）
 
-> 状态：**未发布**。release 未建、附件未上传、tag 只在本机，推送等用户发话。
+> 状态：**已发布**。PR #139 以合并提交合入 master（`59992ea`），tag `v2026.12.11-r20` 指向 `59992ea`，GitHub release 已发布并挂附件，`/releases/latest` 指向 r20；安装器 pin 未单独钉 r20（发布时仍为 r19 `da59ebb`），由 r21 直接前移到 `b32bcf4`，见 [r21](2026-12-11-shipped-build-r21.md)。
 
 ## 一句话
 
@@ -10,17 +10,18 @@
 
 | 项 | 值 |
 |---|---|
-| tag | `v2026.12.11-r20`（annotated，tag 对象 `5e99881dcd01`，指向 `d00232c`；**仅本机**） |
-| commit | `d00232c974b86f1a3ab6c763ec5647a62fefce76`（`test(v3): 平局保护四式与布尔 hint 守卫补到会变红`） |
+| tag | `v2026.12.11-r20`（annotated，tag 对象 `ade589aea5ba`，指向合并提交 `59992ea`；已推送） |
+| master 合并提交 | `59992ea407727711ac0050956ed0d870886c3816`（`Merge pull request #139`，父 `7043056` + `99b9297`；树与 `99b9297` 相同） |
+| 门禁实测 commit | `d00232c974b86f1a3ab6c763ec5647a62fefce76`（`test(v3): 平局保护四式与布尔 hint 守卫补到会变红`）；其后 `99b9297` 只加本文档 |
 | 分支 / PR | `cursor/integration-all` / [#139](https://github.com/jiafang81yifang/FLAnalyzer/pull/139)（base `master`） |
-| 安装器 pin | **仍为 r19**：`install_blade_quant.ps1` 第 112 行 = `da59ebbce5d1cb69fa8dde6c74b9394550cb51db`（见下文「安装器」） |
+| 安装器 pin | 发布时仍为 r19：`install_blade_quant.ps1` 第 112 行 = `da59ebbce5d1cb69fa8dde6c74b9394550cb51db`；未单独钉 r20，由 r21 直接前移到 `b32bcf48c513cbcac5c4ec9c8db82370e9dc1ffc`（见下文「安装器」） |
 | 附件 | `app_v84_hermes_single.py` **4 479 885 B**（`stat -c %s` 实测） |
 | sha256 | `bb2ab1db1e1fe793eb499b58820b521d793d9f3d4dacf5f5a70803aea6f33413` |
 | `[build] app_sha256` 前 12 位 | `bb2ab1db1e1f` |
 | 内嵌 build id | `672df1690ed05c696936516721afe73caef549aa319edd5be4e1b3169fd650b7` |
 | 内嵌模块 | **26** 个（AST 解析 `_FLANALYZER_EMBEDDED_HASHES` 实数） |
-| release 页 | 未建 |
-| 附件直链 | 未上传 |
+| release 页 | <https://github.com/jiafang81yifang/FLAnalyzer/releases/tag/v2026.12.11-r20> |
+| 附件直链 | <https://github.com/jiafang81yifang/FLAnalyzer/releases/download/v2026.12.11-r20/app_v84_hermes_single.py>（4 479 885 B，下载实测 sha256 `bb2ab1db…33413`） |
 
 单文件与仓库内 `app_v84_hermes.py`（`d00232c`）逐字节相同（`cmp` 无差异，sha256 同上）。
 
@@ -30,22 +31,22 @@ r19 → r20 体积 −36 386 B（−0.81%）：五阶绞杀引擎三模块删除
 
 ```
 $ git cat-file -p v2026.12.11-r20
-object d00232c974b86f1a3ab6c763ec5647a62fefce76
+object 59992ea407727711ac0050956ed0d870886c3816
 type commit
 tag v2026.12.11-r20
-tagger Cursor Agent <cursoragent@cursor.com> 1796975386 +0000
+tagger Cursor Agent <cursoragent@cursor.com> 1796975612 +0000
 
-v2026.12.11-r20：integration-all 合流（门禁自检 #136 / 删除五阶绞杀 / score_direction_v3 独立模块 #137 / 报告逐场拆解 #138）
+v2026.12.11-r20：五阶绞杀删除 + v3 方向判别独立 + 报告拆解 + 门禁自检（PR #139 合入 master）
 
 单文件 app_v84_hermes_single.py：4479885 B，sha256 bb2ab1db1e1fe793eb499b58820b521d793d9f3d4dacf5f5a70803aea6f33413，内嵌模块 26。
+合并提交树与门禁实测提交 d00232c 之后的 PR head 99b9297 逐字相同。
 
-$ git rev-parse v2026.12.11-r20 v2026.12.11-r20^{commit}
-5e99881dcd01510ae9f8f13f66b14d27a7159ca1
-d00232c974b86f1a3ab6c763ec5647a62fefce76
-
-$ git log -1 --format='%H %s' v2026.12.11-r20^{commit}
-d00232c974b86f1a3ab6c763ec5647a62fefce76 test(v3): 平局保护四式与布尔 hint 守卫补到会变红
+$ git ls-remote --tags origin 'v2026.12.11-r20*'
+ade589aea5bada06913a5be73cf3d7c1a47240b7	refs/tags/v2026.12.11-r20
+59992ea407727711ac0050956ed0d870886c3816	refs/tags/v2026.12.11-r20^{}
 ```
+
+在 master（`59992ea`）上重建单文件：`stat -c %s` = `4479885`，`sha256sum` = `bb2ab1db1e1fe793eb499b58820b521d793d9f3d4dacf5f5a70803aea6f33413`，与 `d00232c` 实测值相同，build 后 `git status` 空。
 
 ## 合并链（`--no-ff`，未 squash，基于 `origin/master` = `7043056`）
 
@@ -99,21 +100,18 @@ d00232c974b86f1a3ab6c763ec5647a62fefce76 test(v3): 平局保护四式与布尔 h
 1. **`market_guardrails`**：四道护栏 + 五阶段清算已内嵌进单文件并随程序分发，但 `app_v84_hermes.py` 从不 import、从不调用；程序用的是更老的 `RiskFirstDecisionEngine` / `apply_hard_risk_gate`。要接线还是从构建清单摘掉，需要单独决定。
 2. **`score_attribution_rules`**：31 项归因规则层（W-1/L-1/WL-2/D-1/D-2/D-3/O-1/O-2，`order_engine_survivors`）唯一的生产调用点在已删的五阶绞杀 `run_critical_matrix` 里；引擎删除后程序不再 import 它，只有测试与 `scripts/calibrate_thresholds.py` 在用。要接到统一收敛仲裁上还是从构建清单摘掉，需要单独决定。
 
+原第二条 `score_attribution_rules` 已由 PR #140 在 master `b32bcf4` 关掉（统一收敛仲裁每场调 `arbitration_inputs` → `order_engine_survivors` → `settle_arbitration`，方向仍只出自 v3，规则层只在仲裁候选内定序），**未打进 r20 附件**（附件是 `59992ea` 的树，GAP 2）；含它的单文件是 r21，见 [r21](2026-12-11-shipped-build-r21.md)。
+
 ## 安装器
 
-`install_blade_quant.ps1` 不读 release 附件：它在第 385/386 行按 `$PinCommit` 从
+`install_blade_quant.ps1` 不读 release 附件，也不钉 tag 或资产名：它在第 385/386 行按 `$PinCommit` 从
 `raw.githubusercontent.com/$RepoSlug/$PinCommit/$FileName`（及 jsDelivr 镜像）下载 `app_v84_hermes.py`、
 `configure_blade_quant.ps1` 与抓取器文件。所以用户装到哪一版只由第 112 行决定。
 
-- 现在从 master 跑安装命令：master 的第 112 行是 `da59ebb…` → **装到 r19**（`9ca9de0d7435`）。
-- PR #139 合入后若不改 pin：`cursor/integration-all` 上第 112 行仍是 `da59ebb…` → **仍装到 r19**。
-- 要让安装命令装到 r20，需要改第 112 行并在第 103–111 行的 r19 注释后补一段 r20 注释（**本版尚未改**）：
+r20 发布时 master（`59992ea`）第 112 行 = `da59ebb…`，安装命令装到 r19（`9ca9de0d7435`）。
 
-```
-$PinCommit = 'd00232c974b86f1a3ab6c763ec5647a62fefce76'
-```
-
-`d00232c` 处的 `app_v84_hermes.py` 就是本附件（sha256 `bb2ab1db…`，4 479 885 B）。该 commit 若在合并后只剩 PR ref 可达（例如 squash 合入），raw / jsDelivr 是否仍能按 sha 取到需要实测；r20 tag 推到远端后它一定可达。
+安装器没有单独钉 r20：r20 附件是 `59992ea` 的树，不含 PR #140 的归因接线，比随后的 master `b32bcf4` 旧。
+pin 由 r21 直接从 `da59ebb` 前移到 `b32bcf4`，改动与实测见 [r21](2026-12-11-shipped-build-r21.md)。r20 附件只经 release 页分发。
 
 ## 安装命令
 
@@ -121,9 +119,9 @@ $PinCommit = 'd00232c974b86f1a3ab6c763ec5647a62fefce76'
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/jiafang81yifang/FLAnalyzer/master/install_blade_quant.ps1 | iex"
 ```
 
-pin 改到 r20 并合入 master 之后，装完核对 `[build] app_sha256=bb2ab1db1e1f`（r19 是 `9ca9de0d7435`）。
+r20 附件不经安装器分发（`[build] app_sha256=bb2ab1db1e1f` 只出现在手动下载的 r20 单文件里）；安装命令现在装到 r21，核对值见 r21 文档。
 
 ## 下一版候选
 
-1. 两条 GAP 的去留（见上）。
-2. 安装器 pin 前移到 r20。
+1. 两条 GAP 的去留（见上；第二条已由 PR #140 关掉）。
+2. 安装器 pin：未单独钉 r20，由 r21 直接前移到 `b32bcf4`。
