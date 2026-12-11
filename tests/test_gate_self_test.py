@@ -307,10 +307,10 @@ def test_embedded_completeness_catches_a_module_never_added_to_the_build_list() 
 
     with tempfile.TemporaryDirectory(prefix='vim-complete-') as tmp:
         case = vim._copy_tree(ROOT, Path(tmp) / 'tree')
-        (case / 'score_direction_v3.py').write_text(
+        (case / 'selftest_unlisted_module.py').write_text(
             '"""a new sibling that nobody listed."""\n', encoding='utf-8')
         problems = vim.verify(case)
-        assert any('score_direction_v3' in p and '未列进' in p for p in problems), problems
+        assert any('selftest_unlisted_module' in p and '未列进' in p for p in problems), problems
 
 
 def test_embedded_completeness_rejects_an_exempt_entry_without_a_reason(

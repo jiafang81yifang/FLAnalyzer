@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib
-import importlib.util
 import json
 import os
 import re
@@ -305,10 +304,9 @@ def test_full_audit_harness_passes(tmp_path: Path) -> None:
     assert len(data['gaps']) == gaps
     assert data['failed'] == []
 
-    spec = importlib.util.spec_from_file_location('_full_audit', ROOT / 'scripts' / 'full_audit.py')
-    assert spec is not None and spec.loader is not None
-    full_audit = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(full_audit)
+    if str(ROOT / 'scripts') not in sys.path:
+        sys.path.insert(0, str(ROOT / 'scripts'))
+    import full_audit
     modules, error = full_audit.expected_modules(ROOT)
     assert modules and not error, error
     names = set(data['names'])

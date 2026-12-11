@@ -2893,9 +2893,9 @@ DEFECTS: tuple[Defect, ...] = (
     Defect('embed-unknown', '内嵌 _sources 里塞一个未登记的模块键',
            ((APP_FILE, '    _sources = {\n', '    _sources = {\n  "selftest_unknown_module": "x",\n'),)),
     Defect('embed-completeness',
-           '新增一个顶层模块（score_direction_v3.py）但不加进 build_single_file.MODULES'
+           '新增一个顶层模块（selftest_unlisted_module.py）但不加进 build_single_file.MODULES'
            '—— 复现另一条分支上真实发生过的漏登记',
-           (('score_direction_v3.py', '', ''),)),
+           (('selftest_unlisted_module.py', '', ''),)),
     Defect('embed-completeness',
            '在 build_single_file.MODULES 里加一个仓库没有的文件名（ghost_module）'
            '—— 删模块的分支忘了同步清单，build 会直接崩',
@@ -2910,8 +2910,8 @@ DEFECTS: tuple[Defect, ...] = (
            '新增模块文件并加进 MODULES，但不重建（payload 里没有它）'
            '—— dbd1934 的真实形态：登记齐全，只是没重建',
            (('scripts/build_single_file.py', "    'score_books',\n",
-             "    'score_books',\n    'score_discrimination_report',\n"),
-            ('score_discrimination_report.py', '',
+             "    'score_books',\n    'selftest_unbuilt_module',\n"),
+            ('selftest_unbuilt_module.py', '',
              '"""selftest: 已登记但从未被写进内嵌 payload 的模块。"""\n'))),
     Defect('embed-completeness',
            '在 full_audit.py 里重新手写一份 MODULES 清单（第二份注册表，'

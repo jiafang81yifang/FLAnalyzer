@@ -446,10 +446,10 @@ DEFECTS: dict[str, list[Plant]] = {
             '未列进 build_single_file.MODULES',
         ),
         (
-            '新增一个顶层运行时模块（score_direction_v3.py）但不加进 MODULES'
+            '新增一个顶层运行时模块（selftest_unlisted_module.py）但不加进 MODULES'
             + ' —— 复现另一条分支上真实发生过的漏登记',
             (),
-            {'score_direction_v3.py':
+            {'selftest_unlisted_module.py':
              '"""selftest: 一个从未被加进 build_single_file.MODULES 的顶层模块。"""\n'},
             '未列进 build_single_file.MODULES',
         ),
@@ -465,8 +465,8 @@ DEFECTS: dict[str, list[Plant]] = {
             '新增模块文件并加进 MODULES，但不重建（payload 里没有它）'
             + ' —— 加模块的分支最常见的形状',
             (('scripts/build_single_file.py', "    'score_books',\n",
-              "    'score_books',\n    'score_discrimination_report',\n"),),
-            {'score_discrimination_report.py':
+              "    'score_books',\n    'selftest_unbuilt_module',\n"),),
+            {'selftest_unbuilt_module.py':
              '"""selftest: 已登记但从未被写进内嵌 payload 的模块。"""\n'},
             '列在 build_single_file.MODULES 里但内嵌 payload 里没有它',
         ),

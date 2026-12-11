@@ -1367,12 +1367,8 @@ def test_new_module_and_its_dependency_are_in_both_MODULES_lists() -> None:
 
     # full_audit 不再有第二份手写清单，期望集合从 build_single_file.MODULES 同源推导；
     # 这里核对推导结果确实含这几个名字（且推导没有退回 payload）。
-    import importlib.util as _ilu
+    import full_audit
 
-    spec = _ilu.spec_from_file_location('_full_audit_for_modules', ROOT / 'scripts' / 'full_audit.py')
-    assert spec is not None and spec.loader is not None
-    full_audit = _ilu.module_from_spec(spec)
-    spec.loader.exec_module(full_audit)
     derived, error = full_audit.expected_modules(ROOT)
     assert not error, error
     for name in required:
