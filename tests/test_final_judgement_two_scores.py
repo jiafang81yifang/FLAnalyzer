@@ -218,8 +218,11 @@ def test_missing_ou_line_is_named_and_never_replaced_by_2_5() -> None:
     text = '\n'.join(j['lines'])
     assert '2.5' not in text, text
     row = next(ln for ln in j['lines'] if '大小球' in ln)
+    # 缺项点名用**报告面中文名**（`ou_line` 是字段名，TG 报告面禁英文，
+    # 用户 2026-12-11；渲染侧已改成「盘口线」）。两条硬约束不变：
+    # 既要说清「未形成」，也要点名缺的是哪一项。
     assert '未形成' in row and '盘口线未取到' in row, row
-    assert '缺 ou_line' in row, row
+    assert '缺 盘口线' in row, row
     assert j['missing_detail']['ou'] == '盘口线未取到'
     _assert_no_empty_render(j['lines'])
 
@@ -244,7 +247,7 @@ def test_everything_missing_still_renders_a_named_reason_per_row() -> None:
         ('首选比分', '缺 首选比分'),
         ('次选比分', '缺 次选比分'),
         ('主推方向', '缺 主推方向'),
-        ('大小球　', '缺 ou_line'),
+        ('大小球　', '缺 盘口线'),
     ):
         row = next(ln for ln in rows if ln.startswith(f' {field}:'))
         assert keyword in row, row

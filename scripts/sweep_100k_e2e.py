@@ -1636,8 +1636,9 @@ def _check_split(text: str, html: bool = True) -> list[tuple[str, str]]:
 
     Per-chunk tag balance is an HTML contract, so it is checked only when
     `html` is true. A `parse_mode=None` body is not parsed by Telegram at all: a
-    literal `<` there (e.g. 「→ < 0.5」 on the empty-render fallback) is text, not
-    a 400. Size, losslessness and page-break residue apply to both modes.
+    literal `<` there (e.g. a comparison written as `0.19 < 0.50` in a plain
+    diagnostic line) is text, not a 400. Size, losslessness and page-break
+    residue apply to both modes.
     """
     out: list[tuple[str, str]] = []
     chunks = PIPE.split_tg_html_preserving_pre(text, APP_SPLIT_LEN)
