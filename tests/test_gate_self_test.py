@@ -582,24 +582,21 @@ def test_audit_commands_does_not_start_the_real_scraper() -> None:
     runs of `scripts/full_audit.py` left `reports/`; in pytest the parent's
     `_isolate_cwd_writes` teardown then errors the test.
 
-    Revert tested: drop the `heavy` stubbing and this fails, because `auto_run`
-    actually runs (and, being a thread, also trips conftest's stray-thread guard).
+    Run in a **subprocess** on purpose. Calling the stage in-process is what I tried
+    first, and it broke 9 unrelated tests: `full_audit.import_app` pops `sys.modules`
+    and re-imports, so the `app` object a test captured at import time goes stale,
+    and `handle_tg_command` leaves module globals mutated. This test is about the
+    audit's side effects, so it must observe them from outside the process.
+
+    Revert tested: drop the `heavy` stubbing and the audit either leaves `reports/`
+    or trips the stray-thread check.
     """
-    sys.path.insert(0, str(SCRIPTS))
-    import tempfile
-    import threading
-
-    before = {t.ident for t in threading.enumerate() if t.ident is not None}
-    with tempfile.TemporaryDirectory(prefix='flaudit-cmd-') as tmp:
-        import full_audit
-
-        audit = full_audit.Audit()
-        full_audit.audit_commands(audit, ROOT, Path(tmp))
-    after = {t.ident for t in threading.enumerate() if t.ident is not None}
-
-    assert not (after - before), 'audit_commands 留下了线程'
-    # The dispatch contract is still asserted, without the side effect.
-    assert any(r.name == 'cmd:analysis-dispatches-auto-run' and r.ok for r in audit.results)
+    proc = _run(['scripts/full_audit.py', '--only-category', 'cmd'], timeout=900)
+    out = _lines(proc)
+    assert proc.returncode == 0, out[-4000:]
+    assert 'PASS cmd:analysis-dispatches-auto-run' in out, out[-4000:]
+    assert not (ROOT / 'reports').exists(), (
+        'full_audit 在仓库根建出了 reports/ —— 抓取线程没有被挡住')
 
 
 def test_runtime_stages_redirect_output_before_the_first_stage(
