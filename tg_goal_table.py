@@ -3,19 +3,27 @@
 版式与 `市均前15·进球赔率矩阵` **完全同构**（用户 2026-11-28 要求：
 「必须按照市均前15·进球赔率矩阵进行排版，删除旧有的格式及代码」）：
 
-    第1页 0-2球
-    |  进球   |    0球     |    1球     |    2球     |
-    |   均    |   18.05    |   13.70    |   13.66    |
-    | 【胜】  |     —      |    1-0     |    2-0     |
-    |         |            |   14.55    |   18.30    |
-    ...
-    | 球均赔  |    2.91    |    9.83    |   10.24    |
+    第1页 = 本页的 3 列（0/1/2 球）
+    |  进球   |  <列名>  |  <列名>  |  <列名>  |
+    |   均    |   均赔   |   均赔   |   均赔   |
+    | 【胜】  |  比分…   |  比分…   |  比分…   |
+    |         |  赔率…   |  赔率…   |  赔率…   |
+    ...（【平】/【负】同形，各占两行）
+    | 赔率总和 |   分子   |   分子   |   分子   |
+    | 除数分母 |   分母   |   分母   |   分母   |
+    | 球均赔  | 分子÷分母 |   同左   |   同左   |
 
   * 行结构 = `进球` 行头 + `均` 行 + `【胜】/【平】/【负】` 各占**两行**
-    （上一行比分、下一行赔率）+ 表尾一行 `球均赔`。旧的「胜 / 胜赔 / 平 /
-    平赔 / 负 / 负赔」六行独立标签已删——同一个方向在同一张表里印两遍标签
-    是把列当行用。`球均赔` 必须压在整张表**最底部**，它是逐列汇总行，夹在
-    比分中间会被当成又一个方向。
+    （上一行比分、下一行赔率）+ 表尾三段逐列汇总 `赔率总和` / `除数分母` /
+    `球均赔`。旧的「胜 / 胜赔 / 平 / 平赔 / 负 / 负赔」六行独立标签已删——
+    同一个方向在同一张表里印两遍标签是把列当行用。
+  * 三个汇总行（2026-12-11 用户给的 0球~7+ 均赔/比分表版式）是**逐列**汇总，
+    不是方向，所以压在整张表**最底部**且顺序固定；`球均赔` 永远是最后一行，
+    夹在比分中间会被当成又一个方向。分子 `赔率总和` 与分母 `除数分母` 同时
+    印出来，读者才能自己复核 `球均赔 = 赔率总和 ÷ 除数分母`。
+  * 同一份数据有两种渲染：本模块的等宽表（Telegram/Streamlit）与
+    ``render_goals_table_markdown``。两者逐行同源、同一组列宽、同样带三个
+    汇总行——一边有 `除数分母` 另一边没有，就是把「同一张表」印成了两张。
   * 列结构 = 每页 3/3/2 列（第1页 0/1/2球，第2页 3/4/5球，第3页 6球/7+），
     表头行是列名（`build_grid_lines(None, grid, ...)`
     与市均前15 同一用法：列名由 grid 首行自己带）。
@@ -23,6 +31,10 @@
   * 列宽 = 三页**共用一套**（按三页全部格子里最长者算），翻页时 `|` 不跳。
   * 对齐 = 一律走 ``build_grid_lines(..., aligns=..., min_widths=...)``，
     本模块不自己补空格。
+
+这份 docstring 里**不写任何具体比分或示例赔率**：示例数字一旦写进说明文本，
+就会被当成「这场的数」长期固化，而它与真实场次无关。已发布的表值由回归断言
+钉在 `tests/test_tg_goal_table_buckets.py`，那里才是它们该待的地方。
 
 契约（签名与返回类型不得改动）：
     COLS、``_fmt_num(val, compact=False)``、
@@ -32,8 +44,8 @@
 
 保留的既有取舍（逐条对应 tests/test_tg_goal_table.py）：
 
-    D2 compact 只压到 **2 位小数并去掉尾随 0**，不再降到 1 位：22.02/22.39/21.85
-       在 compact 下仍是 "22.02"/"22.39"/"21.85"，可逐值比较大小。
+    D2 compact 只压到 **2 位小数并去掉尾随 0**，不再降到 1 位：两位小数的赔率
+       在 compact 下仍是两位，相邻两档不会撞成一个数，可逐值比较大小。
     D3 7 个键缺任一个 -> 抛 ``GoalTableDataError``（ValueError 子类），不再静默整
        行变 "-"。单个单元格是 "-"/""/None 仍渲染 "-"，那是「无该比分」。
     D4 Telegram 单条 4096 字符上限：``build_telegram_goal_table`` 保持单条字符串，
@@ -64,12 +76,14 @@ from __future__ import annotations
 import html
 import math
 import re
-from collections.abc import Callable, Iterable, Mapping
-from typing import Any
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal
 
 from blade_deepseek_pipeline import (
     GRID_EMPTY,
     _display_width,
+    _score_wdl,
     build_grid_lines,
 )
 
@@ -144,9 +158,9 @@ def display_width(text: Any) -> int:
 def _fmt_num(val: Any, compact: bool = False) -> str:
     """格式化单个赔率或均赔数值。
 
-    compact=True 只裁到 **2 位小数并去掉尾随 0**（8.70 -> 8.7，22.02 -> 22.02），
-    不再把 >=10 的赔率压成 1 位小数——赔率要拿来比大小，22.02/22.39/21.85 必须
-    保持可区分。字符串里的空格分隔多值（"9.12 22.02"）逐个 token 处理。
+    compact=True 只裁到 **2 位小数并去掉尾随 0**（尾随的 0 去掉、不足两位不补），
+    不再把 >=10 的赔率压成 1 位小数——赔率要拿来比大小，压成 1 位会让相邻两档
+    撞成同一个数。字符串里的空格分隔多值逐个 token 处理。
     """
     if val is None or isinstance(val, bool):
         return "-" if val is None else str(val)
@@ -223,8 +237,8 @@ def _cell_text(raw: Any, compact: bool = False) -> str:
     因为一张表里两种空值写法并存时，读者分不清「没有这一档」和「这一档的值是
     负号」。全表的空值标记只认 `—`。
 
-    一格里有多个比分（同一档 2-1 与 3-0）时，按 `市均前15` 的写法用 ` / ` 分隔；
-    对应赔率用 `/` 分隔。分隔符两侧不留空格，赔率串才能在 9 列宽里放下。
+    一格里有多个比分（同一档有两个以上比分）时，按 `市均前15` 的写法用 ` / `
+    分隔；对应赔率用 `/` 分隔。分隔符两侧不留空格，赔率串才放得下。
     """
     cleaned = clean_cell_text(_fmt_num(raw, compact=compact))
     if not cleaned or cleaned == "-":
@@ -258,17 +272,29 @@ _OTHER_SCORE_TOKENS = frozenset({
 ZERO_BALL_DIVISOR = 3
 
 #: 球均赔的公式解释。只挂在第 1 页的 notes 上，第 2/3 页不重复。
+#: 全仓**只有这一份**球均赔文案：`score_matrices` 的市均前16 表尾也渲染它
+#: （按那张表的宽度折行，见 ``ball_mean_note_lines``），不再各写一句。
 BALL_MEAN_LABEL = "球均赔"
-BALL_MEAN_NOTE = "球均赔＝该列比分总赔率÷该列总进球数（0球列÷3）"
+#: 三个逐列汇总行的行标签。顺序固定，`球均赔` 必须在最底部。
+ODDS_SUM_LABEL = "赔率总和"
+DIVISOR_LABEL = "除数分母"
+SUMMARY_LABELS: tuple[str, ...] = (ODDS_SUM_LABEL, DIVISOR_LABEL, BALL_MEAN_LABEL)
+BALL_MEAN_NOTE = "球均赔＝该列比分总赔率÷该列总进球数（0球列÷3，7+与其它按7球计）"
+#: 同一句按分句切开：表宽不够时在标点处折行，**不截断、不改字**。
+_BALL_MEAN_NOTE_SEGMENTS = (
+    "球均赔＝该列比分总赔率",
+    "÷该列总进球数",
+    "（0球列÷3，7+与其它按7球计）",
+)
+assert "".join(_BALL_MEAN_NOTE_SEGMENTS) == BALL_MEAN_NOTE
 
 
 def _tokens(raw: Any) -> list[str]:
     """一格里按空白与 `/` 切出有效 token；`-` / `—` / 空串都当「这一格没有」。
 
-    分隔符要认两种：渲染后的多值格是 `9.12/22.02`（斜杠，无空格）或
-    `2-1 / 3-0`（空格分隔），而未渲染的数据可能是 `2-1|3-0`（已被
-    `clean_cell_text` 换成斜杠）。只按空白切会把 `2-1/3-0` 当成一个整体，
-    于是两个比分只算一个、球均赔的分母少一半。
+    分隔符要认两种：渲染后的多值格用斜杠（无空格）或空格分隔，而**未渲染**
+    的数据可能是竖线分隔（已被 ``clean_cell_text`` 换成斜杠）。只按空白切会把
+    斜杠连写的两个值当成一个整体，于是两项只算一项、球均赔的分母少一半。
     """
     text = clean_cell_text(_fmt_num(raw))
     if not text or text in _MISSING_TOKENS or text == "-":
@@ -279,26 +305,100 @@ def _tokens(raw: Any) -> list[str]:
     ]
 
 
-def _score_goals(token: Any) -> int | None:
-    """一个比分 token 的主客进球之和；「其它」按 7 球计，认不出返回 None。"""
-    text = clean_cell_text(token)
+def score_goals(token: Any) -> int | None:
+    """一个比分 token 的主客进球之和；「其它」按 7 球计，认不出返回 None。
+
+    这是**全仓唯一**的「比分 → 进球数」实现：分母（``column_goals``）、
+    列归属（``infer_bucket``）与新表的分组都调它。冒号写法（`1:0`）在切分
+    前统一成连字符，市均页给冒号、竞彩给连字符，两种都要认。
+    """
+    text = clean_cell_text(token).replace("：", "-").replace(":", "-")
+    text = re.sub(r"\s*-\s*", "-", text)
     if not text:
         return None
     if text in _OTHER_SCORE_TOKENS:
         return OTHER_GOALS
-    match = re.fullmatch(r"(\d+)\s*-\s*(\d+)", text)
+    match = re.fullmatch(r"(\d+)-(\d+)", text)
     if not match:
         return None
     return int(match.group(1)) + int(match.group(2))
 
 
+#: 旧名兼容（`scripts/sweep_1000_regression.py` 直调）。**同一份实现**，不是副本。
+_score_goals = score_goals
+
+
 def _odds_token(token: Any) -> float | None:
-    """一个赔率 token 的浮点值；非有限、≤0 一律 None（缺就是缺，不当 0 累加）。"""
+    """一个赔率 token 的浮点值；非有限、**≤1** 一律 None（缺就是缺，不当 0 累加）。
+
+    > 1 而不是 > 0：与 `GoalBucketScoreOdds.is_valid` 和 `_odd_value` 同一条
+    判据——赔率不可能 ≤1，那种值只是「没报价」的占位，把它当赔率累加会把
+    「缺」算成「有个真实的价」，分子虚高而分母不变。
+    """
     try:
         number = float(str(token).strip())
     except (TypeError, ValueError, OverflowError):
         return None
-    return number if math.isfinite(number) and number > 0 else None
+    return number if math.isfinite(number) and number > 1 else None
+
+
+def column_goals(column: str, scores: Iterable[Any]) -> int:
+    """「球均赔」的分母：该列**有赔率的比分**各自进球数之和。
+
+    用户 2026-12-06 原话的逐条落地，全仓**只有这一套**分母：
+
+      * 普通列（`1球`..`6球`）= 该列每个有价比分各自进球数之**和**，
+        不是列号、也不是项数：该列放两项就是两项之和，放三项就是三项之和；
+      * `7+` 列里的数字比分按它实际的进球数计，「其它」三项各按
+        ``OTHER_GOALS`` 计（所以四个高比分项的分母是四个 7 之和）；
+      * `0球` 列固定 ``ZERO_BALL_DIVISOR``（用户指定；该列按实际进球数是 0，
+        直接除会崩）。
+
+    这些算例的精确数值写在 `tests/test_tg_goal_table_buckets.py` 里（含已发布表值
+    的回归），说明文本不再复制一份具体比分——示例数字留在说明书里只会被当成
+    「这场的数」。
+
+    认不出的 token（不是比分、也不是「其它」）不计数——宁可少算一项，
+    也不猜一个进球数进分母。
+    """
+    if column == "0球":
+        return ZERO_BALL_DIVISOR
+    total = 0
+    for score in scores:
+        goals = score_goals(score)
+        if goals is not None:
+            total += goals
+    return total
+
+
+def ball_mean_of(numerator: float, goals: int) -> float | None:
+    """球均赔 = 分子 ÷ 分母；没有有效赔率或除数为 0 时返回 None（渲染 `—`）。"""
+    if numerator <= 0 or goals <= 0:
+        return None
+    return numerator / goals
+
+
+def column_priced_entries(
+    valid: Mapping[str, Mapping[Any, Any]], column: str
+) -> list[tuple[str, float]]:
+    """该列**所有有赔率的比分**（比分, 赔率），按方向、按格内位置顺序。
+
+    这是分母、分子、汇总行与新表分组的**唯一**取数入口：比分与赔率按**位置**
+    一一配对（同一格里第 i 个比分对第 i 个赔率）。
+    多出来的赔率没有比分可配，无从知道它几个球，**不计入**——宁可少算一项，
+    也不猜一个进球数进分母。
+    """
+    entries: list[tuple[str, float]] = []
+    for _direction, score_key, odds_key in DIRECTIONS:
+        scores = _tokens(valid[score_key].get(column))
+        odds = _tokens(valid[odds_key].get(column))
+        for score_token, odds_token in zip(scores, odds):
+            goals = score_goals(score_token)
+            value = _odds_token(odds_token)
+            if goals is None or value is None:
+                continue
+            entries.append((score_token, value))
+    return entries
 
 
 def column_ball_mean_parts(
@@ -308,31 +408,39 @@ def column_ball_mean_parts(
 
     口径（用户 2026-12-06 原话，逐条）：
       * 分子 = 该列里**所有有赔率的比分**的赔率之和；
-      * 分母 = 这些比分各自的主客进球之和的**总和**；
+      * 分母 = 这些比分各自的主客进球之和的**总和**（``column_goals``）；
       * 缺失 / `—` 的格子既不进分子也不进分母——没有赔率就等于这一格不存在，
         拿它去摊分母会把「没抓到」算成「进球少」；
       * 「其它」三项按 7 球计（见 ``OTHER_GOALS``）；
       * ``0球`` 列除数固定为 ``ZERO_BALL_DIVISOR``（用户指定）。
-
-    比分与赔率按**位置**配对（``win_score`` 的 `2-1 3-0` 对 ``win_odds`` 的
-    `9.12 22.02`）。多出来的赔率没有比分可配，无从知道它几个球，**不计入**——
-    宁可少算一项，也不猜一个进球数进分母。
     """
-    numerator = 0.0
-    goals = 0
-    for _direction, score_key, odds_key in DIRECTIONS:
-        scores = _tokens(valid[score_key].get(column))
-        odds = _tokens(valid[odds_key].get(column))
-        for score_token, odds_token in zip(scores, odds):
-            score_goals = _score_goals(score_token)
-            value = _odds_token(odds_token)
-            if score_goals is None or value is None:
-                continue
-            numerator += value
-            goals += score_goals
-    if column == "0球":
-        goals = ZERO_BALL_DIVISOR
-    return numerator, goals
+    entries = column_priced_entries(valid, column)
+    return (
+        math.fsum(value for _score, value in entries),
+        column_goals(column, [score for score, _value in entries]),
+    )
+
+
+def column_summary(
+    valid: Mapping[str, Mapping[Any, Any]], column: str
+) -> dict[str, Any]:
+    """一列的三段汇总：`赔率总和` / `除数分母` / `球均赔`。
+
+    三个数出自**同一次** `column_priced_entries`：合计、分母、商不是三条独立
+    计算路径，所以读者拿前两格做除法必然得到第三格。该列没有任何有赔率的
+    比分时三者都是 ``None``（渲染成 `—`），绝不给分母 0、也绝不写 0.00。
+    """
+    entries = column_priced_entries(valid, column)
+    if not entries:
+        return {"count": 0, "odds_sum": None, "divisor": None, "ball_mean": None}
+    numerator = math.fsum(value for _score, value in entries)
+    divisor = column_goals(column, [score for score, _value in entries])
+    return {
+        "count": len(entries),
+        "odds_sum": numerator,
+        "divisor": divisor,
+        "ball_mean": ball_mean_of(numerator, divisor),
+    }
 
 
 def column_ball_mean(
@@ -340,9 +448,7 @@ def column_ball_mean(
 ) -> float | None:
     """一列的球均赔；该列没有任何有效赔率、或除数为 0 时返回 None（显示 `—`）。"""
     numerator, goals = column_ball_mean_parts(valid, column)
-    if numerator <= 0 or goals <= 0:
-        return None
-    return numerator / goals
+    return ball_mean_of(numerator, goals)
 
 
 def _ball_mean_text(raw: Any, compact: bool = False) -> str:
@@ -352,24 +458,101 @@ def _ball_mean_text(raw: Any, compact: bool = False) -> str:
     return _fmt_num(raw, compact=compact)
 
 
+def _split_to_width(text: str, width: int) -> list[str]:
+    """把一段文本按显示宽度硬切（只在分句内部用，切点尽量落在标点上）。"""
+    pieces: list[str] = []
+    current = ""
+    for char in text:
+        if current and _display_width(current + char) > width:
+            pieces.append(current)
+            current = char
+            continue
+        current += char
+    if current:
+        pieces.append(current)
+    return pieces
+
+
+def ball_mean_note_lines(prefix: str, table_width: int) -> list[str]:
+    """``BALL_MEAN_NOTE`` 按**给定表宽**折行；一行放得下就一行。
+
+    折行点优先落在预切好的分句边界上，所以拼回去逐字等于 ``BALL_MEAN_NOTE``
+    ——「同一信息全仓只出现一次」在**文本**层面也成立，而不是每张表各写一句
+    意思相同的话。表宽由调用方按自己那张表算（市均前16 最窄一页只有 2 列，
+    与 0球~7+ 表宽度不同），这里不假设任何宽度。
+
+    折行不等于「这一行可以任意长」：缩进后仍然放不下的分句继续切小，保证
+    **每一行都不超过表宽**。表尾比表格右边框长出去，本身就是新的不对齐。
+    """
+    if _display_width(prefix + BALL_MEAN_NOTE) <= table_width:
+        return [prefix + BALL_MEAN_NOTE]
+    indent = " " * _display_width(prefix)
+    lines: list[str] = []
+    current = prefix
+    for segment in _BALL_MEAN_NOTE_SEGMENTS:
+        if _display_width(current + segment) <= table_width:
+            current += segment
+            continue
+        if current.strip():
+            lines.append(current)
+        room = max(1, table_width - _display_width(indent))
+        chunks = _split_to_width(segment, room)
+        lines.extend(indent + chunk for chunk in chunks[:-1])
+        current = indent + chunks[-1]
+    lines.append(current)
+    return lines
+
+
 # --------------------------------------------------------------------- 渲染
-#: 行标签列的最小宽度。`进球`/`均`/`【胜】` 里最宽的是 `【胜】`（显示宽 6），
-#: 但这一列与市均前15 保持同一口径（9），所以两段并排看时列边界是同一组。
+#: 行标签列的最小宽度。与市均前15 保持同一口径（9），所以两段并排看时列边界是
+#: 同一组；三个汇总行的标签（`赔率总和`/`除数分母`，显示宽 8）也落在这一列里。
 LABEL_MIN_WIDTH = 9
 #: 每个球数列的最小宽度：与市均前15 同一口径，窄列也留出呼吸位。
 CELL_MIN_WIDTH = 9
 
 
+def _odds_cell_text(raw: Any, compact: bool = False) -> str:
+    """赔率格：逐个 token 按 **2 位小数**渲染；缺格 `—`，多值用 `/` 分隔。
+
+    数据里存的赔率是**未舍入原值**（``goal_table_data_from_items`` 保持原始
+    浮点精度），舍入只发生在这一步渲染里。这样同一列参与计算的分子与「读者
+    看到的数字」不会互相污染：表上印两位小数，算的时候用的仍是原值。
+    """
+    text = clean_cell_text(raw)
+    if not text or text in _MISSING_TOKENS:
+        return GRID_EMPTY
+    tokens = text.split()
+    if len(tokens) <= 1:
+        return _fmt_num(tokens[0], compact=compact) if tokens else GRID_EMPTY
+    rendered = [_fmt_num(token, compact=compact) for token in tokens]
+    return "/".join(rendered)
+
+
+def _fmt_sum_odds(raw: Any) -> str:
+    """`赔率总和` 一格：2 位小数；缺值写 `—`，**绝不**写 0.00。"""
+    if raw is None:
+        return GRID_EMPTY
+    return f"{float(raw):.2f}"
+
+
+def _fmt_divisor(raw: Any) -> str:
+    """`除数分母` 一格：整数（不带两位小数尾巴）；缺值写 `—`。"""
+    if raw is None:
+        return GRID_EMPTY
+    return str(int(raw))
+
+
 def _grid_rows(valid: Mapping[str, Mapping[Any, Any]], columns: Iterable[str],
                compact: bool) -> list[list[str]]:
-    """一页的网格（未补空格）：`进球` 行头 + `均` + 三向各两行 + 表尾 `球均赔`。
+    """一页的网格（未补空格）：`进球` + `均` + 三向各两行 + 三个汇总行。
 
     上半行（`【胜】` 那一行）放比分，下半行（行标签为空）放与比分**按位置
     一一对应**的赔率。某一格没有数据就在上半行写 `—`、下半行留空——这与
     `市均前15·进球赔率矩阵` 是同一套写法，读者不必在两段里学两种空值语义。
 
-    `球均赔` 行压在**整张表最底部**（7 行之后），它是逐列汇总而不是又一个
-    方向；夹在比分中间会被读成「第 4 个方向」。
+    三个汇总行压在**整张表最底部**，顺序固定 `赔率总和` → `除数分母` →
+    `球均赔`：它们是逐列汇总而不是又一个方向，夹在比分中间会被读成
+    「第 4 个方向」。`球均赔` 永远是最末一行。
     """
     cols = list(columns)
     rows: list[list[str]] = [
@@ -381,13 +564,15 @@ def _grid_rows(valid: Mapping[str, Mapping[Any, Any]], columns: Iterable[str],
         odds: list[str] = [""]
         for col in cols:
             scores.append(_cell_text(valid[score_key].get(col), compact))
-            odds.append(_cell_text(valid[odds_key].get(col), compact=False)
-                        if _cell_text(valid[odds_key].get(col), compact) != GRID_EMPTY
-                        else "")
+            rendered = _odds_cell_text(valid[odds_key].get(col), compact)
+            odds.append("" if rendered == GRID_EMPTY else rendered)
         rows.extend([scores, odds])
+    summaries = {col: column_summary(valid, col) for col in cols}
+    rows.append([ODDS_SUM_LABEL, *[_fmt_sum_odds(summaries[col]["odds_sum"]) for col in cols]])
+    rows.append([DIVISOR_LABEL, *[_fmt_divisor(summaries[col]["divisor"]) for col in cols]])
     rows.append(
         [BALL_MEAN_LABEL, *[
-            _ball_mean_text(column_ball_mean(valid, col), compact=compact) for col in cols
+            _ball_mean_text(summaries[col]["ball_mean"], compact=compact) for col in cols
         ]]
     )
     return rows
@@ -668,8 +853,29 @@ def format_goal_table_coverage_note(data: Any) -> str:
 
 
 # ------------------------------------------------------------------- 数据装配
+def infer_bucket(total_goals: int) -> str:
+    """总进球数 → 分列名（`"0"`..`"6"` / `"7+"`）。负数是数据错误，直接报错。"""
+    if total_goals < 0:
+        raise ValueError(f"总进球数不能为负: {total_goals}")
+    return "7+" if total_goals >= 7 else str(total_goals)
+
+
+#: 分列名（`"0"`..`"6"` / `"7+"`）→ 表头列名（`COLS` 里的 `0球`..`6球` / `7+`）。
+BUCKETS: tuple[str, ...] = ("0", "1", "2", "3", "4", "5", "6", "7+")
+BUCKET_COLUMNS: dict[str, str] = dict(zip(BUCKETS, COLS))
+assert list(BUCKET_COLUMNS.values()) == COLS
+
+
+def bucket_column(bucket: str) -> str:
+    """分列名 → 表头列名；未登记的桶直接报错，不猜。"""
+    try:
+        return BUCKET_COLUMNS[bucket]
+    except KeyError:
+        raise ValueError(f"未登记的分列: {bucket!r}（只有 {BUCKETS}）") from None
+
+
 def _bucket_of_total(total: int) -> str:
-    return "7+" if total >= 7 else f"{total}球"
+    return bucket_column(infer_bucket(total))
 
 
 def _bucket_key(raw: Any) -> str | None:
@@ -742,12 +948,12 @@ def _odd_value(raw: Any) -> float | None:
 
 
 def _score_key(raw: Any) -> str:
-    """比分键归一：`1:0` / `1：0` / `1 - 0` 一律成 `1-0`。
+    """比分键归一：冒号写法（半角/全角）与带空格的连字符一律归一成连字符。
 
     `used`（对外报「比分=N项」的那个数）必须按**归一后的键**去重。市均页给
     冒号写法、竞彩给连字符写法，不归一就会被当成两个不同比分，同一份数据里
-    同一个比分被数两遍。线上日志「比分=59项」就是这种重复计数——31 项的盘口
-    不可能有 59 个比分。只统一写法，不合并不同比分，也不改任何赔率。
+    同一个比分被数两遍（线上日志里出现过的重复计数就是这么来的）。只统一
+    写法，不合并不同比分，也不改任何赔率。
     """
     text = str(raw if raw is not None else "")
     text = text.replace("：", "-").replace(":", "-")
@@ -761,7 +967,7 @@ def build_goal_table_data(
     """用真实的总进球均赔与比分赔率装配 7 键 data（不填充、不兜底、不编造）。
 
     total_goals_avg_odds：``tg_avg_odds`` 原样（avg_0..avg_7plus），也接受
-        {'0球': 2.91} 或 {0: 2.91}。
+        以列名或列序号为键的 dict。
     correct_score_odds：比分 -> 赔率（或 {'odds': x}）。竞彩其它选项按 7+ 归集。
 
     返回 {'data': 7 键 dict, 'missing': [...], 'avg_columns': n,
@@ -822,7 +1028,317 @@ def build_goal_table_data(
     }
 
 
+# ------------------------------------------------- 0球~7+ 分列聚合（新表结构）
+OutcomeSide = Literal["胜", "平", "负"]
+
+#: 方向 → 表里的数据键前缀（`胜` 的两行是 `win_score` / `win_odds`）。
+SIDE_PREFIX: dict[str, str] = {"胜": "win", "平": "draw", "负": "lose"}
+
+
+@dataclass(frozen=True)
+class GoalBucketScoreOdds:
+    """一个「比分 + 赔率」项及其分列归属。
+
+    这是 ``build_goals_0_to_7plus_table`` 的输入单元（2026-12-11 用户给的
+    0球~7+ 均赔/比分表实现）。``side`` / ``total_goals`` / ``bucket`` 由构造
+    入口 ``goal_bucket_score_odds`` 用仓库里**已有**的判据推出：
+    ``blade_deepseek_pipeline._score_wdl``（方向）与 ``score_goals`` /
+    ``infer_bucket``（进球数与分列）。本模块**不另立**任何「比分 → 方向」的
+    写死表——那会是第二套方向判据，和管线漂了也没人发现。
+    """
+
+    score: str
+    side: OutcomeSide
+    total_goals: int
+    odds: float
+    bucket: str
+
+    @property
+    def is_valid(self) -> bool:
+        """有效项：赔率有限且 > 1、进球数非负。
+
+        > 1 而不是 > 0：赔率不可能 ≤1，那种值只是「没报价」的占位，把它当
+        赔率累加会把「缺」算成「有个真实的价」。不合格的项整项跳过，分子
+        分母都不进。
+        """
+        try:
+            odds = float(self.odds)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        return math.isfinite(odds) and odds > 1.0 and int(self.total_goals) >= 0
+
+
+def goal_bucket_score_odds(
+    score: Any, odds: Any, side: str | None = None
+) -> GoalBucketScoreOdds:
+    """按仓库既有判据构造一项：方向走 ``_score_wdl``，分列走 ``score_goals``。
+
+    ``side`` 允许调用方显式传入，但**必须**与 ``_score_wdl`` 的判定一致——
+    拿一个自己的方向表去覆盖管线的判据，等于同一场比赛有两套方向。
+    """
+    text = clean_cell_text(score)
+    goals = score_goals(text)
+    if goals is None:
+        raise GoalTableDataError(f"不是可归列的比分: {score!r}")
+    derived = _score_wdl(text)
+    if side is not None and derived and str(side) != derived:
+        raise GoalTableDataError(
+            f"比分 {text!r} 的方向应为 {derived}（管线判据），收到 {side!r}"
+        )
+    resolved = str(side or derived or "")
+    if resolved not in SIDE_PREFIX:
+        raise GoalTableDataError(f"比分 {text!r} 无法判定方向（需要显式传入胜/平/负）")
+    try:
+        value = float(odds)
+    except (TypeError, ValueError, OverflowError):
+        value = float("nan")
+    return GoalBucketScoreOdds(
+        score=text,
+        side=resolved,  # type: ignore[arg-type]
+        total_goals=goals,
+        odds=value,
+        bucket=infer_bucket(goals),
+    )
+
+
+def _item_column(item: GoalBucketScoreOdds) -> str:
+    """一项落在哪一列：以**比分本身**为准，声明与事实不符就报错。
+
+    「其它」三项的进球数按 7 计（``score_goals``），所以它们只能落在 `7+`。
+    谁把它声明成 `0` 或 `1` 都会在这里被拦下——列归属不能靠调用方自觉。
+    """
+    facts = score_goals(item.score)
+    if facts is None:
+        raise GoalTableDataError(f"不是可归列的比分: {item.score!r}")
+    truth = infer_bucket(facts)
+    declared = str(item.bucket or "")
+    if declared and declared != truth:
+        raise GoalTableDataError(
+            f"比分 {item.score!r} 属于 {truth} 分列，声明成了 {declared}"
+        )
+    if int(item.total_goals) != facts:
+        raise GoalTableDataError(
+            f"比分 {item.score!r} 是 {facts} 球，声明成了 {item.total_goals}"
+        )
+    if item.side not in SIDE_PREFIX:
+        raise GoalTableDataError(f"未知方向: {item.side!r}")
+    return bucket_column(truth)
+
+
+def goal_table_data_from_items(
+    items: Iterable[GoalBucketScoreOdds],
+    total_goals_avg_odds: Any = None,
+) -> dict[str, Any]:
+    """把分列项铺成 7 键 data（``build_goal_table_lines`` 的输入）。
+
+    这是「同一份数据的两种渲染」的**唯一**装配点：等宽表与 Markdown 表都从
+    这里拿到同样的 7 个键，因此 ``赔率总和`` / ``除数分母`` / ``球均赔`` 三行
+    两边必然逐字相同——不存在「一边有汇总行、另一边没有」。
+    """
+    data: dict[str, dict[str, str]] = {key: {} for key in DATA_KEYS}
+    avg_src = total_goals_avg_odds if isinstance(total_goals_avg_odds, Mapping) else {}
+    data["avg"] = {col: "-" for col in COLS}
+    for raw_key, raw_val in avg_src.items():
+        col = _bucket_key(raw_key)
+        odd = _odd_value(raw_val)
+        if col and odd is not None:
+            data["avg"][col] = f"{odd:.2f}"
+
+    grouped: dict[tuple[str, str], list[tuple[float, str]]] = {}
+    for item in items:
+        if not item.is_valid:
+            continue
+        column = _item_column(item)
+        grouped.setdefault((item.side, column), []).append(
+            (float(item.odds), clean_cell_text(item.score))
+        )
+    for side, prefix in SIDE_PREFIX.items():
+        for col in COLS:
+            picks = sorted(grouped.get((side, col), []), key=lambda kv: (kv[0], kv[1]))
+            if not picks:
+                data[f"{prefix}_score"][col] = "-"
+                data[f"{prefix}_odds"][col] = "-"
+                continue
+            data[f"{prefix}_score"][col] = " ".join(label for _odd, label in picks)
+            # 赔率按**未舍入原值**存：舍入只发生在渲染（``_odds_cell_text``）。
+            # 存成 2 位小数会把「读者看到的数」当成「参与计算的数」，一列几项
+            # 累加后就会与表上印的总和对不上。
+            data[f"{prefix}_odds"][col] = " ".join(
+                f"{odd!r}" for odd, _label in picks
+            )
+    return data
+
+
+def _side_cell(
+    valid: Mapping[str, Mapping[Any, Any]], prefix: str, column: str
+) -> str:
+    """一格 `比分(赔率)`：比分与括号里的赔率按位置一一对应；缺就 `—`。
+
+    多值用 ` / ` 分隔（与表格其余部分同一写法），赔率各自保留两位小数。
+    """
+    scores = _tokens(valid[f"{prefix}_score"].get(column))
+    odds = _tokens(valid[f"{prefix}_odds"].get(column))
+    pairs = [
+        (score, value)
+        for score, value in (
+            (s, _odds_token(o)) for s, o in zip(scores, odds)
+        )
+        if value is not None
+    ]
+    if not pairs:
+        return GRID_EMPTY
+    return (
+        " / ".join(score for score, _value in pairs)
+        + " ("
+        + " / ".join(f"{value:.2f}" for _score, value in pairs)
+        + ")"
+    )
+
+
+def build_goals_0_to_7plus_table(
+    items: Iterable[GoalBucketScoreOdds],
+) -> dict[str, dict[str, Any]]:
+    """0球~7+ 分列聚合：每列的 `赔率总和` / `除数分母` / `球均赔` 与三向文本。
+
+    **分母口径只有一套**（`column_goals`）：该列所有有赔率的比分各自主客进球
+    之和的总和；`0球` 固定 ``ZERO_BALL_DIVISOR``；「其它」按 7 计。``球均赔``
+    由 ``column_summary`` 现算，和 ``column_ball_mean`` 走的是同一个内部实现，
+    不是第二遍除法。
+
+    缺赔的格子既不进分子也不进分母，因此也不会被写成 `0.00`：整列没有有效项
+    时三个汇总值都是 ``None``，渲染成 `—`。
+    """
+    materialized = list(items)
+    valid = validate_goal_table_data(goal_table_data_from_items(materialized))
+    table: dict[str, dict[str, Any]] = {}
+    for bucket in BUCKETS:
+        column = bucket_column(bucket)
+        summary = column_summary(valid, column)
+        table[bucket] = {
+            "bucket": bucket,
+            "column": column,
+            "count": summary["count"],
+            "odds_sum": summary["odds_sum"],
+            "divisor": summary["divisor"],
+            "ball_mean": summary["ball_mean"],
+            "win_text": _side_cell(valid, "win", column),
+            "draw_text": _side_cell(valid, "draw", column),
+            "loss_text": _side_cell(valid, "lose", column),
+        }
+    return table
+
+
+#: Markdown 表的行标签（顺序固定；`球均赔` 永远最后一行）。
+MARKDOWN_ROW_LABELS: tuple[tuple[str, str], ...] = (
+    ("【胜】比分(赔率)", "win_text"),
+    ("【平】比分(赔率)", "draw_text"),
+    ("【负】比分(赔率)", "loss_text"),
+    (ODDS_SUM_LABEL, "odds_sum"),
+    (DIVISOR_LABEL, "divisor"),
+    (BALL_MEAN_LABEL, "ball_mean"),
+)
+
+
+def _markdown_cell(table: Mapping[str, Mapping[str, Any]], bucket: str, key: str) -> str:
+    """Markdown 表的一格：2 位小数；分母是整数；缺值 `—`。"""
+    value = table[bucket][key]
+    if value is None:
+        return GRID_EMPTY
+    if key == "ball_mean":
+        return f"{float(value):.2f}"
+    if key == "odds_sum":
+        return f"{float(value):.2f}"
+    if key == "divisor":
+        return str(int(value))
+    return str(value)
+
+
+def build_goals_table_grid(
+    table: Mapping[str, Mapping[str, Any]], bucket_slice: Sequence[str]
+) -> list[list[str]]:
+    """Markdown 表的**网格**（未补空格）：表头 + 六行，与等宽表同源。
+
+    表头是 `指标 / 方向` + 列名（`7+` 写作 `7+球(按7计)`，与已发布版式一致）。
+    """
+    buckets = list(bucket_slice)
+    for bucket in buckets:
+        if bucket not in BUCKETS:
+            raise ValueError(f"未登记的分列: {bucket!r}（只有 {BUCKETS}）")
+    header = ["指标 / 方向", *[
+        "7+球(按7计)" if bucket == "7+" else bucket_column(bucket) for bucket in buckets
+    ]]
+    rows: list[list[str]] = [header]
+    for label, key in MARKDOWN_ROW_LABELS:
+        rows.append([label, *[_markdown_cell(table, bucket, key) for bucket in buckets]])
+    return rows
+
+
+def render_goals_table_markdown(
+    table: Mapping[str, Mapping[str, Any]], bucket_slice: Sequence[str]
+) -> str:
+    """把分列聚合渲染成**对齐的** Markdown 表（同一组列宽，靠 `build_grid_lines`）。
+
+    Markdown 表与等宽表是同一份数据的两种渲染，所以：
+      * 六行内容与 ``build_goal_table_lines`` 逐字同源（都出自 ``column_summary``）；
+      * 列宽由 ``build_grid_lines`` 现算，分隔行按**同一组宽度**补 `-`，
+        所以两种渲染的 `|` 落在同一组显示列上；
+      * 表内不出现任何拉丁字母（列名 `7+球(按7计)` 的 `7+` 是数字符号）。
+    """
+    grid = build_goals_table_grid(table, bucket_slice)
+    ncols = len(grid[0]) - 1
+    longest = max(_display_width(cell) for row in grid for cell in row)
+    head_width = max(LABEL_MIN_WIDTH, _display_width("指标 / 方向"))
+    col_width = max(CELL_MIN_WIDTH, longest + 2)
+    lines = build_grid_lines(
+        None, grid,
+        aligns=["left"] + ["center"] * ncols,
+        min_widths=[head_width, *([col_width] * ncols)],
+    )
+    widths = [_display_width(segment) for segment in lines[0].split("|")[1:-1]]
+    separator = "|" + "|".join("-" * max(3, width) for width in widths) + "|"
+    return "\n".join([lines[0], separator, *lines[1:]])
+
+
+def build_goals_0_to_7plus_markdown(items: Iterable[GoalBucketScoreOdds]) -> str:
+    """0球~7+ 全 8 列 Markdown 表（一页装下；要分页用 ``render_goals_table_markdown``）。"""
+    return render_goals_table_markdown(build_goals_0_to_7plus_table(items), BUCKETS)
+
+
 # ------------------------------------------------------------------- 报告段落
+def compact_note(data: Any) -> str | None:
+    """窄屏压缩说明。示例数字取自**当前数据**里相邻两档的球均赔，不写死。
+
+    为什么不能写死：写死的示例赔率与场次无关，长期留在报告里会被读成「这场的
+    数」。这里取本场实际相邻两列中 `球均赔` 最接近的一对——它正是压缩要保护的
+    那一对（压成 1 位小数就会撞成同一个数）。
+
+    只挑**两位小数下确实还能区分**的一对：连两位小数都撞在一起时，这句话说
+    「仍可区分」就是假的，所以那一对不算。没有任何相邻两列满足条件时返回
+    ``None``，调用方据此**不输出这一句**，而不是换成另一组假数字。
+    """
+    valid = validate_goal_table_data(data)
+    means = [
+        (column, column_ball_mean(valid, column)) for column in COLS
+    ]
+    pairs: list[tuple[float, str, float, str, float]] = []
+    for index in range(len(means) - 1):
+        left_col, left = means[index]
+        right_col, right = means[index + 1]
+        if left is None or right is None or left == right:
+            continue
+        if f"{left:.2f}" == f"{right:.2f}":
+            # 两位小数下已经撞值：这一对证明不了「压缩后仍可区分」。
+            continue
+        pairs.append((abs(left - right), left_col, left, right_col, right))
+    if not pairs:
+        return None
+    _diff, left_col, left, right_col, right = min(pairs)
+    return (
+        "窄屏压缩：赔率保留≤2位小数（相邻"
+        f"{left_col}/{right_col} 两档球均赔 {left:.2f} / {right:.2f} 仍可区分）"
+    )
+
+
 def build_goal_table_section(
     data: Any,
     compact: bool = False,
@@ -842,7 +1358,10 @@ def build_goal_table_section(
     """
     notes: list[str] = []
     if compact:
-        notes.append("窄屏压缩：赔率保留≤2位小数（22.02/22.39/21.85 仍可区分）")
+        # 压缩说明里的示例数字来自本场数据（无数据时不出现），不写死任何比分/赔率。
+        note = compact_note(data)
+        if note:
+            notes.append(note)
     if source_note:
         notes.append(source_note)
     notes.append(BALL_MEAN_NOTE)

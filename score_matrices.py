@@ -36,12 +36,20 @@ from __future__ import annotations
 import math
 import statistics
 import unicodedata
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+import tg_goal_table as _tgt
 from blade_deepseek_pipeline import assert_grid_aligned, build_grid_lines
+from tg_goal_table import (
+    BALL_MEAN_NOTE,
+    ball_mean_note_lines,
+    column_goals,
+    infer_bucket,
+    score_goals,
+)
 
 
 class MatrixIntegrityError(ValueError):
@@ -1053,92 +1061,9 @@ OTHER_SCORES = ('胜其它', '平其它', '负其它')
 GOAL_BUCKET_7PLUS = '7+'
 GOAL_BUCKET_6 = '6球'
 
-#: 「球均赔」的分母口径。**只有 `0球` 是固定值**，其余列的分母是
-#: 「该列入围项各自的进球数之和」——由 `score_matrices._column_goals` 现算。
-#:
-#: ## 为什么不是「每列固定除 N」
-#:
-#: 用户原话（2026-12-06，两张表共用同一套）：
-
-#:     球均赔 = 该列总比分总赔率 ÷ 该列总进球数，0球球均赔固定该列比分除以 3
-
-#: 用户给的算例可直接反推分母（`internal/2026-12-06-goal-table-3pages.md` §1）：
-#:
-#:     6球：13.00 + 21.58 + 26.95 = 61.53，结果 3.42 → 分母 18 = 6+6+6
-#:     7+ ：15.00 + 47.10 + 72.49 + 41.07 = 175.66，结果 6.27 → 分母 28 = 7×4
-#:     1球：7.65 + 7.80 = 15.45，结果 7.72 → 分母 2 = 1+1
-#:
-#: 如果按「每列固定除 N」（6球÷6、7+÷7、1球÷1），这三列分别是 10.26 / 25.09 /
-#: 15.45，与用户给的 3.42 / 6.27 / 7.72 全部不符。**分母是「该列总进球数」，
-#: 不是「列号」**：同一列里有几项就累加几项的进球数。
-#:
-#: 这与 `tg_goal_table.column_ball_mean_parts` 是同一套算法（那边一直是
-#: 「各比分进球数求和」），两张表因此给出同一个球均赔。此前本模块用固定列号
-#: 当分母，同一列在两段报告里是两个数（6球：3.42 vs 10.26）。
-GOAL_MATRIX_ZERO_BALL_DIVISOR = 3
-"""`0球` 列的分母：用户明确「0球球均赔固定该列比分除以 3」。
-
-该列只有 `0-0` 一个比分、按实际进球数是 0（除零），所以这一列必须给一个
-固定值；其余七列都按实际进球数累加，不需要（也不允许）固定值。
-"""
-
-GOAL_MATRIX_OTHER_GOALS = 7
-"""三个「其它」项各按 7 球计（与 `tg_goal_table.OTHER_GOALS` 同一口径）。
-
-它们代表「未列出的高比分」，没有确切进球数；按 7 计是与另一张表约定的统一
-折算，不是按它们可能代表的任意比分。
-"""
-
-#: 分母表只保留给**自检/说明**用：`'0球'` 是真正的固定值，其余各列的值
-#: 只在「该列恰好只有一项且该项进球数等于列号」时才与实际分母相等。
-#: 计算路径**不再读这张表**（读它就是把「列号」当「总进球数」）。
-GOAL_MATRIX_PER_GOAL_DENOM: dict[str, int] = {
-    '0球': GOAL_MATRIX_ZERO_BALL_DIVISOR,
-    '1球': 1, '2球': 2, '3球': 3, '4球': 4, '5球': 5, '6球': 6,
-    GOAL_BUCKET_7PLUS: GOAL_MATRIX_OTHER_GOALS,
-}
-"""八列的**名义**进球数（仅 `0球` 是固定分母，见上）。"""
-
-
-def _numeric_goals(score: str) -> int | None:
-    """数字比分的主客进球数之和；「其它」项返回 None。"""
-    text = str(score or '').replace(':', '-').strip()
-    if text in OTHER_SCORES:
-        return None
-    head, _, tail = text.partition('-')
-    if not head.strip().isdigit() or not tail.strip().isdigit():
-        return None
-    return int(head) + int(tail)
-
-
-def column_goals(column: str, scores: Iterable[str]) -> int:
-    """「球均赔」的分母：该列**入围项各自的进球数之和**。
-
-    `0球` 是唯一的固定值（`GOAL_MATRIX_ZERO_BALL_DIVISOR`，用户明确要求）：
-    该列只有 `0-0`，按实际进球数是 0，除零。其余各列都按实际进球数累加：
-
-        `6球` 里放 4-2 / 3-3 / 2-4 → 6+6+6 = 18，不是 6
-        `7+`  里放 5-2 + 三个「其它」→ 7+7+7+7 = 28，不是 7（也不是 4×7 之外的任何值）
-        `1球` 里放 1-0 / 0-1      → 1+1 = 2，不是 1
-
-    这套算法与 `tg_goal_table.column_ball_mean_parts` 逐位一致，两张表的同一个
-    球均赔因此必然相等。用户算例的反推见 `GOAL_MATRIX_ZERO_BALL_DIVISOR` 的注释。
-    """
-    if column == '0球':
-        return GOAL_MATRIX_ZERO_BALL_DIVISOR
-    total = 0
-    for score in scores:
-        goals = _numeric_goals(score)
-        if goals is None:
-            # 三个「其它」项按 7 计（与 `tg_goal_table.OTHER_GOALS` 同一折算）。
-            total += GOAL_MATRIX_OTHER_GOALS if str(score) in OTHER_SCORES else 0
-        else:
-            total += goals
-    return total
-
 
 def goal_bucket_of(score: str) -> str | None:
-    """比分 -> 列名（'0球'..'6球' / '7+'）。超出 31 项全集或无法解析返回 None。
+    """比分 -> 列名（'0球'..'6球' / '7+'）。无法解析返回 None。
 
     规则（用户口径，勿改）：
       * 进球数 0..5 直接映射成对应的「N球」；
@@ -1148,16 +1073,14 @@ def goal_bucket_of(score: str) -> str | None:
 
     最后一条是这里最容易写错的地方：三个「其它」是「未列出的高比分」，
     语义上属于 7+，不是 6。按数值硬算会把它们丢掉或塞进 6 球列。
+
+    「比分 → 进球数」与「进球数 → 列」都走 `tg_goal_table` 的那一份
+    （``score_goals`` / ``infer_bucket``）：本模块不再自带第二套解析。
     """
-    text = str(score or '').replace(':', '-').strip()
-    if text in OTHER_SCORES:
-        return GOAL_BUCKET_7PLUS
-    goals = _numeric_goals(text)
+    goals = score_goals(score)
     if goals is None:
         return None
-    if goals >= 7:
-        return GOAL_BUCKET_7PLUS
-    return f'{goals}球'
+    return _tgt.bucket_column(infer_bucket(goals))
 
 
 def direction_of(score: str) -> str:
@@ -1210,7 +1133,7 @@ class GoalMatrixPage:
     ``column_per_goal_odds`` 是同一列的**球均赔** = 该列赔率合计 ÷ 该列总球数，
     回答「这一列平均每**一个进球**多少钱」。两把尺子，互不替代：同一列里
     进球多的比分更多（3球 有 4 项、0球 只有 1 项），分母不同，数值就不同。
-    分母口径见 :data:`GOAL_MATRIX_PER_GOAL_DENOM`。空列为 ``None``。
+    分母由 `tg_goal_table.column_goals` 现算（全仓唯一实现）。空列为 ``None``。
     """
 
     page_no: int
@@ -1455,47 +1378,25 @@ def _goal_column_width(matrix: GoalOddsMatrix) -> int:
 GOAL_MATRIX_EMPTY_LEGEND = f'{GOAL_MATRIX_EMPTY} = 该格无入围项（不是未抓取）'
 """``—`` 的唯一解释，全表只写一次（不在格子里逐个重复）。"""
 
-GOAL_MATRIX_PER_GOAL_LEGEND = (
-    '球均赔=该列赔率合计÷总球数（0球按3计，7+与其它项按7计）'
-)
-"""「球均」行的唯一口径说明，全表只写一次（不在格子里逐个重复）。
-
-它解释的是**分母**，不是数值本身——每一格都印一遍「÷球数」只会把表撑满。
-"""
-
 _GOAL_NOTE_HEAD = '  注：'
 _GOAL_NOTE_INDENT = ' ' * _display_width(_GOAL_NOTE_HEAD)
 
-#: 球均赔口径句的两半：前半是公式，后半是分母特例。合成一行放不下就折行——
-#: 表宽由最长的比分格决定，最窄时 35 列（三页版式最后一页只有 6球/7+ 两列），
-#: 塞一行必然溢出。
-#: ``GOAL_MATRIX_PER_GOAL_LEGEND`` 就是这两半拼接，不另写一份全文。
+#: 市均前16 表尾的球均赔口径句**就是** ``tg_goal_table.BALL_MEAN_NOTE``。
 #:
-#: 分母写「该列总球数」而**不是列号**：`GOAL_MATRIX_ZERO_BALL_DIVISOR` 与
-#: `column_goals` 的注释里有完整反推（用户算例是 61.53÷18，不是 ÷6）。
-#: 这一行的宽度上限是 35 列（最窄一页只有 6球/7+ 两列），所以写成
-#: 「÷总球数」而不是「÷该列总球数」（后者 36 列，正好超出 1 列）；
-#: 「总球数」在这套口径里就是「该列各项进球数之和」。
-_GOAL_PER_GOAL_CLAUSE = '球均赔=该列赔率合计÷总球数'
-_GOAL_PER_GOAL_DENOM_CLAUSE = '（0球按3计，7+与其它项按7计）'
-assert GOAL_MATRIX_PER_GOAL_LEGEND == _GOAL_PER_GOAL_CLAUSE + _GOAL_PER_GOAL_DENOM_CLAUSE
+#: 这里以前自己写过一句意思相同、字面不同的说明——那是一份**第二文案**：
+#: 两份并存时任何一次措辞调整都只改一边，同一份报告里两张表的同一个量就有了
+#: 两种说法。现在全仓只留一句，本名字只是既有调用点的别名（内容不另行定义）。
+GOAL_MATRIX_PER_GOAL_LEGEND = BALL_MEAN_NOTE
 
 
 def _per_goal_legend_lines(prefix: str, table_width: int) -> list[str]:
-    """球均赔口径：一行放得下就一行，放不下就在两个分句之间折行。
+    """按**本表宽度**渲染 `BALL_MEAN_NOTE`；放不下就在分句边界折行。
 
-    三页版式下最窄的一页只有 2 列（6球/7+），表宽降到 35 列；所以公式句
-    写成「球均赔=该列赔率合计÷总球数」（26 列）而不是重复一遍「该列」——
-    加 6 列缩进后 32 列，与后半句（6+29=35）都刚好落在表宽内，两行都不越界。
-    写全「÷该列总球数」会让第一行变 36 列，比表格右边框还宽 1 列。
+    表宽由调用方按自己那张表算（市均前16 最窄一页只有 6球/7+ 两列，与
+    0球~7+ 表不同），所以折行判断必须在渲染时做——把常量原文硬塞成一行
+    必然比表格右边框宽，溢出就是新的不对齐。
     """
-    whole = prefix + _GOAL_PER_GOAL_CLAUSE + _GOAL_PER_GOAL_DENOM_CLAUSE
-    if _display_width(whole) <= table_width:
-        return [whole]
-    return [
-        prefix + _GOAL_PER_GOAL_CLAUSE,
-        _GOAL_NOTE_INDENT + _GOAL_PER_GOAL_DENOM_CLAUSE,
-    ]
+    return ball_mean_note_lines(prefix, table_width)
 
 
 def _jc_only_scores(

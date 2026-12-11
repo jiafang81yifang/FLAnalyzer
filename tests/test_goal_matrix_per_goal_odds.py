@@ -126,7 +126,7 @@ def test_per_goal_odds_hand_computed_for_every_column() -> None:
         if divisor:
             # 0球 固定值；其余列必须等于「该列实际总进球数」，与列号无关。
             assert sm.column_goals(column, scores) == sum(
-                sm._numeric_goals(s) or sm.GOAL_MATRIX_OTHER_GOALS for s in scores
+                sm.score_goals(s) or 0 for s in scores
             ) if column != '0球' else True
 
         got_mean, got_per_goal = got[column]
@@ -264,14 +264,38 @@ def test_column_with_only_the_zero_goal_cell_does_not_divide_by_zero() -> None:
     assert '0.00' not in text
 
 
-def test_denominator_table_has_no_zero_and_covers_all_eight_columns() -> None:
-    """分母表的自检：八列齐全、全部 > 0（0球 是 3，不是 0）。"""
-    assert set(sm.GOAL_MATRIX_PER_GOAL_DENOM) == {
-        '0球', '1球', '2球', '3球', '4球', '5球', '6球', '7+',
-    }
-    assert all(divisor > 0 for divisor in sm.GOAL_MATRIX_PER_GOAL_DENOM.values())
-    assert sm.GOAL_MATRIX_PER_GOAL_DENOM['0球'] == 3
-    assert sm.GOAL_MATRIX_PER_GOAL_DENOM['7+'] == 7
+def test_denominator_is_computed_live_for_every_column_and_never_zero() -> None:
+    """分母是**现算**的：八列都能算出正数，`0球` 固定 3，`7+` 按各项进球数累加。
+
+    以前这里钉的是一张 `GOAL_MATRIX_PER_GOAL_DENOM` 查表（八列 → 3/1/2/3/…/7）。
+    那张表是**第二份分母口径**：算路径不读它，测试却在为它背书，于是「按列号
+    除」的实现可以靠它对上号。表已删，判据改成对 `column_goals` 本身：
+    同一列放两项，分母必须随项的进球数累加，而不是恒等于列号。
+    """
+    import tg_goal_table as tgt
+
+    for column in sm.GOAL_MATRIX_PAGE_SPECS[0][1] + sm.GOAL_MATRIX_PAGE_SPECS[1][1] + (
+        sm.GOAL_MATRIX_PAGE_SPECS[2][1]
+    ):
+        scores = [
+            s for s, _o in _built().selected if sm.goal_bucket_of(s) == column
+        ]
+        if not scores:
+            continue
+        assert sm.column_goals(column, scores) > 0, column
+    assert sm.column_goals('0球', ['0-0']) == 3
+    # 同一列两项：分母累加（1+1=2），不是列号 1。
+    assert sm.column_goals('1球', ['1-0', '0-1']) == 2
+    assert sm.column_goals('7+', ['5-2', '胜其它']) == 14
+    # 分母与「项数」是两个量：`5球` 放两项是 10，不是 2、也不是 5。
+    assert sm.column_goals('5球', ['3-2', '2-3']) == 10
+    # 口径常量全仓只留一份：score_matrices 不再自带第二份常量（删掉的
+    # GOAL_MATRIX_ZERO_BALL_DIVISOR / GOAL_MATRIX_OTHER_GOALS 零命中）。
+    assert not hasattr(sm, 'GOAL_MATRIX_ZERO_BALL_DIVISOR')
+    assert not hasattr(sm, 'GOAL_MATRIX_OTHER_GOALS')
+    assert not hasattr(sm, 'GOAL_MATRIX_PER_GOAL_DENOM')
+    assert tgt.ZERO_BALL_DIVISOR == 3
+    assert tgt.OTHER_GOALS == 7
 
 
 # --------------------------------------------------------------------------- #
@@ -350,12 +374,30 @@ def test_all_columns_empty_but_one_does_not_write_zeros() -> None:
 # 6. 表尾口径句：只写一次，不逐格重复
 # --------------------------------------------------------------------------- #
 def test_per_goal_definition_is_written_once_and_stays_out_of_the_grid() -> None:
+    """球均赔口径句全仓只有**一句**（`tg_goal_table.BALL_MEAN_NOTE`），只印一次。
+
+    以前这里为「球均赔=该列赔率合计÷总球数（0球按3计，7+与其它项按7计）」背书
+    ——那是**第二份文案**：意思与 0球~7+ 表那一句相同，却是另一个字符串，
+    于是同一份报告里两张表的同一个量有了两种说法。现在判据是「同一个常量」：
+      * `sm.GOAL_MATRIX_PER_GOAL_LEGEND is tg_goal_table.BALL_MEAN_NOTE`；
+      * 折行后拼回去逐字等于它，且只出现一次；
+      * 旧文案的两个特征短语在整段里零命中（它真的被删了，不只是改了变量名）。
+    """
+    import tg_goal_table as tgt
+
+    assert sm.GOAL_MATRIX_PER_GOAL_LEGEND is tgt.BALL_MEAN_NOTE
     pages = sm.format_goal_odds_matrix_tg(_built())
     joined = '\n'.join(pages)
-    # 口径句可以在两个分句之间折行，拼起来必须逐字等于唯一那一句
-    assert joined.replace('\n      ', '').count(sm.GOAL_MATRIX_PER_GOAL_LEGEND) == 1, joined
-    assert joined.count('0球按3计') == 1
-    assert joined.count('7+与其它项按7计') == 1
+    # 口径句可以在分句边界折行，拼起来必须逐字等于唯一那一句
+    unfolded = joined.replace('\n      ', '')
+    assert unfolded.count(tgt.BALL_MEAN_NOTE) == 1, joined
+    # 旧的第二份文案已经不存在
+    assert '球均赔=该列赔率合计÷总球数' not in joined
+    assert '0球按3计' not in joined
+    assert '7+与其它项按7计' not in joined
+    # 唯一那一句自己带着两个口径要点（0球列 ÷3、「其它」按 7 球）
+    assert '0球列÷3' in tgt.BALL_MEAN_NOTE
+    assert '7+与其它按7球计' in tgt.BALL_MEAN_NOTE
     # 口径说明在网格之外：含 `|` 的行里不许出现公式
     for line in joined.splitlines():
         if '|' in line:
