@@ -3052,9 +3052,13 @@ DEFECTS: tuple[Defect, ...] = (
            (('install_blade_quant.ps1',
              '    Write-Host "  刷新已有安装（复用 .venv，不动 config.env）" -ForegroundColor Cyan\n',
              ''),)),
+    # 锚点用正则而不是字面量：`$PinCommit` 每次发版都会变（这次就从 9c2ddd4 挪到了
+    # 2b401ff）。写成字面量的话，pin 一挪、锚点在副本里命中 0 次，这条类别就报
+    # 「缺陷没能落地」——那是**自检机制失修**，不是检查有没有牙。正则只描述形状
+    # （40 位小写十六进制），不绑定具体版本。
     Defect('pin', '把 $PinCommit 从不可变 SHA 改成分支名',
            (('install_blade_quant.ps1',
-             "$PinCommit = '9c2ddd4d7e4ce22c23b596b89b97985bc4607bac'",
+             're:' + r"\$PinCommit = '[0-9a-f]{40}'",
              "$PinCommit = 'master'"),)),
     Defect('hint', '用法提示里的分支名改成 cursor/* 分支',
            (('install_blade_quant.ps1',
@@ -3138,6 +3142,14 @@ NOT_SELF_TESTABLE: dict[str, str] = {
 }
 
 
+#: Marker prefix for an anchor that is a **regular expression** rather than a literal.
+#: Needed for values that legitimately change between releases — most notably the
+#: installer's `$PinCommit`, which moves with every tag. A literal anchor for it goes
+#: stale the moment the pin is bumped, and the category then reports "缺陷没能落地"
+#: (a harness failure) instead of proving the pin check has teeth.
+_REGEX_ANCHOR_PREFIX = 're:'
+
+
 def _apply_defect(tree: Path, defect: Defect) -> None:
     for rel in defect.deletes:
         target = tree / rel
@@ -3153,12 +3165,26 @@ def _apply_defect(tree: Path, defect: Defect) -> None:
             path.write_bytes(new.encode('utf-8'))
             continue
         text, bom = _read_text(path)
-        if text.count(old) != 1:
-            raise LookupError(
-                f'缺陷「{defect.what}」的锚点在 {rel} 里出现了 {text.count(old)} 次'
-                f'（要求恰好 1 次）: {old[:80]!r}'
-            )
-        text = text.replace(old, new)
+        if old.startswith(_REGEX_ANCHOR_PREFIX):
+            # Regex anchor: for defects whose target value legitimately changes over
+            # time (the installer's `$PinCommit` moves with every release). An exact
+            # anchor would silently start matching 0 times and the category would
+            # report "缺陷没能落地" instead of proving the check has teeth.
+            pattern = re.compile(old[len(_REGEX_ANCHOR_PREFIX):])
+            found = pattern.findall(text)
+            if len(found) != 1:
+                raise LookupError(
+                    f'缺陷「{defect.what}」的正则锚点在 {rel} 里命中 {len(found)} 次'
+                    f'（要求恰好 1 次）: {old[:80]!r}'
+                )
+            text = pattern.sub(new, text, count=1)
+        else:
+            if text.count(old) != 1:
+                raise LookupError(
+                    f'缺陷「{defect.what}」的锚点在 {rel} 里出现了 {text.count(old)} 次'
+                    f'（要求恰好 1 次）: {old[:80]!r}'
+                )
+            text = text.replace(old, new)
         path.write_bytes((b'\xef\xbb\xbf' if bom else b'') + text.encode('utf-8'))
     if defect.bom != 'keep':
         if not defect.bom_file:

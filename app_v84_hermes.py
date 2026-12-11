@@ -3746,12 +3746,104 @@ class ScoreOddsAnalyzer:
         if not records:
             return pd.DataFrame()
         out = pd.DataFrame(records)
-        out['_sup'] = out['is_suppressed'].astype(int)
-        out['_ord'] = out.apply(
-            lambda r: -float(r['deviation_rate']) if r['is_suppressed'] else abs(float(r['deviation_rate'])),
-            axis=1,
-        )
-        out = out.sort_values(['_sup', '_ord'], ascending=[False, True]).drop(columns=['_sup', '_ord'])
+
+        # ── 排序：本场**等权百分位**相加 ──────────────────────────────────
+        #
+        # 原实现是 `_sup` 降序 + `_ord = -deviation` 升序，即「压赔最深者优先」。
+        # 那是**一个与场次无关的恒定偏好**：`deviation` 是竞彩相对市均的压价幅度，
+        # 低进球客胜格（0-2 / 0-1 这类）在这套盘口结构下天然压得最深，于是每场
+        # 首选都落到同一个比分上。实测 300 场里 `0-2` 占 49%（用户判据上限 40%），
+        # 去重值只有 15 个。这就是用户反复说的「同质化」。
+        #
+        # 改为两个分量各自在本场内取**平均秩百分位**，再等权相加：
+        #   p_price = 百分位(市均去水隐含概率)  —— 市场认为这个比分有多可能
+        #   p_disc  = 百分位(本场折价率)        —— 竞彩相对市均压了多少
+        # combined = p_price + p_disc
+        #
+        # 为什么用百分位而不是 z 分数：两者**分布形状不同**（折价率有长尾、对数
+        # 概率没有），z 只对齐中心与离散度、形状差异原样保留，实测两个「等权」
+        # 分量的极差相差 1.77 倍，等权相加实际是加权相加。百分位把边际分布对齐，
+        # 相加才是真的等权。
+        #
+        # 尺度不变性是**要求**：整体乘一个常数，百分位一个不动。所以「等比缩放后
+        # 首选不变」是必须成立的断言，真正衡量判据在用本场相对信息的是「结构倒置」
+        # 与「单点深压」两条敏感性读数。
+        def _pct_rank(values: list[float]) -> list[float]:
+            n = len(values)
+            if not n:
+                return []
+            order = sorted(range(n), key=lambda i: values[i])
+            ranks = [0.0] * n
+            i = 0
+            while i < n:
+                j = i
+                while (j + 1 < n
+                       and math.isclose(values[order[j + 1]], values[order[i]],
+                                        rel_tol=1e-12, abs_tol=1e-12)):
+                    j += 1
+                share = ((i + j) / 2.0 + 1.0) / n
+                for k in range(i, j + 1):
+                    ranks[order[k]] = share
+                i = j + 1
+            return ranks
+
+        markets = [float(r['market_avg']) for r in records]
+        inverse_total = sum(1.0 / m for m in markets if m > 0) or 1.0
+        log_probs = [
+            math.log((1.0 / m) / inverse_total) if m > 0 else None for m in markets
+        ]
+        # 折价率取 `(市均 − 竞彩) / 市均`：**正 = 竞彩比市均便宜 = 被压赔**。
+        # 注意 `deviation_rate` 存的是 `(竞彩 − 市均) / 竞彩`，符号相反（正 =
+        # 竞彩更贵）。直接用它会把这一个分量整体反向，实测首选反倒更塌
+        # （`0-2` 从 51% 升到 60%）——符号错一次就够把判据变成反向偏好。
+        discounts = [
+            (float(r['market_avg']) - float(r['lottery_odds'])) / float(r['market_avg'])
+            if float(r['market_avg']) > 0 else 0.0
+            for r in records
+        ]
+        _valid = [v for v in log_probs if v is not None]
+        p_price = _pct_rank(_valid)
+        p_disc = _pct_rank(discounts)
+        price_by_index: dict[int, float] = {}
+        cursor = 0
+        for index, value in enumerate(log_probs):
+            if value is None:
+                continue
+            price_by_index[index] = p_price[cursor]
+            cursor += 1
+        combined: list[float] = []
+        for index in range(len(records)):
+            parts = [
+                value for value in (price_by_index.get(index),
+                                    p_disc[index] if index < len(p_disc) else None)
+                if value is not None
+            ]
+            combined.append(sum(parts) if parts else float('-inf'))
+        out['p_price'] = [
+            None if i not in price_by_index else round(price_by_index[i], 6)
+            for i in range(len(records))
+        ]
+        out['p_discount'] = [round(v, 6) for v in p_disc]
+        out['combined'] = [None if v == float('-inf') else round(v, 6) for v in combined]
+
+        # 并列：按相对容差归组（浮点噪声不能把一组并列拆成两队），交出 `rank_tie`。
+        groups: list[list[int]] = []
+        for index, value in sorted(enumerate(combined), key=lambda pair: -pair[1]):
+            if groups and math.isclose(value, combined[groups[-1][0]],
+                                       rel_tol=1e-12, abs_tol=1e-12):
+                groups[-1].append(index)
+            else:
+                groups.append([index])
+        self.tie_groups = [
+            [str(records[i]['score']) for i in idx] for idx in groups if len(idx) > 1
+        ]
+        tie_flags = [False] * len(records)
+        for idx in groups:
+            if len(idx) > 1:
+                for i in idx:
+                    tie_flags[i] = True
+        out['rank_tie'] = tie_flags
+        out = out.sort_values(['combined'], ascending=[False], kind='mergesort')
         return out.reset_index(drop=True)
 
 
