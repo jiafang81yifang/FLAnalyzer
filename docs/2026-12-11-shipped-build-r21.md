@@ -50,6 +50,7 @@ r20 删除五阶绞杀引擎后，`score_attribution_rules` 失去唯一的生�
 | 9 | 单文件启动（空目录只放单文件） | AppTest `exceptions: 0`、`st.error blocks: 0`，`score_direction_v3` / `score_discrimination_report` / `score_attribution_rules` 均 `loaded from <embedded:…>`；`streamlit run` headless `health: ok`、`GET / -> 200`、`Traceback count: 0` / `EXIT=0` |
 
 - 3 个 skip 与 r20 相同：粘度乘数 TODO、缺 `openpyxl`、live AH HTTP 405。
+- sweep E5 模式感知修正（其后的 master 提交）：`scripts/sweep_100k_e2e.py` 的逐块标签平衡只判按 HTML 投递的正文，`parse_mode=None` 的空渲染回落正文（Telegram 不做 HTML 解析）不再被误判 `chunk_tag_unbalanced`；不改 app 与内嵌模块，单文件 sha 不变。正控在 `tests/test_sweep_e5_mode_aware.py`。
 - 方向锁覆盖（第 7 项）：`{'none': 252, '胜': 252, '平': 248, '负': 248}`；表形覆盖 `hot_many/short_many/all_equal/many_missing` 各 250。
 
 ## 已知缺口（GAP 1 条，单独计数，不算 PASS）

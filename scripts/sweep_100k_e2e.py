@@ -1040,7 +1040,7 @@ def _check_report(case: dict[str, Any], sent: list[str], stdout: str) -> list[tu
         defects.extend(_check_title_once(case, text))
         defects.extend(_check_render_fallback_html(case, case.get('_sent_modes') or []))
         if produced_report:
-            defects.extend(_check_split(text))
+            defects.extend(_check_split(text, html=_delivered_as_html(case, text)))
             defects.extend(_check_direction(text, case))
             return defects
         if not any(m in text for m in REFUSAL_MARKERS):
@@ -1090,7 +1090,7 @@ def _check_report(case: dict[str, Any], sent: list[str], stdout: str) -> list[tu
         defects.append(('E3', 'closed_sections_present:' + ','.join(still_open)))
 
     defects.extend(_check_31_rows(text, sections, case))
-    defects.extend(_check_split(text))
+    defects.extend(_check_split(text, html=_delivered_as_html(case, text)))
     defects.extend(_check_direction(text, case))
     defects.extend(_check_model_output(case, stdout, text))
     defects.extend(_check_judgment_fields(case, stdout))
@@ -1412,7 +1412,20 @@ def _strip_balanced_tag_markers(text: str) -> str:
     return re.sub(r'(?:</?[a-zA-Z][a-zA-Z0-9]*(?:\s[^<>]*)?>)+', '', text)
 
 
-def _check_split(text: str) -> list[tuple[str, str]]:
+def _delivered_as_html(case: dict[str, Any], text: str) -> bool:
+    """Whether `text` went out with a parse mode, per the captured `send_tg` calls.
+
+    Only a body that was demonstrably sent with `parse_mode=None` is plain text.
+    A body the capture cannot account for is judged as HTML, so a lookup miss can
+    never switch the tag check off.
+    """
+    for parse_mode, body in case.get('_sent_modes') or []:
+        if body is text or body == text:
+            return parse_mode is not None
+    return True
+
+
+def _check_split(text: str, html: bool = True) -> list[tuple[str, str]]:
     """The splitter's real contract, checked without guessing at split points.
 
     Two things are promised: the concatenation is lossless, and no chunk exceeds
@@ -1432,6 +1445,11 @@ def _check_split(text: str) -> list[tuple[str, str]]:
     emits are `|`-delimited, so a chunk ending on `|` is a whole row, not a cut.
     Losslessness plus the size cap is the contract that actually protects the
     reader; anything stricter is a guess about where the caller wanted to break.
+
+    Per-chunk tag balance is an HTML contract, so it is checked only when
+    `html` is true. A `parse_mode=None` body is not parsed by Telegram at all: a
+    literal `<` there (e.g. 「→ < 0.5」 on the empty-render fallback) is text, not
+    a 400. Size, losslessness and page-break residue apply to both modes.
     """
     out: list[tuple[str, str]] = []
     chunks = PIPE.split_tg_html_preserving_pre(text, APP_SPLIT_LEN)
@@ -1444,7 +1462,7 @@ def _check_split(text: str) -> list[tuple[str, str]]:
             out.append(('E5', f'chunk_too_long:{len(chunk)}'))
         # 无损比对把标签串整个剥掉，看不见「这一块自己平衡吗」；Telegram 逐条
         # 解析，缺一个 `</pre>` 或多一个 `</pre>` 都是 400。
-        if PIPE.tg_html_tag_defects(chunk):
+        if html and PIPE.tg_html_tag_defects(chunk):
             out.append(('E5', 'chunk_tag_unbalanced'))
         if '\x0c' in chunk:
             out.append(('E5', 'page_break_survived_into_a_chunk'))
