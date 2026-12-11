@@ -52,165 +52,429 @@ DRAW_SPECIFIC_SCORES: list[str] = ["0-0", "1-1", "2-2", "3-3"]
 DRAW_OTHER_SCORE: str = "平其它"
 
 # --------------------------------------------------------------------------- #
-# 平局专项保护的数学参数（用户 2026-12-10 逐字定义，取值由分布标定）
+# 本场标定（用户 2026-12-11：参数一律由本场分布现算，不留固定刻度）
 # --------------------------------------------------------------------------- #
-#: 稀疏度补偿强度 α，公式 `C_draw = 1 + α · ln(1 + N̄_non-draw / N_draw)`。
-#:
-#: ## 标定（sweep 1000，N=750 可判场）
-#:
-#: `N̄_non-draw / N_draw` 分布：p5=2.30 p25=2.60 p50=2.60 p75=2.60 p95=4.25
-#: （N_平 恒为 4~5，胜负各 13 项 → 比值集中在 2.6，正是 31 项目录 13/5 的算术结果）
-#:
-#: α → `C_draw` 分位（p5/p50/p95）：
-#:   0.25 → 1.298 / 1.320 / 1.415
-#:   0.35 → 1.418 / 1.448 / 1.580
-#:   0.40 → 1.478 / 1.512 / 1.663
-#:   0.50 → 1.597 / 1.640 / 1.829
-#:
-#: 落点理由（**诚实标注：α 不可从本语料唯一确定**）：
-#:
-#: `N̄_non-draw / N_draw` 在本语料上几乎退化——750 组里只有 6 个不同取值
-#: （2.3 / 2.6 / 2.833 / 3.5 / 4.25 / 4.5），p25~p75 全是 2.6。原因是
-#: 31 项目录固定「平 5 项 vs 胜负各 13 项」，比值 2.6 是算术结果，不是分布特征。
-#: 所以 α **无法**用分位数拟合出唯一值，只能在规范给的 [0.25, 0.50] 内选一点。
-#:
-#: 选取依据是「抵消项数劣势但不足以单凭数量翻盘」这个**可检验的上界**：取 0.35 时
-#: C_draw 中位 1.448、p95 1.580 —— S_draw,raw 中位 5.0 × 1.580 ≈ 7.9，仍低于
-#: 胜负竞争得分中位 14.16，即放大后仍不能靠数量取胜。α=0.50 也只是 1.829 倍
-#: （5.0×1.83≈9.1），同样翻不了盘。所以 0.25~0.50 全区间都不会产生「α 独自定方向」，
-#: 落点不敏感；取带中 0.35。
-#:
-#: **后果**：若真实数据里 N_平 与该比值的分布明显不同（例如平局有价项远多于 5），
-#: α 需要重标。本语料给不出这个依据。
-ALPHA_DRAW_SCARCITY = 0.35
+# 历史：这一段曾是 ALPHA_DRAW_SCARCITY=0.35 / TAU_BALANCE=1.60 /
+# BETA_DRAW_PROTECT=8.71 / GAMMA1_ATTACK=0.90 / GAMMA2_DM_DRAW=0.22 /
+# LAMBDA_TOTAL_BASELINE=2.60 六个模块级常量；得分里另有 0.35/0.15 固定系数与
+# 1.2/0.4 二值项；判侧另有 0.5 与 2 两个绝对刻度。它们全部与场次无关——同一组
+# 数在普遍压赔的场次与全盘放水的场次上给出同一个结论。按用户要求**整段删除**，
+# 改为下面四个标定函数。共同约定：标不出就 ``available=False`` + 点名缺什么，
+# 由上游标 degraded，任何一处都不回落默认值。
 
-#: 胶着带宽 τ，公式 `W_balance = exp(−Δ_wl² / (2τ²))`。
-#:
-#: ## 标定（sweep 1000，N=750 可判场；**口径必须写明**）
-#:
-#: `Δ_wl = |S_win − S_loss|`，取 v3 `direction_assessments[*]['score_for_direction']`。
-#:
-#: 两种口径都给，因为差一倍多，不写清就对不上：
-#:
-#:   N=750（剔除 107 个零信息组，本模块实际口径）：
-#:     p10=0.3565  p25=1.5290  p50=2.5242  p75=3.0681  p90=3.4458
-#:   N=857（含那 107 个组；它们 Δ_wl 恒为 0）：
-#:     p10=0.0000  p25=0.6974  p50=2.3721  p75=2.9609  p90=3.4236
-#:
-#: 零信息组在 `identify_direction_and_matrix` 里**已在保护计算之前短路**，不可能
-#: 走到这里，所以 τ 的标定样本是 N=750。N=857 的口径只是把 107 个 0 混进来，
-#: p10 必然是 0、p25 被压低到 0.70 —— 两者不是谁算错，是样本定义不同。
-#:
-#: 落点理由：取 **1.60**（≈ N=750 的 p25 = 1.529）。这个 τ 下 W_balance 的分布为
-#: p10=0.098 p25=0.159 p50=0.288 p75=0.633 p90=0.976，即**最紧四分之一**场次
-#: W ≥ 0.63，中位场次只有 W=0.288 ——「胶着」不是常态，符合规范对 W 的定义。
-#: 对照：τ=1.00 时 p10 处 W=0.003（几乎全灭）；τ=2.50 时中位 W=0.601（胶着变常态）。
-#:
-#: 带内比例（Δ_wl < 1.60）：N=750 口径 **25.73%**（193/750）；N=857 口径 35.01%。
-TAU_BALANCE = 1.60
+#: 两个分位阶，都是**秩位比例**（维度无关），不是赔率/进球/项数刻度。
+#: 对场次尺度不敏感：全盘压赔与全盘放水的场次各按自己的排序取同一秩位。
+#: * CALIB_QUANTILE（下四分位）：胶着带宽 τ 取本场三臂两两差距里**最紧那一档**。
+#: * SIDE_QUANTILE（上四分位）：判侧两轴要**排在最前那一档**才算显著；
+#:   取中位会让三向里恰有一半「达标」，判别力最差。
+CALIB_QUANTILE = 0.25
+SIDE_QUANTILE = 0.75
 
-#: 保护增益 β，公式 `S_draw,prot = S_draw,raw·C_draw + β·W_balance + B_draw`。
-#:
-#: ## 标定口径：`β = β_req(Δ_wl = τ)`（不是「越过若干档」）
-#:
-#: `β_req = (max(S_胜,S_负) − S_draw,raw·C_draw − B_draw) / W_balance(Δ_wl)`。
-#: 因为 `W_balance` 随 Δ 单调递减，`β_req` **必然随 Δ 单调递增**（实测分档印证，
-#: 见下表），所以「固定 β 越过三档」这种说法没有定义——越过最宽那档就等于允许
-#: 不胶着的场次也判平，那是过度保护。唯一有语义的取法是**在保护带边界上取**：
-#:
-#:     β = β_req(Δ_wl = τ)   ⇒  |Δ_wl| < τ 的场次平局有机会反超；
-#:                              出带后随 W 衰减，自然输给胜负。
-#:
-#: ## 分档实测（sweep 1000，N=750 可判场，zero-info 107 组已短路剔除）
-#:
-#: 口径：`S_draw,raw` **含** `1.2 / 0.4` 平局项（即 `_build_direction_profile`
-#: 平局分支的原文表达式）。
-#:
-#: **这张表为什么随常量一起重算**：`β_req` 的分子里有 `S_draw,raw·C_draw`
-#: （`β_req = (max(S_胜,S_负) − S_draw,raw·C_draw − B_draw) / W_balance`），
-#: 所以 `S_draw,raw` 的定义一变，整张分档表就跟着变。
-#: 注意：**β 不在 `β_req` 的分子里** —— β 正是这张表要解出来的量，把它代回去
-#: 就是循环定义。所以「改 β 导致分档表变化」这个说法不成立；变的是
-#: `S_draw,raw`（常量恢复），不是 β。
-#:
-#:   Δ_wl ∈ [0.0, 0.5)   n= 95   β_req p25= 4.44  p50= 5.41  p75= 6.46
-#:   Δ_wl ∈ [0.5, 1.0)   n= 47   β_req p25= 5.55  p50= 6.27  p75= 6.68
-#:   Δ_wl ∈ [1.0, 1.6)   n= 51   β_req p25= 6.98  p50= 7.76  p75= 8.63
-#:   Δ_wl ∈ [1.6, 2.5)   n=177   β_req p25=11.54  p50=16.17  p75=20.24
-#:   Δ_wl ∈ [2.5, 3.5)   n=323   β_req p25=29.13  p50=36.97  p75=61.13
-#:   Δ_wl ≥ 3.5          n= 57   β_req p25=92.72  p50=98.97  p75=108.92
-#:
-#: 在 τ=1.60 处的窄带（|Δ−τ| ≤ 0.15，n=30）取中位：`β_req = 8.71`。
-#:
-#: ## 取 8.71 后的实测表现（同语料 N=750）
-#:
-#:   * 平局 **188/750 = 25.07%**（分母 = 可判场次）；与真实足球平局基准 25~27% 对齐。
-#:     **分母必须写出来**：同一个分子按 1000 组算只有 **188/1000 = 18.80%**，
-#:     因为那 107 个零信息组已被短路成「未定」、不进可判集合。两个数都对，
-#:     但引哪一个都必须说清分母，否则 25.07% 会被读成「占总场次四分之一」。
-#:   * 带内（Δ_wl < τ）反超率 **180/193 = 93.3%**（分母 = 带内场次；占全样本 193/750 = 25.73%）；
-#:   * 带外反超率 **1.4%**（8/557）—— 「胶着才保护」在数据上成立，不是口号。
-#:
-#: 逐档反超率（β=8.71）：
-#:
-#:   [0,0.5) 95/95=100.00%｜[0.5,1) 47/47=100.00%｜[1,1.6) 38/51=74.51%
-#:   [1.6,2.5) 8/177=4.52%｜[2.5,3.5) 0/323=0.00%｜≥3.5 0/57=0.00%
-#:
-#: ## β 的取值对照（同一语料，同一个含常量的 S_draw,raw）
-#:
-#: | β | 平局率 | 带内反超 | 带外反超 | 判读 |
-#: |---|---|---|---|---|
-#: | 6.50 | 17.73% | 68.9% | 0.0% | 保护不足 |
-#: | 8.50 | 24.67% | 92.7% | 1.1% | 接近但偏紧 |
-#: | **8.71** | **25.07%** | **93.3%** | **1.4%** | **本轮取值：= β_req(τ)** |
-#: | 9.73 | 28.40% | 97.9% | 4.3% | 过度保护（见下） |
-#: | 12.00 | 32.00% | 100.0% | 8.4% | 明显过度 |
-#:
-#: ## 9.73 是怎么来的、为什么弃用
-#:
-#: `9.73` 是在**常量已被删掉的那版代码**上解的 β_req(τ)：`007d0c8` 删掉常量
-#: （那版 `S_draw,raw = 同向和`，β 当时还是 8.50），到 `78c0199` 改标定为
-#: β_req 口径并取值 9.73。在那一版的 `S_draw,raw` 上复算 β_req(τ) 得 9.74 ≈ 9.73。
-#: 复算可验证这条因果：在**不含**常量的实现上，β_req(τ)=9.74；
-#: 在**含**常量的实现上，同一个公式给 8.71。
-#:
-#: 常量按原文恢复后继续用 9.73，等于「用一条公式的标定值去驱动另一条公式」：
-#: 同一份**含常量**的语料上，β=9.73 给平局 28.40%、带外反超 4.3%；
-#: β=8.71 给平局 25.07%、带外反超 1.4% —— 后者才是 β_req(τ) 应有的落点。
-#: 交叉对照：**不含**常量的实现上 β=9.73 曾给平局 25.20%、带外反超 1.6%；
-#: 那个 1.6% 与含常量实现的 1.4% 同量级，说明 8.71 把「无常量版的保护强度」
-#: 在常量版上复现了出来。跨实现的数不可直接相比，所以上面那张表只列同口径值。
-#: 所以弃用 9.73，取同一口径下的 8.71。**历史留在这里**，不抹掉——9.73 不是算错，
-#: 是配错了那版的 `S_draw,raw` 定义。
-#:
-#: 早前版本还曾取 6.50 / 8.50，两次都是**先写数再找依据**（一次按过时分档表，
-#: 一次按「越过三档」这个无定义口径）。本注释的分档表与 τ 处取值是唯一依据。
-BETA_DRAW_PROTECT = 8.71
+#: 标定所需的最少样本数（三个方向都要在场）。
+MIN_CALIBRATION_SAMPLES = 3
 
-#: 分流敏感度 γ1（作用在 `G_attack` 上）、γ2（作用在 `ΔM_draw` 上）。
-#:
-#: ## 标定（sweep 1000）
-#:
-#: `G_attack = ln(λ_total / 2.60)`：p10=-1.007 p50=0.192 p90=0.722
-#: `ΔM_draw = hot_minus_short`（平向）：p10=-3.0 p50=-1.0 p90=3.0
-#:
-#: 取 γ1=0.90、γ2=0.22：
-#:   * 中位场（G=0.192, ΔM=−1）→ z = 0.173 − 0.22 = −0.047 → P_hot = 0.488，
-#:     恰在中线附近，不让任一档天然占优；
-#:   * p90 档（G=0.722, ΔM=3）→ z = 0.650 + 0.66 = 1.310 → P_hot = 0.788；
-#:   * p10 档（G=−1.007, ΔM=−3）→ z = −0.906 − 0.66 = −1.566 → P_hot = 0.173。
-#: 即 z 的量程约 ±1.6，Sigmoid 全段可用而不饱和。γ1>γ2 反映「进球倾向是主信号、
-#: 短/热项数差是次信号」。分流比例随实现一起实测报告，见报告 §平局分流。
-GAMMA1_ATTACK = 0.90
-GAMMA2_DM_DRAW = 0.22
+#: 方向得分合成的两轴：同向和、该方向均 |Δ|。第三轴（市热−市短项数差）不在这里，
+#: 它只以 B_draw 的形式进平局这一臂——同一个轴两处都算等于把它的权重翻倍。
+MODEL_AXES: tuple[str, ...] = ('combined', 'deviation')
 
-#: `G_attack` 的对数基准（本场市场隐含总进球的参照中位）。
-#:
-#: 取 **2.60**：真实足球 λ_total 的典型中位在 2.5~2.8 区间（本项目 ten-match 夹具
-#: 与公开赛果均落在其中），取区间中部。**这是本项目口径，不是用户原文**——原文
-#: 只写 `ln(λ_total / baseline)`，未给 baseline 数值。合成 sweep 网格的 λ 中位是
-#: 3.15（偏高），故换到真实分布时 G_attack 会整体下移，标定时须知这一点。
-LAMBDA_TOTAL_BASELINE = 2.60
+
+def _mean(values: Sequence[float]) -> float:
+    return sum(values) / len(values)
+
+
+def _pstdev(values: Sequence[float]) -> float:
+    """总体标准差（本场就是全部样本，不做无偏修正）。"""
+    if not values:
+        return 0.0
+    m = _mean(values)
+    return math.sqrt(sum((v - m) ** 2 for v in values) / len(values))
+
+
+def _quantile(values: Sequence[float], q: float) -> float:
+    """线性插值分位数（与 numpy 默认 method='linear' 同形）。"""
+    ordered = sorted(float(v) for v in values)
+    if not ordered:
+        raise ValueError('empty')
+    if len(ordered) == 1:
+        return ordered[0]
+    pos = (len(ordered) - 1) * q
+    lo, hi = math.floor(pos), math.ceil(pos)
+    if lo == hi:
+        return ordered[lo]
+    frac = pos - lo
+    return ordered[lo] * (1 - frac) + ordered[hi] * frac
+
+
+def _pool_mean_goals(short_matrix: Any, hot_matrix: Any) -> float | None:
+    """本场候选池（市短∪市热）比分的平均总进球，供 G_attack 作对数基准。
+
+    用本场自己的比分构成作基准，「λ 相对本场这批比分偏高还是偏低」场次之间
+    才可比（固定基准 2.60 做不到）。
+    """
+    totals: list[float] = []
+    for matrix in (short_matrix, hot_matrix):
+        if not isinstance(matrix, Mapping):
+            continue
+        for scores in matrix.values():
+            for score in (scores or []):
+                parts = str(score or '').replace('：', '-').replace(':', '-').split('-')
+                if len(parts) != 2:
+                    continue
+                try:
+                    totals.append(float(int(parts[0]) + int(parts[1])))
+                except (TypeError, ValueError):
+                    continue
+    return _mean(totals) if totals else None
+
+
+def calibrate_direction_model(comparison: Mapping[str, Mapping[str, Any]],
+                              metrics_map: Mapping[str, Mapping[str, float]]) -> dict[str, Any]:
+    """本场三向得分：统计量在**本场三向内部**标准化后取指数。
+
+        z_k(d) = (x_k(d) − 本场三向均值_k) / 本场三向标准差_k
+        S(d)   = exp( mean_k z_k(d) ),  k ∈ {combined, deviation}
+
+    得分因此是「本场三向里的相对位置」，中位方向约等于 1、**无量纲**。没有
+    「1 分等于多少进球/多少元赔率」的换算——本场之外无意义，这是设计。
+
+    * **恒正**：exp(·) > 0，S_draw,raw 天然为正，乘性补偿 S_raw·C_draw 才有定义。
+    * **项数在模型里**：combined 本身是一轴，参与 z 的计算；不再额外乘一次项数
+      （那次乘法会在三向都没项时把整条得分压成 0，也会重复计入项数劣势）。
+    * **退化即无判别力**：某轴本场三向标准差为 0 → 剔除并记进 excluded；
+      combined 与 deviation 双退化 → available=False，上游判「未定」。
+
+    B_draw 是结构轴（市热−市短项数差）在平局这一臂的偏移：exp(z)−1。结构轴
+    退化时这根轴不进模型，贡献为 0，留痕 struct_excluded 写明（区分「本场没有
+    结构信号」与「结构信号恰好为零」）。
+    """
+    missing: list[str] = []
+    raw: dict[str, dict[str, float]] = {'combined': {}, 'deviation': {}, 'struct': {}}
+    for d in DIRECTIONS:
+        entry = comparison.get(d) if isinstance(comparison.get(d), Mapping) else None
+        metric = metrics_map.get(d) if isinstance(metrics_map.get(d), Mapping) else None
+        if entry is None or metric is None:
+            missing.append(f'{d}.combined_sum/deviation')
+            continue
+        raw['combined'][d] = float(entry.get('combined_sum') or 0)
+        raw['deviation'][d] = float(metric.get('deviation') or 0.0)
+        raw['struct'][d] = float(entry.get('hot_minus_short') or 0)
+    base = {'available': False, 'missing': missing, 'stats': {}, 'z': {},
+            'scores': {d: None for d in DIRECTIONS}, 'excluded': [], 'relative': {},
+            'b_draw': None, 'b_draw_missing': missing, 'struct_excluded': False,
+            'axes': list(MODEL_AXES),
+            'unit': '本场三向相对位置（无量纲，中位方向≈1）',
+            'formula': 'S(d)=exp(mean_k z_k)，z_k=(x_k−本场三向均值_k)/本场三向标准差_k'}
+    if missing:
+        return base
+
+    stats: dict[str, dict[str, Any]] = {}
+    excluded: list[str] = []
+    for name, values in raw.items():
+        mean = _mean(list(values.values()))
+        std = _pstdev(list(values.values()))
+        stats[name] = {'mean': round(mean, 6), 'std': round(std, 6), 'used': std > 0.0}
+        if std <= 0.0:
+            excluded.append(name)
+    if not any(stats[name]['used'] for name in MODEL_AXES):
+        return {**base,
+                'missing': ['三向统计量退化(combined/deviation 本场标准差全为 0)'],
+                'stats': stats, 'excluded': excluded,
+                'b_draw_missing': ['B_draw(本场三向无区分力)'],
+                'struct_excluded': 'struct' in excluded}
+
+    z: dict[str, dict[str, float]] = {}
+    for d in DIRECTIONS:
+        z[d] = {}
+        for name, values in raw.items():
+            if stats[name]['used']:
+                z[d][name] = (values[d] - stats[name]['mean']) / stats[name]['std']
+
+    scores: dict[str, float | None] = {}
+    relative: dict[str, float | None] = {}
+    for d in DIRECTIONS:
+        parts = [z[d][name] for name in MODEL_AXES if name in z[d]]
+        rel = round(sum(parts) / len(parts), 6) if parts else None
+        relative[d] = rel
+        scores[d] = round(math.exp(rel), 4) if rel is not None else None
+
+    if not stats['struct']['used']:
+        b_draw: float | None = 0.0
+        b_draw_missing: list[str] = []
+    elif relative['平'] is None:
+        b_draw = None
+        b_draw_missing = ['B_draw(平向相对位置不可算)']
+    else:
+        b_draw = round(math.exp(z['平']['struct']) - 1, 4)
+        b_draw_missing = []
+
+    return {**base,
+            'available': all(v is not None for v in scores.values()),
+            'missing': missing,
+            'stats': stats,
+            'z': {d: {k: round(v, 6) for k, v in z[d].items()} for d in z},
+            'scores': scores,
+            'excluded': excluded,
+            'relative': relative,
+            'b_draw': b_draw,
+            'b_draw_missing': b_draw_missing,
+            'struct_excluded': 'struct' in excluded}
+
+
+def calibrate_side_thresholds(comparison: Mapping[str, Mapping[str, Any]],
+                              metrics_map: Mapping[str, Mapping[str, float]]) -> dict[str, Any]:
+    """判侧两轴的门槛，**每根轴都用本场自己的分布**。
+
+    历史判据 ``dev_delta >= 0.5 or (short_cnt - hot_cnt) >= 2`` 两条都是与场次
+    无关的绝对刻度。同一个 +0.5 的「偏离度高出均值」，在普遍压赔的场次上只是
+    中位水平，在全盘放水的场次上已是全场最强信号。
+
+    * **偏离度轴**：本方向全部有价比分的 |Δ|，门槛取其**上四分位**
+      （`dev_caliber='within_direction'`）。判据是该方向平均 |Δ| 严格大于它
+      自己的上四分位——折价整体偏深，不是被个别比分拉着。逐比分 |Δ| 不齐
+      （任一方向少于 2 项）时**整场**退成第二档：样本换成三向 deviation
+      （每方向一个数），门槛取三者上四分位（`dev_caliber='three_way'`）。
+      一档判定只用一个口径。
+    * **项数轴**：三向「市短项数 − 市热项数」的上四分位。
+
+    两轴均「严格大于」：分位常等于某方向的值，并列者都不达标（两向并列说明
+    本场这两轴分不出侧别，不是「都算显著」）。
+    """
+    missing: list[str] = []
+    deviation: dict[str, float] = {}
+    per_direction: dict[str, list[float]] = {}
+    count_gap: dict[str, float] = {}
+    for d in DIRECTIONS:
+        entry = comparison.get(d) if isinstance(comparison.get(d), Mapping) else None
+        metric = metrics_map.get(d) if isinstance(metrics_map.get(d), Mapping) else None
+        if entry is None or metric is None:
+            missing.append(f'{d}.deviation/项数')
+            continue
+        deviation[d] = float(metric.get('deviation') or 0.0)
+        count_gap[d] = (float(entry.get('short_count') or 0)
+                        - float(entry.get('hot_count') or 0))
+        values = metric.get('abs_deltas')
+        if isinstance(values, (list, tuple)):
+            cleaned = [float(v) for v in values
+                       if isinstance(v, (int, float)) and not isinstance(v, bool)]
+            if len(cleaned) >= 2:
+                per_direction[d] = cleaned
+    if missing:
+        return {'available': False, 'missing': missing, 'dev_bar': {}, 'dev_caliber': '',
+                'count_gap': {}, 'count_threshold': None, 'quantile': SIDE_QUANTILE}
+
+    if len(per_direction) == len(DIRECTIONS):
+        dev_caliber = 'within_direction'
+        dev_bar = {d: round(_quantile(per_direction[d], SIDE_QUANTILE), 6)
+                   for d in DIRECTIONS}
+    else:
+        dev_caliber = 'three_way'
+        if len(deviation) < MIN_CALIBRATION_SAMPLES:
+            dev_bar = {}
+            missing.append(f'偏离度轴不可标定（三向样本 {len(deviation)} < {MIN_CALIBRATION_SAMPLES}）')
+        elif _pstdev(list(deviation.values())) <= 0:
+            dev_bar = {}
+            missing.append('偏离度轴不可标定（本场三向偏离度全相等）')
+        else:
+            bar = round(_quantile(list(deviation.values()), SIDE_QUANTILE), 6)
+            dev_bar = {d: bar for d in DIRECTIONS}
+
+    if len(count_gap) < MIN_CALIBRATION_SAMPLES:
+        count_threshold = None
+        missing.append(f'项数轴不可标定（三向样本 {len(count_gap)} < {MIN_CALIBRATION_SAMPLES}）')
+    elif _pstdev(list(count_gap.values())) <= 0:
+        count_threshold = None
+        missing.append('项数轴不可标定（本场三向短热项数差全相等）')
+    else:
+        count_threshold = round(_quantile(list(count_gap.values()), SIDE_QUANTILE), 6)
+
+    return {
+        'available': bool(dev_bar) or count_threshold is not None,
+        'missing': missing,
+        'dev_bar': dev_bar,
+        'dev_caliber': dev_caliber,
+        'deviation': {d: round(v, 6) for d, v in deviation.items()},
+        'count_gap': {d: int(v) for d, v in count_gap.items()},
+        'count_threshold': count_threshold,
+        'quantile': SIDE_QUANTILE,
+        'rule': ('偏离度轴=本方向上四分位 |Δ|（逐比分不齐时退到三向 deviation）；'
+                 '项数轴=三向短热项数差的上四分位；两轴均「严格大于」'),
+    }
+
+
+def calibrate_draw_params(
+    *,
+    s_win: Any,
+    s_loss: Any,
+    s_draw_raw: Any,
+    n_draw: Any,
+    n_win: Any,
+    n_loss: Any,
+    b_draw: Any,
+    deviation_win: Any,
+    deviation_draw: Any,
+    deviation_loss: Any,
+    sigma_draw_abs: Any,
+    struct_spread: Any,
+    lambda_total: Any = None,
+    pool_mean_goals: Any = None,
+) -> dict[str, Any]:
+    """平局保护四式与分流式的五个参数，全部由本场分布给出。
+
+    ## α —— 平局折价深度相对本场三向平均的位置
+
+        α = max(0, dev_平 / mean(dev_胜,dev_平,dev_负) − 1)
+        C_draw = 1 + α·ln(1 + R)，R = N̄_non-draw / N_draw
+
+    补偿的是「平局只有 4~5 个具体比分」：项数少、均值不稳，需按本场相对位置补
+    一次。它无量纲——赔率整体平移/缩放不改变它；但非线性保序变换（|Δ| → |Δ|²，
+    次序不变、间距全变）必然改变它。max(0,·) 是补偿的方向约束（只能加不能减），
+    触界时留痕 alpha_at_lower_bound。
+
+    ## τ —— 本场三臂两两差距的下四分位
+
+        τ = quantile(|S_胜−S_平|, |S_平−S_负|, |S_胜−S_负| ; 0.25)
+
+    「多紧才算胶着」只能由本场这三臂自己说。取下四分位而非中位：胶着按定义是
+    最紧的那一批场次，中位会把一半场次算进保护带。
+
+    ## β —— 在带宽边界处刚好追平领先臂
+
+        β·W(Δ_wl=τ) = max(S_胜,S_负) − S_draw,raw·C_draw − B_draw
+        ⇒ β = 缺口 / exp(−1/2)
+
+    W(τ)=exp(−1/2) 是同一条公式在边界处的取值（不是可调常数）。缺口 ≤ 0 时
+    本场不需要增益，β = 0（beta_at_lower_bound 留痕）。
+
+    ## γ1 / γ2 —— 以本场平向折价率分布的离散度为换算单位
+
+        γ1 = σ_d / ln(1 + E_pool)，γ2 = σ_d / σ_struct
+
+    σ_d 是平向逐比分 |Δ| 的离散度，E_pool 是本场候选池平均总进球，σ_struct 是
+    三向短热项数差的离散度。把同一场每个 |Δ| 乘 k（保序变换）时 σ_d 乘 k、另两个
+    量不变，于是两个 γ 同乘 k —— 这证明它们由本场分布算出，不是写死的数。
+    """
+    params: dict[str, Any] = {'alpha': None, 'tau': None, 'beta': None,
+                              'gamma1': None, 'gamma2': None, 'lambda_baseline': None}
+    missing: list[str] = []
+    detail: dict[str, Any] = {'alpha_at_lower_bound': False,
+                              'beta_at_lower_bound': False}
+
+    win = _finite(s_win)
+    loss = _finite(s_loss)
+    draw = _finite(s_draw_raw)
+    nd = _finite(n_draw)
+    nw = _finite(n_win)
+    nl = _finite(n_loss)
+    dv_w = _finite(deviation_win)
+    dv_d = _finite(deviation_draw)
+    dv_l = _finite(deviation_loss)
+
+    # ---- α ----
+    if nd is None or nw is None or nl is None or nd <= 0:
+        missing.append(DRAW_MATH_MISSING['N_draw'] + '（α 的项数比无定义）')
+    elif nw <= 0 or nl <= 0:
+        missing.append(DRAW_MATH_MISSING['Nbar_non_draw'] + '（α 的项数比无定义）')
+    elif None in (dv_w, dv_d, dv_l):
+        missing.append('α(三向偏离度缺失，平向相对深度无基准)')
+    elif (dv_w + dv_d + dv_l) <= 0:
+        missing.append('α(本场三向偏离度之和为 0，相对深度无定义)')
+    else:
+        mean_dev = (dv_w + dv_d + dv_l) / 3
+        ratio = ((nw + nl) / 2) / nd
+        log_term = math.log(1 + ratio)
+        relative = dv_d / mean_dev - 1
+        if not math.isfinite(relative):
+            missing.append('α(相对深度非有限)')
+        else:
+            if relative < 0:
+                relative = 0.0
+                detail['alpha_at_lower_bound'] = True
+            params['alpha'] = round(relative, 6)
+            detail['c_draw_from_alpha'] = round(1 + relative * log_term, 6)
+            detail['n_ratio'] = round(ratio, 6)
+            detail['draw_dev_relative'] = round(dv_d / mean_dev, 6)
+
+    # ---- τ ----
+    if None in (win, loss, draw):
+        missing.append('τ(三臂得分缺失，胶着带宽无本场尺度)')
+    else:
+        pairwise = [abs(win - draw), abs(draw - loss), abs(win - loss)]
+        detail['pairwise_gaps'] = [round(v, 6) for v in pairwise]
+        tau = _quantile(pairwise, CALIB_QUANTILE)
+        if tau <= 0:
+            missing.append('τ(三臂两两差距为 0，胶着带宽无定义)')
+        else:
+            params['tau'] = round(tau, 6)
+
+    # ---- β ----
+    b = _finite(b_draw)
+    if params['alpha'] is None or params['tau'] is None:
+        missing.append('β(需 α/τ 同时可标定)')
+    elif None in (win, loss, draw):
+        missing.append('β(三臂得分缺失)')
+    elif b is None:
+        missing.append('β(B_draw 不可标定)')
+    else:
+        gap = max(win, loss) - draw * detail['c_draw_from_alpha'] - b
+        detail['gap_at_boundary'] = round(gap, 6)
+        if not math.isfinite(gap):
+            missing.append('β(缺口非有限)')
+        elif gap <= 0:
+            params['beta'] = 0.0
+            detail['beta_at_lower_bound'] = True
+        else:
+            beta = gap / math.exp(-0.5)
+            if not math.isfinite(beta):
+                missing.append('β(非有限)')
+            else:
+                params['beta'] = round(beta, 6)
+
+    # ---- γ1 / γ2 ----
+    sigma = _finite(sigma_draw_abs)
+    e_pool = _finite(pool_mean_goals)
+    spread = _finite(struct_spread)
+    if sigma is None or sigma <= 0:
+        missing.append('γ1/γ2(本场平向逐比分 |Δ| 离散度缺失或为 0)')
+    else:
+        if e_pool is None or e_pool <= 0:
+            missing.append('γ1(本场候选池平均总进球缺失或非正)')
+        else:
+            params['gamma1'] = round(sigma / math.log(1 + e_pool), 6)
+            params['lambda_baseline'] = round(e_pool, 6)
+        if spread is None or spread <= 0:
+            missing.append('γ2(本场三向短热项数差离散度为 0，折不出赔率单位)')
+        else:
+            params['gamma2'] = round(sigma / spread, 6)
+
+    lam = _finite(lambda_total)
+    if lam is not None and params['lambda_baseline'] is not None:
+        detail['g_attack'] = round(math.log(lam / params['lambda_baseline']), 6)
+
+    available = all(params[k] is not None
+                    for k in ('alpha', 'tau', 'beta', 'gamma1', 'gamma2'))
+    return {**params, 'available': available, 'missing': missing, 'detail': detail}
+
+
+def choose_direction(candidates: Mapping[str, Any]) -> dict[str, Any]:
+    """三向得分 → 唯一方向；**并列时返回 None + 并列者清单**。
+
+    历史实现是 max(DIRECTIONS, key=...)：三向并列时按 DIRECTIONS 的书写次序取
+    第一个（胜 > 平 > 负）——「并列就判胜」，一个与场次无关的隐式优先级。现在
+    并列显式报出来，由上游判「未定」并在留痕里点名并列者。
+    """
+    values = {d: _finite(candidates.get(d)) for d in DIRECTIONS}
+    usable = {d: v for d, v in values.items() if v is not None}
+    if not usable:
+        return {'direction': None, 'tied': [], 'values': values, 'top': None,
+                'missing': ['三向得分全部不可判']}
+    top = max(usable.values())
+    tied = [d for d in DIRECTIONS if usable.get(d) is not None and usable[d] == top]
+    if len(tied) > 1:
+        return {'direction': None, 'tied': tied, 'values': values, 'top': top,
+                'missing': []}
+    return {'direction': tied[0], 'tied': [], 'values': values, 'top': top,
+            'missing': []}
+
 
 #: 「未定」是方向判定给不出的确定值，不是第四个方向。
 #: 调用方必须把它与胜/平/负区分对待：池不收窄、候选交回上层。
@@ -244,8 +508,11 @@ class IdentificationResult:
     degraded: bool = False
     #: 缺失明细，逐项写成 `'胜.signed_diff'` 这种可定位的形式。
     missing: list[str] | None = None
-    #: 两个 hint 的导出依据（本项目口径，不是原文）。
+    #: 平局保护的完整读数（**只有** `draw_protection` 一个键：这是渲染层契约）。
     hints: dict[str, Any] | None = None
+    #: 本场标定依据（得分模型 / 判侧阈值）。与 `hints` 分开：`hints` 是渲染层逐场
+    #: 回显契约，`calibration` 是「这个结论由哪几个本场统计量算出」的追溯面。
+    calibration: dict[str, Any] | None = None
 
 
 def _finite(value: Any) -> float | None:
@@ -290,48 +557,33 @@ def _build_direction_profile(
     signed_diff: float,
     deviation: float,
     avg_deviation: float,
-) -> tuple[str, float]:
-    """结合某方向「市短/市热数量」与「均差/偏离度」识别方向特征并计算综合得分。
+    model: Mapping[str, Any] | None = None,
+) -> tuple[str, float | None]:
+    """某方向的综合得分，**只来自本场标定**（见 `calibrate_direction_model`）。
 
-    公式与用户原文逐字一致（含 `round(score, 4)`）。
+    历史：这里曾是 ``combined * 1.0 + dev_delta * 0.35 + (hot_cnt - short_cnt)
+    * 0.15``，平局分支另有 ``1.2 / 0.4`` 二值项。前两者是与场次无关的固定系数，
+    后者只看 ``dev_delta`` 的符号——同一个「偏离度高出均值」在任何场次上加同样
+    的分，平局分支更是两段常数加一次跳变。全部删除。
+
+    ``model`` 缺席或本场无判别信息时返回 ``None``，调用方据此判「未定」。
     """
     combined = short_cnt + hot_cnt
-    dev_delta = deviation - avg_deviation
+
+    if not isinstance(model, Mapping) or not model.get('available'):
+        return (f'{direction}向：本场标定不可用，得分不可判定', None)
+    score = model['scores'].get(direction)
+    if score is None:
+        return (f'{direction}向：本场标定未给出得分', None)
 
     if direction == "平":
-        # 平局具体比分少（4项具体 + 平其它），偏离度与数量需做专项平衡
         profile = (
             f"平局少比分专项(具体4项+{DRAW_OTHER_SCORE})｜短{short_cnt}/热{hot_cnt}(和{combined})｜"
-            f"均差{signed_diff:+.2f},偏离度{deviation:.2f}"
+            f"均差{signed_diff:+.2f},偏离度{deviation:.2f}｜本场相对位置"
         )
-        # `S_draw,raw` = v3 原文的平局基础分，**含** `1.2 / 0.4` 二值项。
-        #
-        # ## 为什么这对常量必须留在这里（而不是被规范删掉）
-        #
-        # 平局专项数学规范（`2026-12-10-draw-protection-math-spec.md`）A 节的变量表
-        # 逐字定义：`S_draw,raw` = 「v3 产出的平局基础得分（**未加保护前**）」。
-        # 也就是说规范要复用的正是 v3 这个基础分，然后把它送进
-        # `S_draw,prot = S_draw,raw·C_draw + β·W_balance + B_draw`。
-        #
-        # 规范取代的是**这对常量直接定方向**那条路径（布尔 hint 兜底），
-        # 不是把常量从基础分里抹掉。抹掉它等于把 `S_draw,raw` 换了个定义，
-        # 而 C_draw / W_balance / B_draw 三项的参数（α/τ/β）全部是按**含**此项的
-        # `S_draw,raw` 标定的 —— 换定义后标定依据与实现不再对应。
-        # 实测：抹掉后 `平` 向得分恒少 0.4（`dev_delta<0`）或 1.2（`dev_delta>=0`），
-        # 两个互不相干的夹具都恰好差 0.4，正是「常量整项消失」的指纹。
-        #
-        # ## 当年审计为什么要求删它，以及为什么现在不需要删
-        #
-        # 独立复核（`2026-12-10-attribution-pr135-round2-review.md` §阻断 4）当时的
-        # 指控是：整表落 edge 的 107/1000 组「三向计数全 0、三向 Δ/偏离度全 0」，
-        # 方向却由 `1.2` 独自定成「平」。那个缺陷真实存在，但**根因是缺少零信息
-        # 短路**，不是常量本身：`identify_direction_and_matrix` 现在在保护计算**之前**
-        # 就判【未定】+ degraded（规范 B 节），那 107 组一组都走不到这里。
-        # 实测（`tests/test_direction_v3_equivalence.py` 的零信息用例，三种 λ）：
-        # 含此常量的实现照样返回「未定」，常量不再有独自定方向的机会。
-        score = combined * 1.0 + (1.2 if dev_delta >= 0 else 0.4)
-        return profile, round(score, 4)
+        return profile, round(float(score), 4)
 
+    dev_delta = deviation - avg_deviation
     if dev_delta < 0:
         tier_desc = "偏离度低于均值(定价相对稳健)"
     elif dev_delta > 0:
@@ -348,10 +600,9 @@ def _build_direction_profile(
 
     profile = (
         f"{struct_desc}、{tier_desc}｜短{short_cnt}/热{hot_cnt}(和{combined})｜"
-        f"均差{signed_diff:+.2f},偏离度{deviation:.2f}"
+        f"均差{signed_diff:+.2f},偏离度{deviation:.2f}｜本场相对位置"
     )
-    score = combined * 1.0 + dev_delta * 0.35 + (hot_cnt - short_cnt) * 0.15
-    return profile, round(score, 4)
+    return profile, round(float(score), 4)
 
 
 def _judge_matrix_from_direction(
@@ -362,26 +613,25 @@ def _judge_matrix_from_direction(
     deviation: float,
     avg_deviation: float,
     draw_split: Mapping[str, Any] | None = None,
+    side_thresholds: Mapping[str, Any] | None = None,
+    split_params: Mapping[str, Any] | None = None,
 ) -> tuple[str, str, list[str] | None]:
-    """方向已定后，依据均差与偏离度判断比分更易出自市热还是市短。
+    """方向已定后，判断比分更易出自市热还是市短（**单向**，不改方向与定序）。
 
-    **单向**：只读方向与已算好的读数，不回写方向、不改候选定序。
-    平局返回的 `draw_sub_pool` 是**整组二元组**（高平 2-2/3-3 或低平 0-0/1-1），
-    绝不缩成单点。
+    平局返回 `draw_sub_pool` 是整组二元组，绝不缩成单点。
 
-    ## 平局分流已由布尔 hint 换成连续数学
+    ## 平局分流
 
-    用户 2026-12-10 的平局专项规范第 4 条：分流按
-    `P_hot|draw = σ(γ1·G_attack + γ2·ΔM_draw)`，`≥ 0.5` 倾 2-2/3-3，否则倾 0-0/1-1。
-    `draw_split` 就是 `derive_draw_split` 的产物。**不再读 `high_scoring_hint`，
-    也不再读 `signed_diff > 0`**（后者是原实现里那条「均差为正就倾高平」的隐式判据，
-    属被取代的布尔/单条件兜底）。
+    `P_hot|draw = σ(γ1·G_attack + γ2·ΔM_draw)`，`≥ 0.5` 倾 2-2/3-3，否则倾
+    0-0/1-1。γ1/γ2 与 G_attack 的基准由本场标定（`calibrate_draw_params`），
+    这里只读 `draw_split` 的结论并转述。
 
-    `draw_split` 不可用（缺 G_attack 或 ΔM_draw）时返回 `available=False` 的三元组，
-    由调用方标 degraded —— **不默认低平**。默认低平等于「缺数据时给个结论」。
+    ## 胜/负判侧
+
+    两轴门槛由 `calibrate_side_thresholds` 按本场分布给出，不再是 `0.5` 与 `2`
+    两个刻度。任一侧组内 0 项时回落到另一侧（侧别说的是「更易出自哪一侧」，
+    空组给不出比分）；两侧都空或门槛标不出时给「未定」，由调用方标 degraded。
     """
-    dev_delta = deviation - avg_deviation
-
     if direction == "平":
         split = draw_split if isinstance(draw_split, Mapping) else {}
         if not split.get('available'):
@@ -391,72 +641,72 @@ def _judge_matrix_from_direction(
                  "不默认低平也不默认高平"),
                 None,
             )
+        params = split_params if isinstance(split_params, Mapping) else {}
         p_hot = float(split['p_hot_draw'])
         p_short = float(split['p_short_draw'])
         g_attack = float(split['g_attack'])
         d_m = float(split['d_m_draw'])
+        coef = (f"γ1={params.get('gamma1')}·{g_attack:+.3f}"
+                f"+γ2={params.get('gamma2')}·{d_m:+.1f}")
         if split['high_draw']:
             return (
                 "市热",
-                (f"P_hot|draw=σ({GAMMA1_ATTACK}·{g_attack:+.3f}+{GAMMA2_DM_DRAW}·{d_m:+.1f})"
-                 f"={p_hot:.3f} ≥ 0.5（P_short|draw={p_short:.3f}），倾市热高平(2-2/3-3)"),
+                (f"P_hot|draw=σ({coef})={p_hot:.3f} ≥ 0.5"
+                 f"（P_short|draw={p_short:.3f}），倾市热高平(2-2/3-3)"),
                 list(HOT_SCORES["平"]),
             )
         return (
             "市短",
-            (f"P_hot|draw=σ({GAMMA1_ATTACK}·{g_attack:+.3f}+{GAMMA2_DM_DRAW}·{d_m:+.1f})"
-             f"={p_hot:.3f} < 0.5（P_short|draw={p_short:.3f}），倾市短低平(0-0/1-1)"),
+            (f"P_hot|draw=σ({coef})={p_hot:.3f} < 0.5"
+             f"（P_short|draw={p_short:.3f}），倾市短低平(0-0/1-1)"),
             list(SHORT_SCORES["平"]),
         )
 
-    # 胜 / 负方向：偏离度明显高于均值或市短项数显著占优 -> 倾向市短；否则倾向市热。
-    #
-    # **判据本身不动**（v3 原文的判侧规则）：`dev_delta >= 0.5 or (short_cnt - hot_cnt) >= 2`。
-    # 判据只说「更倾向哪一侧」，**不保证那一侧有项**。所以判完之后必须再过一道
-    # 「可达性」：该侧组内项数为 0 时回落到另一侧；两侧都 0 则给不出侧别。
-    #
-    # 为什么必须加这一道（实测四例，修前全部返回空组作为侧别）：
-    #
-    #   (短 0, 热13, dev_delta=112.90) -> 市短（负向市短组 0 项）
-    #   (短 0, 热 5, dev_delta= 20.00) -> 市短（胜向市短组 0 项）
-    #   (短 1, 热 0, dev_delta= -5.00) -> 市热（市热组 0 项）
-    #   (短 0, 热 1, dev_delta= 10.00) -> 市短（市短组 0 项）
-    #
-    # 下游按「市短·负」去取比分必然取空 —— 侧别说的是「比分更易出自哪一侧」，
-    # 一个空组不可能给出任何比分。
-    prefer_short = dev_delta >= 0.5 or (short_cnt - hot_cnt) >= 2
+    thr = side_thresholds if isinstance(side_thresholds, Mapping) else {}
+    dev_bar_by_dir = thr.get('dev_bar') if isinstance(thr.get('dev_bar'), Mapping) else {}
+    dev_bar = dev_bar_by_dir.get(direction)
+    count_threshold = thr.get('count_threshold')
+    if dev_bar is None and count_threshold is None:
+        return (
+            "未定",
+            ('判侧阈值不可标定（' + '、'.join(str(m) for m in (thr.get('missing') or []))
+             + '）：不按固定刻度判侧，给不出侧别'),
+            None,
+        )
+
+    by_dev = dev_bar is not None and deviation > float(dev_bar)
+    count_gap = short_cnt - hot_cnt
+    by_cnt = count_threshold is not None and count_gap > float(count_threshold)
+    prefer_short = by_dev or by_cnt
     preferred = CONTRACT_SIDE_SHORT if prefer_short else CONTRACT_SIDE_HOT
     preferred_cnt = short_cnt if prefer_short else hot_cnt
     other = CONTRACT_SIDE_HOT if prefer_short else CONTRACT_SIDE_SHORT
     other_cnt = hot_cnt if prefer_short else short_cnt
 
-    dev_note = (f"{direction}向偏离度({deviation:.2f})对均值({avg_deviation:.2f})、"
+    caliber = str(thr.get('dev_caliber') or '')
+    caliber_note = ('本方向逐比分 |Δ|' if caliber == 'within_direction'
+                    else '三向 deviation' if caliber == 'three_way' else '不可标定')
+    dev_note = (f"{direction}向偏离度({deviation:.2f})对{caliber_note}上四分位"
+                f"({'不可标定' if dev_bar is None else f'{float(dev_bar):.2f}'})、"
                 f"均差{signed_diff:+.2f}")
     cnt_note = f"短项({short_cnt})对热项({hot_cnt})"
-
-    # 措辞必须说出**是哪一条触发的**，不能一律声称数量占优：
-    # `dev_delta >= 0.5` 成立而短项并不更多时（如 短1/热3），
-    # 写成「短项较多」就是自相矛盾的读数。实测过这一条被写错过。
-    by_dev = dev_delta >= 0.5
-    by_cnt = (short_cnt - hot_cnt) >= 2
+    thr_note = (f'本场门槛：{caliber_note}上四分位 {dev_bar}／'
+                f'三向项数差上四分位 {count_threshold}')
 
     if prefer_short:
         if by_dev and by_cnt:
-            why = f"偏离度高于均值且{cnt_note}短项显著占优"
+            why = f"偏离度与{cnt_note}两轴都超过本场门槛"
         elif by_dev:
-            why = f"偏离度高于均值（{cnt_note}未达显著占优）"
+            why = f"偏离度超过本场门槛（{cnt_note}未超过项数门槛）"
         else:
-            why = f"{cnt_note}短项显著占优"
-        base_reason = f"{dev_note}，{why}，比分更易出自市短"
+            why = f"{cnt_note}超过本场项数门槛（偏离度未超过）"
+        base_reason = f"{dev_note}，{why}，比分更易出自市短（{thr_note}）"
     else:
-        base_reason = (
-            f"{dev_note}，偏离度未明显高于均值且{cnt_note}未显著占优，比分更易出自市热"
-        )
+        base_reason = f"{dev_note}，两轴均未超过本场门槛，比分更易出自市热（{thr_note}）"
 
     if preferred_cnt > 0:
         return preferred, base_reason, None
 
-    # 判据倾向的那一侧**一个项都没有** → 回落到另一侧（仍在两个合法侧别之内）。
     if other_cnt > 0:
         return (
             other,
@@ -465,7 +715,6 @@ def _judge_matrix_from_direction(
             None,
         )
 
-    # 两侧都空：给不出侧别。调用方据此标 degraded，不猜。
     return (
         "未定",
         (f"{dev_note}，但{CONTRACT_SIDE_SHORT}与{CONTRACT_SIDE_HOT}两组均 0 项，"
@@ -511,7 +760,14 @@ def _check_metrics(dir_metrics: Any) -> tuple[dict[str, dict[str, float]], list[
         if counted is not None and counted <= 0:
             missing.append(f"{d}.counted")
         if signed is not None and dev is not None:
-            metrics[d] = {"signed_diff": signed, "deviation": dev}
+            entry_out: dict[str, Any] = {"signed_diff": signed, "deviation": dev}
+            abs_values = entry.get('abs_deltas')
+            if isinstance(abs_values, (list, tuple)):
+                cleaned = [float(v) for v in abs_values
+                           if isinstance(v, (int, float)) and not isinstance(v, bool)]
+                if cleaned:
+                    entry_out['abs_deltas'] = cleaned
+            metrics[d] = entry_out
     return metrics, missing
 
 
@@ -522,123 +778,147 @@ def _compute_draw_protection(
     avg_dev: float,
     lam_home: Any,
     lam_away: Any,
+    model: Mapping[str, Any] | None = None,
+    pool_mean_goals: Any = None,
 ) -> dict[str, Any]:
-    """把规范四条公式串起来，产出定方向与分流所需的全部读数。
+    """平局保护四式 + 分流：**五个参数全部由本场分布标定**。
 
-    逐项按规范「落地口径 A 节」取值，**缺一项就不产出该读数**（对应子项
-    `available=False` + `missing`），不补任何默认值。
-
-    返回的 `available` 是「平局这一节能否被**完整**评估」（保护 + 分流都齐）。
-    调用方只拿它决定**平局这一臂是否参与三向比较**，不再据此把整场判【未定】
-    —— 见 `identify_direction_and_matrix` 里关于偏离规范 A 字面的说明。
-
-    ## `B_draw` 的取值（本项目口径，规范未给公式）
-
-    规范 A 节只说 B_draw 是「v3 平局方向的均差/偏离度调整项」，但 v3 原文的
-    平局分支里**没有**这样的项（那里是 `同向和 + (1.2 或 0.4)`）。所以这里
-    按 v3 **胜负分支**的同形调整项定义它：
-
-        B_draw = (deviation_平 − avg_deviation) · 0.35 + (hot_cnt_平 − short_cnt_平) · 0.15
-
-    系数 `0.35 / 0.15` 沿用 v3 胜负分支的原文数值，不新造系数。这样 B_draw 是
-    本场数据的连续函数（不是常量），符合规范第 5 条「用连续数学取代二值兜底」。
-    **这是本项目口径，不是用户原文**，报告与 PR 里必须如此标注。
+    `available` 只在保护项（C_draw / W_balance / S_draw,raw / B_draw）与它们的
+    参数全部可算时为 True；`split_available` 单独报，缺了只影响定平后给不给
+    比分池，不影响方向。任一项标不出 → `missing` / `split_missing` 点名缺什么。
     """
     missing: list[str] = []
+
+    s_win = _finite(assessments['胜'].score_for_direction) if '胜' in assessments else None
+    s_loss = _finite(assessments['负'].score_for_direction) if '负' in assessments else None
+    s_draw_raw = _finite(assessments['平'].score_for_direction) if '平' in assessments else None
+    if s_win is None:
+        missing.append(DRAW_MATH_MISSING['S_win'])
+    if s_loss is None:
+        missing.append(DRAW_MATH_MISSING['S_loss'])
+    if s_draw_raw is None:
+        missing.append(DRAW_MATH_MISSING['S_draw_raw'])
+
+    # B_draw 由本场标定给出（`calibrate_direction_model`），不再是 0.35/0.15 算式。
+    m = model if isinstance(model, Mapping) else {}
+    b_draw = _finite(m.get('b_draw'))
+    if b_draw is None:
+        missing.extend(str(x) for x in (m.get('b_draw_missing')
+                                        or [DRAW_MATH_MISSING['B_draw']]))
+
+    devs = [_finite((metrics_map.get(d) or {}).get('deviation')) for d in DIRECTIONS]
+
+    # 平向折价率分布：逐比分 |Δ| 的离散度（γ1/γ2 的换算单位）。
+    draw_abs = (metrics_map.get('平') or {}).get('abs_deltas')
+    draw_abs_vals = ([float(v) for v in draw_abs
+                      if isinstance(v, (int, float)) and not isinstance(v, bool)]
+                     if isinstance(draw_abs, (list, tuple)) else [])
+    sigma_draw_abs = _pstdev(draw_abs_vals) if len(draw_abs_vals) >= 2 else None
+
+    structs = [float((comparison.get(d) or {}).get('hot_minus_short') or 0)
+               for d in DIRECTIONS]
+    struct_spread = (_pstdev(structs)
+                     if all(isinstance(comparison.get(d), Mapping) for d in DIRECTIONS)
+                     else None)
+
+    lh, la = _finite(lam_home), _finite(lam_away)
+    lam_total = (lh + la) if (lh is not None and la is not None and (lh + la) > 0) else None
+
+    params = calibrate_draw_params(
+        s_win=s_win,
+        s_loss=s_loss,
+        s_draw_raw=s_draw_raw,
+        n_draw=comparison['平']['combined_sum'],
+        n_win=comparison['胜']['combined_sum'],
+        n_loss=comparison['负']['combined_sum'],
+        b_draw=b_draw,
+        deviation_win=devs[0],
+        deviation_draw=devs[1],
+        deviation_loss=devs[2],
+        sigma_draw_abs=sigma_draw_abs,
+        struct_spread=struct_spread,
+        lambda_total=lam_total,
+        pool_mean_goals=pool_mean_goals,
+    )
+    missing.extend(params['missing'])
 
     scarcity = draw_scarcity_compensation(
         n_draw=comparison['平']['combined_sum'],
         n_win=comparison['胜']['combined_sum'],
         n_loss=comparison['负']['combined_sum'],
+        alpha=params['alpha'],
     )
     if not scarcity['available']:
         missing.append(scarcity['missing'])
 
-    s_win = _finite(assessments['胜'].score_for_direction) if '胜' in assessments else None
-    s_loss = _finite(assessments['负'].score_for_direction) if '负' in assessments else None
-    if s_win is None:
-        missing.append(DRAW_MATH_MISSING['S_win'])
-    if s_loss is None:
-        missing.append(DRAW_MATH_MISSING['S_loss'])
-
     delta_wl = abs(s_win - s_loss) if (s_win is not None and s_loss is not None) else None
-    weight = draw_balance_weight(delta_wl)
+    weight = draw_balance_weight(delta_wl, tau=params['tau'])
     if not weight['available']:
         missing.append(weight['missing'])
 
-    # S_draw,raw = 平向同向数量之和（`_build_direction_profile` 平分支去掉常量后的返回值）
-    s_draw_raw = _finite(assessments['平'].score_for_direction) if '平' in assessments else None
-    if s_draw_raw is None:
-        missing.append(DRAW_MATH_MISSING['S_draw_raw'])
-
-    # B_draw：见 docstring，本项目口径。
-    d_dev = _finite(metrics_map['平']['deviation']) if '平' in metrics_map else None
-    if d_dev is None:
-        missing.append(DRAW_MATH_MISSING['B_draw'])
-        b_draw = None
-    else:
-        b_draw = (d_dev - avg_dev) * 0.35 + comparison['平']['hot_minus_short'] * 0.15
-
-    protected = {'available': False}
-    if scarcity['available'] and weight['available'] and s_draw_raw is not None and b_draw is not None:
+    protected: dict[str, Any] = {'available': False}
+    if (scarcity['available'] and weight['available']
+            and s_draw_raw is not None and b_draw is not None
+            and params['beta'] is not None):
         protected = protected_draw_score(
             s_draw_raw=s_draw_raw,
             c_draw=scarcity['c_draw'],
             w_balance=weight['w_balance'],
             b_draw=b_draw,
+            beta=params['beta'],
         )
         if not protected['available']:
             missing.append(protected['missing'])
 
-    g_attack = derive_g_attack(lam_home, lam_away)
-    split_missing: list[str] = []
-    if not g_attack['available']:
-        split_missing.append(g_attack['missing'])
-
+    g_attack = derive_g_attack(lam_home, lam_away, baseline=params['lambda_baseline'])
     split = derive_draw_split(
         g_attack['g_attack'] if g_attack['available'] else None,
         comparison['平']['hot_minus_short'],
+        gamma1=params['gamma1'],
+        gamma2=params['gamma2'],
     )
+    split_missing: list[str] = []
+    if not g_attack['available']:
+        split_missing.append(g_attack['missing'])
     if not split['available'] and not split_missing:
         split_missing.append(split['missing'])
 
-    # 去重但保序。**两套缺失分开存**，因为它们决定两件不同的事：
-    #   `missing`       → 保护项缺 → 平局这一臂算不出（退出三向比较）
-    #   `split_missing` → 分流项缺 → 方向可以是「平」，但给不出比分池
-    seen: set[str] = set()
-    deduped = [m for m in missing if not (m in seen or seen.add(m))]
-    seen2: set[str] = set()
-    split_deduped = [m for m in split_missing if not (m in seen2 or seen2.add(m))]
+    def _dedupe(items: list[str]) -> list[str]:
+        seen: set[str] = set()
+        return [x for x in items if not (x in seen or seen.add(x))]
 
     return {
-        # `available` = **保护项**（C_draw / W_balance / S_draw,raw / B_draw）可算。
-        #
-        # 调用方**只用它**决定平局这一臂是否参与三向比较，**不看分流项**。
-        # 理由（用户 2026-12-10 硬规则 + 规范 D 节顺序）：方向由「市短/市热同向
-        # 数量之和 + 该方向均差/偏离度」综合，λ 不在这个集合里；`G_attack` 只进
-        # `derive_draw_split`，而分流是**定平之后**才用的。让一个只影响「定平后
-        # 选高平还是低平」的字段去否决方向，与当初那个整场准入闸门是同一类错误。
-        #
-        # 实测（sweep 1000，857 组有 λ）：本口径下「λ 缺失 vs 有值」方向不同
-        # **0/857 = 0.00%**（此前把分流算进闸门时是 188/857 = 21.94%）。
         'available': bool(protected.get('available', False)),
-        # 分流单独报：方向定完之后才用得上，缺了只影响能不能给比分池。
         'split_available': bool(split.get('available', False)),
-        'missing': deduped,
-        'split_missing': split_deduped,
+        'missing': _dedupe([str(x) for x in missing]),
+        'split_missing': _dedupe([str(x) for x in split_missing]),
         'scarcity': scarcity,
         'balance': weight,
         'protected': protected,
         'g_attack': g_attack,
         'split': split,
-        'b_draw_formula': 'B_draw=(dev_平−avg_dev)·0.35+(hot−short)_平·0.15（本项目口径）',
-        'params': {
-            'alpha': ALPHA_DRAW_SCARCITY,
-            'tau': TAU_BALANCE,
-            'beta': BETA_DRAW_PROTECT,
-            'gamma1': GAMMA1_ATTACK,
-            'gamma2': GAMMA2_DM_DRAW,
-            'lambda_baseline': LAMBDA_TOTAL_BASELINE,
+        'params': {k: params[k] for k in
+                   ('alpha', 'tau', 'beta', 'gamma1', 'gamma2', 'lambda_baseline')},
+        # 标定口径与中间读数：报告与复核靠它反查「结论由本场哪几个统计量算出」。
+        'calibration': {
+            'alpha_rule': 'α=max(0, dev_平/三向平均 dev − 1)；C_draw=1+α·ln(1+R)',
+            'tau_rule': 'τ=本场三臂两两 |ΔS| 的下四分位',
+            'beta_rule': 'β=(max(S_胜,S_负)−S_raw·C_draw−B_draw)/W(Δ_wl=τ)',
+            'gamma_rule': 'γ1=σ_d/ln(1+E_pool)，γ2=σ_d/σ_struct',
+            'tau_quantile': CALIB_QUANTILE,
+            'side_quantile': SIDE_QUANTILE,
+            'alpha_at_lower_bound': bool(params['detail'].get('alpha_at_lower_bound')),
+            'beta_at_lower_bound': bool(params['detail'].get('beta_at_lower_bound')),
+            'c_draw_from_alpha': params['detail'].get('c_draw_from_alpha'),
+            'n_ratio': params['detail'].get('n_ratio'),
+            'draw_dev_relative': params['detail'].get('draw_dev_relative'),
+            'pairwise_gaps': params['detail'].get('pairwise_gaps'),
+            'gap_at_boundary': params['detail'].get('gap_at_boundary'),
+            'g_attack': params['detail'].get('g_attack'),
+            'sigma_draw_abs': None if sigma_draw_abs is None else round(sigma_draw_abs, 6),
+            'struct_spread': None if struct_spread is None else round(struct_spread, 6),
+            'pool_mean_goals': _finite(pool_mean_goals),
+            'lambda_total': None if lam_total is None else round(lam_total, 4),
         },
     }
 
@@ -742,6 +1022,25 @@ def identify_direction_and_matrix(
             hints={"draw_protection": {'available': False, 'missing': ['零信息短路']}},
         )
 
+    # ---- 本场标定：三向得分（统计量在本场三向内部标准化）------------------
+    model = calibrate_direction_model(comparison, metrics_map)
+    if not model.get('available'):
+        miss = [str(x) for x in (model.get('missing') or ['三向统计量退化'])]
+        return IdentificationResult(
+            predicted_direction=DIRECTION_UNDECIDED,
+            direction_reason=('本场三向得分不可标定：' + '、'.join(miss)
+                              + '；不按固定系数合成得分，判【未定】'),
+            likely_matrix="未定",
+            matrix_reason="方向未定，不做侧别反推",
+            draw_sub_pool=None,
+            direction_assessments={},
+            matrix_comparison=comparison,
+            degraded=True,
+            missing=miss,
+            hints={"draw_protection": {'available': False, 'missing': miss}},
+            calibration={"model": model},
+        )
+
     assessments: dict[str, DirectionAssessment] = {}
     for d in DIRECTIONS:
         s_cnt = comparison[d]["short_count"]
@@ -757,6 +1056,7 @@ def identify_direction_and_matrix(
             signed_diff=s_diff,
             deviation=dev,
             avg_deviation=avg_dev,
+            model=model,
         )
         assessments[d] = DirectionAssessment(
             direction=d,
@@ -771,11 +1071,12 @@ def identify_direction_and_matrix(
         )
 
     # ------------------------------------------------------------------ #
-    # 平局专项保护（连续数学，取代布尔 hint）
+    # 平局专项保护（五个参数全部本场标定，取代所有固定常数）
     #
     # 顺序严格按规范 D 节：数量与偏离 → 规则一 → 规则二 → 定方向 →
     # **平局保护** → 定平后分流。零信息已在上面短路，不进入这里。
     # ------------------------------------------------------------------ #
+    pool_mean_goals = _pool_mean_goals(short_matrix, hot_matrix)
     draw_calc = _compute_draw_protection(
         comparison=comparison,
         assessments=assessments,
@@ -783,47 +1084,55 @@ def identify_direction_and_matrix(
         avg_dev=avg_dev,
         lam_home=lam_home,
         lam_away=lam_away,
+        model=model,
+        pool_mean_goals=pool_mean_goals,
     )
-    # 平局保护只决定「平」这一臂能不能参与三向比较，**不是**整场的准入闸门。
-    #
-    # 规范 D 节的顺序是：数量与偏离 → 规则一 → 规则二 → 定方向 → 平局保护 →
-    # 定平后分流。保护与分流都在**定方向之后**，所以它们缺失时该影响的是
-    # 「平局这一臂」和「定平后的比分分组」，不该把胜负方向一起废掉。
-    #
-    # `draw_arm_available` **只看保护项**（`_compute_draw_protection` 的
-    # `available` 已收窄为 C_draw / W_balance / S_draw,raw / B_draw 四项齐备），
-    # **不看分流项** `G_attack`：用户 2026-12-10 的硬规则把方向定义为
-    # 「市短/市热同向数量之和 + 该方向均差与偏离度」的综合，λ 不在这个集合里；
-    # `G_attack` 只进 `derive_draw_split`，而分流是定平之后才用的。
-    # 让一个「只影响定平后选高平还是低平」的字段否决方向，与上面那个整场准入
-    # 闸门是同一类错误。
-    #
-    # 分流不可用时：方向照样可以判「平」，但 `draw_sub_pool=None` +
-    # `likely_matrix='未定'` + `degraded=True` + `missing` 点名缺 `G_attack`
-    # —— 方向是定得的，只是给不出比分池，如实说。
+    # 平局保护只决定「平」这一臂能不能参与三向比较，**不是**整场的准入闸门：
+    # λ 只影响定平后的分流，不该否决由胜负两臂已经定出的方向。
     draw_arm_available = bool(draw_calc.get('available'))
     draw_arm_missing = list(draw_calc.get('missing') or [])
 
-    # 定方向：平局受保护得分**超过**两个竞争方向才定为平；
-    # 否则按三向得分最高者（此时平局用的是受保护得分，不是 raw）。
     s_win = assessments["胜"].score_for_direction
     s_loss = assessments["负"].score_for_direction
     s_draw_prot = (float(draw_calc['protected']['s_draw_prot'])
-                   if draw_arm_available else float('-inf'))
-    competing = max(s_win, s_loss)
+                   if draw_arm_available else None)
+    competing = (max(s_win, s_loss)
+                 if (s_win is not None and s_loss is not None) else None)
 
-    candidates = {
-        "胜": s_win,
-        "平": s_draw_prot,
-        "负": s_loss,
-    }
-    chosen_dir = max(DIRECTIONS, key=lambda d: candidates[d])
+    chosen = choose_direction({"胜": s_win, "平": s_draw_prot, "负": s_loss})
+    chosen_dir = chosen['direction']
+
+    if chosen_dir is None:
+        # 并列或全不可判：显式报出并列者，**不按 DIRECTIONS 次序取第一个**。
+        if chosen['tied']:
+            reason = (f"三向得分并列（{'、'.join(chosen['tied'])} 同为 {chosen['top']}）："
+                      "并列即不唯一，不按方向书写次序取第一个，判【未定】")
+            miss_out = [f"三向得分并列：{'、'.join(chosen['tied'])}"]
+        else:
+            reason = ('三向得分全部不可判（' + '、'.join(chosen['missing']) + '），判【未定】')
+            miss_out = list(chosen['missing'])
+        return IdentificationResult(
+            predicted_direction=DIRECTION_UNDECIDED,
+            direction_reason=reason,
+            likely_matrix="未定",
+            matrix_reason="方向未定，不做侧别反推",
+            draw_sub_pool=None,
+            direction_assessments={k: asdict(v) for k, v in assessments.items()},
+            matrix_comparison=comparison,
+            degraded=True,
+            missing=miss_out,
+            hints={"draw_protection": draw_calc},
+            calibration={"model": model},
+        )
+
     if chosen_dir == "平":
         dir_reason = (
-            f"平局受保护得分 {s_draw_prot:.4f}（raw {draw_calc['protected']['s_draw_raw']:.4f}"
-            f"×C_draw {draw_calc['scarcity']['c_draw']:.4f} + β·W_balance "
-            f"{draw_calc['protected']['gain_term']:.4f} + B_draw "
-            f"{draw_calc['protected']['b_draw']:.4f}）"
+            f"平局受保护得分 {s_draw_prot:.4f}"
+            f"（raw {draw_calc['protected']['s_draw_raw']:.4f}"
+            f"×C_draw {draw_calc['scarcity']['c_draw']:.4f}"
+            f" + β {draw_calc['params']['beta']}×W_balance"
+            f" {draw_calc['protected']['gain_term']:.4f}"
+            f" + B_draw {draw_calc['protected']['b_draw']:.4f}）"
             f"超过竞争方向 {competing:.4f}（胜 {s_win:.4f} / 负 {s_loss:.4f}），判【平】"
         )
     else:
@@ -836,11 +1145,13 @@ def identify_direction_and_matrix(
                 "按规范 D 节不参与比较，方向由胜/负两臂定出）"
             )
         dir_reason = (
-            f"按同向数量之和({best.combined_count})、短/热分布({best.short_count}/{best.hot_count})及"
-            f"均差({best.signed_diff:+.2f})/偏离度({best.deviation:.2f})综合判定主方向为【{chosen_dir}】"
-            + draw_note
+            f"本场标定得分最高者为【{chosen_dir}】"
+            f"（同向和 {best.combined_count}、短/热 {best.short_count}/{best.hot_count}、"
+            f"均差 {best.signed_diff:+.2f}、偏离度 {best.deviation:.2f}）" + draw_note
         )
 
+    # ---- 判侧门槛同样由本场分布标定（旧 0.5 / 2 两个刻度已删）--------------
+    side_thresholds = calibrate_side_thresholds(comparison, metrics_map)
     chosen_ass = assessments[chosen_dir]
     likely_matrix, matrix_reason, draw_pool = _judge_matrix_from_direction(
         direction=chosen_dir,
@@ -850,13 +1161,14 @@ def identify_direction_and_matrix(
         deviation=chosen_ass.deviation,
         avg_deviation=avg_dev,
         draw_split=draw_calc.get('split'),
+        side_thresholds=side_thresholds,
+        split_params=draw_calc.get('params'),
     )
 
-    # 方向已定为「平」，但**分流不可用** → 给不出比分池。
-    #
-    # 按用户裁决：方向是定得的（`predicted_direction='平'` 照出），只是
-    # `draw_sub_pool` 给不出、侧别反推不了。如实标 degraded + 点名缺 `G_attack`，
-    # **不**因为分流缺失就回头推翻方向。
+    calib = {"model": model, "side_thresholds": side_thresholds}
+
+    # 方向已定为「平」，但**分流不可用** → 给不出比分池。方向是定得的，
+    # 只是给不出比分池，如实标 degraded + 点名缺什么。
     if chosen_dir == "平" and not (draw_calc.get('split') or {}).get('available'):
         return IdentificationResult(
             predicted_direction=chosen_dir,
@@ -869,23 +1181,20 @@ def identify_direction_and_matrix(
             degraded=True,
             missing=list(draw_calc.get('split_missing') or []) or ['平局分流缺项'],
             hints={"draw_protection": draw_calc},
+            calibration=calib,
         )
 
     # 方向由胜/负两臂定出，但平局这一臂没能参与比较 → 如实标 degraded。
-    # 不把方向改成「未定」：胜负证据是齐的，废掉它等于用缺失的分流项
-    # 否决已有的本场数据。`missing` 点名缺的是什么，读者能分辨「这场的平局
-    # 没被评估过」与「这场判不出方向」。
-    #
-    # 另一条独立的降级来源：**侧别反推不出来**（胜/负方向上，市短与市热两组
-    # 都 0 项）。方向仍然是可判的（三向得分照算），但「比分更容易出自哪一侧」
-    # 给不出答案。这与平局臂缺失是两件事，`missing` 用不同措辞区分。
+    # 不把方向改成「未定」：胜负证据是齐的，废掉它等于用缺失的平局项否决
+    # 已有的本场数据。`missing` 点名缺的是什么。
     side_undecided = likely_matrix == "未定" and chosen_dir != "平"
     degraded = (not draw_arm_available) or side_undecided
-    missing: list[str] = []
+    missing_out: list[str] = []
     if not draw_arm_available:
-        missing.extend(draw_arm_missing)
+        missing_out.extend(draw_arm_missing)
     if side_undecided:
-        missing.append(f"{chosen_dir}向侧别不可判（{CONTRACT_SIDE_SHORT}/{CONTRACT_SIDE_HOT} 两组均 0 项）")
+        detail = '、'.join(str(x) for x in (side_thresholds.get('missing') or []))
+        missing_out.append(f"{chosen_dir}向侧别不可判（{detail or '两轴门槛均标不出'}）")
 
     return IdentificationResult(
         predicted_direction=chosen_dir,
@@ -896,8 +1205,9 @@ def identify_direction_and_matrix(
         direction_assessments={k: asdict(v) for k, v in assessments.items()},
         matrix_comparison=comparison,
         degraded=degraded,
-        missing=missing,
+        missing=missing_out,
         hints={"draw_protection": draw_calc},
+        calibration=calib,
     )
 
 
@@ -956,6 +1266,8 @@ def per_match_dir_metrics(rows: Any) -> dict[str, Any]:
 
     * `signed_diff[d]` = 该方向全部有价比分的 `Δ` 均值，`Δ = 市均赔率 − 竞彩官方赔率`；
     * `deviation[d]` = 该方向全部有价比分的 `|Δ|` 均值；
+    * `abs_deltas[d]` = 该方向全部有价比分的 `|Δ|` **分布**（判侧门槛与平局
+      标定要的是分布，均值不够用）；
     * 缺赔项不计入，且返回 `counted`（计入 N 项）与 `missing`（缺 M 项）明细，
       分母不含糊；
     * 某个方向零个有价比分时该方向**不出现**在 `metrics` 里（由
@@ -995,6 +1307,7 @@ def per_match_dir_metrics(rows: Any) -> dict[str, Any]:
             'deviation': sum(abs(v) for v in values) / len(values),
             'counted': len(values),
             'missing': missing_by_dir[d],
+            'abs_deltas': [abs(v) for v in values],
         }
     return {
         'metrics': metrics,
@@ -1021,18 +1334,23 @@ DRAW_MATH_MISSING = {
 
 
 def draw_scarcity_compensation(
-    n_draw: Any, n_win: Any, n_loss: Any,
+    n_draw: Any, n_win: Any, n_loss: Any, alpha: Any = None,
 ) -> dict[str, Any]:
     """稀疏度补偿 `C_draw = 1 + α · ln(1 + N̄_non-draw / N_draw)`。
 
-    公式逐字取自用户 2026-12-10 定义（`α = ALPHA_DRAW_SCARCITY`）。
+    α 由本场标定（`calibrate_draw_params`），**必填**：历史实现读模块级常量
+    `ALPHA_DRAW_SCARCITY`，于是每个场次都拿到同一个补偿系数。
 
-    缺项处理（按规范 A 节）：`N_draw <= 0` 或胜/负任一为 0 → `available=False`，
-    **不补默认值**——补了会让 C_draw 变成常量 1，正是要消灭的兜底。
+    缺项处理：α 缺、`N_draw <= 0` 或胜/负任一为 0 → `available=False`，**不补
+    默认值**——补了会让 C_draw 变成常量 1，正是要消灭的兜底。
     """
     nd = _finite(n_draw)
     nw = _finite(n_win)
     nl = _finite(n_loss)
+    a = _finite(alpha)
+    if a is None:
+        return {'available': False, 'missing': 'α(本场未标定)',
+                'reason': 'α 未由本场分布标定，C_draw 不计算'}
     if nd is None or nw is None or nl is None:
         return {'available': False, 'missing': DRAW_MATH_MISSING['N_draw'],
                 'reason': 'N_draw / N_win / N_loss 缺项，C_draw 不计算'}
@@ -1045,26 +1363,27 @@ def draw_scarcity_compensation(
                 'reason': f'N_win={nw:g} / N_loss={nl:g} 有 0，N̄_non-draw 无定义'}
     n_bar = (nw + nl) / 2
     ratio = n_bar / nd
-    c_draw = 1 + ALPHA_DRAW_SCARCITY * math.log(1 + ratio)
-    return {
-        'available': True,
-        'n_draw': nd,
-        'n_bar_non_draw': n_bar,
-        'ratio': round(ratio, 4),
-        'c_draw': round(c_draw, 4),
-        'alpha': ALPHA_DRAW_SCARCITY,
-    }
+    c_draw = 1 + a * math.log(1 + ratio)
+    if c_draw <= 0:
+        return {'available': False, 'missing': f'C_draw({c_draw:.4f} ≤ 0)',
+                'reason': '本场标定的 α 使 C_draw 非正，乘法补偿无定义'}
+    return {'available': True, 'n_draw': nd, 'n_bar_non_draw': n_bar,
+            'ratio': round(ratio, 4), 'c_draw': round(c_draw, 4), 'alpha': a}
 
 
 def draw_balance_weight(delta_wl: Any, tau: Any = None) -> dict[str, Any]:
     """胜负胶着权重 `W_balance = exp(−Δ_wl² / (2τ²))` ∈ (0, 1]。
 
-    公式逐字取自用户定义。`Δ_wl = |S_win − S_loss|`，`τ = TAU_BALANCE`。
-    `Δ_wl` 缺失 → `available=False`，不拿 0 顶替（Δ=0 会让 W=1，等于假装最胶着）。
+    τ 由本场标定（`calibrate_draw_params`），**必填**：历史上读模块级常量
+    `TAU_BALANCE`，每场都用同一个「胶着带宽」。`Δ_wl` 缺失 → `available=False`，
+    不拿 0 顶替（Δ=0 会让 W=1，等于假装最胶着）。
     """
-    t = TAU_BALANCE if tau is None else _finite(tau)
-    if t is None or t <= 0:
-        return {'available': False, 'missing': 'τ', 'reason': f'τ={tau!r} 非正'}
+    t = _finite(tau)
+    if t is None:
+        return {'available': False, 'missing': 'τ(本场未标定)',
+                'reason': 'τ 未由本场分布标定，W_balance 不计算'}
+    if t <= 0:
+        return {'available': False, 'missing': 'τ', 'reason': f'τ={tau!r} 非正，W 无定义'}
     d = _finite(delta_wl)
     if d is None:
         return {'available': False, 'missing': 'Δ_wl',
@@ -1075,17 +1394,18 @@ def draw_balance_weight(delta_wl: Any, tau: Any = None) -> dict[str, Any]:
 
 
 def protected_draw_score(
-    s_draw_raw: Any, c_draw: Any, w_balance: Any, b_draw: Any,
+    s_draw_raw: Any, c_draw: Any, w_balance: Any, b_draw: Any, beta: Any = None,
 ) -> dict[str, Any]:
     """平局受保护得分 `S_draw,prot = S_draw,raw · C_draw + β · W_balance + B_draw`。
 
-    公式逐字取自用户定义（`β = BETA_DRAW_PROTECT`）。四项缺任一 → 不可计算。
-    `B_draw` **不许补 0**：规范 A 节明确「缺失 → 未定，不补 0」。
+    β 由本场标定，**必填**（历史读模块级常量 `BETA_DRAW_PROTECT`）。
+    五项缺任一 → 不可计算。`B_draw` **不许补 0**。
     """
     raw = _finite(s_draw_raw)
     c = _finite(c_draw)
     w = _finite(w_balance)
     b = _finite(b_draw)
+    be = _finite(beta)
     if raw is None:
         return {'available': False, 'missing': DRAW_MATH_MISSING['S_draw_raw'],
                 'reason': 'S_draw,raw 缺失'}
@@ -1096,31 +1416,33 @@ def protected_draw_score(
     if b is None:
         return {'available': False, 'missing': DRAW_MATH_MISSING['B_draw'],
                 'reason': 'B_draw 缺失（规范要求不补 0）'}
+    if be is None:
+        return {'available': False, 'missing': 'β(本场未标定)',
+                'reason': 'β 未由本场分布标定，S_draw,prot 不计算'}
     base = raw * c
-    gain = BETA_DRAW_PROTECT * w
-    total = base + gain + b
+    gain = be * w
     return {
         'available': True,
         's_draw_raw': round(raw, 4),
         'c_draw': round(c, 4),
         'base_term': round(base, 4),
-        'beta': BETA_DRAW_PROTECT,
+        'beta': be,
         'w_balance': round(w, 6),
         'gain_term': round(gain, 4),
         'b_draw': round(b, 4),
-        's_draw_prot': round(total, 4),
+        's_draw_prot': round(base + gain + b, 4),
     }
 
 
-def derive_g_attack(lam_home: Any, lam_away: Any) -> dict[str, Any]:
-    """`G_attack = ln(λ_total / baseline)`，baseline = `LAMBDA_TOTAL_BASELINE`。
+def derive_g_attack(lam_home: Any, lam_away: Any, baseline: Any = None) -> dict[str, Any]:
+    """`G_attack = ln(λ_total / baseline)`，baseline 由本场标定（候选池平均总进球）。
 
-    λ 缺任一侧或 λ_total ≤ 0 → 本函数返回 `available=False`（规范 A 节把这种
-    情形记作「无有效报价 → 未定」）。注意：这个 `False` 只让**分流**算不出来，
-    调用方据此把平局这一臂标为不可评估，**不等于整场未定**。
+    λ 缺任一侧、λ_total ≤ 0 或 baseline 未标定 → `available=False`；这个 False
+    只让**分流**算不出来，不等于整场未定。
     """
     h = _finite(lam_home)
     a = _finite(lam_away)
+    base = _finite(baseline)
     if h is None or a is None:
         return {'available': False, 'missing': DRAW_MATH_MISSING['G_attack'],
                 'reason': 'λ 缺任一侧，G_attack 不计算'}
@@ -1128,26 +1450,35 @@ def derive_g_attack(lam_home: Any, lam_away: Any) -> dict[str, Any]:
     if total <= 0:
         return {'available': False, 'missing': DRAW_MATH_MISSING['G_attack'],
                 'reason': f'λ_total={total:g} 非正，对数无定义'}
-    g = math.log(total / LAMBDA_TOTAL_BASELINE)
-    return {'available': True, 'lambda_total': round(total, 4),
-            'baseline': LAMBDA_TOTAL_BASELINE, 'g_attack': round(g, 4)}
+    if base is None or base <= 0:
+        return {'available': False, 'missing': 'G_attack(本场对数基准未标定)',
+                'reason': '本场候选池平均总进球缺失，G_attack 无基准'}
+    return {'available': True, 'lambda_total': round(total, 4), 'baseline': base,
+            'g_attack': round(math.log(total / base), 4)}
 
 
-def derive_draw_split(g_attack: Any, d_m_draw: Any) -> dict[str, Any]:
+def derive_draw_split(g_attack: Any, d_m_draw: Any,
+                      gamma1: Any = None, gamma2: Any = None) -> dict[str, Any]:
     """`P_hot|draw = σ(γ1·G_attack + γ2·ΔM_draw)`，`P_short|draw = 1 − P_hot|draw`。
 
-    公式逐字取自用户定义。`P_hot|draw ≥ 0.5` → 倾 2-2/3-3（市热高平），
-    否则倾 0-0/1-1（市短低平）。缺项 → `available=False`，**不默认低平**。
+    γ1/γ2 由本场标定，**必填**（历史读 `GAMMA1_ATTACK` / `GAMMA2_DM_DRAW`）。
+    `P_hot|draw ≥ 0.5` → 倾 2-2/3-3（市热高平），否则倾 0-0/1-1（市短低平）。
+    缺项 → `available=False`，**不默认低平**。
     """
     g = _finite(g_attack)
     dm = _finite(d_m_draw)
+    g1 = _finite(gamma1)
+    g2 = _finite(gamma2)
     if g is None:
         return {'available': False, 'missing': DRAW_MATH_MISSING['G_attack'],
                 'reason': 'G_attack 缺失，分流失效'}
     if dm is None:
         return {'available': False, 'missing': DRAW_MATH_MISSING['dM_draw'],
                 'reason': 'ΔM_draw 缺失，分流失效'}
-    z = GAMMA1_ATTACK * g + GAMMA2_DM_DRAW * dm
+    if g1 is None or g2 is None:
+        return {'available': False, 'missing': 'γ1/γ2(本场未标定)',
+                'reason': 'γ1/γ2 未由本场分布标定，分流失效'}
+    z = g1 * g + g2 * dm
     p_hot = 1 / (1 + math.exp(-z))
     p_short = 1 - p_hot
     high = p_hot >= 0.5
@@ -1155,8 +1486,8 @@ def derive_draw_split(g_attack: Any, d_m_draw: Any) -> dict[str, Any]:
         'available': True,
         'g_attack': round(g, 4),
         'd_m_draw': round(dm, 4),
-        'gamma1': GAMMA1_ATTACK,
-        'gamma2': GAMMA2_DM_DRAW,
+        'gamma1': g1,
+        'gamma2': g2,
         'z': round(z, 4),
         'p_hot_draw': round(p_hot, 6),
         'p_short_draw': round(p_short, 6),
@@ -1260,6 +1591,7 @@ def evaluate_match_direction(
         'matrix_comparison': result.matrix_comparison,
         'missing': list(result.missing or []),
         'draw_protection': (result.hints or {}).get('draw_protection') or {},
+        'calibration': dict(result.calibration or {}),
     }
 
 

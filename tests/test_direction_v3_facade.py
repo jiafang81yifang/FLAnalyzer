@@ -41,6 +41,19 @@ _ROWS = [
     _row('1-0', '胜', 6.0, 9.0, 3.0),
     _row('2-0', '胜', 8.0, 11.0, 2.4),
     _row('0-0', '平', 11.0, 12.0, 1.2),
+    _row('1-1', '平', 9.5, 10.6, 1.0),
+    _row('0-1', '负', 13.0, 12.0, -1.5),
+]
+
+#: 平局臂真的能赢的一组行（平向三项在价、组内项数与偏离度都占优）。
+#: 「缺 λ 只影响分流」这条只有在方向**是平**时才可观察——方向是胜/负时
+#: λ 与本结论无关，degraded 也就不该被点亮。
+_DRAW_ROWS = [
+    _row('1-0', '胜', 6.0, 9.0, 1.0),
+    _row('2-0', '胜', 8.0, 11.0, 0.8),
+    _row('0-0', '平', 11.0, 9.0, 3.0),
+    _row('1-1', '平', 9.0, 7.0, 2.6),
+    _row('2-2', '平', 16.0, 13.0, 2.2),
     _row('0-1', '负', 13.0, 12.0, -1.5),
 ]
 
@@ -96,8 +109,10 @@ def test_missing_lambda_keeps_the_direction_but_drops_the_pool() -> None:
     * `draw_sub_pool is None` —— 抓「没分流却编一个池」；
     * `degraded=True` 且 `missing` 点名 `G_attack` —— 抓「静默降级」。
     """
-    with_lam = v3.evaluate_match_direction(_ROWS, lam_home=2.6, lam_away=2.0)
-    without = v3.evaluate_match_direction(_ROWS, lam_home=None, lam_away=None)
+    with_lam = v3.evaluate_match_direction(_DRAW_ROWS, lam_home=2.6, lam_away=2.0)
+    without = v3.evaluate_match_direction(_DRAW_ROWS, lam_home=None, lam_away=None)
+    assert with_lam['predicted_direction'] == '平', with_lam['predicted_direction']
+    assert with_lam['degraded'] is False, with_lam.get('missing')
 
     assert without['predicted_direction'] == with_lam['predicted_direction'], (
         f'λ 缺失把方向从 {with_lam["predicted_direction"]!r} 改成了 '

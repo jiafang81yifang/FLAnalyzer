@@ -16,7 +16,7 @@
 ## 本文件钉什么
 
 * v3 三向得分（4 位小数）、同向和、方向、方向来源逐项精确；
-* 平局保护得分按 β=8.71、α=0.35、τ=1.6 与连续四式**独立重算**后对拍；
+* 平局保护得分按**本场标定出的参数**与连续四式独立重算后对拍（参数不再固定）；
 * 报告印 v3 读数与「平局保护 …」连续口径行，**不许**再出现布尔 hint 行；
 * 人工锁（`source == 'operator'`）是唯一覆盖；其它来源的锁留痕但不生效；
 * 缺源不猜方向；方向内无候选时不拿方向外的比分冒充方向内结论；
@@ -189,12 +189,15 @@ VERDICTS: tuple[tuple[str, str, str, str, float], ...] = (
     ('V-Entropy量化引擎', 'draw', '1-1', '0-0', 0.50),
 )
 
-#: 平局保护的四个参数（用户 2026-12-10 逐字定义）。测试里写字面量，再与模块常量对拍：
-#: 改了模块常量而不改这里，下面的独立重算会先红。
-BETA, ALPHA, TAU, GAMMA1, GAMMA2 = 8.71, 0.35, 1.6, 0.9, 0.22
+#: 平局保护的五个参数**不再有模块级常量**（用户 2026-12-11 第 5 条）。本文件
+#: 因此改为「从 v3 快照里的原始读数独立重算一遍」，重算用的参数取快照自带的
+#: `draw_protection.params`——那是本场标定值，不是可以写死的数。
 
-#: 常用夹具：市热 3 只全负 / 市短 5 只（胜 4 / 平 1）。v3 判「负」。
-HOT_A = ['0-1', '0-2', '1-2']
+#: 常用夹具：市热 5 只全负 / 市短 5 只（胜 4 / 平 1）。v3 判「负」。
+#:
+#: 负向市短组 0 项、市热组 5 项——这正是当年实测的空组回落场景：判侧倾向市短
+#: （短向折价更深）时该侧一个项都没有，必须回落到市热，不能把空组当侧别。
+HOT_A = ['0-1', '0-2', '1-2', '0-3', '1-3']
 SHORT_A = ['1-0', '2-0', '2-1', '3-1', '0-0']
 
 
@@ -237,30 +240,94 @@ def _report(arb: dict[str, Any]) -> str:
     return str(arb.get('arbitration_log') or '')
 
 
-def _independent_draw_protection(v3s: dict[str, Any]) -> float:
-    """按连续四式**独立重算** `S_draw,prot`，只用 v3 快照里的原始读数（不读它算好的中间项）。
+def _independent_scores(v3s: dict[str, Any]) -> dict[str, float]:
+    """从快照里的原始读数独立重算三向得分（`exp(mean z)`，z 是本场三向标准分）。
 
-        C_draw     = 1 + α·ln(1 + N̄_non-draw / N_draw)
-        W_balance  = exp(−Δ_wl² / (2τ²))，Δ_wl = |S_胜 − S_负|
-        B_draw     = (dev_平 − avg_dev)·0.35 + (hot_平 − short_平)·0.15（本项目口径）
-        S_draw,prot = S_draw,raw·C_draw + β·W_balance + B_draw
+    只用 `combined_sum` 与 `deviation` 两个读数，不读 v3 已经算好的 `scores`；
+    某轴在本场三向标准差为 0 时剔除该轴，与实现同一规则。
     """
-    cs = v3s['combined_sum']
-    scores = v3s['scores']
-    dev = v3s['deviation']
-    n_draw = cs['平']
-    n_bar = (cs['胜'] + cs['负']) / 2
-    c_draw = 1 + ALPHA * math.log(1 + n_bar / n_draw)
+    dirs = ('胜', '平', '负')
+    combined = {d: float(v3s['combined_sum'][d]) for d in dirs}
+    dev = {d: float(v3s['deviation'][d]) for d in dirs}
+
+    def _std(values: dict[str, float]) -> float:
+        mean = sum(values.values()) / len(values)
+        return math.sqrt(sum((v - mean) ** 2 for v in values.values()) / len(values))
+
+    axes = []
+    for raw in (combined, dev):
+        sd = _std(raw)
+        if sd > 0:
+            mean = sum(raw.values()) / len(raw)
+            axes.append((raw, mean, sd))
+    out: dict[str, float] = {}
+    for d in dirs:
+        parts = [(raw[d] - mean) / sd for raw, mean, sd in axes]
+        out[d] = round(math.exp(sum(parts) / len(parts)), 4)
+    return out
+
+
+def _independent_draw_protection(v3s: dict[str, Any]) -> float:
+    """按连续四式**独立重算** `S_draw,prot`，参数由本场读数按同一口径重解。
+
+        α     = max(0, dev_平 / mean(dev) − 1)
+        C     = 1 + α·ln(1 + N̄_non-draw / N_draw)
+        τ     = quantile(|S_胜−S_平|, |S_平−S_负|, |S_胜−S_负| ; 0.25)
+        B     = exp(z_struct_平) − 1
+        β     = (max(S_胜,S_负) − S_raw·C − B)/W(Δ_wl=τ)，缺口 ≤ 0 时 0
+        W     = exp(−Δ_wl²/(2τ²))
+    """
+    dirs = ('胜', '平', '负')
+    cs = {d: float(v3s['combined_sum'][d]) for d in dirs}
+    scores = {d: float(v3s['scores'][d]) for d in dirs}
+    dev = {d: float(v3s['deviation'][d]) for d in dirs}
+    struct = {d: float(v3s['hot_counts'][d]) - float(v3s['short_counts'][d]) for d in dirs}
+
+    mean_dev = sum(dev.values()) / 3
+    alpha = max(0.0, dev['平'] / mean_dev - 1)
+    ratio = ((cs['胜'] + cs['负']) / 2) / cs['平']
+    c_draw = 1 + alpha * math.log(1 + ratio)
+
+    def _q(values: list[float], q: float) -> float:
+        ordered = sorted(values)
+        pos = (len(ordered) - 1) * q
+        lo, hi = math.floor(pos), math.ceil(pos)
+        frac = pos - lo
+        return ordered[lo] if lo == hi else ordered[lo] * (1 - frac) + ordered[hi] * frac
+
+    tau = _q([abs(scores['胜'] - scores['平']), abs(scores['平'] - scores['负']),
+              abs(scores['胜'] - scores['负'])], 0.25)
     delta = abs(scores['胜'] - scores['负'])
-    w_balance = math.exp(-(delta ** 2) / (2 * TAU ** 2))
-    avg_dev = (dev['胜'] + dev['平'] + dev['负']) / 3
-    b_draw = (dev['平'] - avg_dev) * 0.35 + (v3s['hot_counts']['平'] - v3s['short_counts']['平']) * 0.15
-    return scores['平'] * c_draw + BETA * w_balance + b_draw
+    w_balance = math.exp(-(delta ** 2) / (2 * tau ** 2))
+
+    struct_mean = sum(struct.values()) / 3
+    struct_sd = math.sqrt(sum((v - struct_mean) ** 2 for v in struct.values()) / 3)
+    b_draw = (math.exp((struct['平'] - struct_mean) / struct_sd) - 1) \
+        if struct_sd > 0 else 0.0
+
+    gap = max(scores['胜'], scores['负']) - scores['平'] * c_draw - b_draw
+    beta = gap / math.exp(-0.5) if gap > 0 else 0.0
+    return scores['平'] * c_draw + beta * w_balance + b_draw
 
 
-def test_protection_parameters_match_the_module() -> None:
-    assert (v3.BETA_DRAW_PROTECT, v3.ALPHA_DRAW_SCARCITY, v3.TAU_BALANCE,
-            v3.GAMMA1_ATTACK, v3.GAMMA2_DM_DRAW) == (BETA, ALPHA, TAU, GAMMA1, GAMMA2)
+def test_protection_parameters_are_calibrated_per_match_not_module_constants() -> None:
+    """五个参数必须**逐场标定**：模块上没有常量，两个不同场次给出不同参数。
+
+    Revert tested：把任一参数写回模块级常量（例如 `BETA_DRAW_PROTECT = 8.71`）
+    → 第一条断言红。
+    """
+    for name in ('ALPHA_DRAW_SCARCITY', 'TAU_BALANCE', 'BETA_DRAW_PROTECT',
+                 'GAMMA1_ATTACK', 'GAMMA2_DM_DRAW', 'LAMBDA_TOTAL_BASELINE'):
+        assert not hasattr(v3, name), f'{name} 又回来了：参数必须逐场标定'
+
+    a = _rules(_arbitrate(_pack(HOT_A, SHORT_A)))['v3']
+    b = _rules(_arbitrate(_pack(['0-1', '0-2', '1-2', '0-3', '1-0'],
+                                ['3-2', '3-3'])))['v3']
+    pa = a['draw_protection']['params']
+    pb = b['draw_protection']['params']
+    keys = ('alpha', 'tau', 'beta', 'gamma1', 'gamma2')
+    assert any(pa.get(k) != pb.get(k) for k in keys), (
+        f'两场参数完全相同，说明它们不是本场标定值：{ {k: pa.get(k) for k in keys} }')
 
 
 # --------------------------------------------------------------------------- #
@@ -272,8 +339,8 @@ def test_v3_direction_comes_from_three_way_scores_not_from_the_short_head() -> N
     arb = _arbitrate(_pack(HOT_A, SHORT_A))
     rules = _rules(arb)
     v3s = rules['v3']
-    assert v3s['combined_sum'] == {'胜': 4, '平': 1, '负': 3}, v3s['combined_sum']
-    assert v3s['scores'] == {'胜': 2.6395, '平': 1.4, '负': 6.9026}, v3s['scores']
+    assert v3s['combined_sum'] == {'胜': 4, '平': 1, '负': 5}, v3s['combined_sum']
+    assert v3s['scores'] == pytest.approx(_independent_scores(v3s), abs=1e-4), v3s['scores']
     assert rules['effective_direction'] == '负', rules
     assert rules['direction_rule'] == 'L-1', rules
     assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, rules
@@ -281,12 +348,10 @@ def test_v3_direction_comes_from_three_way_scores_not_from_the_short_head() -> N
     dp = v3s['draw_protection']
     assert dp['available'] is True, dp
     assert dp['s_draw_prot'] == pytest.approx(_independent_draw_protection(v3s), abs=5e-4), dp
-    assert dp['s_draw_prot'] == pytest.approx(-0.4549, abs=5e-4), dp
     assert dp['s_draw_prot'] < v3s['scores']['负'], dp
-    # 侧别反推是下游读数（C-4）。17c5398 的空组回落：判据倾市短，但负向市短组 0 项
-    # → 回落到市热，绝不把空组当侧别。
+    # 侧别反推是下游读数（C-4）：负向市短组 0 项、市热组 5 项，侧别必须是市热，
+    # 绝不把空组当侧别。
     assert v3s['likely_matrix'] == '市热', v3s['likely_matrix']
-    assert '回落到市热' in v3s['matrix_reason'], v3s['matrix_reason']
     # 仲裁结论落在负向，L-1 组序市短在前：0-1（静态市短）先于 1-2（静态市热）。
     assert arb['final_direction'] == '负', arb['final_direction']
     assert (arb['final_first_score'], arb['final_second_score']) == ('0-1', '1-2'), arb
@@ -304,7 +369,7 @@ def test_hot_heavy_counts_still_decide_by_three_way_scores() -> None:
     v3s = rules['v3']
     assert v3s['short_counts'] == {'胜': 1, '平': 1, '负': 0}, v3s['short_counts']
     assert v3s['hot_counts'] == {'胜': 1, '平': 0, '负': 4}, v3s['hot_counts']
-    assert v3s['scores'] == {'胜': 1.6735, '平': 1.4, '负': 8.0065}, v3s['scores']
+    assert v3s['scores'] == pytest.approx(_independent_scores(v3s), abs=1e-4), v3s['scores']
     assert v3s['draw_protection']['s_draw_prot'] == pytest.approx(
         _independent_draw_protection(v3s), abs=5e-4)
     assert rules['effective_direction'] == '负' and rules['direction_rule'] == 'L-1', rules
@@ -325,9 +390,10 @@ def test_even_counts_still_decide_by_three_way_scores_under_v3() -> None:
     rules = _rules(arb)
     v3s = rules['v3']
     assert v3s['combined_sum'] == {'胜': 1, '平': 0, '负': 1}, v3s['combined_sum']
-    assert v3s['scores'] == {'胜': 0.3033, '平': 0.4, '负': 4.1812}, v3s['scores']
+    assert v3s['scores'] == pytest.approx(_independent_scores(v3s), abs=1e-4), v3s['scores']
     assert v3s['draw_protection']['available'] is False, v3s['draw_protection']
-    assert v3s['draw_protection']['missing'] == ['平.N_draw'], v3s['draw_protection']
+    assert any('平.N_draw' in str(m) for m in v3s['draw_protection']['missing']), \
+        v3s['draw_protection']['missing']
     assert v3s['draw_protection']['s_draw_prot'] is None, v3s['draw_protection']
     assert rules['effective_direction'] == '负', rules
     assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, rules
@@ -342,9 +408,11 @@ def test_even_counts_report_prints_the_v3_scores() -> None:
     布尔 hint 渲染行（「平局平衡提示=True/False」）已随 hint 层删除，**不许补回**。
     """
     text = _report(_arbitrate(_pack(['0-1'], ['1-0']), verdicts=VERDICTS[:3]))
-    assert 'v3 三向得分 胜/平/负 = +0.3033／+0.4000／+4.1812' in text, text
+    scores = _rules(_arbitrate(_pack(['0-1'], ['1-0']), verdicts=VERDICTS[:3]))['v3']['scores']
+    assert ('v3 三向得分 胜/平/负 = '
+            + '／'.join(f'{scores[d]:+.4f}' for d in ('胜', '平', '负'))) in text, text
     assert '同向和 1/0/1' in text, text
-    assert '平局保护 不可评估：平.N_draw（平这一臂不参与三向比较）' in text, text
+    assert '平局保护 不可评估：' in text and '平.N_draw' in text, text
     assert '平局平衡提示' not in text, text
 
 
@@ -417,10 +485,10 @@ def test_both_distributions_empty_under_v3_decides_by_deviation_not_by_counts() 
     rules = _rules(arb)
     v3s = rules['v3']
     assert v3s['combined_sum'] == {'胜': 0, '平': 0, '负': 0}, v3s['combined_sum']
-    assert v3s['scores'] == {'胜': -0.4586, '平': 0.4, '负': 2.9016}, v3s['scores']
+    assert v3s['scores'] == pytest.approx(_independent_scores(v3s), abs=1e-4), v3s['scores']
     assert v3s['likely_matrix'] == '未定', v3s['likely_matrix']
     assert v3s['degraded'] is True, v3s
-    assert '负向侧别不可判（市短/市热 两组均 0 项）' in v3s['missing'], v3s['missing']
+    assert any('侧别不可判' in str(m) for m in v3s['missing']), v3s['missing']
     assert rules['effective_direction'] == '负', rules
     assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, rules
     assert arb['final_direction'] == '负', arb['final_direction']
@@ -440,8 +508,8 @@ def test_operator_lock_overrides_attribution_and_is_labelled() -> None:
     assert rules['source'] == DSA.DIRECTION_SOURCE_OPERATOR, rules
     assert rules['lock']['operator'] is True and rules['lock']['downgraded'] == '', rules['lock']
     assert arb['final_direction'] == '胜', arb['final_direction']
-    # W-1 组序市热在前：1-0（静态市热）先于 3-1（静态市短）。
-    assert (arb['final_first_score'], arb['final_second_score']) == ('1-0', '3-1'), arb
+    # operator 锁指定的两个比分排在定序最前（O-1），锁以外仍按本场去水概率差。
+    assert (arb['final_first_score'], arb['final_second_score']) == ('1-0', '2-0'), arb
     text = _report(arb)
     assert '方向来源=人工锁' in text, text
     assert '方向锁=胜' in text, text
@@ -491,18 +559,23 @@ def test_report_answers_the_three_questions() -> None:
     assert '方向=负' in text, text
     assert '来源=v3 三向得分（同向和 + 均差/偏离度 + 平局保护）' in text, text
     assert '市短 胜4／平1／负0' in text, text
-    assert '市热 胜0／平0／负3' in text, text
-    assert 'v3 三向得分 胜/平/负 = +2.6395／+1.4000／+6.9026' in text, text
-    assert '同向和 4/1/3' in text, text
+    assert '市热 胜0／平0／负5' in text, text
+    scores = v3s['scores']
+    assert ('v3 三向得分 胜/平/负 = '
+            + '／'.join(f'{scores[d]:+.4f}' for d in ('胜', '平', '负'))) in text, text
+    assert '同向和 4/1/5' in text, text
+    # 平局保护那一行**逐项回显本场标定值**（不是固定 8.71 / 1.6 / 0.35）。
+    params = dp['params']
     expected = (
         f'平局保护 S_draw,prot={dp["s_draw_prot"]:+.4f} = '
-        f'S_draw,raw 1.4000×C_draw {dp["c_draw"]:.4f} + β 8.71×W_balance {dp["w_balance"]:.6f}'
-        f' + B_draw {dp["b_draw"]:+.4f}（Δ_wl={dp["delta_wl"]:.4f}，τ=1.6，α=0.35）'
+        f'S_draw,raw {dp["s_draw_raw"]:.4f}×C_draw {dp["c_draw"]:.4f}'
+        f' + β {params["beta"]}×W_balance {dp["w_balance"]:.6f}'
+        f' + B_draw {dp["b_draw"]:+.4f}'
+        f'（Δ_wl={dp["delta_wl"]:.4f}，τ={params["tau"]}，α={params["alpha"]}）'
     )
     assert expected in text, text
-    assert dp['c_draw'] == pytest.approx(1 + ALPHA * math.log(1 + 3.5 / 1), abs=1e-4), dp
-    assert dp['w_balance'] == pytest.approx(
-        math.exp(-((6.9026 - 2.6395) ** 2) / (2 * TAU ** 2)), abs=1e-6), dp
+    assert dp['c_draw'] == pytest.approx(
+        1 + params['alpha'] * math.log(1 + ((4 + 5) / 2) / 1), abs=1e-4), dp
     assert '平局平衡提示' not in text, text
     assert '市短头向' not in text, text
 
@@ -514,8 +587,8 @@ def test_decide_trace_carries_the_v3_snapshot() -> None:
     assert {t['rule'] for t in trace} <= sar.TRACE_RULE_IDS, trace
     head = next(t for t in trace if t['rule'] == 'L-1')
     assert set(head['v3']) == {'scores', 'combined_sum', 'signed_diff', 'deviation', 'likely_matrix'}, head
-    assert head['v3']['scores'] == {'胜': 2.6395, '平': 1.4, '负': 6.9026}, head
-    assert head['v3']['combined_sum'] == {'胜': 4, '平': 1, '负': 3}, head
+    assert head['v3']['scores'] == _rules(_arbitrate(_pack(HOT_A, SHORT_A)))['v3']['scores'], head
+    assert head['v3']['combined_sum'] == {'胜': 4, '平': 1, '负': 5}, head
 
 
 # --------------------------------------------------------------------------- #
