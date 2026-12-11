@@ -1076,15 +1076,48 @@ _DESIGNED_REFUSALS = (
 # carry one of them through.
 _SWALLOWED_MARKERS = ('分析受阻', '分析异常', '不可判定', '未形成', 'degraded')
 # Stage 2 re-scrapes okooo with the network blocked; the empty scrape result then
-# has none of the three settlement inputs. Only that exact all-three-missing
-# line is offline noise — a settlement missing one or two inputs still counts.
+# has none of the three settlement inputs and prints this line. It is noise only
+# when the case's own record *does* carry all three — "the offline re-scrape
+# failed but the data is there". If the record lacks any of them, the line is a
+# real gap and counts. A settlement missing one or two inputs always counts.
 _OFFLINE_SCRAPE_NOT_FORMED = (
-    '[六盘口×市均清算v2] 未形成 reason=missing_inputs:ou_line/asian_handicap/correct_score',
+    '[六盘口×市均清算v2] 未形成 reason=missing_inputs:ou_line/asian_handicap/correct_score'
 )
 
 
-def _swallowed_exception_lines(stdout: str) -> list[str]:
-    """Lines where the pipeline admitted an exception and carried on."""
+def _record_fields_present(case: dict[str, Any] | None) -> bool:
+    """The same three inputs read straight off the record, for the REPORT tally.
+
+    Deliberately not the settlement function: `exempted == rec_complete` in the
+    OFFLINE_SETTLEMENT line is only a check if the two sides are computed apart.
+    """
+    rec = (case or {}).get('rec') or {}
+    ah = rec.get('asian_handicap') if rec.get('asian_handicap') is not None else rec.get('ah_line')
+    cs = rec.get('correct_score_page_avg') or rec.get('correct_score_books_avg')
+    return (rec.get('ou_line') is not None and ah is not None
+            and isinstance(cs, dict) and bool(cs))
+
+
+def _offline_settlement_line_seen(stdout: str) -> bool:
+    return any(line.strip().endswith(_OFFLINE_SCRAPE_NOT_FORMED) for line in stdout.splitlines())
+
+
+def _record_has_settlement_inputs(case: dict[str, Any] | None) -> bool:
+    """Judge the case's record with the settlement's own input rule, on a copy."""
+    rec = (case or {}).get('rec')
+    if not isinstance(rec, dict):
+        return False
+    board = importlib.import_module('odds_index_math').apply_six_cs_settlement_v2_to_rec(
+        json.loads(json.dumps(rec, ensure_ascii=False, default=str)))
+    return bool(isinstance(board, dict) and board.get('available'))
+
+
+def _swallowed_exception_lines(stdout: str, settlement_inputs_on_record: bool = False) -> list[str]:
+    """Lines where the pipeline admitted an exception and carried on.
+
+    `settlement_inputs_on_record` is the record cross-check for
+    `_OFFLINE_SCRAPE_NOT_FORMED`; without that evidence the line counts.
+    """
     out = []
     for line in stdout.splitlines():
         text = line.strip()
@@ -1093,7 +1126,7 @@ def _swallowed_exception_lines(stdout: str) -> list[str]:
         if 'HARNESS-UNCAUGHT' in text or 'Traceback' in text:
             out.append(text)
             continue
-        if any(text.endswith(noise) for noise in _OFFLINE_SCRAPE_NOT_FORMED):
+        if settlement_inputs_on_record and text.endswith(_OFFLINE_SCRAPE_NOT_FORMED):
             continue
         if any(marker in text for marker in _SWALLOWED_MARKERS):
             out.append(text)
@@ -1166,7 +1199,11 @@ def _check_report(case: dict[str, Any], sent: list[str], stdout: str) -> list[tu
 
     # E1 holds for every case: never crash, never swallow an exception, and when
     # the record has a full legal market, something must actually go out.
-    swallows = _swallowed_exception_lines(stdout)
+    on_record = False
+    if _offline_settlement_line_seen(stdout):
+        on_record = _record_has_settlement_inputs(case)
+        case['_offline_settlement'] = 'exempted' if on_record else 'flagged'
+    swallows = _swallowed_exception_lines(stdout, settlement_inputs_on_record=on_record)
     if swallows:
         defects.append(('E1', 'swallowed_exception: ' + swallows[0][:200]))
 
@@ -1749,10 +1786,39 @@ def _zero_coverage() -> Counter:
     return cov
 
 
+_OFFLINE_SETTLEMENT_KEYS = ('seen', 'exempted', 'rec_complete', 'flagged')
+
+
+def _tally_offline_settlement(tally: Counter, case: dict[str, Any]) -> None:
+    """Per case: did the offline settlement line appear, and how was it judged."""
+    verdict = case.get('_offline_settlement')
+    if not verdict:
+        return
+    tally['seen'] += 1
+    tally[verdict] += 1
+    if _record_fields_present(case):
+        tally['rec_complete'] += 1
+
+
+def _offline_settlement_line(tally: dict[str, int]) -> str:
+    return 'OFFLINE_SETTLEMENT ' + ' '.join(f'{k}={int(tally.get(k, 0))}' for k in _OFFLINE_SETTLEMENT_KEYS)
+
+
+def _offline_settlement_defects(tally: dict[str, int]) -> list[str]:
+    """Every exemption must be backed by a record that carries all three inputs."""
+    out = []
+    if int(tally.get('exempted', 0)) != int(tally.get('rec_complete', 0)):
+        out.append(f"exempted={tally.get('exempted', 0)} != rec_complete={tally.get('rec_complete', 0)}")
+    if int(tally.get('seen', 0)) != int(tally.get('exempted', 0)) + int(tally.get('flagged', 0)):
+        out.append(f"seen={tally.get('seen', 0)} != exempted+flagged")
+    return out
+
+
 def run_shard(cases: list[int], seed_base: int) -> dict[str, Any]:
     """Run one shard of seed indices; returns counts, failures, coverage."""
     failures: list[dict[str, Any]] = []
     coverage: Counter = _zero_coverage()
+    settlement: Counter = Counter({key: 0 for key in _OFFLINE_SETTLEMENT_KEYS})
     produced = 0
     tmpdir = tempfile.mkdtemp(prefix='sweep100k-')
     # Gate control, once per shard and outside the case budget: a match that
@@ -1827,6 +1893,7 @@ def run_shard(cases: list[int], seed_base: int) -> dict[str, Any]:
         try:
             sent, stdout = _run_once(case, hist_path)
             defects = _check_report(case, sent, stdout)
+            _tally_offline_settlement(settlement, case)
             if defects:
                 for invariant, detail in defects:
                     failures.append({'invariant': invariant, 'detail': detail, 'case': case})
@@ -1917,7 +1984,8 @@ def run_shard(cases: list[int], seed_base: int) -> dict[str, Any]:
             if case.get('operator_direction'):
                 coverage['operator_direction_cases'] += 1
     shutil.rmtree(tmpdir, ignore_errors=True)
-    return {'produced': produced, 'failures': failures, 'coverage': dict(coverage)}
+    return {'produced': produced, 'failures': failures, 'coverage': dict(coverage),
+            'offline_settlement': dict(settlement)}
 
 
 def _run_parallel(total: int, seed: int, workers: int) -> dict[str, Any]:
@@ -1931,6 +1999,7 @@ def _run_parallel(total: int, seed: int, workers: int) -> dict[str, Any]:
     produced = 0
     failures: list[dict[str, Any]] = []
     coverage: Counter = Counter()
+    settlement: Counter = Counter({key: 0 for key in _OFFLINE_SETTLEMENT_KEYS})
     with ProcessPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(run_shard, list(range(start, start + count)), seed)
                    for start, count in shards]
@@ -1939,7 +2008,9 @@ def _run_parallel(total: int, seed: int, workers: int) -> dict[str, Any]:
             produced += result['produced']
             failures.extend(result['failures'])
             coverage.update(result['coverage'])
-    return {'produced': produced, 'failures': failures, 'coverage': coverage}
+            settlement.update(result['offline_settlement'])
+    return {'produced': produced, 'failures': failures, 'coverage': coverage,
+            'offline_settlement': dict(settlement)}
 
 
 def _coverage_defects(coverage: Counter, n_cases: int) -> list[str]:
@@ -1991,7 +2062,14 @@ def main(argv: list[str] | None = None) -> int:
     clusters = _cluster(result['failures'])
     n_fail = args.cases - result['produced']
     cov_issues = _coverage_defects(result['coverage'], args.cases)
+    settlement = result.get('offline_settlement') or {}
+    settlement_issues = _offline_settlement_defects(settlement)
     print(f'REPORT n_cases={args.cases} produced={result["produced"]} failed={n_fail}')
+    print(_offline_settlement_line(settlement))
+    if settlement_issues:
+        print(f'OFFLINE_SETTLEMENT-MISMATCH n={len(settlement_issues)}')
+        for issue in settlement_issues:
+            print(f'  {issue}')
     print(f'CLUSTERS n={len(clusters)}')
     for cluster in clusters:
         print(f'[{cluster["count"]:>6}x] {cluster["invariant"]} {cluster["signature"]}'
@@ -2015,9 +2093,11 @@ def main(argv: list[str] | None = None) -> int:
             'coverage_incomplete': cov_issues,
             'clusters': clusters,
             'coverage': dict(cov),
+            'offline_settlement': {k: int(settlement.get(k, 0)) for k in _OFFLINE_SETTLEMENT_KEYS},
+            'offline_settlement_mismatch': settlement_issues,
             'wall_seconds': round(elapsed, 3),
         }, ensure_ascii=False, indent=2), encoding='utf-8')
-    return 0 if (n_fail == 0 and not cov_issues) else 1
+    return 0 if (n_fail == 0 and not cov_issues and not settlement_issues) else 1
 
 
 if __name__ == '__main__':

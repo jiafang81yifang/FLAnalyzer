@@ -12,8 +12,9 @@ from the class surface crashed every live match at the final-score landing while
 * `analyze_match` raising, returning `None`, or returning an empty first score
   are each E1 on their own, not only when a log line happens to say so;
 * `_swallowed_exception_lines` counts the give-up markers (`分析受阻` / `分析异常`
-  / `不可判定` / `未形成` / `degraded`), exempting only the offline scrape's
-  all-inputs-missing settlement line;
+  / `不可判定` / `未形成` / `degraded`); the offline scrape's all-inputs-missing
+  settlement line is exempt only when the case's own record carries all three
+  inputs, and every exemption is tallied against the record;
 * `_run_once` returns what stage 2 printed to stderr, not only stdout.
 """
 from __future__ import annotations
@@ -123,9 +124,58 @@ def test_give_up_markers_count_as_swallowed(S, line: str) -> None:
     assert S._swallowed_exception_lines(line + '\n   ℹ️ 普通信息行\n') == [line.strip()]
 
 
-def test_only_the_offline_all_inputs_missing_settlement_is_exempt(S) -> None:
-    offline = '      ⚠️ [六盘口×市均清算v2] 未形成 reason=missing_inputs:ou_line/asian_handicap/correct_score'
-    assert S._swallowed_exception_lines(offline) == []
+OFFLINE = '      ⚠️ [六盘口×市均清算v2] 未形成 reason=missing_inputs:ou_line/asian_handicap/correct_score'
+
+
+def test_the_offline_settlement_line_alone_is_not_an_exemption(S) -> None:
+    assert S._swallowed_exception_lines(OFFLINE) == [OFFLINE.strip()]
+    assert S._swallowed_exception_lines(OFFLINE, settlement_inputs_on_record=True) == []
+
+
+def _settlement_case(S):
+    case = S._build_case(20261127 + 1)
+    assert S._record_has_settlement_inputs(case) and S._record_fields_present(case)
+    return case
+
+
+def test_offline_line_is_exempt_only_when_the_record_carries_all_three(S) -> None:
+    case = _settlement_case(S)
+    defects = S._check_report(case, [], OFFLINE)
+    assert not [d for _inv, d in defects if d.startswith('swallowed_exception')], defects
+    assert case['_offline_settlement'] == 'exempted'
+
+
+@pytest.mark.parametrize('drop', ['ou_line', 'asian_handicap', 'correct_score'])
+def test_offline_line_is_red_when_the_record_lacks_an_input(S, drop: str) -> None:
+    case = _settlement_case(S)
+    rec = case['rec']
+    if drop == 'correct_score':
+        for key in ('correct_score_page_avg', 'correct_score_books_avg', 'odds_correct_score'):
+            rec.pop(key, None)
+    else:
+        rec.pop(drop, None)
+        if drop == 'asian_handicap':
+            rec.pop('ah_line', None)
+    assert not S._record_has_settlement_inputs(case)
+    defects = S._check_report(case, [], OFFLINE)
+    assert ('E1', 'swallowed_exception: ' + OFFLINE.strip()) in defects, defects
+    assert case['_offline_settlement'] == 'flagged'
+
+
+def test_offline_settlement_tally_and_its_consistency_check(S) -> None:
+    tally = S.Counter({key: 0 for key in S._OFFLINE_SETTLEMENT_KEYS})
+    complete = _settlement_case(S)
+    S._check_report(complete, [], OFFLINE)
+    lacking = _settlement_case(S)
+    lacking['rec'].pop('ou_line')
+    S._check_report(lacking, [], OFFLINE)
+    for case in (complete, lacking, S._build_case(20261127 + 2)):
+        S._tally_offline_settlement(tally, case)
+    assert dict(tally) == {'seen': 2, 'exempted': 1, 'rec_complete': 1, 'flagged': 1}
+    assert S._offline_settlement_defects(tally) == []
+    assert S._offline_settlement_line(tally) == (
+        'OFFLINE_SETTLEMENT seen=2 exempted=1 rec_complete=1 flagged=1')
+    assert S._offline_settlement_defects({'seen': 1, 'exempted': 1, 'rec_complete': 0, 'flagged': 0})
 
 
 def test_run_once_returns_stage2_stderr(S, tmp_path, monkeypatch) -> None:
