@@ -65,9 +65,6 @@ DIRECTION_SOURCE_DEGRADED_MARK = "degraded"
 SOURCE_GATE_OVERRIDE = "平局反超门控放行"
 SOURCE_MODEL_TOP = "模型概率面最高方向(平局门控拦截)"
 SOURCE_SCORE_FALLBACK = "非平局得分优势回退(平局门控拦截)"
-#: 方向定不出来时的降级来源：首选取本场折价最深的比分，方向按该比分反推。
-#: 它是**折价读数**，不是归因结论，因此必然带 `degraded` 标记。
-SOURCE_DEEPEST_DISCOUNT = "本场折价最深比分反推方向"
 
 
 def jc_discount_rate(market_odds: Any, jc_odds: Any) -> float | None:
@@ -579,49 +576,44 @@ def arbitrate_match_prediction(
         direction_source = ""
         missing.append("方向不可判定：无归因头向，且门控未给出非平局得分优势（缺 s_win/s_loss）")
 
-    # 候选比分排序（用户原文的分层，逐层都只用**本场**数据）：
-    #   1. 主推方向内、折价为正的项，按折价率降序；
-    #   2. 主推方向内其余有效项（折价为负 = 高赔放水），仍按折价率降序。
-    # 第 2 层不是「默认值」：它仍是本场同一个方向的真实报价，只是竞彩没压赔。
-    # 去掉它会制造一个假的空结论（方向有证据、比分却「不可判定」）；拿别的方向的
-    # 比分顶上则是另一个错误（首选方向与主推方向不一致）。
+    # 候选比分：**只在主推方向内**按折价率降序取，方向定不出来就没有候选。
+    #
+    # 这里曾经有一条降级路径：「方向定不出来时，取本场折价最深的那一项，再拿它
+    # 反推方向」。它已**整段删除**——那是一个与场次无关的恒定偏好：赔率越高，
+    # 相对折价率 `(M−J)/M` 天然越大，所以这条路径必然系统性地选长尾高分比分、
+    # 必然把方向拉到主胜。实测在 1000 场门禁上把 A3 最大方向占比推到 98.7%
+    # （`{'胜': 987, '负': 11, '平': 2}`）——那不是判定更准，是降级路径接管了
+    # 整个方向判定。
+    #
+    # 正确行为：方向定不出来时 `main_direction=None`、`primary_score=None`，
+    # 由 `missing` 逐条点名缺什么，上层如实标「方向未定」。
     candidate_scores: list[ScorelineOdds] = []
     if main_direction is not None:
-        same_side = [x for x in valid_all if _side_of(x.score) == main_direction]
-        candidate_scores = sorted(same_side, key=lambda x: x.discount_rate, reverse=True)
-    if main_direction is None or not candidate_scores:
-        # 方向定不出来（v3 未定 / 归因头向为空 / 门控给不出非平局回退）或该方向内
-        # 一项有价都没有：首选取**本场折价最深**的那一项，方向按该比分反推。
-        #
-        # 为什么这不是「默认值」：它读的是同一个统计量（本场折价率），没有引入
-        # 任何常量、清单或类别表；而且「折价最深的比分」在方向未定时正是唯一还能
-        # 从数据里读到的结论。方向来源会标 degraded 并写明「按折价最深比分反推」，
-        # 读者能分清这是折价读数、不是归因结论。
-        deepest = sorted(
-            [x for x in valid_all if x.discount_rate > 0],
+        candidate_scores = sorted(
+            [x for x in valid_all
+             if _side_of(x.score) == main_direction and x.discount_rate > 0],
             key=lambda x: x.discount_rate, reverse=True,
         )
-        if deepest:
-            candidate_scores = deepest
-            derived = _side_of(deepest[0].score)
-            if main_direction is None:
+        if not candidate_scores:
+            # 方向有、但该方向内一项都没被竞彩压赔：这仍是**本场读数**
+            # （「这个方向竞彩没压」），不是缺数据。候选仍取该方向的有价项，
+            # 按折价率降序——折价全为负时就是「放水最少的那一个」。
+            candidate_scores = sorted(
+                [x for x in valid_all if _side_of(x.score) == main_direction],
+                key=lambda x: x.discount_rate, reverse=True,
+            )
+            if candidate_scores:
                 missing.append(
-                    "方向不可判定（v3 未定且无归因头向），首选取本场折价最深比分 "
-                    f"{deepest[0].score}，方向按该比分反推为 {derived or '未定'}"
+                    f"主推方向({main_direction})内没有正折价比分，"
+                    "首选按该方向放水最少的一项取，非压赔结论"
                 )
             else:
                 missing.append(
-                    f"主推方向({main_direction})内无有价比分，首选取本场折价最深比分 "
-                    f"{deepest[0].score}，方向按该比分反推为 {derived or '未定'}"
+                    f"主推方向({main_direction})内没有任何有价比分，首选不可判定"
                 )
-            main_direction = derived if derived in DIRECTIONS else None
-            direction_source = f"{SOURCE_DEEPEST_DISCOUNT}·{DIRECTION_SOURCE_DEGRADED_MARK}"
-        elif main_direction is not None:
-            missing.append(f"主推方向({main_direction})内没有任何有价比分，首选不可判定")
-    if main_direction is not None and candidate_scores:
-        # 次选必须与首选同一胜平负：跨方向的「①/②」是一份双边推荐。
-        primary_side = main_direction
-        candidate_scores = [x for x in candidate_scores if _side_of(x.score) == primary_side]
+    elif missing:
+        # 方向未定：候选保持空，`primary_score` 为 None。
+        missing.append("方向未定，首选与次选不可判定（不按任何比分反推方向）")
     primary_score = candidate_scores[0].score if candidate_scores else None
     secondary_score = candidate_scores[1].score if len(candidate_scores) >= 2 else None
     # `ou_call` 需要首选比分 + 本场盘口线；缺任一给「待定」，不编线也不编比分。

@@ -44066,9 +44066,26 @@ Top5比分及概率：
                 _sl_v3 = _sl_rules.get('v3') if isinstance(_sl_rules.get('v3'), dict) else {}
                 _sl_scores = _sl_v3.get('scores') if isinstance(_sl_v3.get('scores'), dict) else {}
                 _sl_dp = _sl_v3.get('draw_protection') if isinstance(_sl_v3.get('draw_protection'), dict) else {}
+                # 兜底取数时必须给 v3 它认的行形状：`_raw_odds_rows` 的
+                # `market`/`jc` + `diff_exact`（原始赔率差）+ `prob_diff`
+                # （去水概率差，由 `_attach_prob_diff` 这一份实现补）。
+                # 只给 score/market/jc 三键时 v3 的 `_row_diff` 恒为 None，
+                # 方向级指标全缺 → `predicted_direction='未定'` 且
+                # `draw_protection` 为空——这正是「每场都拿不到 s_win/s_loss」
+                # 的根因，不是数据缺失。
                 _sl_rows = [
-                    {'score': str(_r.get('score') or ''),
-                     'market': _r.get('market_avg'), 'jc': _r.get('lottery_odds')}
+                    {
+                        'score': str(_r.get('score') or ''),
+                        'market': _r.get('market_avg'),
+                        'jc': _r.get('lottery_odds'),
+                        'market_odds_raw': _r.get('market_avg'),
+                        'jc_odds_raw': _r.get('lottery_odds'),
+                        'diff_exact': (
+                            float(_r['market_avg']) - float(_r['lottery_odds'])
+                            if _r.get('market_avg') is not None
+                            and _r.get('lottery_odds') is not None else None
+                        ),
+                    }
                     for _r in _raw_score_odds_list if isinstance(_r, dict)
                 ]
                 if not _sl_dp or not _sl_scores:
@@ -44089,7 +44106,18 @@ Top5比分及概率：
                         }
                     except Exception as _sl_v3_err:  # noqa: BLE001 - v3 取不到就如实留空
                         print(f"   ⚠️ [折价仲裁] v3 读数补充失败: {type(_sl_v3_err).__name__}: {_sl_v3_err}")
-                _sl_s_draw = (_sl_dp.get('protected') or {}).get('s_draw_prot')
+                # `s_draw_prot` 的落点有两种形状，都要认：
+                #   * 原始 `evaluate_match_direction` 的返回 →
+                #     `draw_protection.protected.s_draw_prot`；
+                #   * 归因规则层 `_v3_snapshot` 的拍平版 →
+                #     `draw_protection.s_draw_prot`（顶层）。
+                # 只读 `protected` 那一层时，走快照路径的每一场都拿不到它，
+                # 门控于是恒报「平局保护得分缺失」。
+                _sl_s_draw = (
+                    (_sl_dp.get('protected') or {}).get('s_draw_prot')
+                    if isinstance(_sl_dp.get('protected'), dict)
+                    else _sl_dp.get('s_draw_prot')
+                )
                 _sl_win = _sl_scores.get('胜')
                 _sl_loss = _sl_scores.get('负')
                 _sl_head = ''
