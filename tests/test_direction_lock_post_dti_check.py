@@ -47,6 +47,21 @@ MISMATCH = '与锁内方向'
 SWALLOWED = 'DTI后校验异常'
 
 
+@pytest.fixture(autouse=True, scope='module')
+def _restore_pipeline_runtime():
+    """Importing the app calls `bind_hermes_runtime` on the shared pipeline module.
+
+    That rebinds the DeepSeek key/model for every later test in the process
+    (`analyze_match_judgment` then reports `deepseek_api_key_missing`).
+    """
+    import blade_deepseek_pipeline as pipe
+
+    saved = dict(pipe._RUNTIME)
+    yield
+    pipe._RUNTIME.clear()
+    pipe._RUNTIME.update(saved)
+
+
 def _load_app() -> Any:
     module = sys.modules.get('_dti_lock_check_app')
     if module is not None:
@@ -91,6 +106,13 @@ def _offline_app(monkeypatch, tmp_path: Path) -> Any:
     monkeypatch.setattr(time, 'sleep', lambda *_a, **_k: None)
     monkeypatch.setenv('BLADE_HEADLESS', '1')
     monkeypatch.setenv('MODELS_DIR', str(tmp_path / 'models'))
+    # analyze_match writes DEEPSEEK_CHAT_MODEL and the pipeline's last-completion
+    # state; registering them here makes the teardown put them back.
+    monkeypatch.delenv('DEEPSEEK_CHAT_MODEL', raising=False)
+    import blade_deepseek_pipeline as pipe
+    for name in ('_LAST_COMPLETION_ERROR', '_LAST_COMPLETION_LOCAL'):
+        if hasattr(pipe, name):
+            monkeypatch.setattr(pipe, name, getattr(pipe, name))
     app = _load_app()
     state = tmp_path / 'state'
     state.mkdir(exist_ok=True)
