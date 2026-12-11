@@ -52,6 +52,7 @@ import math
 import os
 import random
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -895,7 +896,7 @@ def _run_once(case: dict[str, Any], hist_path: str,
                            side_effect=_model_reply), \
          _pack_absent_patch(case), \
          _render_fallback_patch(case), \
-         contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+         contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
         try:
             if case.get('bundle_prebuilt'):
                 seed_rec = json.loads(json.dumps(rec, ensure_ascii=False))
@@ -923,6 +924,109 @@ def _run_once(case: dict[str, Any], hist_path: str,
 
 
 # --------------------------------------------------------------------------
+# stage-1 control
+# --------------------------------------------------------------------------
+# Everything above drives stage 2 (`emit_pipeline_deepseek_tg_report`) from a
+# seeded record; stage 1 (`analyze_match`) never ran, so a crash at its
+# final-score landing (`DeepSeekAnalyzer._score_wdl(first_score)`, live on the
+# first real match) was invisible to every invariant. One case in
+# `_STAGE1_PERIOD` therefore also runs the real `analyze_match`, fed that case's
+# own okooo correct-score tables through `scrape_okooo_detail` so the
+# arbitration forms a first score and the landing actually executes. The slot
+# never coincides with the pack-absent cadence (`seed % 20 == 0`).
+_STAGE1_PERIOD = 25
+_STAGE1_SLOT = 7
+_STAGE1_OKOOO_KEYS = ('correct_score_page_avg', 'correct_score_books_avg',
+                      'correct_score_jc_official')
+# Offline, every scraper inside `analyze_match` takes its real failure path and
+# says so, so the generic `⚠️…异常` rule would flag designed degradations.
+# Stage 1 is judged only on what a degraded scrape never prints: the outer
+# handler's verdict, a traceback, or a programming error quoted by any handler.
+_STAGE1_CRASH_MARKERS = ('HARNESS-UNCAUGHT', 'Traceback', '分析受阻', '分析异常')
+_STAGE1_CODE_DEFECT = re.compile(r"has no attribute|is not defined|AttributeError|NameError")
+
+
+def _stage1_selected(seed: int) -> bool:
+    return seed % _STAGE1_PERIOD == _STAGE1_SLOT
+
+
+def _run_stage1(case: dict[str, Any], workdir: str) -> tuple[str, list[str], dict[str, Any]]:
+    """Run the real `analyze_match` for `case`; return (stdout+stderr, sent, record)."""
+    app = APP
+    rec = case['rec']
+    fid = str(rec['id'])
+    os.makedirs(workdir, exist_ok=True)
+    fed = {key: dict(rec[key]) for key in _STAGE1_OKOOO_KEYS if isinstance(rec.get(key), dict)}
+    kb_dir = os.path.join(workdir, 'knowledge_base')
+    engine = getattr(app, 'SkillMatchingEngine', None)
+    if engine is not None and not os.path.isdir(kb_dir):
+        with mock.patch.object(engine, '_seeded', False), \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            engine._seed_knowledge_base(kb_dir)
+    env = {'MODELS_DIR': os.path.join(workdir, 'models'),
+           'FEATURE_DB_PATH': os.path.join(workdir, 'feature_store.db'),
+           'BLADE_KB_DIR': kb_dir}
+    state = {name: os.path.join(workdir, os.path.basename(str(getattr(app, name))))
+             for name in ('HISTORY_FILE', 'HIT_HISTORY_FILE', 'RULES_FILE', 'GAME_THEORY_FILE')
+             if hasattr(app, name)}
+    for path in state.values():
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+    sent: list[str] = []
+
+    def _capture(text: Any = '', *args: Any, **kwargs: Any) -> bool:
+        sent.append(str(text or ''))
+        return False
+
+    m_obj = {'id': fid, 'cn_name': rec['cn_name'], 'league': rec.get('league') or '',
+             'okooo_match_id': str(rec.get('okooo_match_id') or fid),
+             'time': rec['time'], 'match_time': rec['match_time']}
+    buf = io.StringIO()
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(_netblock())
+        stack.enter_context(_frozen_clock())
+        stack.enter_context(mock.patch.dict(os.environ, env))
+        for name, path in state.items():
+            stack.enter_context(mock.patch.object(app, name, path))
+        stack.enter_context(mock.patch.object(app, 'send_tg', side_effect=_capture))
+        stack.enter_context(mock.patch.object(
+            app, 'scrape_okooo_detail', side_effect=lambda *a, **k: json.loads(json.dumps(fed))))
+        stack.enter_context(mock.patch.object(
+            app, 'attach_okooo_ids_to_matches', side_effect=lambda items, *a, **k: items))
+        stack.enter_context(mock.patch.object(PIPE, 'deepseek_chat_completion',
+                                              side_effect=_model_reply))
+        stack.enter_context(contextlib.redirect_stdout(buf))
+        stack.enter_context(contextlib.redirect_stderr(buf))
+        try:
+            app.analyze_match(m_obj)
+        except BaseException as exc:  # noqa: BLE001 - the harness must survive any case
+            buf.write(f'\n[HARNESS-UNCAUGHT] {type(exc).__name__}: {exc}\n')
+    record: dict[str, Any] = {}
+    hist_path = state.get('HISTORY_FILE')
+    if hist_path and os.path.exists(hist_path):
+        with open(hist_path, encoding='utf-8') as fh:
+            on_disk = json.load(fh)
+        if isinstance(on_disk.get(fid), dict):
+            record = on_disk[fid]
+    return buf.getvalue(), sent, record
+
+
+def _check_stage1(log: str, sent: list[str], record: dict[str, Any]) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for line in log.splitlines():
+        text = line.strip()
+        if any(marker in text for marker in _STAGE1_CRASH_MARKERS) or _STAGE1_CODE_DEFECT.search(text):
+            out.append(('E1', f'stage1:{text[:160]}'))
+    for body in sent:
+        if '分析异常' in body:
+            out.append(('E1', f'stage1_tg:{body.splitlines()[0][:80] if body else ""}'))
+    score = str(record.get('predicted_score') or '')
+    if score and record.get('predicted_result') not in ('胜', '平', '负'):
+        out.append(('E1', f'stage1_direction_missing:{score}->{record.get("predicted_result")!r}'))
+    return out
+
+
+# --------------------------------------------------------------------------
 # invariants
 # --------------------------------------------------------------------------
 # A designed refusal prints an ❌ line, but it is not a swallowed exception:
@@ -945,6 +1049,10 @@ def _swallowed_exception_lines(stdout: str) -> list[str]:
         if not text:
             continue
         if 'HARNESS-UNCAUGHT' in text or 'Traceback' in text:
+            out.append(text)
+            continue
+        # `analyze_match`'s outer handler: the whole match was abandoned.
+        if '分析受阻' in text or '分析异常' in text:
             out.append(text)
             continue
         if any(marker in text for marker in _DESIGNED_REFUSALS):
@@ -1586,7 +1694,8 @@ def _expected_coverage_classes() -> tuple[str, ...]:
         render = ('render_fallback_raise',)
     elif _FORCE_RENDER_EMPTY:
         render = ('render_fallback_empty',)
-    return _BASE_COVERAGE_CLASSES + _PACK_ABSENT_CLASSES + render + ('started_gate_control',)
+    return (_BASE_COVERAGE_CLASSES + _PACK_ABSENT_CLASSES + render
+            + ('started_gate_control', 'stage1_analyze_match', 'stage1_first_score_landed'))
 
 
 def _zero_coverage() -> Counter:
@@ -1738,6 +1847,15 @@ def run_shard(cases: list[int], seed_base: int) -> dict[str, Any]:
                               f'->{len(replay_bodies)}msg/{_replay_len}ch',
                 })
                 defects = list(defects) or [('E9', 'replay_after_writeback_differs')]
+            if _stage1_selected(seed):
+                s1_log, s1_sent, s1_record = _run_stage1(case, os.path.join(tmpdir, 'stage1'))
+                s1_defects = _check_stage1(s1_log, s1_sent, s1_record)
+                for invariant, detail in s1_defects:
+                    failures.append({'invariant': invariant, 'detail': detail, 'case': case})
+                defects = list(defects) + s1_defects
+                coverage['stage1_analyze_match'] += 1
+                if s1_record.get('predicted_score'):
+                    coverage['stage1_first_score_landed'] += 1
             if not defects:
                 produced += 1
             coverage['produced'] += 1 if not defects else 0
@@ -1755,11 +1873,7 @@ def run_shard(cases: list[int], seed_base: int) -> dict[str, Any]:
                 coverage[f'render_fallback_{case["render_fallback"]}'] += 1
             if case.get('operator_direction'):
                 coverage['operator_direction_cases'] += 1
-    with contextlib.suppress(OSError):
-        for name in os.listdir(tmpdir):
-            os.unlink(os.path.join(tmpdir, name))
-    with contextlib.suppress(OSError):
-        os.rmdir(tmpdir)
+    shutil.rmtree(tmpdir, ignore_errors=True)
     return {'produced': produced, 'failures': failures, 'coverage': dict(coverage)}
 
 
