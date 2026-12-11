@@ -589,3 +589,79 @@ def test_ordering_follows_the_match_dynamic_diff() -> None:
     )
     assert first['primary'] == '1-0', first['ranked']
     assert second['primary'] == '3-1', second['ranked']
+
+
+# --------------------------------------------------------------------------- #
+# 归因头向并列时不许按书写次序取胜（用户 2026-12-11 第 7 条）
+# --------------------------------------------------------------------------- #
+def _attr_with_counts(win: int, draw: int, loss: int, side: str = '市热') -> dict:
+    """造一份 `count_attribution` 形状的产物（只填该侧的只数）。"""
+    key = 'short' if side == '市短' else 'hot'
+    return {
+        'side': side,
+        'per_direction': {
+            d: {key: v, 'hot' if key == 'short' else 'short': 0, 'diff': v}
+            for d, v in zip(('胜', '平', '负'), (win, draw, loss))
+        },
+    }
+
+
+def test_head_is_empty_when_win_ties_with_loss() -> None:
+    """`胜 == 负` 时**不给头向**，只报并列者。
+
+    历史实现在这里 `for direction in ('胜','平','负')` 取第一个命中，于是
+    `胜==负` 恒返回「胜」；载荷接线把它当主推方向用，并列场合被系统性推向胜。
+
+    Revert tested：把那个 for 循环加回 `head_direction_from_attribution` →
+    第一条断言红（head 变成 '胜'）。
+    """
+    for side in ('市热', '市短'):
+        out = R.head_direction_from_attribution(_attr_with_counts(5, 3, 5, side))
+        assert out['head'] == '', (side, out)
+        assert out['tied'] == ['胜', '负'], (side, out)
+        assert out['available'] is True, out
+        assert '并列最高' in out['reason'], out['reason']
+
+
+def test_head_is_empty_when_all_three_tie() -> None:
+    """三向只数全等 → 同样不给头向，并列者列全三项。
+
+    Revert tested：把 for 循环加回 → head 变成 '胜'，第一条断言红。
+    """
+    out = R.head_direction_from_attribution(_attr_with_counts(4, 4, 4))
+    assert out['head'] == '', out
+    assert out['tied'] == ['胜', '平', '负'], out
+    assert out['available'] is True, out
+    assert '并列最高' in out['reason'], out['reason']
+
+
+def test_head_is_returned_only_for_a_unique_maximum() -> None:
+    """唯一最大才给头向；并列的两组都不给（防「只测一组并列」的假绿）。"""
+    unique = R.head_direction_from_attribution(_attr_with_counts(7, 4, 6))
+    assert unique['head'] == '胜' and unique['tied'] == [], unique
+
+    tie_win_draw = R.head_direction_from_attribution(_attr_with_counts(6, 6, 2))
+    assert tie_win_draw['head'] == '', tie_win_draw
+    assert tie_win_draw['tied'] == ['胜', '平'], tie_win_draw
+
+    tie_draw_loss = R.head_direction_from_attribution(_attr_with_counts(2, 6, 6))
+    assert tie_draw_loss['head'] == '', tie_draw_loss
+    assert tie_draw_loss['tied'] == ['平', '负'], tie_draw_loss
+
+
+def test_decide_attribution_degrades_explicitly_on_a_tied_head() -> None:
+    """并列时调用方必须**显式降级**到 WL-2，并在 rules 里点名 ATTR-TIE。
+
+    Revert tested：把并列分支改回「按次序取第一个」→ 头向变 '胜'、
+    `direction_rule` 变 'W-1'，两条断言都红。
+    """
+    out = R.decide_attribution(
+        ['1-0', '0-1'], odds_ctx={'attribution': _attr_with_counts(5, 3, 5)},
+    )
+    assert out['direction_rule'] == 'WL-2', out
+    assert out['head_direction'] == '', out
+    tie_rules = [r for r in out['rules'] if r['rule'] == 'ATTR-TIE']
+    assert len(tie_rules) == 1, out['rules']
+    assert '并列' in tie_rules[0]['reason'], tie_rules
+    # 降级记录不混进「可回溯到八条规则编号」的 trace。
+    assert all(r['rule'] != 'ATTR-TIE' for r in out['direction_rules']), out['direction_rules']
