@@ -1,40 +1,26 @@
-"""赛前流程的方向必须**先由只数归因定出**，再在该方向内选比分（用户 2026-12-09 硬要求）。
+"""赛前方向必须**先由本场数据定出**，再在该方向内选比分（用户 2026-12-09 硬要求）。
 
-## 这条规则要挡住的两条旧路径
+## 现行链路（五阶绞杀删除后）
 
-1. **先按方向锁收窄、再跑五刀**。旧流程在 `run_critical_matrix` 里先读锁、按锁
-   方向把 `candidates_15` 砍掉其它方向，然后才跑研判引擎。于是「方向」实际由
-   锁决定：历史台账 8 场锁全部是「平」，其中 4 场与实际方向不符。锁是常量时
-   它不携带任何信息。
-2. **归因算完即弃**。同一函数里 `count_attribution` → `attribution_direction`
-   的结果只赋给 `_count_dir`，全仓零读侧（`grep '_count_dir'` 只有这一处赋值），
-   所以归因方向从来没参与过任何判断。
+    本场市均/竞彩 31 表
+      → score_direction_v3.evaluate_match_direction   方向的唯一出口（同向和 +
+        均差/偏离度 + 平局保护连续四式）
+      → score_attribution_rules.arbitration_inputs     v3 结论译成规则层入参
+      → score_attribution_rules.order_engine_survivors 在仲裁候选之内定序
+        （W-1/L-1/WL-2/D-1/D-3/O-1/O-2，D-2 已由 v3 平局保护取代）
+      → settle_arbitration                             有证据时改写仲裁两个比分
 
-## 新口径（唯一允许的形状）
-
-    市热三向只数 / 市短三向只数
-      → count_attribution 定归因侧
-      → attribution_direction 取归因侧头向 = **方向**
-      → 方向定下来之后才按它收窄候选池
-      → 五刀在收窄后的池里跑
-
-方向**唯一**来源是只数归因。人工锁（`source == 'operator'`，即操作员
-`/方向 胜|平|负`）是**显式覆盖**，报告必须标「方向来源=人工锁」；其它来源的锁
-（历史 seeded、载荷里来源不明的锁）**一律不得**优先于归因——这是本轮红线。
+挂在 `UnifiedConvergenceArbitrator.arbitrate` 里，经 `run_match_analysis_pipeline`
+进生产。本文件全部走这条入口，不另造一条测试专用路径。
 
 ## 本文件钉什么
 
-* 归因落市短 → 方向取市短头向，**即使引擎池内该方向概率不是最高**；
-* 归因落市热 → 方向取市热头向；
-* 只数相抵 → 走既有兜底链，报告写明「只数不指定方向」；
-* 缺源 → 不猜方向（方向留空、池不收窄）；
-* 市短为空（全是市热）→ 归因落市热、方向取市热头向；
-* 两套分布都空 → 缺源；
-* 操作员锁覆盖归因方向且来源标 operator；
-* **非 operator 来源的锁不得覆盖归因**（红线）；
-* AST / 源码级守卫：不存在「先定方向再筛比分」的旧路径残留。
-
-`critical_matrix_engine.py` 一字不动（它有独立守卫钉全文）。
+* v3 三向得分（4 位小数）、同向和、方向、方向来源逐项精确；
+* 平局保护得分按 β=8.71、α=0.35、τ=1.6 与连续四式**独立重算**后对拍；
+* 报告印 v3 读数与「平局保护 …」连续口径行，**不许**再出现布尔 hint 行；
+* 人工锁（`source == 'operator'`）是唯一覆盖；其它来源的锁留痕但不生效；
+* 缺源不猜方向；方向内无候选时不拿方向外的比分冒充方向内结论；
+* 两种极端：市短为空 / 两套都空。
 """
 from __future__ import annotations
 
@@ -42,9 +28,12 @@ import ast
 import contextlib
 import importlib
 import io
+import math
 import sys
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -53,6 +42,9 @@ if str(ROOT) not in sys.path:
 _boot = io.StringIO()
 with contextlib.redirect_stdout(_boot), contextlib.redirect_stderr(_boot):
     pipe = importlib.import_module('blade_deepseek_pipeline')
+    app = importlib.import_module('app_v84_hermes')
+    sar = importlib.import_module('score_attribution_rules')
+    v3 = importlib.import_module('score_direction_v3')
 
 DSA = pipe.DeepSeekAnalyzer
 SOURCE = (ROOT / 'blade_deepseek_pipeline.py').read_text(encoding='utf-8')
@@ -188,30 +180,191 @@ def _probs(*strong: str, base: float = 0.01) -> dict[str, float]:
     return probs
 
 
-def _decision(out: dict[str, Any]) -> dict[str, Any]:
-    decision = out.get('direction_decision')
-    assert isinstance(decision, dict) and decision, out.get('reason')
-    return decision
+#: 仲裁候选（模块票）。票型**偏向胜**（名单过滤 + 拓扑两票主胜、置信度最高），
+#: 这样「方向跟着 v3 走、不跟模块票走」才可分辨。
+VERDICTS: tuple[tuple[str, str, str, str, float], ...] = (
+    ('名单过滤模块', 'home', '1-0', '2-0', 0.80),
+    ('拓扑博弈论过滤器', 'home', '2-1', '3-1', 0.70),
+    ('泊松期望模型', 'away', '0-1', '1-2', 0.50),
+    ('V-Entropy量化引擎', 'draw', '1-1', '0-0', 0.50),
+)
+
+#: 平局保护的四个参数（用户 2026-12-10 逐字定义）。测试里写字面量，再与模块常量对拍：
+#: 改了模块常量而不改这里，下面的独立重算会先红。
+BETA, ALPHA, TAU, GAMMA1, GAMMA2 = 8.71, 0.35, 1.6, 0.9, 0.22
+
+#: 常用夹具：市热 3 只全负 / 市短 5 只（胜 4 / 平 1）。v3 判「负」。
+HOT_A = ['0-1', '0-2', '1-2']
+SHORT_A = ['1-0', '2-0', '2-1', '3-1', '0-0']
+
+
+def _odds_rows(pack: dict[str, Any]) -> list[dict[str, Any]]:
+    """31 表 → 生产仲裁拿到的那一种行（`frame_from_odds` 的 score/market_avg/lottery_odds）。"""
+    rows = DSA._raw_odds_rows(pack)
+    market = {r['score']: r['market'] for r in rows if r['market'] is not None}
+    jc = {r['score']: r['jc'] for r in rows if r['jc'] is not None}
+    return app.ScoreOddsAnalyzer.frame_from_odds(market, jc).to_dict(orient='records')
+
+
+def _arbitrate(pack: dict[str, Any], *, lock: dict[str, Any] | None = None,
+               verdicts: Any = VERDICTS,
+               lam: tuple[float, float] = (1.45, 1.10)) -> dict[str, Any]:
+    """按生产形状跑一场 `run_match_analysis_pipeline`（统一收敛仲裁的唯一入口）。"""
+    collector = app.OneMatchOnePlanCollector(match_name='甲 vs 乙', fixture_id='TAF')
+    ctx: dict[str, Any] = {'ou_line': 2.5, 'match_name': '甲 vs 乙',
+                           'lam_home': lam[0], 'lam_away': lam[1]}
+    if lock is not None:
+        ctx['direction_lock_payload'] = {'direction_lock': lock}
+        collector.direction_lock_payload = ctx['direction_lock_payload']
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        for module, direction, first, second, confidence in verdicts:
+            collector.register(app.ModuleVerdict(
+                module, direction=direction, first_score=first,
+                second_score=second, confidence=confidence,
+            ))
+        arb = app.run_match_analysis_pipeline('TAF', ctx, _odds_rows(pack), collector=collector)
+    assert isinstance(arb, dict) and arb, '仲裁没有给出结果'
+    return arb
+
+
+def _rules(arb: dict[str, Any]) -> dict[str, Any]:
+    rules = arb.get('attribution_rules')
+    assert isinstance(rules, dict) and rules.get('available'), arb.get('arbitration_log')
+    return rules
+
+
+def _report(arb: dict[str, Any]) -> str:
+    return str(arb.get('arbitration_log') or '')
+
+
+def _independent_draw_protection(v3s: dict[str, Any]) -> float:
+    """按连续四式**独立重算** `S_draw,prot`，只用 v3 快照里的原始读数（不读它算好的中间项）。
+
+        C_draw     = 1 + α·ln(1 + N̄_non-draw / N_draw)
+        W_balance  = exp(−Δ_wl² / (2τ²))，Δ_wl = |S_胜 − S_负|
+        B_draw     = (dev_平 − avg_dev)·0.35 + (hot_平 − short_平)·0.15（本项目口径）
+        S_draw,prot = S_draw,raw·C_draw + β·W_balance + B_draw
+    """
+    cs = v3s['combined_sum']
+    scores = v3s['scores']
+    dev = v3s['deviation']
+    n_draw = cs['平']
+    n_bar = (cs['胜'] + cs['负']) / 2
+    c_draw = 1 + ALPHA * math.log(1 + n_bar / n_draw)
+    delta = abs(scores['胜'] - scores['负'])
+    w_balance = math.exp(-(delta ** 2) / (2 * TAU ** 2))
+    avg_dev = (dev['胜'] + dev['平'] + dev['负']) / 3
+    b_draw = (dev['平'] - avg_dev) * 0.35 + (v3s['hot_counts']['平'] - v3s['short_counts']['平']) * 0.15
+    return scores['平'] * c_draw + BETA * w_balance + b_draw
+
+
+def test_protection_parameters_match_the_module() -> None:
+    assert (v3.BETA_DRAW_PROTECT, v3.ALPHA_DRAW_SCARCITY, v3.TAU_BALANCE,
+            v3.GAMMA1_ATTACK, v3.GAMMA2_DM_DRAW) == (BETA, ALPHA, TAU, GAMMA1, GAMMA2)
 
 
 # --------------------------------------------------------------------------- #
-# 1. 归因落市短 → 方向 = 市短头向（即使池内概率最高的是别的方向）
+# 1. 方向来自 v3 三向得分（不是市短头向、不是模块票）
 # --------------------------------------------------------------------------- #
+def test_v3_direction_comes_from_three_way_scores_not_from_the_short_head() -> None:
+    """市热 3 只全负 / 市短 5 只（胜 4 平 1）：C-1 会取市短头向「胜」，模块票也偏胜；
+    v3 三向得分判「负」，仲裁的两个比分随之落在负向。"""
+    arb = _arbitrate(_pack(HOT_A, SHORT_A))
+    rules = _rules(arb)
+    v3s = rules['v3']
+    assert v3s['combined_sum'] == {'胜': 4, '平': 1, '负': 3}, v3s['combined_sum']
+    assert v3s['scores'] == {'胜': 2.6395, '平': 1.4, '负': 6.9026}, v3s['scores']
+    assert rules['effective_direction'] == '负', rules
+    assert rules['direction_rule'] == 'L-1', rules
+    assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, rules
+    # 平局这一臂按连续四式参与比较：受保护得分远低于负向，平不入选。
+    dp = v3s['draw_protection']
+    assert dp['available'] is True, dp
+    assert dp['s_draw_prot'] == pytest.approx(_independent_draw_protection(v3s), abs=5e-4), dp
+    assert dp['s_draw_prot'] == pytest.approx(-0.4549, abs=5e-4), dp
+    assert dp['s_draw_prot'] < v3s['scores']['负'], dp
+    # 侧别反推是下游读数（C-4）。17c5398 的空组回落：判据倾市短，但负向市短组 0 项
+    # → 回落到市热，绝不把空组当侧别。
+    assert v3s['likely_matrix'] == '市热', v3s['likely_matrix']
+    assert '回落到市热' in v3s['matrix_reason'], v3s['matrix_reason']
+    # 仲裁结论落在负向，L-1 组序市短在前：0-1（静态市短）先于 1-2（静态市热）。
+    assert arb['final_direction'] == '负', arb['final_direction']
+    assert (arb['final_first_score'], arb['final_second_score']) == ('0-1', '1-2'), arb
+    assert rules['applied'] is True, rules
+    assert (rules['engine_first'], rules['engine_second']) == ('1-0', '2-0'), rules
 
 
 # --------------------------------------------------------------------------- #
-# 2. 归因落市热 → 方向 = 市热头向
+# 2. 市热侧项数占优 → 方向仍按 v3 三向得分
 # --------------------------------------------------------------------------- #
+def test_hot_heavy_counts_still_decide_by_three_way_scores() -> None:
+    """市热 5 只（负 4 / 胜 1）、市短 2 只（胜 1 / 平 1）→ v3 判「负」，模块票偏胜也不改。"""
+    arb = _arbitrate(_pack(['0-1', '0-2', '1-2', '0-3', '1-0'], ['3-2', '3-3']))
+    rules = _rules(arb)
+    v3s = rules['v3']
+    assert v3s['short_counts'] == {'胜': 1, '平': 1, '负': 0}, v3s['short_counts']
+    assert v3s['hot_counts'] == {'胜': 1, '平': 0, '负': 4}, v3s['hot_counts']
+    assert v3s['scores'] == {'胜': 1.6735, '平': 1.4, '负': 8.0065}, v3s['scores']
+    assert v3s['draw_protection']['s_draw_prot'] == pytest.approx(
+        _independent_draw_protection(v3s), abs=5e-4)
+    assert rules['effective_direction'] == '负' and rules['direction_rule'] == 'L-1', rules
+    assert arb['final_direction'] == '负', arb['final_direction']
+    assert pipe._score_wdl(arb['final_first_score']) == '负', arb['final_first_score']
 
 
 # --------------------------------------------------------------------------- #
-# 3. 只数相抵 → 既有兜底链 + 报告写明「只数不指定方向」
+# 3. 只数相抵 → v3 照样由三向得分定方向
 # --------------------------------------------------------------------------- #
+def test_even_counts_still_decide_by_three_way_scores_under_v3() -> None:
+    """市热 1（负）/ 市短 1（胜）：只数相抵，v3 仍由 Δ/偏离度排出三向高低。
+
+    平向 0 个有效比分（`N_draw = 0`）→ `C_draw` 无定义 → 平这一臂不可评估，退出比较，
+    方向由胜/负两臂定出（**不是**整场未定，也不补 C_draw=1）。
+    """
+    arb = _arbitrate(_pack(['0-1'], ['1-0']), verdicts=VERDICTS[:3])
+    rules = _rules(arb)
+    v3s = rules['v3']
+    assert v3s['combined_sum'] == {'胜': 1, '平': 0, '负': 1}, v3s['combined_sum']
+    assert v3s['scores'] == {'胜': 0.3033, '平': 0.4, '负': 4.1812}, v3s['scores']
+    assert v3s['draw_protection']['available'] is False, v3s['draw_protection']
+    assert v3s['draw_protection']['missing'] == ['平.N_draw'], v3s['draw_protection']
+    assert v3s['draw_protection']['s_draw_prot'] is None, v3s['draw_protection']
+    assert rules['effective_direction'] == '负', rules
+    assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, rules
+    assert arb['final_direction'] == '负', arb['final_direction']
+    assert all(pipe._score_wdl(s_) == '负' for s_ in
+               (arb['final_first_score'], arb['final_second_score']) if s_), arb
+
+
+def test_even_counts_report_prints_the_v3_scores() -> None:
+    """报告印 v3 三向得分与同向和，平局一行是连续口径「平局保护 …」。
+
+    布尔 hint 渲染行（「平局平衡提示=True/False」）已随 hint 层删除，**不许补回**。
+    """
+    text = _report(_arbitrate(_pack(['0-1'], ['1-0']), verdicts=VERDICTS[:3]))
+    assert 'v3 三向得分 胜/平/负 = +0.3033／+0.4000／+4.1812' in text, text
+    assert '同向和 1/0/1' in text, text
+    assert '平局保护 不可评估：平.N_draw（平这一臂不参与三向比较）' in text, text
+    assert '平局平衡提示' not in text, text
 
 
 # --------------------------------------------------------------------------- #
 # 4. 缺源 → 不猜方向
 # --------------------------------------------------------------------------- #
+def test_missing_source_does_not_guess_a_direction() -> None:
+    """31 表没有竞彩报价：v3 缺源、头向留空，规则层只能 WL-2，仲裁比分原样保留。"""
+    arb = _arbitrate(_pack([], [], priced=False))
+    rules = _rules(arb)
+    assert rules['v3']['available'] is False, rules['v3']
+    assert rules['v3']['predicted_direction'] == v3.DIRECTION_UNDECIDED, rules['v3']
+    assert rules['direction_rule'] == 'WL-2', rules
+    assert rules['source'] == DSA.DIRECTION_SOURCE_FALLBACK, rules
+    assert rules['applied'] is False, rules
+    assert (arb['final_first_score'], arb['final_second_score']) == (
+        rules['engine_first'], rules['engine_second']), arb
+    text = _report(arb)
+    assert '缺源' in text and '不猜方向' in text, text
+    assert '未改写：WL-2' in text, text
 
 
 # --------------------------------------------------------------------------- #
@@ -250,19 +403,119 @@ def test_short_side_empty_falls_to_hot_attribution_and_hot_head() -> None:
     assert decided['head_count'] == 3, decided
 
 
+def test_both_distributions_empty_under_v3_decides_by_deviation_not_by_counts() -> None:
+    """31 表有价、市热与市短都算成空（去水概率逐项相等）：同向和全 0，
+    但原始赔率差 Δ 不为 0（两家返奖率不同），v3 仍由偏离度项排出高低。
+
+    这不是零信息：零信息短路要求三向 Δ/偏离度也全为 0。负向侧别两组都 0 项
+    → `likely_matrix='未定'` + degraded，方向照判。
+    """
+    pack = _pack([], [])
+    parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
+    assert parts['hot'] == [] and parts['short'] == [], parts
+    arb = _arbitrate(pack)
+    rules = _rules(arb)
+    v3s = rules['v3']
+    assert v3s['combined_sum'] == {'胜': 0, '平': 0, '负': 0}, v3s['combined_sum']
+    assert v3s['scores'] == {'胜': -0.4586, '平': 0.4, '负': 2.9016}, v3s['scores']
+    assert v3s['likely_matrix'] == '未定', v3s['likely_matrix']
+    assert v3s['degraded'] is True, v3s
+    assert '负向侧别不可判（市短/市热 两组均 0 项）' in v3s['missing'], v3s['missing']
+    assert rules['effective_direction'] == '负', rules
+    assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, rules
+    assert arb['final_direction'] == '负', arb['final_direction']
+
+
 # --------------------------------------------------------------------------- #
 # 6. 人工锁：显式覆盖，报告标「方向来源=人工锁」
 # --------------------------------------------------------------------------- #
+def test_operator_lock_overrides_attribution_and_is_labelled() -> None:
+    """v3 判「负」，操作员 `/方向 胜` → 方向=胜、来源=人工锁（O-1），比分落在胜向。"""
+    lock = {'locked': True, 'direction': '胜', 'scores': ['1-0', '2-0'], 'source': 'operator'}
+    arb = _arbitrate(_pack(HOT_A, SHORT_A), lock=lock)
+    rules = _rules(arb)
+    assert rules['v3']['predicted_direction'] == '负', rules['v3']
+    assert rules['effective_direction'] == '胜', rules
+    assert rules['direction_rule'] == 'O-1', rules
+    assert rules['source'] == DSA.DIRECTION_SOURCE_OPERATOR, rules
+    assert rules['lock']['operator'] is True and rules['lock']['downgraded'] == '', rules['lock']
+    assert arb['final_direction'] == '胜', arb['final_direction']
+    # W-1 组序市热在前：1-0（静态市热）先于 3-1（静态市短）。
+    assert (arb['final_first_score'], arb['final_second_score']) == ('1-0', '3-1'), arb
+    text = _report(arb)
+    assert '方向来源=人工锁' in text, text
+    assert '方向锁=胜' in text, text
 
 
 # --------------------------------------------------------------------------- #
 # 7. 红线：非 operator 来源的锁不得覆盖归因
 # --------------------------------------------------------------------------- #
+@pytest.mark.parametrize('source', [None, 'payload', 'market', 'seeded', ''])
+def test_a_non_operator_lock_never_overrides_the_direction(source: Any) -> None:
+    """非 operator 锁方向「胜」、v3 判「负」→ 最终方向必须是「负」，且留下压过痕迹。"""
+    inner: dict[str, Any] = {'locked': True, 'direction': '胜', 'scores': ['1-0', '2-0']}
+    if source is not None:
+        inner['source'] = source
+    arb = _arbitrate(_pack(HOT_A, SHORT_A), lock=inner)
+    rules = _rules(arb)
+    assert rules['effective_direction'] == '负', rules
+    assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, rules
+    assert rules['lock']['operator'] is False, rules['lock']
+    assert rules['lock']['downgraded'] == '胜→负', rules['lock']
+    assert arb['final_direction'] == '负', arb['final_direction']
+    assert rules['decide_trace'][0]['rule'] == 'O-2', rules['decide_trace']
+    assert '低于归因方向，未采用' in _report(arb)
+
+
+def test_an_operator_lock_agreeing_with_v3_leaves_no_downgrade_trace() -> None:
+    """人工锁与 v3 同向时不产生「降级」痕迹，方向仍标人工锁。"""
+    lock = {'locked': True, 'direction': '负', 'source': 'operator'}
+    arb = _arbitrate(_pack(HOT_A, SHORT_A), lock=lock)
+    rules = _rules(arb)
+    assert rules['effective_direction'] == '负', rules
+    assert rules['source'] == DSA.DIRECTION_SOURCE_OPERATOR, rules
+    assert rules['lock']['downgraded'] == '', rules['lock']
+    assert '低于归因方向' not in _report(arb)
 
 
 # --------------------------------------------------------------------------- #
 # 8. 报告三问
 # --------------------------------------------------------------------------- #
+def test_report_answers_the_three_questions() -> None:
+    """报告回答：方向来源 / v3 三向得分与同向和 / 两侧三向只数，外加平局保护连续口径。"""
+    arb = _arbitrate(_pack(HOT_A, SHORT_A))
+    text = _report(arb)
+    v3s = _rules(arb)['v3']
+    dp = v3s['draw_protection']
+    assert '【方向来源】' in text, text
+    assert '方向=负' in text, text
+    assert '来源=v3 三向得分（同向和 + 均差/偏离度 + 平局保护）' in text, text
+    assert '市短 胜4／平1／负0' in text, text
+    assert '市热 胜0／平0／负3' in text, text
+    assert 'v3 三向得分 胜/平/负 = +2.6395／+1.4000／+6.9026' in text, text
+    assert '同向和 4/1/3' in text, text
+    expected = (
+        f'平局保护 S_draw,prot={dp["s_draw_prot"]:+.4f} = '
+        f'S_draw,raw 1.4000×C_draw {dp["c_draw"]:.4f} + β 8.71×W_balance {dp["w_balance"]:.6f}'
+        f' + B_draw {dp["b_draw"]:+.4f}（Δ_wl={dp["delta_wl"]:.4f}，τ=1.6，α=0.35）'
+    )
+    assert expected in text, text
+    assert dp['c_draw'] == pytest.approx(1 + ALPHA * math.log(1 + 3.5 / 1), abs=1e-4), dp
+    assert dp['w_balance'] == pytest.approx(
+        math.exp(-((6.9026 - 2.6395) ** 2) / (2 * TAU ** 2)), abs=1e-6), dp
+    assert '平局平衡提示' not in text, text
+    assert '市短头向' not in text, text
+
+
+def test_decide_trace_carries_the_v3_snapshot() -> None:
+    """`decide_trace` 的方向条目带 v3 字段快照（v3 §4：三向得分 / 同向和 / Δ / 偏离度 / 侧别）。"""
+    rules = _rules(_arbitrate(_pack(HOT_A, SHORT_A)))
+    trace = rules['decide_trace']
+    assert {t['rule'] for t in trace} <= sar.TRACE_RULE_IDS, trace
+    head = next(t for t in trace if t['rule'] == 'L-1')
+    assert set(head['v3']) == {'scores', 'combined_sum', 'signed_diff', 'deviation', 'likely_matrix'}, head
+    assert head['v3']['scores'] == {'胜': 2.6395, '平': 1.4, '负': 6.9026}, head
+    assert head['v3']['combined_sum'] == {'胜': 4, '平': 1, '负': 3}, head
 
 
 # --------------------------------------------------------------------------- #
@@ -336,5 +589,70 @@ def test_no_dead_direction_variable_left_behind() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 10. 收窄之后被五刀清空：不许拿引擎硬编码的 0-0 冒充方向内结论
+# 10. 方向内无候选：不许拿方向外的比分冒充方向内结论
 # --------------------------------------------------------------------------- #
+def test_when_no_candidate_is_in_the_direction_the_arbitration_is_left_alone() -> None:
+    """v3 判「负」，仲裁候选却全在胜/平：规则层不改写仲裁比分与方向，并写明原因。"""
+    collector = app.OneMatchOnePlanCollector(match_name='甲 vs 乙', fixture_id='TAF')
+    with contextlib.redirect_stdout(io.StringIO()):
+        for module, direction, first, second, confidence in (
+            ('名单过滤模块', 'home', '1-0', '2-0', 0.80),
+            ('拓扑博弈论过滤器', 'home', '2-1', '1-1', 0.70),
+        ):
+            collector.register(app.ModuleVerdict(
+                module, direction=direction, first_score=first,
+                second_score=second, confidence=confidence,
+            ))
+        arb = app.UnifiedConvergenceArbitrator.arbitrate(collector, {
+            'ou_line': 2.5, 'lam_home': 1.45, 'lam_away': 1.10,
+            'score_odds_rows': _odds_rows(_pack(HOT_A, SHORT_A)),
+        })
+    rules = _rules(arb)
+    assert rules['effective_direction'] == '负', rules
+    assert rules['in_direction'] == [], rules
+    assert rules['applied'] is False, rules
+    assert '均在方向外' in rules['reason'], rules['reason']
+    assert (arb['final_first_score'], arb['final_second_score']) == ('1-0', '2-0'), arb
+    assert arb['final_direction'] == '胜', arb['final_direction']
+
+
+# --------------------------------------------------------------------------- #
+# 11. 接线守卫：仲裁真的调用规则层
+# --------------------------------------------------------------------------- #
+def test_the_arbitrator_calls_the_rule_layer_every_match(monkeypatch: pytest.MonkeyPatch) -> None:
+    """运行期证明：每场仲裁都经过 `arbitration_inputs` → `order_engine_survivors`
+    （内部调 `decide_attribution`）→ `settle_arbitration`。单文件版里 `sys.modules`
+    拿到的是内嵌的同一个模块对象，所以打桩命中的就是生产调用。"""
+    module = sys.modules['score_attribution_rules']
+    calls: list[str] = []
+    for name in ('arbitration_inputs', 'order_engine_survivors', 'decide_attribution',
+                 'settle_arbitration'):
+        original = getattr(module, name)
+
+        def _spy(*args: Any, __name: str = name, __orig: Any = original, **kwargs: Any) -> Any:
+            calls.append(__name)
+            return __orig(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, _spy)
+    _arbitrate(_pack(HOT_A, SHORT_A))
+    assert calls == ['arbitration_inputs', 'order_engine_survivors', 'decide_attribution',
+                     'settle_arbitration'], calls
+
+
+def test_d2_has_no_decision_power_on_the_arbitration_path() -> None:
+    """D-2（只数差并入平向）已由 v3 平局保护取代：本链从不产生并行平向。"""
+    assert sar.V3_RULE_RELATION['D-2']['power'] is False
+    for pack in (_pack(HOT_A, SHORT_A), _pack(['0-1'], ['1-0']), _pack([], [])):
+        rules = _rules(_arbitrate(pack))
+        assert rules['parallel_directions'] == [], rules
+        assert 'D-2' not in {t['rule'] for t in rules['decide_trace']}, rules['decide_trace']
+
+
+def test_d3_split_on_the_arbitration_path_only_listens_to_v3() -> None:
+    """D-3 的 λ≥2.75 阈值在本链无效：v3 说低平，λ 再高也给低平；v3 给不出就两组并列。"""
+    low = sar._draw_candidates({'v3_draw': {'draw_sub_pool': ['0-0', '1-1'], 'matrix_reason': 'x'},
+                                'lam_home': 3.0, 'lam_away': 3.0})
+    assert low['scores'] == ['0-0', '1-1'] and low['degraded'] is False, low
+    none = sar._draw_candidates({'v3_draw': {'draw_sub_pool': None, 'matrix_reason': ''},
+                                 'lam_home': 3.0, 'lam_away': 3.0})
+    assert none['scores'] == ['0-0', '1-1', '2-2', '3-3'] and none['tendency'] == '未分流', none

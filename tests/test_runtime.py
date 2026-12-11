@@ -291,7 +291,7 @@ def test_full_audit_harness_passes(tmp_path: Path) -> None:
     # forces a genuine finding (an unwired module) back into the tautology it came
     # from. The gap count is pinned instead, so one more cannot appear unnoticed.
     assert total == passed + gaps, proc.stdout[-2000:]
-    assert gaps == 2, f'known-gap count changed to {gaps}; update KNOWN_UNWIRED_GAPS'
+    assert gaps == 1, f'known-gap count changed to {gaps}; update KNOWN_UNWIRED_GAPS'
     assert 'KNOWN GAPS（已知未修，单独计数，不算 PASS）' in proc.stdout
 
     # 检查数随 build_single_file.MODULES 派生，任何写死的下限都会在清单增删时过期，
@@ -302,6 +302,9 @@ def test_full_audit_harness_passes(tmp_path: Path) -> None:
     assert data['total'] == total == len(data['names'])
     assert data['passed'] == passed
     assert len(data['gaps']) == gaps
+    # 归因规则层已接到统一收敛仲裁上：剩下的唯一已知缺口是 market_guardrails。
+    assert [g['name'] for g in data['gaps']] == ['api-import:known-gap:market_guardrails'], data['gaps']
+    assert 'api-import:score_attribution_rules' in data['names']
     assert data['failed'] == []
 
     if str(ROOT / 'scripts') not in sys.path:
