@@ -223,31 +223,62 @@ def test_deviation_axis_falls_back_to_three_way_when_per_score_deltas_are_missin
 # --------------------------------------------------------------------------- #
 # 4. 端到端：侧别不可判 → degraded + missing 点名
 # --------------------------------------------------------------------------- #
-def test_side_undecided_marks_degraded_end_to_end() -> None:
-    """方向已定但侧别不可判 → `degraded=True` + `missing` 点名，不静默。
+def test_side_is_decidable_whenever_the_direction_is() -> None:
+    """**不变量**：方向判得出 ⟹ 侧别也判得出（两轴与得分同源）。
 
-    三向「市短−市热」都等于 +1 → 项数轴退化；三向 deviation 都等于 5.0 →
-    偏离度轴（退档口径）也退化。两轴都标不出 → 侧别不可判。方向仍能定出
-    （负向同向和 5 > 胜/平各 3）。
+    这条是 2026-12-11 换轴之后的实测结论，写下来防止有人再把它当可达分支去修：
+
+    方向得分只用 `deviation` 与 `struct` 两轴；判侧的两根轴恰好也是
+    「本方向 |Δ| 上四分位」与「三向短热项数差上四分位」。于是：
+
+    * `struct` 有离散度（方向才判得出）→ 项数轴必然标得出；
+    * 只有 `struct` 退化时，方向靠 `deviation` 的离散度定 → 而三向 deviation
+      有离散度时，退档口径的偏离度轴也必然标得出。
+
+    所以「方向已定、侧别不可判」在当前实现里**不可达**——不是缺陷，是两条轴
+    同源带来的结构性保证。旧用例曾用「三向短热项数差全相等 + 三向 deviation
+    全相等」构造它，但那组输入连方向都定不出（整场 未定），断言的前提不成立。
+
+    真正会出现的「侧别为空」只有一种：方向为「平」且平局分流不可用
+    （`G_attack` 缺）——那条由 `test_direction_v3_draw_arm_gate.py` 覆盖。
+
+    Revert tested：把判侧轴换回与得分无关的量（例如绝对刻度 0.5/2）→ 本条
+    在下面这组「struct 退化、靠 deviation 定向」的夹具上会红。
     """
-    metrics = {
-        '胜': {'signed_diff': -5.0, 'deviation': 5.0, 'abs_deltas': [5.0]},
-        '平': {'signed_diff': -5.0, 'deviation': 5.0, 'abs_deltas': [5.0]},
-        '负': {'signed_diff': -5.0, 'deviation': 5.0, 'abs_deltas': [5.0]},
-    }
-    short = {'胜': ['3-1', '4-0'], '平': ['0-0', '1-1'], '负': ['0-1', '0-2', '0-3']}
-    hot = {'胜': ['1-0'], '平': ['2-2'], '负': ['1-2', '1-3']}
-    res = v3.identify_direction_and_matrix(
-        dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
-        lam_home=2.6, lam_away=2.6,
-    )
-    assert res.predicted_direction == '负', res.predicted_direction
-    assert res.likely_matrix == '未定', res.likely_matrix
-    assert res.degraded is True, '侧别不可判却没标 degraded'
-    assert any('侧别不可判' in m for m in (res.missing or [])), res.missing
+    cases = [
+        # struct 有离散度（+2/0/-2）→ 项数轴可标定
+        ({'胜': {'signed_diff': -1.0, 'deviation': 1.0, 'abs_deltas': [1.0, 1.2]},
+          '平': {'signed_diff': -2.0, 'deviation': 2.0, 'abs_deltas': [2.0, 2.2]},
+          '负': {'signed_diff': -3.0, 'deviation': 3.0, 'abs_deltas': [3.0, 3.2]}},
+         {'胜': ['3-1', '4-0'], '平': ['0-0'], '负': ['0-1', '0-2', '0-3']},
+         {'胜': ['1-0'], '平': ['2-2'], '负': ['1-2']}),
+        # struct 全 0（退化）→ 靠 deviation 的离散度定向，退档偏离度轴可标定
+        ({'胜': {'signed_diff': -1.0, 'deviation': 1.0, 'abs_deltas': [1.0]},
+          '平': {'signed_diff': -2.0, 'deviation': 2.0, 'abs_deltas': [2.0]},
+          '负': {'signed_diff': -3.0, 'deviation': 3.0, 'abs_deltas': [3.0]}},
+         {'胜': ['3-1'], '平': ['0-0'], '负': ['0-1']},
+         {'胜': ['1-0'], '平': ['2-2'], '负': ['1-2']}),
+    ]
+    for metrics, short, hot in cases:
+        res = v3.identify_direction_and_matrix(
+            dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
+            lam_home=2.6, lam_away=2.6,
+        )
+        assert res.predicted_direction in v3.DIRECTIONS, res.direction_reason
+        assert res.likely_matrix in ('市热', '市短'), (
+            f'方向={res.predicted_direction} 却给不出侧别：{res.matrix_reason}')
+        calib = (res.calibration or {}).get('side_thresholds') or {}
+        assert calib.get('available') is True, calib
 
-    contract = v3.to_attribution_contract(res)
-    assert contract['direction'] == '负', contract
-    assert contract['from_counts'] is True, contract
-    assert contract['side'] == '', contract
-    assert contract['counts'] == {'胜': 0, '平': 0, '负': 0}, contract
+    # 侧别为空时必须有明确成因：只有「平 + 分流缺」这一条路。
+    res = v3.identify_direction_and_matrix(
+        dir_metrics={'胜': {'signed_diff': -3.0, 'deviation': 3.0, 'abs_deltas': [3.0, 4.0]},
+                     '平': {'signed_diff': -1.0, 'deviation': 4.0, 'abs_deltas': [1.0, 7.0]},
+                     '负': {'signed_diff': -3.0, 'deviation': 3.0, 'abs_deltas': [2.0, 3.0]}},
+        short_matrix={'胜': ['3-1'], '平': ['0-0', '1-1'], '负': ['0-1']},
+        hot_matrix={'胜': ['1-0'], '平': ['2-2', '3-3'], '负': ['1-2', '1-3']},
+        lam_home=None, lam_away=None,
+    )
+    if res.predicted_direction == '平' and res.likely_matrix == '未定':
+        assert res.degraded is True
+        assert any('G_attack' in str(m) for m in (res.missing or [])), res.missing

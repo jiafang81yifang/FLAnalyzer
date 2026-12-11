@@ -1316,9 +1316,11 @@ out['section_head'] = sdr.SECTION_HEAD
 out['has_14_fields'] = len(sdr.DRAW_PROTECTION_FIELDS)
 import score_direction_v3 as v3
 out['v3_file'] = v3.__file__
-out['v3_alpha'] = v3.ALPHA_DRAW_SCARCITY
+# 2026-12-11：α 等五个平局参数改为**逐场标定**，模块级常量已删除（用户裁决）。
+# 这里改成读「仍然存在的本场标定接缝」，探针的目的（模块真的内嵌且可调用）不变。
+out['v3_quantile'] = v3.CALIB_QUANTILE
 import score_attribution_rules as rules
-out['threshold'] = rules.D3_ATTACK_TOTAL_GOALS_MIN
+out['threshold'] = rules.D2_MIN_SAMPLES
 import blade_deepseek_pipeline as pipe
 opts = list(pipe.JCZQ_ALL_OPTIONS)
 base = 100.0 / len(opts)
@@ -1431,8 +1433,8 @@ def test_single_file_loads_our_module_in_an_isolated_dir(tmp_path: Any) -> None:
     assert out['discrimination_file'].startswith('<embedded:'), out['discrimination_file']
     assert out['has_14_fields'] == 14
     assert out['v3_file'].startswith('<embedded:'), out['v3_file']
-    assert out['v3_alpha'] > 0, 'v3 没内嵌，取不到 ALPHA_DRAW_SCARCITY'
-    assert out['threshold'] > 0, '阈值模块没内嵌，取不到 D3_ATTACK_TOTAL_GOALS_MIN'
+    assert out['v3_quantile'] > 0, 'v3 没内嵌，取不到 CALIB_QUANTILE'
+    assert out['threshold'] > 0, '阈值模块没内嵌，取不到 D2_MIN_SAMPLES'
     assert out['section_lines'] >= 10
     assert out['has_marker'] is True
     # 单文件版里这一段必须**真出数**：不是整段「未定」，C_draw 与 P_hot|draw 都在

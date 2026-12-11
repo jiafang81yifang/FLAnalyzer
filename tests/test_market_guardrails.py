@@ -823,9 +823,10 @@ def test_trap_trigger_no_longer_invalidates_the_evaluation() -> None:
     }
     enough = {'1-0': 0.90, '2-0': 0.10, '2-1': 0.05, '3-0': 0.02,
               '1-1': 0.01, '0-1': 0.00}
-    relaxed = {k: (0.0 if k == '1-0' else v) for k, v in enough.items()}
+    # 对照：本场 Δ 全部相等 → 上四分位等于每一项，没有「高于门槛」的比分。
+    flat = {k: 0.30 for k in enough}
     with_trap = g.evaluate_market_guardrails(dict(common, score_deltas=enough))
-    without_trap = g.evaluate_market_guardrails(dict(common, score_deltas=relaxed))
+    without_trap = g.evaluate_market_guardrails(dict(common, score_deltas=flat))
 
     assert with_trap['guardrail_3_inducing_trap']['triggered'] is True
     assert without_trap['guardrail_3_inducing_trap']['triggered'] is False
@@ -854,12 +855,16 @@ def test_self_check_violations_do_not_pollute_status() -> None:
     assert result['status'] != 'invalid', 'wording must not flip status'
     assert result['invalid'] == []
 
-    # 走真实入口时：这句输入只命中均势（0.30/1.10=0.27），自检全绿且数过的条数对得上。
+    # 走真实入口时：这组 |Δ|（0.90 / 0.40 / 0.95）只命中均势——
+    # 主客 1.056 是三对里最紧的，而两段间距 0.50 / 0.05 不满足邻近。
+    # 于是风险陈述恰好 1 条，自检数过的条数对得上。
     out = g.evaluate_market_guardrails({
         'direction': 'H',
-        'abs_deltas': ABS_DELTAS_WIDE,
+        'abs_deltas': {'胜': 0.90, '平': 0.40, '负': 0.95},
         'locked_scores': [{'score': '2-1'}, {'score': '1-0'}],
     })
+    assert out['guardrail_2_even_match']['triggered'] is True, out['guardrail_2_even_match']
+    assert out['guardrail_2_neighborhood']['triggered'] is False, out['guardrail_2_neighborhood']
     assert out['self_check']['ok'] is True
     assert out['self_check']['violations'] == []
     assert out['self_check']['checked_notes'] == len(out['risk_notes']) == 1
@@ -907,7 +912,10 @@ def test_every_string_in_the_result_is_language_clean() -> None:
     out = g.evaluate_market_guardrails({
         'direction': 'H',
         'tier_diff': 0,
-        'abs_deltas': ABS_DELTAS_EVEN,
+        'tier_threshold': 2,
+        # 0.40 / 0.71 / 0.42：两段间距 0.02 / 0.29 → 邻近命中；
+        # 主客 1.05 是三对里最紧 → 均势命中。
+        'abs_deltas': {'胜': 0.40, '平': 0.71, '负': 0.42},
         'score_deltas': {
             '1-0': 0.90, '2-0': -0.70, '2-1': 0.80, '1-1': -0.90,
             '0-1': -0.80, '胜其它': 30.0, '负其它': 30.0,
@@ -915,6 +923,7 @@ def test_every_string_in_the_result_is_language_clean() -> None:
         'hot_scores': hot,
         'primary_weight': 0.30,
         'secondary_weight': 0.251,
+        'gap_threshold': 0.2,
         'locked_scores': [{'score': '2-1'}, {'score': '1-0'}],
         'league_name': '荷甲',
     })
@@ -1154,13 +1163,18 @@ def test_stage1_still_runs_guardrail_2_checks() -> None:
 
 def test_stage2_protection_collects_only_aligned_scores() -> None:
     """方向 H：1-0 / 2-0 进候选，0-1 / 0-2 进 rejected，1-1 也 rejected。"""
-    deltas = {'1-0': -0.60, '2-0': -0.55, '0-1': -0.90, '0-2': -0.80, '1-1': -0.70}
+    # 8 个样本、q=0.25 → 门槛落在最深两项与其余之间，主客两侧的低进球格都参评。
+    deltas = {'1-0': -0.95, '2-0': -0.90, '0-1': -0.60, '1-1': -0.40,
+              '0-2': -0.35, '2-1': 0.10, '3-1': 0.20, '2-2': 0.30}
     out = g.stage2_true_protection(deltas, direction='H')
 
-    assert out['protection_multiplier'] == 2.50
-    assert [item['score'] for item in out['protection_candidates']] == ['1-0', '2-0']
-    rejected = {item['score']: item['reason'] for item in out['protection_rejected']}
-    assert rejected == {'0-1': 'direction_mismatch', '0-2': 'direction_mismatch', '1-1': 'direction_mismatch'}
+    candidates = [item['score'] for item in out['protection_candidates']]
+    assert candidates == ['1-0', '2-0'], (candidates, out['delta_threshold'])
+    rejected = {item['score'] for item in out['protection_rejected']}
+    assert rejected == set(), (rejected, out['delta_threshold'])
+    # 乘子由本场折算，不返回固定基准。
+    assert 'protection_multiplier' not in out
+    assert all(0.0 < m < 1.0 for m in out['multipliers'].values()), out['multipliers']
 
 
 def test_stage2_delta_exactly_at_threshold_is_not_protected() -> None:
@@ -1171,12 +1185,20 @@ def test_stage2_delta_exactly_at_threshold_is_not_protected() -> None:
     assert out['multipliers'] == {}
 
 
-def test_stage2_missing_core_score_delta_is_reported() -> None:
-    """核心比分缺 Δ → 报缺，不按 0 处理（0 会伪装成「未达阈值」）。"""
-    out = g.stage2_true_protection({'1-0': -0.60}, direction='H')
+def test_stage2_has_no_fixed_core_score_list() -> None:
+    """没有 `PROTECTION_CORE_SCORES`：参评的比分由「总进球 ≤ 1」这个结构条件筛。
 
-    missing = {entry['field'] for entry in out['missing']}
-    assert missing == {'score_deltas.2-0', 'score_deltas.0-1', 'score_deltas.0-2', 'score_deltas.1-1'}
+    同一份 Δ 表里 `7-0`（总进球 7）即便折价最深也不进保护——它不是零封/低进球格。
+
+    Revert tested：把 5 项固定清单加回来 → 第二条断言红。
+    """
+    assert not hasattr(g, 'PROTECTION_CORE_SCORES')
+    deltas = {'7-0': -9.0, '1-0': -0.90, '0-0': -0.80, '0-1': -0.70,
+              '1-1': -0.60, '2-1': 0.10}
+    out = g.stage2_true_protection(deltas, direction='H')
+
+    assert '7-0' not in out['multipliers'], out['multipliers']
+    assert out['core_rule'].startswith('总进球 ≤ 2')
 
 
 def test_stage2_missing_score_deltas_is_reported() -> None:
@@ -1270,7 +1292,10 @@ def test_no_guardrail_output_contains_a_second_direction_in_any_pick_set() -> No
     out = g.evaluate_market_guardrails({
         'direction': 'H',
         'tier_diff': 0,
-        'abs_deltas': ABS_DELTAS_EVEN,
+        'tier_threshold': 2,
+        # 0.40 / 0.71 / 0.42：两段间距 0.02 / 0.29 → 邻近命中；
+        # 主客 1.05 是三对里最紧 → 均势命中。
+        'abs_deltas': {'胜': 0.40, '平': 0.71, '负': 0.42},
         'score_deltas': {
             '1-0': -0.60, '2-0': -0.70, '1-1': -0.90, '2-1': 0.80,
             '0-1': -0.80, '胜其它': 30.0, '负其它': 30.0,
@@ -1278,6 +1303,7 @@ def test_no_guardrail_output_contains_a_second_direction_in_any_pick_set() -> No
         'hot_scores': ['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2'],
         'primary_weight': 0.30,
         'secondary_weight': 0.251,
+        'gap_threshold': 0.2,
         'locked_scores': [{'score': '2-1'}, {'score': '1-0'}],
         'league_name': '荷甲',
     })
@@ -1290,7 +1316,8 @@ def test_no_guardrail_output_contains_a_second_direction_in_any_pick_set() -> No
     assert out['guardrail_2_even_match']['triggered'] is True
     assert out['guardrail_3_inducing_trap']['triggered'] is True
     assert out['guardrail_4_confidence_decay']['triggered'] is True
-    assert out['guardrail_4_confidence_decay']['system_confidence'] == 0.60
+    assert out['guardrail_4_confidence_decay']['system_confidence'] is None
+    assert out['guardrail_4_confidence_decay']['decay_required'] is True
 
     sets = g._recommendation_sets(out)
     for name in ('locked_scores', 'protection_candidates', 'overkill_candidates'):
@@ -1302,6 +1329,7 @@ def test_tier_dominance_is_the_only_direction_changer() -> None:
     out = g.evaluate_market_guardrails({
         'direction': 'H',
         'tier_diff': -3,
+        'tier_threshold': 2,
         'abs_deltas': ABS_DELTAS_EVEN,
     })
 

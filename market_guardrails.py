@@ -1019,7 +1019,7 @@ def guardrail_4_confidence_decay(
         if weight_short:
             result['reason'] = (
                 f'首/次权相对差 {relative_gap:.4f} < 门槛 {limit:.4f}'
-                '（调用方给的本场门槛）：不宜宣称强首选，置信度按本场折算'
+                '（调用方给的本场门槛）：两个候选的强度不足以分主次，置信度按本场折算'
             )
         else:
             result['reason'] = (
@@ -1099,9 +1099,13 @@ def stage2_true_protection(
     ## 两份写死的东西都删了
 
     * 比分集合：历史是 `PROTECTION_CORE_SCORES = ('1-0','2-0','0-1','0-2','1-1')`
-      —— 五个与场次无关的固定比分。现在改成**结构筛选**：总进球 ≤ 1 的比分
-      （零封与 1-1 这类的低进球格）。这是「零封/低进球」这个概念本身，
-      不是一份挑选过的清单，任何一场都按自己的比分表筛。
+      —— 五个与场次无关的固定比分。现在改成**结构筛选**，条件是「零封或低平」：
+
+          总进球 ≤ 2 且（任一方 0 球 或 两方相等）
+
+      覆盖 `0-0 / 1-0 / 2-0 / 0-1 / 0-2 / 1-1`——正是「零封」与「1-1 型低平」
+      这两类格，不含 `2-1`、`2-2` 这类非零封的多球格。这是概念本身，
+      不是一份挑选过的清单：任何一场都按自己的比分表筛。
     * 触发门槛：历史是 `-0.50`。现在取**本场全部有价 Δ 的下四分位**——即
       「折价比本场绝大多数比分都深」的那一档。样本不足时 `status='undecidable'`
       + 点名，不回落 −0.50。
@@ -1124,7 +1128,7 @@ def stage2_true_protection(
         'league_pressure_source': LEAGUE_PRESSURE_SOURCE_UNAVAILABLE,
         'delta_quantile': LOWER_QUANTILE,
         'delta_threshold': None,
-        'core_rule': '总进球 ≤ 1 的比分（结构性零封/低进球格）',
+        'core_rule': '总进球 ≤ 2 且（任一方 0 球 或 两方相等）——零封与低平格',
         'protection_candidates': [],
         'protection_rejected': [],
         'multipliers': {},
@@ -1162,8 +1166,12 @@ def stage2_true_protection(
         parsed = _parse_score(score)
         if parsed is None:
             continue
-        # 结构性筛选：总进球 ≤ 1 才算零封/低进球格。不再读任何比分清单。
-        if parsed[0] + parsed[1] > 1:
+        # 结构性筛选：零封（任一方 0 球）或低平（两方相等），且总进球 ≤ 2。
+        # 不再读任何比分清单。
+        home_goals, away_goals = parsed
+        if home_goals + away_goals > 2:
+            continue
+        if home_goals != 0 and away_goals != 0 and home_goals != away_goals:
             continue
         if delta >= threshold:
             continue

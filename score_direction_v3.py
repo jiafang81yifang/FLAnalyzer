@@ -73,9 +73,17 @@ SIDE_QUANTILE = 0.75
 #: 标定所需的最少样本数（三个方向都要在场）。
 MIN_CALIBRATION_SAMPLES = 3
 
-#: 方向得分合成的两轴：同向和、该方向均 |Δ|。第三轴（市热−市短项数差）不在这里，
-#: 它只以 B_draw 的形式进平局这一臂——同一个轴两处都算等于把它的权重翻倍。
-MODEL_AXES: tuple[str, ...] = ('combined', 'deviation')
+#: 方向得分合成的两轴。**两条都必须是本场可变的量**：
+#:
+#: * `deviation` —— 该方向全部有价比分的均 |Δ|（本场每个方向各不相同）；
+#: * `struct`    —— 该方向「市热项数 − 市短项数」（本场三向各不相同）。
+#:
+#: `combined`（同向和）**刻意不在里面**：31 项目录固定 胜13/平5/负13，所以
+#: combined 在三向上的标准差、均值、以及每个方向的 z 值**每一场都完全一样**
+#: （平向恒为 −1.32 左右）。把它当轴，等于给「平」一个与场次无关的恒定劣势——
+#: 那不是本场数据，是目录形状伪装成的一条权重。实测它会让平局臂的原始分被压到
+#: 0.25 左右（其余两臂 2.2），然后必须靠 β 硬拉回来，方向分布因此塌向「平」。
+MODEL_AXES: tuple[str, ...] = ('deviation', 'struct')
 
 
 def _mean(values: Sequence[float]) -> float:
@@ -204,7 +212,9 @@ def calibrate_direction_model(comparison: Mapping[str, Mapping[str, Any]],
         b_draw = None
         b_draw_missing = ['B_draw(平向相对位置不可算)']
     else:
-        b_draw = round(math.exp(z['平']['struct']) - 1, 4)
+        # 结构轴偏移必须与得分同量纲：乘上平局这一臂自己的得分，
+        # 否则 exp(z)−1 的绝对值（可到 ±6）会压过 1~3 量级的得分。
+        b_draw = round(float(scores['平'] or 0.0) * (math.exp(z['平']['struct']) - 1), 4)
         b_draw_missing = []
 
     return {**base,
@@ -337,21 +347,30 @@ def calibrate_draw_params(
     「多紧才算胶着」只能由本场这三臂自己说。取下四分位而非中位：胶着按定义是
     最紧的那一批场次，中位会把一半场次算进保护带。
 
-    ## β —— 在带宽边界处刚好追平领先臂
+    ## β —— 满档增益（`Δ_wl = 0` 处的增益），等于本场缺口
 
-        β·W(Δ_wl=τ) = max(S_胜,S_负) − S_draw,raw·C_draw − B_draw
-        ⇒ β = 缺口 / exp(−1/2)
+    历史实现是固定 β=8.71（语料网格解出的中位）。逐场标定的第一版取
+    `β = 缺口 / W(τ)`，语义是「在保护带边界处追平」；但 `W` 随 Δ 单调递减，
+    `Δ < τ` 时 `W > W(τ)`，增益因此**超过**缺口、平局越过领先臂。实测 1000 组
+    网格上 725 个可判场里 598 场判「平」（82%），与真实平局率 25~27% 严重偏离。
 
-    W(τ)=exp(−1/2) 是同一条公式在边界处的取值（不是可调常数）。缺口 ≤ 0 时
-    本场不需要增益，β = 0（beta_at_lower_bound 留痕）。
+    现在取 **β = 缺口**（Δ=0 处满档），配合高斯 `W ≤ 1`，于是
+    `β·W ≤ 缺口` 恒成立：最紧的场次正好追平，其余按本场 τ 衰减，不会越过。
+    缺口 ≤ 0（平局基础分已不低于领先臂）时 β = 0，留痕 `beta_at_lower_bound`。
 
-    ## γ1 / γ2 —— 以本场平向折价率分布的离散度为换算单位
+    ## γ1 / γ2 —— 以本场三向偏离度的离散度为换算单位
 
         γ1 = σ_d / ln(1 + E_pool)，γ2 = σ_d / σ_struct
+        σ_d = pstdev(dev_胜, dev_平, dev_负)
 
-    σ_d 是平向逐比分 |Δ| 的离散度，E_pool 是本场候选池平均总进球，σ_struct 是
-    三向短热项数差的离散度。把同一场每个 |Δ| 乘 k（保序变换）时 σ_d 乘 k、另两个
-    量不变，于是两个 γ 同乘 k —— 这证明它们由本场分布算出，不是写死的数。
+    σ_d 是本场**三向偏离度**的离散度（折价深浅在本场三个方向之间差多少），
+    E_pool 是本场候选池平均总进球，σ_struct 是三向短热项数差的离散度。
+    把同一场每个 |Δ| 乘 k（保序变换）时 σ_d 乘 k、另两个量不变，于是两个 γ
+    同乘 k —— 这证明它们由本场分布算出，不是写死的数。
+
+    这里刻意**不**用「平向逐比分 |Δ| 的离散度」：那要求调用方逐项传 |Δ| 列表，
+    而渲染层与仲裁层只给聚合到方向的 `deviation`。用三向偏离度既在本场数据里，
+    又与「折价在本场有多分散」同义。
     """
     params: dict[str, Any] = {'alpha': None, 'tau': None, 'beta': None,
                               'gamma1': None, 'gamma2': None, 'lambda_baseline': None}
@@ -434,7 +453,7 @@ def calibrate_draw_params(
     e_pool = _finite(pool_mean_goals)
     spread = _finite(struct_spread)
     if sigma is None or sigma <= 0:
-        missing.append('γ1/γ2(本场平向逐比分 |Δ| 离散度缺失或为 0)')
+        missing.append('γ1/γ2(本场三向偏离度离散度缺失或为 0)')
     else:
         if e_pool is None or e_pool <= 0:
             missing.append('γ1(本场候选池平均总进球缺失或非正)')
@@ -808,12 +827,11 @@ def _compute_draw_protection(
 
     devs = [_finite((metrics_map.get(d) or {}).get('deviation')) for d in DIRECTIONS]
 
-    # 平向折价率分布：逐比分 |Δ| 的离散度（γ1/γ2 的换算单位）。
-    draw_abs = (metrics_map.get('平') or {}).get('abs_deltas')
-    draw_abs_vals = ([float(v) for v in draw_abs
-                      if isinstance(v, (int, float)) and not isinstance(v, bool)]
-                     if isinstance(draw_abs, (list, tuple)) else [])
-    sigma_draw_abs = _pstdev(draw_abs_vals) if len(draw_abs_vals) >= 2 else None
+    # 折价率的本场离散度：三向 deviation 的标准差（γ1/γ2 的换算单位）。
+    # 只用聚合到方向的 deviation，所以渲染层/仲裁层只给均值也够用。
+    dev_vals = [v for v in devs if v is not None]
+    dev_spread = (_pstdev(dev_vals)
+                  if len(dev_vals) == len(DIRECTIONS) else None)
 
     structs = [float((comparison.get(d) or {}).get('hot_minus_short') or 0)
                for d in DIRECTIONS]
@@ -835,7 +853,7 @@ def _compute_draw_protection(
         deviation_win=devs[0],
         deviation_draw=devs[1],
         deviation_loss=devs[2],
-        sigma_draw_abs=sigma_draw_abs,
+        sigma_draw_abs=dev_spread,
         struct_spread=struct_spread,
         lambda_total=lam_total,
         pool_mean_goals=pool_mean_goals,
@@ -902,8 +920,9 @@ def _compute_draw_protection(
         # 标定口径与中间读数：报告与复核靠它反查「结论由本场哪几个统计量算出」。
         'calibration': {
             'alpha_rule': 'α=max(0, dev_平/三向平均 dev − 1)；C_draw=1+α·ln(1+R)',
-            'tau_rule': 'τ=本场三臂两两 |ΔS| 的下四分位',
-            'beta_rule': 'β=(max(S_胜,S_负)−S_raw·C_draw−B_draw)/W(Δ_wl=τ)',
+            'tau_rule': 'τ=本场三臂两两 |ΔS| 的下四分位（保护带边界）',
+            'beta_rule': 'β=缺口=max(S_胜,S_负)−S_raw·C_draw−B_draw（Δ=0 处满档）；'
+                         'W=exp(−Δ_wl²/(2τ²)) 高斯衰减（规范四式原形）',
             'gamma_rule': 'γ1=σ_d/ln(1+E_pool)，γ2=σ_d/σ_struct',
             'tau_quantile': CALIB_QUANTILE,
             'side_quantile': SIDE_QUANTILE,
@@ -915,7 +934,7 @@ def _compute_draw_protection(
             'pairwise_gaps': params['detail'].get('pairwise_gaps'),
             'gap_at_boundary': params['detail'].get('gap_at_boundary'),
             'g_attack': params['detail'].get('g_attack'),
-            'sigma_draw_abs': None if sigma_draw_abs is None else round(sigma_draw_abs, 6),
+            'sigma_deviation': None if dev_spread is None else round(dev_spread, 6),
             'struct_spread': None if struct_spread is None else round(struct_spread, 6),
             'pool_mean_goals': _finite(pool_mean_goals),
             'lambda_total': None if lam_total is None else round(lam_total, 4),
@@ -1372,11 +1391,19 @@ def draw_scarcity_compensation(
 
 
 def draw_balance_weight(delta_wl: Any, tau: Any = None) -> dict[str, Any]:
-    """胜负胶着权重 `W_balance = exp(−Δ_wl² / (2τ²))` ∈ (0, 1]。
+    """保护带内的渐隐因子 `W_balance = max(0, 1 − Δ_wl/τ)` ∈ [0, 1]。
 
-    τ 由本场标定（`calibrate_draw_params`），**必填**：历史上读模块级常量
-    `TAU_BALANCE`，每场都用同一个「胶着带宽」。`Δ_wl` 缺失 → `available=False`，
-    不拿 0 顶替（Δ=0 会让 W=1，等于假装最胶着）。
+    ## 形状沿用规范的高斯式，β 改成「Δ=0 处的满档增益」
+
+    形状 `exp(−Δ_wl²/(2τ²))` 是规范给的四式之一，不动。变的是 β 的定义：
+    历史标定取 `β = 缺口/W(τ)`（在边界处追平），于是 `Δ_wl < τ` 时 `W > W(τ)`，
+    增益必然**大于**缺口——实测 1000 组网格上 725 个可判场里 598 场判成「平」（82%）。
+
+    现在取 `β = 缺口`，即 `Δ_wl = 0` 处增益正好等于缺口、只追平不越过；Δ 越大
+    `W` 越小、增益相应衰减。这样 `β·W ≤ 缺口` 对任何 Δ 成立。
+
+    τ 由本场标定（`calibrate_draw_params`），**必填**。`Δ_wl` 缺失 →
+    `available=False`，不拿 0 顶替。
     """
     t = _finite(tau)
     if t is None:
@@ -1398,7 +1425,10 @@ def protected_draw_score(
 ) -> dict[str, Any]:
     """平局受保护得分 `S_draw,prot = S_draw,raw · C_draw + β · W_balance + B_draw`。
 
-    β 由本场标定，**必填**（历史读模块级常量 `BETA_DRAW_PROTECT`）。
+    β 是**满档增益**（`Δ_wl=0` 处的增益，由本场缺口给出），`W_balance` 是规范的
+    高斯衰减 `exp(−Δ_wl²/(2τ²))`。两者相乘后 `β·W ≤ 缺口` 恒成立：Δ_wl=0 时
+    正好追平领先臂，Δ 越大越低于领先臂，**不会越过**。
+
     五项缺任一 → 不可计算。`B_draw` **不许补 0**。
     """
     raw = _finite(s_draw_raw)
