@@ -1,6 +1,6 @@
 # r21 构建（2026-12-11）
 
-> 状态：安装器 pin 已前移到 `b32bcf4`（随本提交推上 master）。tag 与 GitHub release 由用户创建，本文写作时未建。
+> 状态：**已发布**。tag `v2026.12.11-r21`（annotated，tag 对象 `5399a7f2b304f175ed6be701c71e74335d860072`）指向 master `1bfa224`；GitHub release id `478160456`（<https://github.com/jiafang81yifang/FLAnalyzer/releases/tag/v2026.12.11-r21>，非 draft）已挂附件；安装器 pin 已前移到 `b32bcf4`（`9a74db9` 推上 master）。
 
 ## 一句话
 
@@ -18,7 +18,9 @@ r21 = master `b32bcf4`（PR #140「31 项归因规则接回生产」的合并提
 | 内嵌 build id | `d594cd01947cd5572beb169fa192a7e4af4fb16d87ce28642a6444c0d58e76fc` |
 | 内嵌模块 | **26** 个（AST 解析 `_FLANALYZER_EMBEDDED_HASHES` 实数） |
 | 已知缺口 | **GAP 1**：`market_guardrails` |
-| tag / release 页 / 附件直链 | 未建（由用户创建） |
+| tag | `v2026.12.11-r21`（annotated，tag 对象 `5399a7f2b304f175ed6be701c71e74335d860072`，指向 `1bfa224c44a80dca677b572ec03adfb2e9b8aee0`） |
+| release 页 | release id `478160456`：<https://github.com/jiafang81yifang/FLAnalyzer/releases/tag/v2026.12.11-r21> |
+| 附件直链 | <https://github.com/jiafang81yifang/FLAnalyzer/releases/download/v2026.12.11-r21/app_v84_hermes_single.py>（4 505 033 B，下载实测 sha256 `82fea9af…c210`） |
 
 单文件与 `b32bcf4` 的 `app_v84_hermes.py` 逐字节相同。改 pin 的提交不改 `app_v84_hermes.py`，所以安装命令装到的 app 与本附件逐字节相同。
 
@@ -50,7 +52,7 @@ r20 删除五阶绞杀引擎后，`score_attribution_rules` 失去唯一的生�
 | 9 | 单文件启动（空目录只放单文件） | AppTest `exceptions: 0`、`st.error blocks: 0`，`score_direction_v3` / `score_discrimination_report` / `score_attribution_rules` 均 `loaded from <embedded:…>`；`streamlit run` headless `health: ok`、`GET / -> 200`、`Traceback count: 0` / `EXIT=0` |
 
 - 3 个 skip 与 r20 相同：粘度乘数 TODO、缺 `openpyxl`、live AH HTTP 405。
-- sweep E5 模式感知修正（其后的 master 提交）：`scripts/sweep_100k_e2e.py` 的逐块标签平衡只判按 HTML 投递的正文，`parse_mode=None` 的空渲染回落正文（Telegram 不做 HTML 解析）不再被误判 `chunk_tag_unbalanced`；不改 app 与内嵌模块，单文件 sha 不变。正控在 `tests/test_sweep_e5_mode_aware.py`。
+- sweep E5 模式感知修正（其后的 master 提交）：`scripts/sweep_100k_e2e.py` 的逐块标签平衡只判按 HTML 投递的正文，`parse_mode=None` 的空渲染回落正文（Telegram 不做 HTML 解析）不再被误判 `chunk_tag_unbalanced`；不改 app 与内嵌模块，单文件 sha 不变。正控在 `tests/test_sweep_e5_mode_aware.py`。该提交 `1bfa224`（即 tag commit）上实测：`3611 tests collected`、`3608 passed, 3 skipped`，单文件隔离端到端 `sweep_100k_e2e.py --cases 1000` `produced=1000 failed=0`，其余七项尾部与上表相同。
 - 方向锁覆盖（第 7 项）：`{'none': 252, '胜': 252, '平': 248, '负': 248}`；表形覆盖 `hot_many/short_many/all_equal/many_missing` 各 250。
 
 ## 已知缺口（GAP 1 条，单独计数，不算 PASS）
