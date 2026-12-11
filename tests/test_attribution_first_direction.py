@@ -243,19 +243,20 @@ def _report(arb: dict[str, Any]) -> str:
 def _independent_scores(v3s: dict[str, Any]) -> dict[str, float]:
     """从快照里的原始读数独立重算三向得分（`exp(mean z)`，z 是本场三向标准分）。
 
-    只用 `combined_sum` 与 `deviation` 两个读数，不读 v3 已经算好的 `scores`；
-    某轴在本场三向标准差为 0 时剔除该轴，与实现同一规则。
+    两轴与实现一致：`deviation`（均 |Δ|）与「市热−市短项数差」。某轴在本场三向
+    标准差为 0 时剔除该轴。不读 v3 已经算好的 `scores`。
     """
     dirs = ('胜', '平', '负')
-    combined = {d: float(v3s['combined_sum'][d]) for d in dirs}
     dev = {d: float(v3s['deviation'][d]) for d in dirs}
+    struct = {d: float(v3s['hot_counts'][d]) - float(v3s['short_counts'][d])
+              for d in dirs}
 
     def _std(values: dict[str, float]) -> float:
         mean = sum(values.values()) / len(values)
         return math.sqrt(sum((v - mean) ** 2 for v in values.values()) / len(values))
 
     axes = []
-    for raw in (combined, dev):
+    for raw in (dev, struct):
         sd = _std(raw)
         if sd > 0:
             mean = sum(raw.values()) / len(raw)
@@ -302,7 +303,8 @@ def _independent_draw_protection(v3s: dict[str, Any]) -> float:
 
     struct_mean = sum(struct.values()) / 3
     struct_sd = math.sqrt(sum((v - struct_mean) ** 2 for v in struct.values()) / 3)
-    b_draw = (math.exp((struct['平'] - struct_mean) / struct_sd) - 1) \
+    # B_draw 与得分同量纲：平局这一臂自己的得分 × (exp(z_struct_平) − 1)。
+    b_draw = (scores['平'] * (math.exp((struct['平'] - struct_mean) / struct_sd) - 1)) \
         if struct_sd > 0 else 0.0
 
     gap = max(scores['胜'], scores['负']) - scores['平'] * c_draw - b_draw

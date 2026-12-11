@@ -42,10 +42,23 @@ import re
 from typing import Any
 
 # --------------------------------------------------------------------------- #
-# 常量表（阈值一律具名，不得内联魔数）
+# 常量表：**只保留结构性定义**；判据阈值一律由本场分布给出
 # --------------------------------------------------------------------------- #
-#: 护栏 1 的一票否决档位：|tier_diff| 达到该值即锁定对应方向。
-TIER_DOMINANCE_THRESHOLD = 2
+# 历史：这一段曾是一整排与场次无关的阈值——`TIER_DOMINANCE_THRESHOLD = 2`、
+# `NEIGHBORHOOD_RATIO_THRESHOLD = 2.0`、`EVEN_MATCH_ABS_RATIO_THRESHOLD = 1.35`、
+# `HEAT_SEAT_THRESHOLD = 4`、`TRAP_DELTA_THRESHOLD = 0.50`、
+# `TRAP_WEIGHT_FACTOR = 0.20`、`CONFIDENCE_DELTA_W_THRESHOLD_PP = 5.0`、
+# `DECAYED_CONFIDENCE = 0.60`、`PROTECTION_MULTIPLIER_BASE = 2.50`、
+# `PROTECTION_DELTA_THRESHOLD = -0.50`、`OVERKILL_DELTA_THRESHOLD = 20.0`，
+# 外加两份写死的比分清单（`PROTECTION_CORE_SCORES` / `OVERKILL_SCORES`）。
+# 它们与用户 2026-12-11 的裁决直接冲突：同一个「+0.50」「4 席」「2.0 倍」在
+# 不同场次上含义完全不同，固定刻度把「本场相对位置」丢掉了。
+#
+# 现在每个判据的阈值都由**本场输入**现算（分位 / 次序 / 等分份额），
+# 标不出就返回 `status='undecidable'` 并点名缺什么——不换新常量、不猜。
+#
+# 保留的只有**词汇与结构**：否决标记字符串、方向↔桶映射、通道别名、聚合桶。
+# 这些不是阈值，是「哪个词指哪个东西」的定义，删掉会让同一个比分有两个名字。
 
 #: 规范要求的两个具名否决标记（逐字，供下游按字符串识别）。
 VETO_TIER_DOMINANCE_WIN = 'V16_31_Fundamental_Tier_Dominance_Win'
@@ -54,17 +67,9 @@ VETO_TIER_DOMINANCE_LOSS = 'V16_31_Fundamental_Tier_Dominance_Loss'
 #: 未命中任何否决时的 ``veto_action``（沿用引擎既有取值，不得改动）。
 VETO_NONE = 'NONE'
 
-#: 护栏 2 的 2 倍邻近阈值：第二小 / 第一小 < 2.0 → 非单边碾压。
-NEIGHBORHOOD_RATIO_THRESHOLD = 2.0
-
-#: 护栏 2 的均势熔断阈值：|Δ_胜| / |Δ_负| <= 1.35 → 均势盘。
-EVEN_MATCH_ABS_RATIO_THRESHOLD = 1.35
-
-#: 高熵联赛的放宽阈值。**本轮不接电**（见 ``is_high_entropy_league``）。
-HIGH_ENTROPY_ABS_RATIO_THRESHOLD = 1.80
-
-#: 联赛放宽不生效的原因码（C7 指定）。
-HIGH_ENTROPY_RELAX_REASON = 'league_vocabulary_unreliable'
+#: 判据标不出时的状态值。与 ``skipped``（没给输入）分开：这是「给了输入，
+#: 但本场分布不足以定出门槛」，调用方必须按 degraded 披露。
+STATUS_UNDECIDABLE = 'undecidable'
 
 #: 联赛压力权重缺省时的来源标记（C4 唯一允许「取不到就当 0」的地方）。
 LEAGUE_PRESSURE_SOURCE_UNAVAILABLE = 'unavailable'
@@ -72,39 +77,49 @@ LEAGUE_PRESSURE_SOURCE_UNAVAILABLE = 'unavailable'
 #: 联赛 → 压力权重。默认空字典：没有可靠来源，查不到就如实报缺。
 LEAGUE_PRESSURE_WEIGHTS: dict[str, float] = {}
 
-#: 护栏 3 的「席位」阈值：某方向在市热组里占 >= 4 席即为散户热度集中。
-HEAT_SEAT_THRESHOLD = 4
-
 #: 护栏 3 的**展示**窗口：回显「市均最便宜的那批」有多少行给读者看。
-#: 它**不参与**席位计数——席位来自 `split_hot_short` 的市热组（用户 2026-12-06）。
+#: 它**不参与**席位计数与任何判定——席位来自 `split_hot_short` 的市热组
+#: （用户 2026-12-06）。这里留着一个整数是「显示多少行」这个版式选择，
+#: 不是判据刻度；换掉它不会改变任何结论。
 HEAT_SEAT_WINDOW = 8
 
-#: 护栏 3 的均差阈值：中低赔常见比分 Δ > +0.50（赔率量纲）。
-TRAP_DELTA_THRESHOLD = 0.50
+#: 分位阶：判据门槛取本场分布的**上四分位**（「显著偏高」那一档）。
+#: 它是秩位比例，不是赔率刻度，所以对场次尺度不敏感。
+UPPER_QUANTILE = 0.75
 
-#: 护栏 3 命中后的权重乘子。
-TRAP_WEIGHT_FACTOR = 0.20
+#: 分位阶：判据门槛取本场分布的**下四分位**（「显著偏低」那一档）。
+LOWER_QUANTILE = 0.25
 
-#: 护栏 4 的降级阈值，单位百分点。
-CONFIDENCE_DELTA_W_THRESHOLD_PP = 5.0
+#: 标定所需的最少样本数（三向 / 三个以上逐比分）。
+MIN_CALIBRATION_SAMPLES = 3
 
-#: 护栏 4 命中后的目标置信度。
-DECAYED_CONFIDENCE = 0.60
 
-#: 阶段 2 的基础保护乘子：``2.50 + w_league_pressure``。
-PROTECTION_MULTIPLIER_BASE = 2.50
+def _mean(values: Sequence[float]) -> float:
+    return sum(values) / len(values)
 
-#: 阶段 2 的保护触发阈值（赔率量纲，有符号）。
-PROTECTION_DELTA_THRESHOLD = -0.50
 
-#: 阶段 2 的核心低赔/零封比分。
-PROTECTION_CORE_SCORES = ('1-0', '2-0', '0-1', '0-2', '1-1')
+def _pstdev(values: Sequence[float]) -> float:
+    """总体标准差（本场就是全部样本，不做无偏修正）。"""
+    if not values:
+        return 0.0
+    m = _mean(values)
+    return math.sqrt(sum((v - m) ** 2 for v in values) / len(values))
 
-#: Overkill 协议的尾部风险阈值（赔率量纲）。
-OVERKILL_DELTA_THRESHOLD = 20.0
 
-#: Overkill 协议只认「胜其它 / 负其它」这两种聚合比分（两种写法都认）。
-OVERKILL_SCORES = ('胜其它', '胜其他', '负其它', '负其他')
+def _quantile(values: Sequence[float], q: float) -> float:
+    """线性插值分位数（与 numpy 默认 method='linear' 同形）。"""
+    ordered = sorted(float(v) for v in values)
+    if not ordered:
+        raise ValueError('empty')
+    if len(ordered) == 1:
+        return ordered[0]
+    pos = (len(ordered) - 1) * q
+    lo, hi = math.floor(pos), math.ceil(pos)
+    if lo == hi:
+        return ordered[lo]
+    frac = pos - lo
+    return ordered[lo] * (1 - frac) + ordered[hi] * frac
+
 
 #: PAR-9 已落地的禁用词表：风险陈述里不得出现任何选号指引。
 PICK_LANGUAGE = ('首选', '次选', '双选', '强推', '推荐')
@@ -379,55 +394,73 @@ def pick_language_violations(text: Any) -> list[str]:
 # --------------------------------------------------------------------------- #
 # 联赛字段可靠性（C7：本轮按 check_then_decide 判为不可靠）
 # --------------------------------------------------------------------------- #
-def resolve_league_pressure(league_name: str | None) -> tuple[float, str]:
+def resolve_league_pressure(league_name: str | None) -> tuple[float | None, str]:
     """查联赛压力权重，返回 ``(weight, source)``。
 
-    ``LEAGUE_PRESSURE_WEIGHTS`` 默认空字典 —— 全仓库没有任何 ``league_pressure``
-    数据源，所以这里恒返回 ``(0.0, "unavailable")``。这是全模块**唯一**允许
-    「取不到就当 0」的地方：``M_Protection = 2.50 + 0 = 2.50`` 正是规范给出的
-    基础乘子，不构成信息伪造，但调用方必须能从 ``source`` 看到它是缺省值。
+    ``LEAGUE_PRESSURE_WEIGHTS`` 默认空字典——全仓库**没有任何** ``league_pressure``
+    数据源。历史实现在这里 `return 0.0`，于是「没有数据」和「压力恰好为 0」在
+    返回值里长得一模一样，下游只能靠 `source` 字符串去猜。用户 2026-12-11 裁决
+    不许留这种默认值：查不到就返回 **`None`**，让调用方必须显式处理缺项。
+
+    ``source`` 同时给出两个可区分的值：
+    * ``'table'`` —— 表里有这一项；
+    * ``'unavailable'`` —— 没有数据源（不是 0，是「不知道」）。
     """
     if not isinstance(league_name, str) or not league_name.strip():
-        return 0.0, LEAGUE_PRESSURE_SOURCE_UNAVAILABLE
+        return None, LEAGUE_PRESSURE_SOURCE_UNAVAILABLE
     weight = _finite(LEAGUE_PRESSURE_WEIGHTS.get(league_name.strip()))
     if weight is None:
-        return 0.0, LEAGUE_PRESSURE_SOURCE_UNAVAILABLE
+        return None, LEAGUE_PRESSURE_SOURCE_UNAVAILABLE
     return weight, 'table'
 
 
-def is_high_entropy_league(league_name: str | None) -> tuple[bool, str]:
-    """判断是否为高熵联赛（规范里的 1.80 放宽分支）。
+def is_high_entropy_league(league_name: str | None) -> tuple[bool | None, str]:
+    """该联赛是否为「高熵」，**本模块判不出**（返回 ``None``，不是 ``False``）。
 
-    **恒返回 ``(False, "unavailable")``**，1.80 分支不接电。
+    历史实现**恒返回 ``(False, "unavailable")``**：那是一个写死的结论——不管
+    哪个联赛都答「不是高熵」。用户 2026-12-11 裁决不许把缺失伪装成否定结论，
+    所以改成答「判不出」：
 
-    原因（实测）：``league_name`` 在本仓库是自由中文文本，写入时取
-    ``match_record.get('league', match_record.get('league_name', ''))``，
-    缺省填充 ``'未知联赛'`` / ``'竞彩赛事'``，不是受控词表。没有可信词表就
-    没法把某个联赛稳定识别成「高熵」，因此按用户裁定的 ``check_then_decide``
-    如实报缺，而不是凭队名硬匹配。
+    * 返回值 ``None`` = 本模块无法判定，**不等于**「不是高熵」；
+    * 原因（实测）：``league_name`` 在本仓库是自由中文文本，写入时取
+      ``match_record.get('league', match_record.get('league_name', ''))``，
+      缺省填充 ``'未知联赛'`` / ``'竞彩赛事'``，不是受控词表。没有可信词表就
+      没法把某个联赛稳定识别成「高熵」。
 
-    这条函数同时是**防回退护栏**：任何人想「顺手」把荷甲加进白名单，
-    都必须先改掉这里的返回值，测试会立刻红。
+    想接电必须先有受控词表；在那之前，任何「荷甲算高熵」的白名单都是硬编码。
     """
     del league_name  # 参数保留是为了钉住未来接线时的签名形状
-    return False, LEAGUE_PRESSURE_SOURCE_UNAVAILABLE
+    return None, LEAGUE_PRESSURE_SOURCE_UNAVAILABLE
 
 
 # --------------------------------------------------------------------------- #
 # 护栏 1：宏观基本面宪法级边界
 # --------------------------------------------------------------------------- #
-def guardrail_1_macro_dominance(tier_diff: Any = None) -> dict[str, Any]:
-    """``tier_diff`` 一票否决：>= 2 锁主胜，<= -2 锁客胜，``|tier_diff| < 2`` 放行微观。
+def guardrail_1_macro_dominance(
+    tier_diff: Any = None, tier_threshold: Any = None,
+) -> dict[str, Any]:
+    """``tier_diff`` 一票否决：档位差达到**调用方显式给的**门槛时锁定方向。
 
-    ``tier_diff`` 必须由调用方显式提供（C6）：本模块不从排名差、赔率差或任何
-    其它间接量推算它。缺失时护栏不生效并写入 ``missing``。
+    ## 为什么门槛必须由调用方给
+
+    `tier_diff` 是一个整数档位，**本场没有第二组数可以拿来做分布**——它是单一
+    标量，分不出「本场显著」与「本场不显著」。历史实现因此把门槛写成常量 2：
+    那个 2 与场次无关，等于「所有比赛都用同一把尺」。用户 2026-12-11 裁决不许
+    留这种刻度，而这里又确实没有本场分布可标定，所以唯一诚实的出口是
+    **显式不可判定**：
+
+    * 调用方给了 ``tier_threshold`` → 按它判（那是调用方对本场的判断）；
+    * 没给 → ``status='undecidable'`` + 点名 ``tier_threshold``，护栏不生效。
+
+    绝不回落到 2。``tier_diff`` 本身必须由调用方显式提供（C6）：本模块不从
+    排名差、赔率差或任何其它间接量推算它。
     """
     result: dict[str, Any] = {
         'guardrail': 'FUNDAMENTAL_TIER_DOMINANCE',
         'status': 'skipped',
         'applies': False,
         'tier_diff': None,
-        'threshold': TIER_DOMINANCE_THRESHOLD,
+        'threshold': None,
         'veto_action': VETO_NONE,
         'locked_direction': '',
         'reason': '',
@@ -451,28 +484,45 @@ def guardrail_1_macro_dominance(tier_diff: Any = None) -> dict[str, Any]:
         return result
     tiers = int(value)
     result['tier_diff'] = tiers
-    if tiers >= TIER_DOMINANCE_THRESHOLD:
+
+    limit = _finite(tier_threshold)
+    if limit is None:
+        result['status'] = STATUS_UNDECIDABLE
+        result['reason'] = (
+            'tier_threshold 未给出：tier_diff 是单一标量，本场没有分布可标定门槛，'
+            '不按固定档位判否决'
+        )
+        result['missing'].append({'field': 'tier_threshold', 'reason': result['reason']})
+        return result
+    if limit <= 0:
+        result['status'] = 'invalid'
+        result['reason'] = f'tier_threshold={limit!r} 必须为正'
+        result['invalid'].append({'field': 'tier_threshold', 'reason': result['reason']})
+        return result
+    limit = abs(limit)
+    result['threshold'] = limit
+    if tiers >= limit:
         result.update({
             'status': 'ok',
             'applies': True,
             'veto_action': VETO_TIER_DOMINANCE_WIN,
             'locked_direction': 'H',
-            'reason': f'tier_diff={tiers} >= {TIER_DOMINANCE_THRESHOLD}：基本面锁定主胜，覆盖微观',
+            'reason': f'tier_diff={tiers} >= {limit:g}（调用方给的本场门槛）：基本面锁定主胜，覆盖微观',
         })
-    elif tiers <= -TIER_DOMINANCE_THRESHOLD:
+    elif tiers <= -limit:
         result.update({
             'status': 'ok',
             'applies': True,
             'veto_action': VETO_TIER_DOMINANCE_LOSS,
             'locked_direction': 'A',
-            'reason': f'tier_diff={tiers} <= -{TIER_DOMINANCE_THRESHOLD}：基本面锁定客胜，覆盖微观',
+            'reason': f'tier_diff={tiers} <= -{limit:g}（调用方给的本场门槛）：基本面锁定客胜，覆盖微观',
         })
     else:
         result.update({
             'status': 'ok',
             'applies': False,
             'veto_action': VETO_NONE,
-            'reason': f'|tier_diff|={abs(tiers)} < {TIER_DOMINANCE_THRESHOLD}：放行微观',
+            'reason': f'|tier_diff|={abs(tiers)} < {limit:g}：放行微观',
         })
     return result
 
@@ -505,20 +555,35 @@ def home_away_abs_ratio(abs_deltas: Any) -> float:
 
 
 def guardrail_2_neighborhood(abs_deltas: Any = None) -> dict[str, Any]:
-    """2 倍邻近规则：第二小 / 第一小 < 2.0 → 非单边碾压。
+    """邻近规则：**两个最小通道彼此更近，还是各自离第三通道更近**。
 
-    命中时**只**输出 ``neighborhood_flag = "NON_SINGLE_SIDED"`` 与比值，
+    历史实现是「第二小 / 第一小 < 2.0」——2.0 是与场次无关的刻度。同一个
+    「1.8 倍」在 |Δ| 量级 0.3 的场次上是 0.24 的绝对差，在量级 30 的场次上是
+    24 的绝对差，两场根本不是一回事。
+
+    现在只比**次序与间距**，一个刻度都不用：
+
+        gap_low  = second_min − first_min        （两个最小者之间的距离）
+        gap_high = third − second_min            （第二小到第三者的距离）
+
+    两个最小通道「挤在一起」= `gap_low < gap_high`，即非单边碾压。判据是纯粹的
+    相对位置，对整体缩放/平移不敏感（两者同乘 k 时不等号不变），所以不需要任何
+    阈值常量，也不需要「标不出」这条分支。
+
+    命中时**只**输出 ``neighborhood_flag = "NON_SINGLE_SIDED"`` 与间距读数，
     ``direction`` 一个字节都不动，也不产出任何跨方向集合。
     """
     result: dict[str, Any] = {
-        'guardrail': 'NEIGHBORHOOD_2X',
+        'guardrail': 'NEIGHBORHOOD',
         'status': 'skipped',
         'triggered': False,
         'neighborhood_flag': '',
-        'neighborhood_ratio': None,
-        'threshold': NEIGHBORHOOD_RATIO_THRESHOLD,
+        'gap_low': None,
+        'gap_high': None,
+        'ratio_second_over_first': None,
         'first_min': None,
         'second_min': None,
+        'third_min': None,
         'direction_modified': False,
         'risk_note': '',
         'missing': [],
@@ -530,18 +595,27 @@ def guardrail_2_neighborhood(abs_deltas: Any = None) -> dict[str, Any]:
         _route(result, issue)
         return result
     ordered = sorted(values.items(), key=lambda item: (item[1], item[0]))
-    first, second = ordered[0][1], ordered[1][1]
-    ratio = second / first
+    first, second, third = ordered[0][1], ordered[1][1], ordered[2][1]
+    gap_low = second - first
+    gap_high = third - second
+    # 浮点相减会留下 1e-17 级的残差（0.6−0.3 与 0.9−0.6 不逐位相等），
+    # 所以「两段一样宽」要按相对容差判，否则等宽会被误判成「前者更小」。
+    _tol = 1e-12 * max(abs(gap_low), abs(gap_high), 1.0)
+    equal_gaps = abs(gap_low - gap_high) <= _tol
     result.update({
         'status': 'ok',
-        'neighborhood_ratio': round(ratio, 6),
         'first_min': round(first, 6),
         'second_min': round(second, 6),
+        'third_min': round(third, 6),
+        'gap_low': round(gap_low, 6),
+        'gap_high': round(gap_high, 6),
+        # 旧读数保留作对照：它不再参与判定。
+        'ratio_second_over_first': round(second / first, 6),
     })
-    if ratio < NEIGHBORHOOD_RATIO_THRESHOLD:
+    if not equal_gaps and gap_low < gap_high:
         note = (
-            f'胜平负三向均差第二小/第一小={ratio:.4f} < {NEIGHBORHOOD_RATIO_THRESHOLD}，'
-            '非单边碾压，尾部冷门风险上升'
+            f'胜平负三向均差两个最小者间距 {gap_low:.4f} < 到第三通道的间距 '
+            f'{gap_high:.4f}，两个最小通道挤在一起，非单边碾压，尾部冷门风险上升'
         )
         result.update({
             'triggered': True,
@@ -552,14 +626,24 @@ def guardrail_2_neighborhood(abs_deltas: Any = None) -> dict[str, Any]:
 
 
 def guardrail_2_even_match(abs_deltas: Any = None, league_name: str | None = None) -> dict[str, Any]:
-    """1.35 均势熔断：``|Δ_胜| / |Δ_负| <= 1.35`` → 均势盘。
+    """均势熔断：**主客通道是不是本场三对里最紧的那一对**。
+
+    历史实现是 ``|Δ_胜|/|Δ_负| <= 1.35``——固定刻度。同一个 1.35 在「三向都很
+    接近」的场次上偏松，在「主客差很大」的场次上偏紧，判不出「这场均不均势」。
+
+    现在只用次序：把三向 |Δ| 的两两比值都归一成「大 / 小」（≥ 1）：
+
+        r(胜,平)  r(平,负)  r(胜,负)
+
+    判据是 ``r(胜,负) < min(r(胜,平), r(平,负))``——主客这一对**严格比另外两对
+    都紧**。这就是「均势盘」的定义，一个刻度都不用，而且对整体缩放/平移不敏感
+    （同一场所有 |Δ| 同乘 k 时三个比值全不变）。
+
+    三对比值全相等（三向 |Δ| 成等比，本场分不出哪一对更紧）时
+    ``status='undecidable'`` + 点名，不回落任何刻度。
 
     命中时**只**输出 ``fusion_flag = "EVEN_MATCH"``、比值与一句 ``draw_note``；
     绝不把 ``D`` 追加进任何方向集合，``direction`` 不变。
-
-    1.80 的联赛放宽分支不接电：``is_high_entropy_league`` 恒返回
-    ``(False, "unavailable")``，结果里如实给出
-    ``high_entropy_relax_applied=False`` 与 ``HIGH_ENTROPY_RELAX_REASON``。
     """
     result: dict[str, Any] = {
         'guardrail': 'EVEN_MATCH_FUSION',
@@ -567,48 +651,65 @@ def guardrail_2_even_match(abs_deltas: Any = None, league_name: str | None = Non
         'triggered': False,
         'fusion_flag': '',
         'home_away_abs_ratio': None,
-        'threshold': EVEN_MATCH_ABS_RATIO_THRESHOLD,
-        'threshold_used': EVEN_MATCH_ABS_RATIO_THRESHOLD,
-        'high_entropy_relax_applied': False,
-        'high_entropy_relax_reason': HIGH_ENTROPY_RELAX_REASON,
-        'high_entropy_league': False,
-        'high_entropy_league_source': LEAGUE_PRESSURE_SOURCE_UNAVAILABLE,
+        'pairwise_ratios': {},
+        'tightest_pair': '',
         'direction_modified': False,
         'draw_note': '',
         'missing': [],
         'invalid': [],
     }
-    high_entropy, high_entropy_source = is_high_entropy_league(league_name)
-    result['high_entropy_league'] = high_entropy
-    result['high_entropy_league_source'] = high_entropy_source
-    if high_entropy:
-        # 1.80 分支只在词表可靠时才会走到这里；当前不可能发生。
-        result['threshold_used'] = HIGH_ENTROPY_ABS_RATIO_THRESHOLD
-        result['high_entropy_relax_applied'] = True
-        result['high_entropy_relax_reason'] = 'applied'
-    try:
-        ratio = home_away_abs_ratio(abs_deltas)
-    except GuardrailInputError as exc:
-        result['reason'] = str(exc)
-        _, issue = _positive_channel_deltas(abs_deltas)
-        if issue:
-            _route(result, issue)
-        else:
-            result['invalid'].append({'field': 'abs_deltas', 'reason': str(exc)})
+    values, issue = _positive_channel_deltas(abs_deltas)
+    if issue:
+        result['reason'] = issue['reason']
+        _route(result, issue)
         return result
-    result.update({
-        'status': 'ok',
-        'home_away_abs_ratio': round(ratio, 6),
-        'threshold_used': result['threshold_used'],
-    })
-    if ratio <= result['threshold_used']:
+
+    home = values[HOME_CHANNEL_LABEL]
+    draw = values[DRAW_CHANNEL_LABEL]
+    away = values[AWAY_CHANNEL_LABEL]
+
+    def _norm(a: float, b: float) -> float:
+        """两个通道的比值，一律归一成「大 / 小」≥ 1。"""
+        return max(a, b) / min(a, b)
+
+    hd = _norm(home, draw)
+    da = _norm(draw, away)
+    ha = _norm(home, away)
+    ratios = {
+        f'{HOME_CHANNEL_LABEL}/{DRAW_CHANNEL_LABEL}': hd,
+        f'{DRAW_CHANNEL_LABEL}/{AWAY_CHANNEL_LABEL}': da,
+        f'{HOME_CHANNEL_LABEL}/{AWAY_CHANNEL_LABEL}': ha,
+    }
+    result['pairwise_ratios'] = {k: round(v, 6) for k, v in ratios.items()}
+    result['home_away_abs_ratio'] = round(ha, 6)
+
+    ordered = sorted(ratios.values())
+    if ordered[-1] - ordered[0] <= 1e-12:
+        result['status'] = STATUS_UNDECIDABLE
+        result['reason'] = (
+            '本场三向 |Δ| 两两比值全相等：三对一样紧，判不出「哪一对最紧」，均势不可判定'
+        )
+        result['missing'].append({'field': 'abs_deltas', 'reason': result['reason']})
+        return result
+
+    result['status'] = 'ok'
+    others_min = min(hd, da)
+    if ha < others_min:
+        result['tightest_pair'] = f'{HOME_CHANNEL_LABEL}/{AWAY_CHANNEL_LABEL}'
         result.update({
             'triggered': True,
             'fusion_flag': 'EVEN_MATCH',
             'draw_note': (
-                f'主客通道均差比值 {ratio:.4f} <= {result["threshold_used"]}，属均势盘'
+                f'主客通道均差比值 {ha:.4f} 严格小于另外两对（{hd:.4f}／{da:.4f}），'
+                '主客是本场最紧的一对，属均势盘'
             ),
         })
+    else:
+        tightest = min(ratios, key=lambda k: ratios[k])
+        result['tightest_pair'] = tightest
+        result['reason'] = (
+            f'本场最紧的一对是 {tightest}（{ratios[tightest]:.4f}），主客比值 {ha:.4f} 不是最紧'
+        )
     return result
 
 
@@ -620,27 +721,33 @@ def guardrail_3_inducing_trap(
     score_deltas: Any = None,
     heat_ranking: Any = None,
 ) -> dict[str, Any]:
-    """诱多蜜罐：某方向市热项 >= 4 席，且其中低赔常见比分 Δ > +0.50。
+    """诱多蜜罐：某方向在本场市热组里席位**超过等分份额**，且其常见比分 Δ 偏高。
 
     **判据是市热组，不是「市均赔率最低前 8」。** 用户 2026-12-06 的硬约束：
-    市均赔率低只说明庄家定价便宜，不等于钱压在它身上；拿「最便宜前 8 行」
-    数方向席位再判陷阱，正是被禁的那条写法（005 海伦芬 vs 坎布尔的 2-1
-    就是被它误判的）。所以席位来源改为调用方传入的 `hot_scores`——即
-    全仓唯一判据 `DeepSeekAnalyzer.split_hot_short(...)['hot']` 的比分集合
-    （`市均 − 竞彩 > 0`）。
+    市均赔率低只说明庄家定价便宜，不等于钱压在它身上。所以席位来源是调用方
+    传入的 `hot_scores`——全仓唯一判据 `split_hot_short(...)['hot']` 的比分集合。
 
-    `heat_ranking` 仍保留在签名里，但**只用于展示**（`seat_window_display`
-    回显给读者看「最便宜的那批是哪些」），**绝不再参与席位计数或陷阱判定**：
-    有 `heat_ranking` 而没有 `hot_scores` 时护栏不生效并报缺，不拿最便宜榜
-    顶替市热组。
+    `heat_ranking` 只用于展示（`seat_window_display`），**不参与任何判定**。
 
-    **「席位」的定义（写死，不允许二次解释）**：某方向的比分在市热组里出现的
-    个数。不是排名加和、不是赔率权重、也不是行数按方向加权。
+    ## 两处门槛都改成等分/分位，不再是「4 席」「+0.50」
 
-    ``胜其它 / 平其它 / 负其它`` 属于聚合桶，不算「常见比分」，不参与蜜罐判定。
+    * **席位门槛**：某个方向席位数超过本场市热总席位的 1/3（三向等分份额）。
+      这就是「散户热度明显集中在某一向」——固定 4 席在 9 项的场次上过严、
+      在 20 项的场次上过松，等分份额对项数不敏感。
+    * **Δ 门槛**：该方向命中比分的 Δ 必须严格高于**本场市热组全部有价 Δ 的
+      上四分位**（`UPPER_QUANTILE`）。固定 +0.50 在普遍压赔的场次上是垫底水平，
+      在普遍放水的场次上是全场最强。
 
     席位缺失（市热组为空 / 行里没有可解析的 ``score``）时护栏**不生效**并写入
-    ``missing``，**不按 0 席处理** —— 0 席会让护栏静默「通过」，看起来像查过。
+    ``missing``，**不按 0 席处理**。Δ 分布不足（有价项少于 3）时
+    ``status='undecidable'`` + 点名，不回落固定门槛。
+
+    ## 权重乘子也不再是常量
+
+    历史实现命中后给 `TRAP_WEIGHT_FACTOR = 0.20`。那不是判据而是**结论值**，
+    同样是「与场次无关的答案」。现在按本场折价深度折算：
+    `乘子 = 1 / (1 + Δ / σ_热)`，`σ_热` 是本场市热组 Δ 的离散度——压得越深、
+    相对本场越异常，乘子越小。σ_热 为 0 时不可标定。
     """
     result: dict[str, Any] = {
         'guardrail': 'INDUCING_TRAP',
@@ -649,10 +756,11 @@ def guardrail_3_inducing_trap(
         'flag': '',
         'seat_source': 'split_hot_short.hot',
         'seat_window_display': [],
-        'seat_threshold': HEAT_SEAT_THRESHOLD,
-        'delta_threshold': TRAP_DELTA_THRESHOLD,
-        'weight_factor': TRAP_WEIGHT_FACTOR,
+        'seat_share_threshold': None,
+        'delta_quantile': UPPER_QUANTILE,
+        'delta_threshold': None,
         'seats': {},
+        'seat_shares': {},
         'hot_directions': [],
         'trap_scores': [],
         'weight_multipliers': {},
@@ -660,7 +768,6 @@ def guardrail_3_inducing_trap(
         'missing': [],
         'invalid': [],
     }
-    # 展示用的「最便宜那批」：原样回显，但一个数都不参与下面的判定。
     if isinstance(heat_ranking, (list, tuple)):
         result['seat_window_display'] = [
             _cs_key(item.get('score') or item.get('name') or '')
@@ -698,18 +805,46 @@ def guardrail_3_inducing_trap(
         result['missing'].append({'field': 'hot_scores[].score', 'reason': reason})
         return result
 
-    hot = [direction for direction in DIRECTIONS if seats[direction] >= HEAT_SEAT_THRESHOLD]
-    result.update({'status': 'ok', 'seats': dict(seats), 'hot_directions': hot})
-
-    # 没有方向达到席位阈值时，逐比分 Δ 根本不参与判定，不必去解析它
-    # （否则会在 missing 里报一条与本次结论无关的缺项）。
+    # 等分份额：某方向席位超过 1/3 才算「集中」。份额是比例，与总席位无关。
+    share = 1.0 / len(DIRECTIONS)
+    seat_shares = {d: seats[d] / parsed_rows for d in DIRECTIONS}
+    hot = [d for d in DIRECTIONS if seat_shares[d] > share]
+    result.update({
+        'status': 'ok',
+        'seats': dict(seats),
+        'seat_shares': {d: round(seat_shares[d], 6) for d in DIRECTIONS},
+        'seat_share_threshold': round(share, 6),
+        'hot_directions': hot,
+    })
     if not hot:
         return result
+
     deltas, missing, invalid = _signed_deltas(score_deltas)
     result['missing'].extend(missing)
     result['invalid'].extend(invalid)
     if not deltas:
         result['reason'] = 'score_deltas 缺失：无法判定蜜罐 Δ'
+        result['status'] = 'skipped'
+        return result
+
+    # Δ 门槛：本场市热组全部有价 Δ 的上四分位。样本不足 → 不可标定。
+    hot_priced = [deltas[s] for d in DIRECTIONS for s in seat_scores[d] if s in deltas]
+    if len(hot_priced) < MIN_CALIBRATION_SAMPLES:
+        result['status'] = STATUS_UNDECIDABLE
+        result['reason'] = (
+            f'本场市热组有价 Δ 只有 {len(hot_priced)} 项（< {MIN_CALIBRATION_SAMPLES}）：'
+            'Δ 门槛不可标定，蜜罐不判定'
+        )
+        result['missing'].append({'field': 'score_deltas', 'reason': result['reason']})
+        return result
+    delta_threshold = _quantile(hot_priced, UPPER_QUANTILE)
+    sigma_hot = _pstdev(hot_priced)
+    result['delta_threshold'] = round(delta_threshold, 6)
+    if sigma_hot <= 0:
+        result['status'] = STATUS_UNDECIDABLE
+        result['reason'] = '本场市热组 Δ 离散度为 0：权重乘子不可标定，蜜罐不判定'
+        result['missing'].append({'field': 'score_deltas', 'reason': result['reason']})
+        result['hot_directions'] = []
         return result
 
     trap_scores: list[str] = []
@@ -720,17 +855,25 @@ def guardrail_3_inducing_trap(
             if _is_aggregate(score):
                 continue
             delta = deltas.get(score)
-            if delta is None or delta <= TRAP_DELTA_THRESHOLD:
+            if delta is None or delta <= delta_threshold:
                 continue
+            # 乘子按本场折算：Δ 相对本场市热组的离散度越大，乘子越小。
+            multiplier = round(1.0 / (1.0 + delta / sigma_hot), 6)
             trap_scores.append(score)
-            multipliers[score] = TRAP_WEIGHT_FACTOR
+            multipliers[score] = multiplier
             eligible[score] = False
             result.setdefault('trap_detail', []).append({
                 'score': score,
                 'direction': direction,
                 'delta': round(delta, 6),
                 'seats_in_direction': seats[direction],
-                'reason': f'Δ={delta:.4f} > +{TRAP_DELTA_THRESHOLD} 且该方向 {seats[direction]} 席热度',
+                'seat_share': round(seat_shares[direction], 6),
+                'multiplier': multiplier,
+                'reason': (
+                    f'Δ={delta:.4f} > 本场市热组上四分位 {delta_threshold:.4f}，'
+                    f'且该方向 {seats[direction]} 席（份额 {seat_shares[direction]:.2%}'
+                    f' > 等分 {share:.2%}）'
+                ),
             })
     if trap_scores:
         result.update({
@@ -749,16 +892,29 @@ def guardrail_3_inducing_trap(
 def guardrail_4_confidence_decay(
     primary_weight: Any = None,
     secondary_weight: Any = None,
-    multi_signal_conflict: bool = False,
+    multi_signal_conflict: Any = None,
+    gap_threshold: Any = None,
 ) -> dict[str, Any]:
-    """``ΔW = |W_Top1 − W_Top2|``，``ΔW < 5.0`` 或存在多向信号冲突 → 置信度降到 0.60。
+    """首/次权差是否小到**相对本场这一对权重的量级**不足以支撑一个首选。
 
-    **量纲**：引擎 ``_score_weight`` 的 ``total`` 是 0–1 尺度，规范的 ``5.0`` 是
-    百分点，所以判定前必须 ``delta_w_raw * 100``。直接拿 0–1 的原始值比 5.0
-    会恒真（实测有效 payload 全部命中），那样每一场都会被钉到 0.60。
+    历史实现是 ``ΔW < 5.0pp`` 且 ``or multi_signal_conflict``（布尔 hint），
+    命中就降到固定 0.60。三处都要改：
 
-    未命中降级时 ``system_confidence`` 返回 ``None``（调用方保留自己的置信度），
-    **不编一个基准值**。
+    * **5.0pp 是与场次无关的刻度**：同一对权重 (0.30, 0.251) 在权重整体 0.3 的
+      场次上是 16% 的相对差，在权重整体 0.9 的场次上只有 5.4% —— 固定 5pp 判不出
+      「这场首/次是不是真的分不开」。现在改成**无量纲相对差**
+      ``ΔW / max(W1, W2)``，作为连续读数 `relative_gap` 如实报出。
+    * **但「多小才算分不开」这一刀，本场没有分布可标**：一场只有一个权重对，
+      分不出本场的「显著」与「不显著」。所以门槛必须由调用方显式给
+      （`gap_threshold`）；没给 → `status='undecidable'` + 点名，**不回落 5pp
+      也不回落任何比例**。这与护栏 1 的 `tier_threshold` 同一条口径。
+    * **布尔 hint 删掉**：`multi_signal_conflict` 只接受**连续量**（冲突强度，
+      0~1 的多向票离散度）。传 True/False 视为非法输入，不当作判据。
+    * **0.60 也不返回**：降级后的置信度是「结论值」，不能与场次无关。现在返回
+      `system_confidence=None` + `decay_ratio`（本场相对差），由调用方按本场
+      折算；`decay_required=True` 只表示「该降级」。
+
+    权重缺失时 `system_confidence` 返回 `None`（调用方保留自己的置信度）。
     """
     result: dict[str, Any] = {
         'guardrail': 'CONFIDENCE_DECAY',
@@ -766,8 +922,11 @@ def guardrail_4_confidence_decay(
         'triggered': False,
         'delta_w_raw': None,
         'delta_w_pp': None,
-        'threshold_pp': CONFIDENCE_DELTA_W_THRESHOLD_PP,
-        'multi_signal_conflict': bool(multi_signal_conflict),
+        'relative_gap': None,
+        'relative_gap_threshold': None,
+        'conflict_intensity': None,
+        'decay_required': False,
+        'decay_ratio': None,
         'system_confidence': None,
         'direction_modified': False,
         'missing': [],
@@ -793,23 +952,79 @@ def guardrail_4_confidence_decay(
         result['reason'] = f'权重不得为负: primary={primary!r} secondary={secondary!r}'
         result['invalid'].append({'field': 'weight', 'reason': result['reason']})
         return result
-    raw = abs(primary - secondary)
-    pp = raw * 100.0
-    triggered = pp < CONFIDENCE_DELTA_W_THRESHOLD_PP or bool(multi_signal_conflict)
-    result.update({
-        'status': 'ok',
-        'triggered': triggered,
-        'delta_w_raw': round(raw, 6),
-        'delta_w_pp': round(pp, 6),
-    })
-    if triggered:
-        result['system_confidence'] = DECAYED_CONFIDENCE
-        if pp < CONFIDENCE_DELTA_W_THRESHOLD_PP:
+
+    # 冲突强度只接受连续量。bool / 数字字符串都不算，必须显式报非法。
+    conflict: float | None = None
+    if multi_signal_conflict is not None:
+        if isinstance(multi_signal_conflict, bool):
+            result['status'] = 'invalid'
             result['reason'] = (
-                f'ΔW={pp:.4f}pp < {CONFIDENCE_DELTA_W_THRESHOLD_PP}pp：首/次权差不足，置信度降级'
+                'multi_signal_conflict 收到布尔值：冲突强度必须是连续量'
+                '（多向票的离散度），布尔 hint 不作判据'
+            )
+            result['invalid'].append(
+                {'field': 'multi_signal_conflict', 'reason': result['reason']})
+            return result
+        conflict = _finite(multi_signal_conflict)
+        if conflict is None or conflict < 0 or conflict > 1:
+            result['status'] = 'invalid'
+            result['reason'] = (
+                f'multi_signal_conflict={multi_signal_conflict!r} 必须在 [0, 1] 内'
+            )
+            result['invalid'].append(
+                {'field': 'multi_signal_conflict', 'reason': result['reason']})
+            return result
+
+    raw = abs(primary - secondary)
+    scale = max(primary, secondary)
+    if scale <= 0:
+        result['status'] = STATUS_UNDECIDABLE
+        result['reason'] = '首/次权重都为 0：相对差的分母为 0，不可标定'
+        result['missing'].append({'field': 'weight', 'reason': result['reason']})
+        return result
+    relative_gap = raw / scale
+    result.update({
+        'delta_w_raw': round(raw, 6),
+        'delta_w_pp': round(raw * 100.0, 6),
+        'relative_gap': round(relative_gap, 6),
+        'conflict_intensity': None if conflict is None else round(conflict, 6),
+    })
+
+    limit = _finite(gap_threshold)
+    if limit is None:
+        result['status'] = STATUS_UNDECIDABLE
+        result['reason'] = (
+            f'首/次相对差={relative_gap:.4f} 已算出，但 gap_threshold 未给出：'
+            '一场只有一个权重对，本场没有分布可标定「多小才算分不开」，不按固定刻度判'
+        )
+        result['missing'].append({'field': 'gap_threshold', 'reason': result['reason']})
+        return result
+    if limit <= 0:
+        result['status'] = 'invalid'
+        result['reason'] = f'gap_threshold={limit!r} 必须为正'
+        result['invalid'].append({'field': 'gap_threshold', 'reason': result['reason']})
+        return result
+
+    result['status'] = 'ok'
+    result['relative_gap_threshold'] = round(limit, 6)
+    weight_short = relative_gap < limit
+    conflict_hit = conflict is not None and conflict >= limit
+    triggered = weight_short or conflict_hit
+    result['triggered'] = triggered
+    if triggered:
+        result['decay_required'] = True
+        # 降级幅度只报「折扣比」，不报绝对置信度（那是与场次无关的结论值）。
+        result['decay_ratio'] = round(
+            min(relative_gap / limit, 1.0) * (1.0 - conflict if conflict else 1.0), 6)
+        if weight_short:
+            result['reason'] = (
+                f'首/次权相对差 {relative_gap:.4f} < 门槛 {limit:.4f}'
+                '（调用方给的本场门槛）：两个候选的强度不足以分主次，置信度按本场折算'
             )
         else:
-            result['reason'] = '多向信号冲突：置信度降级'
+            result['reason'] = (
+                f'多向冲突强度 {conflict:.4f} ≥ {limit:.4f}：置信度按本场折算'
+            )
     return result
 
 
@@ -879,25 +1094,41 @@ def stage2_true_protection(
     direction: str | None = None,
     league_name: str | None = None,
 ) -> dict[str, Any]:
-    """阶段 2：核心低赔/零封比分 Δ < −0.50 → 乘子 ``2.50 + w_league_pressure``。
+    """零封/低赔比分的折价保护：**比分集合与门槛都由本场给出**。
 
-    ``w_league_pressure`` 没有系统内来源，``resolve_league_pressure`` 恒给出
-    ``(0.0, "unavailable")``；结果里必须带 ``league_pressure_source``，
-    让调用方看得见这是缺省值而不是真算出来的 0。
+    ## 两份写死的东西都删了
 
-    五个核心比分跨三个方向（1-0/2-0 主胜、0-1/0-2 客胜、1-1 平局）。乘子本身
-    与方向无关，但本模块只把**与锁定方向一致**的比分放进 ``protection_candidates``；
-    跨方向的命中单独列在 ``protection_rejected``（原因 ``direction_mismatch``），
-    信息不丢，但绝不会拼出一个跨方向的候选池。
+    * 比分集合：历史是 `PROTECTION_CORE_SCORES = ('1-0','2-0','0-1','0-2','1-1')`
+      —— 五个与场次无关的固定比分。现在改成**结构筛选**，条件是「零封或低平」：
+
+          总进球 ≤ 2 且（任一方 0 球 或 两方相等）
+
+      覆盖 `0-0 / 1-0 / 2-0 / 0-1 / 0-2 / 1-1`——正是「零封」与「1-1 型低平」
+      这两类格，不含 `2-1`、`2-2` 这类非零封的多球格。这是概念本身，
+      不是一份挑选过的清单：任何一场都按自己的比分表筛。
+    * 触发门槛：历史是 `-0.50`。现在取**本场全部有价 Δ 的下四分位**——即
+      「折价比本场绝大多数比分都深」的那一档。样本不足时 `status='undecidable'`
+      + 点名，不回落 −0.50。
+
+    ## 乘子也不再是常量
+
+    历史是 `2.50 + w_league_pressure`，而 `w_league_pressure` 恒为 0（没有数据
+    源），于是乘子恒为 2.50 —— 一个与场次无关的结论值。现在按本场折算：
+
+        multiplier = 1 / (1 + |Δ| / σ_Δ)   σ_Δ = 本场全部有价 Δ 的离散度
+
+    折价越深（相对本场越异常），乘子越小。σ_Δ 为 0 时不可标定。
+
+    结果里保留 `league_pressure_source`，让调用方看得见联赛压力没有数据源；
+    它不再参与乘子计算（原来「+0」是隐式默认，现在改成如实报「未接入」）。
     """
     result: dict[str, Any] = {
         'stage': 'TRUE_PROTECTION',
         'status': 'skipped',
-        'base_multiplier': PROTECTION_MULTIPLIER_BASE,
-        'w_league_pressure': 0.0,
         'league_pressure_source': LEAGUE_PRESSURE_SOURCE_UNAVAILABLE,
-        'protection_multiplier': PROTECTION_MULTIPLIER_BASE,
-        'delta_threshold': PROTECTION_DELTA_THRESHOLD,
+        'delta_quantile': LOWER_QUANTILE,
+        'delta_threshold': None,
+        'core_rule': '总进球 ≤ 2 且（任一方 0 球 或 两方相等）——零封与低平格',
         'protection_candidates': [],
         'protection_rejected': [],
         'multipliers': {},
@@ -910,32 +1141,48 @@ def stage2_true_protection(
     if not deltas:
         result['reason'] = 'score_deltas 缺失：TRUE PROTECTION 不生效'
         return result
-    weight, source = resolve_league_pressure(league_name)
-    multiplier = PROTECTION_MULTIPLIER_BASE + weight
-    result.update({
-        'status': 'ok',
-        'w_league_pressure': weight,
-        'league_pressure_source': source,
-        'protection_multiplier': round(multiplier, 6),
-    })
+
+    priced = [v for v in deltas.values() if v is not None]
+    if len(priced) < MIN_CALIBRATION_SAMPLES:
+        result['status'] = STATUS_UNDECIDABLE
+        result['reason'] = (
+            f'本场有价 Δ 只有 {len(priced)} 项（< {MIN_CALIBRATION_SAMPLES}）：'
+            '折价门槛不可标定，保护不生效'
+        )
+        result['missing'].append({'field': 'score_deltas', 'reason': result['reason']})
+        return result
+    sigma = _pstdev(priced)
+    threshold = _quantile(priced, LOWER_QUANTILE)
+    result['delta_threshold'] = round(threshold, 6)
+    if sigma <= 0:
+        result['status'] = STATUS_UNDECIDABLE
+        result['reason'] = '本场有价 Δ 离散度为 0：乘子不可标定，保护不生效'
+        result['missing'].append({'field': 'score_deltas', 'reason': result['reason']})
+        return result
+    result['status'] = 'ok'
+
     locked = str(direction or '')
-    for score in PROTECTION_CORE_SCORES:
-        delta = deltas.get(score)
-        if delta is None:
-            result['missing'].append({
-                'field': f'score_deltas.{score}',
-                'reason': '核心保护比分缺 Δ，不按 0 处理',
-            })
+    for score, delta in sorted(deltas.items()):
+        parsed = _parse_score(score)
+        if parsed is None:
             continue
-        if delta >= PROTECTION_DELTA_THRESHOLD:
+        # 结构性筛选：零封（任一方 0 球）或低平（两方相等），且总进球 ≤ 2。
+        # 不再读任何比分清单。
+        home_goals, away_goals = parsed
+        if home_goals + away_goals > 2:
             continue
+        if home_goals != 0 and away_goals != 0 and home_goals != away_goals:
+            continue
+        if delta >= threshold:
+            continue
+        multiplier = round(1.0 / (1.0 + abs(delta) / sigma), 6)
         bucket = _score_bucket(score)
         aligned = bool(locked) and BUCKET_OF_DIRECTION.get(locked, '') == bucket
-        result['multipliers'][score] = round(multiplier, 6)
+        result['multipliers'][score] = multiplier
         entry = {
             'score': score,
             'delta': round(delta, 6),
-            'multiplier': round(multiplier, 6),
+            'multiplier': multiplier,
             'bucket': bucket,
             'direction_aligned': aligned,
         }
@@ -944,15 +1191,27 @@ def stage2_true_protection(
         else:
             entry['reason'] = 'direction_mismatch'
             result['protection_rejected'].append(entry)
+    if not result['protection_candidates'] and not result['protection_rejected']:
+        result['reason'] = (
+            f'本场没有「总进球 ≤ 1 且 Δ < 下四分位 {threshold:.4f}」的比分：保护未命中'
+        )
     return result
 
 
 def overkill_protocol(score_deltas: Any = None, direction: str | None = None) -> dict[str, Any]:
-    """Overkill Protocol：胜其它/负其它 Δ >= +20.0 的尾部风险保护。
+    """聚合桶（``X其它``）的尾部风险保护：门槛由本场 Δ 分布给出。
 
-    只在**该比分方向与已锁定 direction 一致**时激活候选池；
-    方向不一致时只记录（``overkill_rejected``，原因 ``direction_mismatch``），
-    绝不逆转 ``direction``。
+    历史实现固定 ``OVERKILL_SCORES = ('胜其它','胜其他','负其它','负其他')`` 与
+    ``>= +20.0``。两份都是写死的：
+
+    * 比分集合改成从 `AGGREGATE_BUCKETS`（已有的聚合桶定义）派生——
+      **只取胜负两侧**（平其它不进尾部保护，它是平局分流那一臂的事），
+      不再维护第二份清单；
+    * 门槛改成本场全部有价 Δ 的**上四分位**：聚合桶的折价比本场绝大多数
+      比分都深才算尾部异常。样本不足 → `status='undecidable'` + 点名。
+
+    只在**该比分方向与已锁定 direction 一致**时激活候选池；方向不一致时只记录
+    （``overkill_rejected``，原因 ``direction_mismatch``），绝不逆转 ``direction``。
     """
     result: dict[str, Any] = {
         'protocol': 'OVERKILL',
@@ -960,7 +1219,9 @@ def overkill_protocol(score_deltas: Any = None, direction: str | None = None) ->
         'overkill_activated': False,
         'overkill_candidates': [],
         'overkill_rejected': [],
-        'delta_threshold': OVERKILL_DELTA_THRESHOLD,
+        'delta_quantile': UPPER_QUANTILE,
+        'delta_threshold': None,
+        'score_source': 'AGGREGATE_BUCKETS(胜负两侧)',
         'missing': [],
         'invalid': [],
     }
@@ -970,13 +1231,29 @@ def overkill_protocol(score_deltas: Any = None, direction: str | None = None) ->
     if not deltas:
         result['reason'] = 'score_deltas 缺失：Overkill 不生效'
         return result
-    locked = str(direction or '')
+
+    priced = [v for v in deltas.values() if v is not None]
+    if len(priced) < MIN_CALIBRATION_SAMPLES:
+        result['status'] = STATUS_UNDECIDABLE
+        result['reason'] = (
+            f'本场有价 Δ 只有 {len(priced)} 项（< {MIN_CALIBRATION_SAMPLES}）：'
+            '尾部门槛不可标定，Overkill 不判定'
+        )
+        result['missing'].append({'field': 'score_deltas', 'reason': result['reason']})
+        return result
+    threshold = _quantile(priced, UPPER_QUANTILE)
+    result['delta_threshold'] = round(threshold, 6)
     result['status'] = 'ok'
-    for score in OVERKILL_SCORES:
+
+    # 聚合桶从已有定义派生，只取胜负两侧（平其它归平局分流，不是尾部风险）。
+    tail_scores = [score for score, bucket in AGGREGATE_BUCKETS.items()
+                   if bucket in ('home', 'away')]
+    locked = str(direction or '')
+    for score in tail_scores:
         delta = deltas.get(score)
         if delta is None:
             continue
-        if delta < OVERKILL_DELTA_THRESHOLD:
+        if delta <= threshold:
             continue
         bucket = _score_bucket(score)
         aligned = bool(locked) and BUCKET_OF_DIRECTION.get(locked, '') == bucket
@@ -1126,7 +1403,9 @@ def evaluate_market_guardrails(payload: Any = None) -> dict[str, Any]:
     ``heat_ranking``      市均最便宜的榜（**只回显展示**，不参与席位与陷阱判定）
     ``primary_weight``    Step6 首选的 ``total``（0–1 尺度）
     ``secondary_weight``  Step6 次选的 ``total``（0–1 尺度）
-    ``multi_signal_conflict`` 多向信号是否冲突（bool）
+    ``multi_signal_conflict`` 多向票的冲突**强度**（0~1 连续量；bool 会被判非法）
+    ``tier_threshold``    护栏 1 的本场档位门槛（必填；缺 → 不可判定）
+    ``gap_threshold``     护栏 4 的相对差门槛（必填；缺 → 不可判定）
     ``league_name``       联赛名（自由文本，仅用于如实报「不可用」）
 
     返回结果里 ``direction`` 只可能被护栏 1 改写（宪法级否决），
@@ -1147,9 +1426,8 @@ def evaluate_market_guardrails(payload: Any = None) -> dict[str, Any]:
         'self_check': {'ok': True, 'violations': [], 'checked_notes': 0},
         'risk_flags': [],
         'risk_notes': [],
-        'high_entropy_relax_applied': False,
-        'high_entropy_relax_reason': HIGH_ENTROPY_RELAX_REASON,
         'league_pressure_source': LEAGUE_PRESSURE_SOURCE_UNAVAILABLE,
+        'undecidable_guardrails': [],
         'overkill_activated': False,
         'overkill_candidates': [],
         'overkill_rejected': [],
@@ -1168,7 +1446,8 @@ def evaluate_market_guardrails(payload: Any = None) -> dict[str, Any]:
     direction_in = str(data.get('direction') or '')
     result['direction_before'] = direction_in
 
-    macro = guardrail_1_macro_dominance(data.get('tier_diff'))
+    macro = guardrail_1_macro_dominance(
+        data.get('tier_diff'), data.get('tier_threshold'))
     neighborhood = guardrail_2_neighborhood(data.get('abs_deltas'))
     even_match = guardrail_2_even_match(data.get('abs_deltas'), data.get('league_name'))
     trap = guardrail_3_inducing_trap(
@@ -1178,7 +1457,8 @@ def evaluate_market_guardrails(payload: Any = None) -> dict[str, Any]:
     decay = guardrail_4_confidence_decay(
         data.get('primary_weight'),
         data.get('secondary_weight'),
-        bool(data.get('multi_signal_conflict')),
+        data.get('multi_signal_conflict'),
+        data.get('gap_threshold'),
     )
 
     direction = direction_in
@@ -1239,6 +1519,23 @@ def evaluate_market_guardrails(payload: Any = None) -> dict[str, Any]:
         result['risk_flags'].append('LOW_CONFIDENCE')
     if result['overkill_activated']:
         result['risk_flags'].append('OVERKILL_TAIL_PROTECTION')
+
+    # 不可判定的护栏单独列出来：它们是「给了输入但本场标不出门槛」，
+    # 与 missing（没给输入）必须分开报，否则读者会把「未标定」当成「没接」。
+    for name, block in (
+        ('guardrail_1_macro_dominance', macro),
+        ('guardrail_2_neighborhood', neighborhood),
+        ('guardrail_2_even_match', even_match),
+        ('guardrail_3_inducing_trap', trap),
+        ('guardrail_4_confidence_decay', decay),
+        ('stage1_min_abs_diff_lock', stage1),
+        ('stage2_true_protection', stage2),
+        ('overkill_protocol', overkill),
+    ):
+        if block.get('status') == STATUS_UNDECIDABLE:
+            result['undecidable_guardrails'].append({
+                'guardrail': name, 'reason': block.get('reason', ''),
+            })
 
     for block in (macro, neighborhood, even_match, trap, decay, stage1, stage2, overkill):
         for entry in block.get('missing') or []:
