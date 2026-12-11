@@ -37,9 +37,11 @@ TEAM_MAP_PATH = ROOT / 'knowledge_base' / 'team_name_map.json'
 #: 只在**抬头行**放行，正文其它位置出现仍判红。
 TITLE_SEPARATOR = 'vs'
 
-#: 产品名/段标识：改它会重命名一个跨模块契约（`JUDGMENT_SHELL_MARKER`、
-#: `REQUIRED_TG_SECTIONS`、段落折叠与体检），因此按「商标名同队名」处理。
-PRODUCT_NAMES = frozenset({'DeepSeek'})
+#: 产品名/段标识：历史白名单里只放过 `DeepSeek`，因为段标题曾写作
+#: `🧠【DeepSeek 数据分析研判报告】`。2026-12-12 起段标题已按「报告面除队名外
+#: 全中文」改成 `🧠【数据分析研判报告】`（`JUDGMENT_SHELL_MARKER` 同步改），
+#: 所以白名单**清空**：报告面上再出现任何拉丁令牌（含品牌名）都要判红。
+PRODUCT_NAMES: frozenset[str] = frozenset()
 
 #: 抬头形态：`[周五006] 队名 vs 队名 2026-12-11 03:00`。
 _TITLE_RE = re.compile(r'^\[周[一二三四五六日天]\s*\d{3}\].+?\svs\s.+?\s\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}\s*$')

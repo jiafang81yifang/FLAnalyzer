@@ -48,7 +48,7 @@ MATCH = '海登海姆 vs 纽伦堡'
 
 MODEL_BODY = (
     '📌 模型表现自动分析报告\n'
-    '🧠【DeepSeek 数据分析研判报告】\n'
+    '🧠【数据分析研判报告】\n'
     '方向锁判定报告 台账01｜三者作用｜缺失判定｜命中率改进\n'
     '市短市热对照 台账01｜数据：已核｜策略：无\n'
     '①比分 2-1 ②比分 1-0\n'
@@ -258,7 +258,7 @@ def test_strip_judgment_tg_suppressed_sections_keeps_everything_else() -> None:
     """没有关闭引擎章节时，正文必须逐字不变（包括 `\\x0c` 分页符）。"""
     text = (
         '📌 [周五002] 海登海姆 vs 纽伦堡\n'
-        '🧠【DeepSeek 数据分析研判报告】\n'
+        '🧠【数据分析研判报告】\n'
         '  方向 胜｜①2-1 ②1-0\n'
         '【一、31 项比分矩阵】\n'
         '1-0 6.50'
@@ -379,20 +379,24 @@ def test_english_markers_survive_in_the_delivered_report(
 
     **`pp` 这一条随市热矩阵一起下线**（用户 2026-12-06 整段关闭
     `🔥【市热矩阵｜Δ=市均%−理论%>0】`）：全仓唯一印 `pp` 的地方就是那一段的
-    `Δ(pp)` 列头，31 表的同类列头写的是 `Δ对理论`（不带 `pp`）。报告里不再有
+    差值列头，31 表的同类列头原写 `Δ对理论`（不带 `pp`）。报告里不再有
     `pp` 不是「单位被删了」，而是那一段整段没有了——所以这里改判 `pp` 不出现在
-    **正文**里，同时直调渲染器确认它的单位仍在（渲染器本体保留给引擎侧与口径
-    测试，不是把单位一起删了）。
+    **正文**里。
+
+    2026-12-12 起差值列再中文化一步（用户硬约束：报告面除队名外不得出现英文
+    单词、英文缩写或非中文符号）：`Δ对理论` → `对理论差`，读数一字未改。
+    `Δ` 这个希腊字母本身也归入「非中文符号」，报告面不再印它。
 
     断言仍然分层，没有放宽：
-      * 单位符号 `Δ` 必须在（删了就是毁数据）；
+      * 差值列的**中文列名**必须在（列被删了读者就看不懂）；
       * 中文来源缩写必须在（这是用户要求的那一层：31 表来源列只印「澳比 /
         竞比」，长名与 `desktop_cs` 留在 `SOURCE_LABELS` / 日志里）；
       * 英文令牌一个都不许出现在正文里（不是「只许在括号里」）。
     """
     _payloads, texts = _emit(monkeypatch, tmp_path, _record())
     body = _text(texts)
-    assert 'Δ' in body, 'Δ 列被删了'
+    assert '对理论差' in body, '差值列被删了'
+    assert 'Δ' not in body, f'报告面不该再出现希腊字母 Δ：{body[:800]}'
     assert 'pp' not in body, f'市热矩阵已整段关闭，正文不该还有 pp 单位：{body[:800]}'
     assert '澳比' in body, f'31 表的来源缩写不见了：{body[:800]}'
     # 来源的长名与英文标识都不再上表；长名这一层仍在常量里（不是删掉）。
@@ -400,11 +404,15 @@ def test_english_markers_survive_in_the_delivered_report(
     assert bare_token_present(body, 'desktop_cs') is False, (
         f'desktop_cs 作为裸文本出现在正文里：{body[:800]}'
     )
-    # `pp` 单位仍在渲染器里（不是被删掉，只是那一段不再进报告）。
+    # 差值列的读数仍在渲染器里（列名中文，值仍是带符号差值）。
     hot_matrix = '\n'.join(DA.format_mkt_hot_wdl_matrix_tg_lines(
         {'pos_rows': [{'score': '1-0', 'market': 60.0, 'theory': 55.0}]},
     ))
-    assert 'Δ(pp)' in hot_matrix, hot_matrix
+    assert '对理论差' in hot_matrix, hot_matrix
+    # 列头与表体都不再印希腊字母；段标题（`🔥【市热矩阵｜…】`）是**段名契约**，
+    # 这一段已按用户要求整段关闭、不再进报告，段名一个字不改。
+    grid_lines = [ln for ln in hot_matrix.splitlines() if ln.startswith('|')]
+    assert grid_lines and all('Δ' not in ln for ln in grid_lines), grid_lines
 
 
 def test_the_gap_banner_survives_without_the_six_market_sanitizer(

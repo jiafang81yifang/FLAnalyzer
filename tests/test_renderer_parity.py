@@ -211,8 +211,8 @@ def _market_minus_theory_extract(text: str) -> dict[str, float]:
             out[row.group(1)] = float(row.group(6))
             continue
         cells = _grid_cells(line)
-        if cells and 'Δ(pp)' not in line and cells[3] not in ('', '—'):
-            # 市热矩阵的网格行：比分 / 市均占比 / 理论占比 / Δ(pp)。
+        if cells and '对理论差' not in line and cells[3] not in ('', '—'):
+            # 市热矩阵的网格行：比分 / 市均占比 / 理论占比 / 对理论差。
             out[cells[0]] = float(cells[3])
     return out
 

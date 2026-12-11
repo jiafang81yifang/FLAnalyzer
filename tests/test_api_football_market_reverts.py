@@ -158,9 +158,13 @@ def test_short_label_regression_makes_the_source_guard_red(monkeypatch) -> None:
 
 
 def test_dropping_the_short_label_widens_the_table(monkeypatch) -> None:
-    """短名被删（退回 8 字长名）→ 整张 31 表变宽，正例的宽度守卫必红。
+    """短名被删（退回长名）→ 整张 31 表变宽，正例的宽度守卫必红。
 
-    短名的目的就是不让补充源把表撑宽：`外比` 宽度 4、`API-Football 市场` 宽度 17。
+    短名的目的就是不让补充源把表撑宽：`外比` 宽度 4，长名层是完整中文名。
+    这里把长名换成一个**比表内其它来源都长**的探针串（`接口足球源比分均`），
+    因为 2026-12-12 中文化之后 `接口足球源`（10 列）比竞彩那格的
+    `竞彩官方比分`（12 列）还窄，用它做长名测不出「表被撑宽」——
+    那会让这条守卫变成假绿。探针串只存在于这条用例里，不进生产口径。
     """
     jc = {option: 8.0 for option in pipe.JCZQ_ALL_OPTIONS}
     market = {option: 6.5 for option in pipe.JCZQ_ALL_OPTIONS[20:25]}
@@ -168,6 +172,9 @@ def test_dropping_the_short_label_widens_the_table(monkeypatch) -> None:
 
     def _width_with(short_in_table):
         monkeypatch.setattr(pipe, 'SOURCE_SHORT_IN_TABLE', short_in_table)
+        if not short_in_table:
+            # 长名层探针：比表内任何来源标签都长，才测得出「短名被删 → 表变宽」。
+            monkeypatch.setitem(pipe.SOURCE_LABELS, 'api_football', '接口足球源比分均表')
         pack = DA.build_theo_mkt_31_pack(
             [], jc_score_odds=jc, extra_market_odds=market,
             market_provenance=provenance, lam_home=1.5, lam_away=1.1,

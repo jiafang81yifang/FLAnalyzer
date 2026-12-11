@@ -389,7 +389,7 @@ def _delivered_messages(
         goal_table_tg_lines=pages,
         mkt_over_theo_tg_lines=["📉【市热超理论专表】", "  条数: 22"],
         heat_tg_lines=["🔥【市热对照】", "  市热 6 项｜市短 19 项"],
-        desc_lines=["DeepSeek 数据分析研判报告", "  正文一段。"],
+        desc_lines=["数据分析研判报告", "  正文一段。"],
     )
     html = pipe.DeepSeekAnalyzer.format_matrix_dual_prejudge_html("\n\n".join(sections))
 
@@ -1294,7 +1294,7 @@ def test_three_pages_stay_separate_messages_among_the_other_sections() -> None:
         mkt_over_theo_tg_lines=['📉【市热超理论专表】', '  条数: 22'],
         six_market_fact_tg_lines=['🔎【六盘口事实板】', '  亚盘让球 无数据'],
         heat_tg_lines=['HEATMARK'],
-        desc_lines=['DeepSeek 数据分析研判报告', '正文'],
+        desc_lines=['数据分析研判报告', '正文'],
     )
     report = "\n\n".join(sections)
     chunks = pipe.split_tg_html_preserving_pre(report, 4000)
@@ -1308,11 +1308,11 @@ def test_three_pages_stay_separate_messages_among_the_other_sections() -> None:
     assert len(page1) == 1 and len(page2) == 1 and len(page3) == 1
     # 第 2 页那条里不许混进别的段，也不许混进第 1/3 页。
     for marker in ('市均前15·进球赔率矩阵', '六盘口事实板', 'HEATMARK',
-                   'DeepSeek 数据分析研判报告', PAGE1_TITLE, PAGE3_TITLE):
+                   '数据分析研判报告', PAGE1_TITLE, PAGE3_TITLE):
         assert marker not in page2[0], f'第 2 页与 {marker} 挤在同一条'
     # 第 3 页那条同样不许吞掉别的段或前两页。
     for marker in ('市均前15·进球赔率矩阵', '六盘口事实板', 'HEATMARK',
-                   'DeepSeek 数据分析研判报告', PAGE1_TITLE, PAGE2_TITLE):
+                   '数据分析研判报告', PAGE1_TITLE, PAGE2_TITLE):
         assert marker not in page3[0], f'第 3 页与 {marker} 挤在同一条'
     # 第 1 页那条不许吞掉后两页或别的段。
     for marker in (PAGE2_TITLE, PAGE3_TITLE, '六盘口事实板', 'HEATMARK'):
@@ -1499,3 +1499,52 @@ def test_all_31_scores_survive_the_relayout() -> None:
         f"有值的比分被排版丢了：{sorted(expected - rendered)}；"
         f"多出来的：{sorted(rendered - expected)}"
     )
+
+
+# ============================================ D9 页内再拆：标题要能分辨，正文不重复
+def _wide_data(scores_per_cell: int = 8) -> dict[str, dict[str, str]]:
+    """每格塞 `scores_per_cell` 个比分（真实澳客一档多比分的形状），行很宽。
+
+    行一宽，一页就装不下 9 行，`_page_messages` 必须按行再拆成多条——
+    这正是 2026-12-11 实机「六页里第 3、4 页逐字相同」的触发路径。
+    """
+    many = "/".join(["2-1"] * scores_per_cell)
+    odds = "/".join(["9.75"] * scores_per_cell)
+    return {
+        key: {col: ("1" if key == "avg" else many if key.endswith("_score") else odds)
+              for col in tgt.COLS}
+        for key in tgt.DATA_KEYS
+    }
+
+
+def test_split_parts_carry_distinct_part_numbers() -> None:
+    """一页被拆成多条时，每条标题带 `·k/n`，不会顶着同一个页标题发两遍。"""
+    data = _wide_data()
+    messages = tgt.build_goal_table_section(
+        data, compact=True, use_html_pre=False, source_note="出处" * 1800,
+    )
+    assert len(messages) > 3, [m.splitlines()[0] for m in messages]
+    heads = [m.splitlines()[0] for m in messages]
+    assert len(set(heads)) == len(heads), f"有两条消息标题相同：{heads}"
+    page1_heads = [h for h in heads if "0球~2球（1/3）" in h]
+    assert len(page1_heads) >= 2
+    for index, head in enumerate(page1_heads, 1):
+        assert head.endswith(f"·{index}/{len(page1_heads)}"), head
+
+
+def test_no_two_messages_are_byte_identical() -> None:
+    """整组消息里任何两条的正文都不得逐字相同（同一页发两遍就是重复页）。"""
+    data = _wide_data()
+    messages = tgt.build_goal_table_section(
+        data, compact=True, use_html_pre=False, source_note="出处" * 1800,
+    )
+    bodies = [m.split("\n", 1)[1] if "\n" in m else "" for m in messages]
+    assert len(set(bodies)) == len(bodies), "出现了逐字相同的两条消息"
+
+
+def test_normal_data_still_yields_exactly_three_pages() -> None:
+    """没超长的正常数据仍是恰好三页，且标题不带 `·k/n` 后缀。"""
+    messages = tgt.build_goal_table_messages_text(SAMPLE)
+    assert len(messages) == 3, [m.splitlines()[0] for m in messages]
+    for message in messages:
+        assert "·" not in message.splitlines()[0], message.splitlines()[0]

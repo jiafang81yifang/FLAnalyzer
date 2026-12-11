@@ -60,7 +60,7 @@ def _prompt(monkeypatch) -> tuple[str, str]:
 
     def fake_completion(messages, **_kwargs):
         captured.extend(messages)
-        return 'DeepSeek 数据分析研判报告\n正文 2-1'
+        return '数据分析研判报告\n正文 2-1'
 
     monkeypatch.setattr(bd, 'deepseek_chat_completion', fake_completion)
     DSA.analyze_match_judgment({'home': '主队', 'away': '客队'})

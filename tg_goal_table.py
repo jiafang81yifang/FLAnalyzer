@@ -729,6 +729,17 @@ def render_page_block(body: str, use_html_pre: bool) -> str:
     return body
 
 
+def _part_title(title_line: str, part_no: int, parts: int) -> str:
+    """页内再拆时的分条标题：`…（1/3）` -> `…（1/3·1/2）`。
+
+    没有这一层，一页被拆成几条就都是同一个页标题（实测：`0球~2球（1/3）`
+    连着两条），读者与 `[n/m]` 页码对不上；同一页的两条正文还可能逐字相同。
+    """
+    if parts <= 1:
+        return title_line
+    return f"{title_line}·{part_no}/{parts}"
+
+
 def _page_messages(
     page_rows: list[str],
     title_line: str,
@@ -739,29 +750,61 @@ def _page_messages(
     """一页 -> 1..n 条消息：页内仍超长时才按行兜底，每块重挂本页表头与页标题。
 
     ``note_lines``（出处行 / 缺项说明）**只挂在本页第一条**：一页被拆成多条时
-    它们也不会跟着复制，全仓同一信息仍然只出现一次。
+    它们也不会跟着复制，全仓同一信息仍然只出现一次。分条标题带 `·k/n` 后缀，
+    所以同一页的两条**不会**顶着同一个页标题。
+
+    两条硬约束（2026-12-11 实机：六页里第 3、4 页逐字相同）：
+
+      * **正文不得重复**：同一页拆出来的各条正文两两不同；逐字相同的分条只留
+        一条（它的信息已在前一条里，再发一遍就是纯重复）。
+      * **预算按条算**：``note_lines`` 只占第 1 条的抬头预算，后面各条只留页标题
+        ——按「最坏情况」给每条都扣掉说明行，会把一条本可装下的页切成许多条。
     """
     header, rows = page_rows[0], page_rows[1:]
 
-    def heads(first: bool) -> list[str]:
-        lines = [title_line, *note_lines] if first else [title_line]
+    def heads(first: bool, part_no: int = 0, parts: int = 0) -> list[str]:
+        title = _part_title(title_line, part_no, parts) if parts > 1 else title_line
+        lines = [title, *note_lines] if first else [title]
         return [html.escape(line) if use_html_pre else line for line in lines]
 
     def rendered(chunk_text: str) -> str:
         return render_page_block(chunk_text, use_html_pre)
 
-    max_head_len = max(
-        len("\n".join(heads(first=True))), len("\n".join(heads(first=False)))
-    )
-    inner_limit = limit - (max_head_len + 1)
-    if inner_limit <= 0:
+    first_head_len = len("\n".join(heads(first=True)))
+    later_head_len = len("\n".join(heads(first=False)))
+
+    first_limit = limit - (first_head_len + 1)
+    if first_limit <= 0:
         raise GoalTableTooLongError(
-            f"0球~7+ 表页标题 {max_head_len} 字符，已占满 {limit} 上限，无法容纳表体"
+            f"0球~7+ 表页标题 {first_head_len} 字符，已占满 {limit} 上限，无法容纳表体"
         )
+    later_limit = limit - (later_head_len + 1)
+    if later_limit <= 0:
+        raise GoalTableTooLongError(
+            f"0球~7+ 表页标题 {later_head_len} 字符，已占满 {limit} 上限，无法容纳表体"
+        )
+
+    chunks: list[list[str]] = []
+    remaining = list(rows)
+    while remaining:
+        budget = first_limit if not chunks else later_limit
+        taken = _chunk_rows(header, remaining, budget, rendered)[0]
+        chunks.append(taken)
+        remaining = remaining[len(taken):]
+
+    bodies: list[str] = []
+    for chunk in chunks:
+        body = rendered("\n".join([header, *chunk]))
+        if body in bodies:
+            # 逐字相同的分条不重复发：同一页同一串读数发两遍是纯重复。
+            continue
+        bodies.append(body)
+
+    total_parts = len(bodies)
     out: list[str] = []
-    for index, chunk in enumerate(_chunk_rows(header, rows, inner_limit, rendered)):
-        table = rendered("\n".join([header, *chunk]))
-        out.append("\n".join([*heads(first=index == 0), table]))
+    for index, body in enumerate(bodies):
+        out.append("\n".join([*heads(first=index == 0, part_no=index + 1,
+                                     parts=total_parts), body]))
     return out
 
 
@@ -778,6 +821,10 @@ def _all_page_messages(
     每页先出自己的页码标题（`1/3`、`2/3`、`3/3`）；``notes`` 只随第 1 页走，
     所以「出处行/缺项说明/球均赔公式」全仓只出现一次，由这一处保证，两条出口
     不可能各写一份而漂移。
+
+    出口自检（2026-12-11 实机：同一页发了两次、页标题一模一样）：任何两条
+    消息的正文不得逐字相同，页标题也不得重复。违反就抛
+    ``GoalTableTooLongError``——宁可报错，也不发出一份带重复页的报告。
     """
     limit = int(max_len or TELEGRAM_TEXT_LIMIT)
     pages = build_goal_table_pages_lines(data, compact=compact)
@@ -793,6 +840,22 @@ def _all_page_messages(
                 use_html_pre,
             )
         )
+
+    seen_bodies: set[str] = set()
+    seen_titles: set[str] = set()
+    for message in out:
+        body = message.split('\n', 1)[1] if '\n' in message else ''
+        headline = message.split('\n', 1)[0]
+        if body in seen_bodies:
+            raise GoalTableTooLongError(
+                "0球~7+ 表出现了逐字相同的两条消息；同一页不许发两遍"
+            )
+        seen_bodies.add(body)
+        if headline in seen_titles:
+            raise GoalTableTooLongError(
+                f"0球~7+ 表出现了重复页标题：{headline}"
+            )
+        seen_titles.add(headline)
     return out
 
 

@@ -88,7 +88,7 @@ TG_SECTIONS = (
     # 同一批数字的三种排法（用户硬约束「同一信息全仓只出现一次」）。
     # 这一段留在清单里会让 E3 把**每一场**报成「缺少一段」，而那一场其实
     # 什么都不缺——清单必须跟着装配走，否则守卫量的不是报告的真样子。
-    'DeepSeek 数据分析研判报告',
+    '数据分析研判报告',
 )
 #: 已按用户要求整段关闭、出现即缺陷的段（2026-12-06）：
 #:   * `市热矩阵`——`🔥【市热矩阵｜Δ=市均%−理论%>0】`（PR #100）；
@@ -700,8 +700,8 @@ def _check_model_output(case: dict[str, Any], stdout: str,
             out.append(('E8', f'placeholder_body:{marker}'))
             break
     # The judgment section must carry the ①② candidates the model produced.
-    if 'DeepSeek 数据分析研判报告' in text:
-        tail = text.split('DeepSeek 数据分析研判报告', 1)[1]
+    if '数据分析研判报告' in text:
+        tail = text.split('数据分析研判报告', 1)[1]
         if '①' not in tail and '②' not in tail:
             out.append(('E8', 'judgment_section_has_no_model_candidates'))
     elif case['matched'] == 31:
@@ -1220,7 +1220,7 @@ def _check_report(case: dict[str, Any], sent: list[str], stdout: str) -> list[tu
     # The only thing to insist on is that *something* legible went out.
     if case['matched'] < 31:
         produced_report = all(name in text for name in (
-            '31项市均×竞彩对比表', 'DeepSeek 数据分析研判报告'))
+            '31项市均×竞彩对比表', '数据分析研判报告'))
         defects.extend(_check_model_output(case, stdout, text))
         defects.extend(_check_refusal_only(text))
         defects.extend(_check_no_non_finite_in_body(text))
@@ -1246,7 +1246,7 @@ def _check_report(case: dict[str, Any], sent: list[str], stdout: str) -> list[tu
     # have nothing to show when no option prices above the comparison base
     # (e.g. 市场本身取自竞彩 -> same-source rows are excluded by design), so those
     # two are excluded from this rule.
-    always_populated = ('31项市均×竞彩对比表', 'DeepSeek 数据分析研判报告')
+    always_populated = ('31项市均×竞彩对比表', '数据分析研判报告')
     sections = _sections_of(text)
     for name in always_populated:
         body = sections.get(name)
@@ -1264,7 +1264,7 @@ def _check_report(case: dict[str, Any], sent: list[str], stdout: str) -> list[tu
     # the 31 table plus the judgment section, so only those two are required
     # there. Everywhere else all six are.
     if case.get('pack_absent_state'):
-        required = ('31项市均×竞彩对比表', 'DeepSeek 数据分析研判报告')
+        required = ('31项市均×竞彩对比表', '数据分析研判报告')
     else:
         required = TG_SECTIONS
     missing = [name for name in required if name not in sections]
@@ -1479,7 +1479,7 @@ def _check_refusal_only(text: str) -> list[tuple[str, str]]:
     if not body:
         return out
     is_refusal = any(m in body for m in REFUSAL_ONLY_MARKERS)
-    has_report = ('31项市均×竞彩对比表' in body and 'DeepSeek 数据分析研判报告' in body)
+    has_report = ('31项市均×竞彩对比表' in body and '数据分析研判报告' in body)
     if is_refusal and not has_report:
         first = body.splitlines()[0][:60] if body.splitlines() else ''
         out.append(('E10', f'refusal_only_body:{first}'))

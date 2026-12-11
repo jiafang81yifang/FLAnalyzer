@@ -182,7 +182,7 @@ def test_scrubbed_section_is_never_a_plausible_verdict() -> None:
     Replacing `inf%` with `-%` leaves a body that looks like a supplied figure.
     The replacement has to say, in the text itself, that no usable number exists.
     """
-    src = '🧠【DeepSeek 数据分析研判报告】\n  inf%'
+    src = '🧠【数据分析研判报告】\n  inf%'
     out = app._scrub_non_finite_text(src)
     body = out.split('】', 1)[1].strip()
 
@@ -235,7 +235,7 @@ def test_emit_scrubs_a_non_finite_judgment_and_still_says_why(
     assert not S._check_no_non_finite_in_body(body), body[:200]
     # And if scrubbing happened, the section must not be a bare placeholder.
     if '非有限值·未形成' in body:
-        tail = body.split('DeepSeek 数据分析研判报告', 1)[-1]
+        tail = body.split('数据分析研判报告', 1)[-1]
         assert tail.strip(), 'judgment section blanked by scrubbing'
         # 清洗后这一段必须有**实质内容**，不能只剩一个占位符。
         #
@@ -276,4 +276,4 @@ def test_e10_detects_a_refusal_only_body() -> None:
     # and a real report must not be flagged
     assert not S._check_refusal_only(
         '📈【31项市均×竞彩对比表】\n  汇总: 共31项\n'
-        '🧠【DeepSeek 数据分析研判报告】\n  ① 2-1 ② 1-0')
+        '🧠【数据分析研判报告】\n  ① 2-1 ② 1-0')

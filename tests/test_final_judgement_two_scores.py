@@ -359,12 +359,12 @@ def test_report_puts_the_judgement_section_before_the_analysis_body() -> None:
             'ou_line': 3.5,
             'big_small': '小球',
         },
-        deepseek_section_lines=['🧠【DeepSeek 数据分析研判报告】', '  正文正文'],
+        deepseek_section_lines=['🧠【数据分析研判报告】', '  正文正文'],
         home='甲', away='乙',
     )
     text = '\n\n'.join(sections)
     assert '🎯【最终判定】' in text
-    order = [text.find(m) for m in ('🎯【最终判定】', 'DeepSeek 数据分析研判报告')]
+    order = [text.find(m) for m in ('🎯【最终判定】', '数据分析研判报告')]
     assert all(i >= 0 for i in order), order
     assert order == sorted(order), order
     assert '【最终判定】' in DSA.REGISTERED_TG_SECTIONS

@@ -221,7 +221,7 @@ def _assert_marker_layout(text: str, marker: str) -> None:
 
 def _report_html() -> str:
     rec = {'correct_score_page_avg': dict(MARKET_25), 'home': '曼联', 'away': '考文垂'}
-    sections = [TITLE_LINE, '🧠【DeepSeek 数据分析研判报告】\n  正文一段。']
+    sections = [TITLE_LINE, '🧠【数据分析研判报告】\n  正文一段。']
     sections += ['\x0c' + g for g in sm.format_goal_odds_matrix_messages(rec, 'M25')]
     return DSA.format_matrix_dual_prejudge_html('\n\n'.join(sections))
 

@@ -128,7 +128,7 @@ LONG_PARAGRAPH = '  ' + ''.join(
     f'第{k}条：市均 1-1 赔率 8.05 < 竞彩 9.10 & 市短，方向锁维持【负】；' for k in range(1, 140)
 )
 DESC = [
-    '🧠【DeepSeek 数据分析研判报告】',
+    '🧠【数据分析研判报告】',
     '  一、方向：负（市短 14 项、市热 11 项，两市方向错位）。',
     '| 比分 | 市均 | 竞彩 |',
     '| 0-1  | 12.84 | 13.10 |',
@@ -398,7 +398,7 @@ def test_drop_lines_keeping_tags() -> None:
 
 
 def test_suppressed_section_strip_is_unchanged_on_plain_text() -> None:
-    text = f'{TITLE}\n\n🧠【DeepSeek 数据分析研判报告】\n  正文 a < b & c'
+    text = f'{TITLE}\n\n🧠【数据分析研判报告】\n  正文 a < b & c'
     assert DSA.strip_judgment_tg_suppressed_sections(text) == text
 
 

@@ -447,7 +447,7 @@ def _emit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rec: dict) -> str:
     monkeypatch.setattr(app, 'is_history_match_not_started', lambda *a, **k: True)
     monkeypatch.setattr(pipe, 'deepseek_chat_completion',
                         lambda messages=None, *a, **k: (
-                            '🧠【DeepSeek 数据分析研判报告】\n'
+                            '🧠【数据分析研判报告】\n'
                             '①比分 2-1 ②比分 1-0\n'
                         ), raising=False)
     monkeypatch.setattr(pipe, '_LAST_COMPLETION_LOCAL', False, raising=False)

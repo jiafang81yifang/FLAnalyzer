@@ -1738,8 +1738,8 @@ SOURCE_LABELS: dict[str, str] = {
     'derived_from_company_rows': '由公司行推导',
     'okooo_mobile_jc_official': '澳客手机竞彩官方',
     'local': '本地',
-    'deepseek': 'DeepSeek 模型',
-    'api_football': 'API-Football 市场',
+    'deepseek': '深度研判模型',
+    'api_football': '接口足球源',
     'unknown': '未知来源',
 }
 
@@ -1904,7 +1904,7 @@ def source_table_label(source: Any) -> str:
 #: 正文里出现这些**纯英文小标题**时，按它翻译；模型自己造的小标题走
 #: `localize_english_headings` 的通用规则。键是小写、去重空白的标题文本。
 HEADING_LABELS: dict[str, str] = {
-    'deepseek analysis report': 'DeepSeek 数据分析研判报告',
+    'deepseek analysis report': '数据分析研判报告',
     'direction lock': '方向锁判定',
     'direction lock report': '方向锁判定报告',
     'market short vs hot': '市短与市热对照',
@@ -2010,7 +2010,7 @@ def has_english_prose(text: Any) -> bool:
     判据与 `is_english_text` 同一把尺子，但只看**单行**：一行里拉丁字母
     占语言字符的比例超过阈值，且这一行没有中文，才算「英文小标题/英文句子」。
     `1-0 6.50 7.0` 这种数据行的分母只有 0（没有字母），不会被判成英文；
-    `DeepSeek 数据分析研判报告` 的中文占压倒多数，也不会被判成英文。
+    `数据分析研判报告` 的中文占压倒多数，也不会被判成英文。
 
     用途有二：
       * 模型回包后决定是否重试一次（`analyze_match_judgment`）；
@@ -2030,6 +2030,24 @@ def has_english_prose(text: Any) -> bool:
     return False
 
 
+#: 报告面段标题的**历史写法 → 现行中文写法**。模型回包、旧记录里仍可能带着
+#: 品牌名开头的段标题（`DeepSeek 数据分析研判报告`），而报告面硬约束是「除队名
+#: 外全中文」。这里在渲染入口做一次等价改写，信息一个不少，只是不再印英文品牌名。
+LEGACY_TITLE_REWRITES: tuple[tuple[str, str], ...] = (
+    ('DeepSeek 数据分析研判报告', '数据分析研判报告'),
+    ('DeepSeek 标准研判报告', '标准研判报告'),
+)
+
+
+def canonicalize_report_titles(text: Any) -> str:
+    """把报告里的历史段标题就地改写成现行中文标题（不删行、不改结构）。"""
+    out = str(text if text is not None else '')
+    for legacy, current in LEGACY_TITLE_REWRITES:
+        if legacy in out:
+            out = out.replace(legacy, current)
+    return out
+
+
 def localize_english_sentences(text: Any) -> str:
     """把模型正文里的**整行英文句子**就地转为可核验的中文标注。
 
@@ -2042,8 +2060,11 @@ def localize_english_sentences(text: Any) -> str:
       * 真正的修复在提示词（`FULL_CHINESE_DIRECTIVE`）与一次明确重试
         （`analyze_match_judgment` 里 `max_retries=1` 之后的中文重试），
         转换只兜住模型不听话的那一次。
+
+    入口先过一遍 `canonicalize_report_titles`：历史段标题里的品牌名属于
+    「英文泄漏」，与英文句子是两件事，用改写而不是标注来处理。
     """
-    raw = str(text if text is not None else '')
+    raw = canonicalize_report_titles(text)
     if not raw.strip():
         return raw
     out: list[str] = []
@@ -3505,7 +3526,7 @@ def format_model_reference_note(model_ou: Any, score_derived_ou: Any,
     try:
         goals = float(expected_goals)
         if math.isfinite(goals):
-            bits.append(f'λ 期望 {goals:g}')
+            bits.append(f'进球期望 {goals:g}')
     except (TypeError, ValueError, OverflowError):
         pass
     try:
@@ -4173,7 +4194,7 @@ class DeepSeekAnalyzer:
             return f'{number:.2f}%'
 
         def _delta_text(row: dict[str, Any]) -> str:
-            """Δ 列：市均 − 理论，单位在列头（`Δ(pp)`）。缺任一侧写 `—`。"""
+            """差值列：市均 − 理论，单位即百分点（列头写中文）。缺任一侧写 `—`。"""
             market_v, theory_v = row.get('market'), row.get('theory')
             if market_v is None or theory_v is None:
                 return GRID_EMPTY
@@ -4196,7 +4217,7 @@ class DeepSeekAnalyzer:
         # 与市短矩阵同一个网格出口、同一套列语义（比分 / 两个占比 / 差），
         # 差别只在中间那列换成理论占比、差的口径是 市均−理论。
         grid = build_grid_lines(
-            ['比分', '市均占比', '理论占比', 'Δ(pp)'], grid_rows,
+            ['比分', '市均占比', '理论占比', '对理论差'], grid_rows,
             aligns=['left', 'right', 'right', 'right'],
         )
         assert_grid_aligned(head, grid)
@@ -4981,12 +5002,14 @@ class DeepSeekAnalyzer:
         # 列分隔：同一组内（市均赔率/市均占比）用一格空格，组与组之间用
         # 两格，读者一眼能看出「市均」这一组包着哪两个子列。
         seps = ['  ', '  ', ' ', '  ', ' ', '  ', '  ']
-        # Δ 的列名必须**自解释**：它右边紧挨着市均占比、竞彩占比两列，只写一个
-        # `Δ` 必然被读成「市均占比 − 竞彩占比」（实测用户就是这么读的）。
-        # 实际口径是 `market − theory`（与市热矩阵 `Δ=市均%−理论%` 同一把尺子），
-        # 而 theory 列本身不印，所以「对谁做差」只能写在列名上：
-        # `Δ对理论` = 相对理论概率的差。
-        delta_header = 'Δ对理论'
+        # 差值的列名必须**自解释**：它右边紧挨着市均占比、竞彩占比两列，只写一个
+        # 差字必然被读成「市均占比 − 竞彩占比」（实测用户就是这么读的）。
+        # 实际口径是 `market − theory`（与市热矩阵同一把尺子），而 theory 列本身
+        # 不印，所以「对谁做差」只能写在列名上：`对理论差` = 相对理论概率的差。
+        #
+        # 列名**只写中文**（用户 2026-12-11 硬约束：报告面除队名外不得出现英文
+        # 单词、英文缩写或非中文符号；`Δ对理论` 已按要求改成 `对理论差`）。
+        delta_header = '对理论差'
         groups = [('序', (0,)), ('比分', (1,)), ('市均', (2, 3)),
                   ('竞彩', (4, 5)), (delta_header, (6,)), ('来源', (7,))]
         aligns = ['right', 'left', 'right', 'right', 'right', 'right', 'right', 'left']
@@ -8231,7 +8254,7 @@ class DeepSeekAnalyzer:
         ('半全场', 'htft_odds'),
     )
     # 报告外壳：没有这一段就不是「DeepSeek 标准研判报告」。
-    JUDGMENT_SHELL_MARKER: ClassVar[str] = 'DeepSeek 数据分析研判报告'
+    JUDGMENT_SHELL_MARKER: ClassVar[str] = '数据分析研判报告'
 
     # 「缺了就是缺陷」的段：发报体检按这两段 + 外壳判定报告是否完整。
     # 新增的四段**刻意不进来**：它们描述的是「市均−竞彩」这一种关系，
@@ -8240,7 +8263,7 @@ class DeepSeekAnalyzer:
     # 报告里不再渲染这一节，因此它也从必备段清单里移除——留着会让每一份
     # 正常报告都被体检判成「缺段」。
     REQUIRED_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
-        '31项市均×竞彩对比表', '市短比分矩阵', 'DeepSeek 数据分析研判报告',
+        '31项市均×竞彩对比表', '市短比分矩阵', '数据分析研判报告',
     )
 
     # 所有**已登记**的段名（必备 + 可选）。两件事都读它：

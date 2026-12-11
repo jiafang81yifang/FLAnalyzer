@@ -55,7 +55,7 @@ GOOD_REPORT = """[周六001] 主队A vs 客队B 2026-11-28 20:00
 📊【市均***竞彩对比表】
   1-1 市热=0.126 竞彩=-
 
-🧠【DeepSeek 数据分析研判报告】
+🧠【数据分析研判报告】
   方向依据：理论概率与市均赔率同一方向。"""
 
 
@@ -344,7 +344,7 @@ def test_gate_discloses_missing_boards_instead_of_refusing() -> None:
 
 
 def test_gate_rejects_a_report_missing_the_deepseek_shell() -> None:
-    broken = GOOD_REPORT.replace('🧠【DeepSeek 数据分析研判报告】', '（研判缺失）')
+    broken = GOOD_REPORT.replace('🧠【数据分析研判报告】', '（研判缺失）')
     verdict = DSA.ensure_judgment_standard_sections(broken, payload=BOARDS_PAYLOAD)
     assert verdict['ok'] is False
     assert DSA.JUDGMENT_SHELL_MARKER in verdict['missing_sections'], verdict
