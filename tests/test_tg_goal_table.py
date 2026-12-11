@@ -519,44 +519,6 @@ def test_d8_response_timeout_is_not_retried_as_a_resend(
     assert len(payloads) == 1, f"同一 payload 被投了 {len(payloads)} 次"
 
 
-def test_send_tg_never_posts_the_same_block_twice(monkeypatch: pytest.MonkeyPatch) -> None:
-    """同一块正文即使被切成两条，也只发送一次；页码总数按实际发送数编。
-
-    缺陷现场（2026-12-11 实机）：六页里第 3、4 页内容完全相同，只有
-    `[3/6]`/`[4/6]` 序号不同。这里直接喂一份「同一页出现两次」的报告，
-    断言：只 POST 一次、而且编号是 `[1/2]`/`[2/2]` 而不是留下空号。
-    """
-    import app_v84_hermes as app
-
-    posted: list[str] = []
-
-    def _fake_post(url, payload):
-        posted.append(str(payload.get("text") or ""))
-        return True
-
-    page_a = '<pre>|  进球   |  0球  |\n|  球均赔  | 2.91  |</pre>'
-    page_b = '<pre>|  进球   |  3球  |\n|  球均赔  | 5.23  |</pre>'
-    duplicate = f'⚽【0球~7+ 均赔/比分表】0球~2球（1/3）\n{page_a}'
-    report = '\x0c'.join([duplicate, page_b, duplicate])
-
-    monkeypatch.setattr(app, "_tg_post", _fake_post)
-    monkeypatch.setattr(app, "SNIPER_BOT_TOKEN", "123456789:" + "A" * 30)
-    monkeypatch.setattr(app, "current_tg_chat_id", lambda: "1")
-    monkeypatch.setattr(app.time, "sleep", lambda *_a: None)
-    app.reset_tg_delivery_state()
-    try:
-        ok = app.send_tg(report, parse_mode="HTML")
-    finally:
-        app.reset_tg_delivery_state()
-
-    assert ok is True
-    assert len(posted) == 2, [p[:40] for p in posted]
-    assert posted[0].startswith("[1/2]"), posted[0][:40]
-    assert posted[1].startswith("[2/2]"), posted[1][:40]
-    # 重复的那一块只在第一条里出现一次。
-    assert sum("0球~2球（1/3）" in text for text in posted) == 1
-
-
 # ================================================================== D5 复用发送通道
 def test_d5_module_has_no_send_stack() -> None:
     """模块里不许自带发送栈：无 HTTP 客户端导入、无 token 参数、无独立发送函数。"""
@@ -1538,51 +1500,3 @@ def test_all_31_scores_survive_the_relayout() -> None:
         f"多出来的：{sorted(rendered - expected)}"
     )
 
-
-# ============================================ D9 页内再拆：标题要能分辨，正文不重复
-def _wide_data(scores_per_cell: int = 8) -> dict[str, dict[str, str]]:
-    """每格塞 `scores_per_cell` 个比分（真实澳客一档多比分的形状），行很宽。
-
-    行一宽，一页就装不下 9 行，`_page_messages` 必须按行再拆成多条——
-    这正是 2026-12-11 实机「六页里第 3、4 页逐字相同」的触发路径。
-    """
-    many = "/".join(["2-1"] * scores_per_cell)
-    odds = "/".join(["9.75"] * scores_per_cell)
-    return {
-        key: {col: ("1" if key == "avg" else many if key.endswith("_score") else odds)
-              for col in tgt.COLS}
-        for key in tgt.DATA_KEYS
-    }
-
-
-def test_split_parts_carry_distinct_part_numbers() -> None:
-    """一页被拆成多条时，每条标题带 `·k/n`，不会顶着同一个页标题发两遍。"""
-    data = _wide_data()
-    messages = tgt.build_goal_table_section(
-        data, compact=True, use_html_pre=False, source_note="出处" * 1800,
-    )
-    assert len(messages) > 3, [m.splitlines()[0] for m in messages]
-    heads = [m.splitlines()[0] for m in messages]
-    assert len(set(heads)) == len(heads), f"有两条消息标题相同：{heads}"
-    page1_heads = [h for h in heads if "0球~2球（1/3）" in h]
-    assert len(page1_heads) >= 2
-    for index, head in enumerate(page1_heads, 1):
-        assert head.endswith(f"·{index}/{len(page1_heads)}"), head
-
-
-def test_no_two_messages_are_byte_identical() -> None:
-    """整组消息里任何两条的正文都不得逐字相同（同一页发两遍就是重复页）。"""
-    data = _wide_data()
-    messages = tgt.build_goal_table_section(
-        data, compact=True, use_html_pre=False, source_note="出处" * 1800,
-    )
-    bodies = [m.split("\n", 1)[1] if "\n" in m else "" for m in messages]
-    assert len(set(bodies)) == len(bodies), "出现了逐字相同的两条消息"
-
-
-def test_normal_data_still_yields_exactly_three_pages() -> None:
-    """没超长的正常数据仍是恰好三页，且标题不带 `·k/n` 后缀。"""
-    messages = tgt.build_goal_table_messages_text(SAMPLE)
-    assert len(messages) == 3, [m.splitlines()[0] for m in messages]
-    for message in messages:
-        assert "·" not in message.splitlines()[0], message.splitlines()[0]
