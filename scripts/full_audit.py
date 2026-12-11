@@ -917,28 +917,94 @@ def audit_commands(audit: Audit, root: Path, workdir: Path) -> None:
         sent.append(str(text))
         return True
 
-    app.send_tg = fake_send
-    for name in ('send_judgment_report_tg', 'send_photo_tg'):
-        if hasattr(app, name):
-            setattr(app, name, fake_send)
+    # Everything this stage patches on the app module is restored on the way out,
+    # including `_TG_FORCE_SEND`.
+    #
+    # These are process-global module attributes, and `分析` sets `_TG_FORCE_SEND =
+    # True` — a switch that deliberately **bypasses the TG dedupe path**. Leaving it
+    # set silently changes the behaviour of every later caller in the same process:
+    # in pytest this made 5 of `test_title_once` fail (delivery/dedupe assertions),
+    # and the first version of this function also computed `originals_attrs` and then
+    # never used it, so the restore it looked like it did never happened.
+    patched_attrs = ('send_tg', 'send_judgment_report_tg', 'send_photo_tg', '_TG_FORCE_SEND')
+    heavy = ('auto_run', 'post_match_review', 'ai_furnace', 'compare_matches',
+             '_tg_run_operator_direction')
+    originals_attrs = {name: getattr(app, name) for name in (*patched_attrs, *heavy)
+                       if hasattr(app, name)}
 
-    for command in ('今日', '冷门', '教训', '状态', '帮助', '详情', '方向', '比较', '熔炉', '复盘', '分析'):
+    def _recorder(name: str):
+        def rec(*_a: Any, **_k: Any) -> None:
+            dispatched.append(name)
+        return rec
+
+    dispatched: list[str] = []
+    try:
+        app.send_tg = fake_send
+        for name in ('send_judgment_report_tg', 'send_photo_tg'):
+            if hasattr(app, name):
+                setattr(app, name, fake_send)
+
+        # `handle_tg_command` starts a **daemon thread** for the commands that begin
+        # real work (`分析` -> auto_run, `复盘`, `熔炉`, `比较`, `方向`). Left alone, that
+        # thread outlives this stage and keeps running the actual scrape: it wrote
+        # `reports/okooo_cache` into the checkout (1 of 6 clean runs left `reports/`
+        # in the repo root) and it makes the audit do network work it claims not to.
+        #
+        # What this stage asserts is "the command dispatches without raising" — not
+        # "the scrape works". So the five thread entry points become recorders:
+        # dispatch still happens and is still observed, the work does not. That is
+        # deterministic, where waiting for a thread (or hoping a redirect lands
+        # first) is not.
+        for name in heavy:
+            if hasattr(app, name):
+                setattr(app, name, _recorder(name))
+
+        for command in ('今日', '冷门', '教训', '状态', '帮助', '详情', '方向',
+                        '比较', '熔炉', '复盘', '分析'):
+            sent.clear()
+            dispatched.clear()
+            try:
+                app.handle_tg_command(command)
+            except Exception as exc:  # noqa: BLE001 - audit records failures
+                audit.record(f'cmd:{command}', False, f'{type(exc).__name__}: {exc}')
+                continue
+            audit.record(f'cmd:{command}', True)
+
+        # The dispatch itself is part of the contract: `分析` must reach `auto_run`
+        # rather than silently doing nothing. Asserted here instead of by letting a
+        # thread run, so "the command is wired" is checked without the side effects
+        # that made this non-deterministic.
+        #
+        # Wrapped like the loop above: this stage records failures, never aborts.
+        # Without the guard a `handle_tg_command` that raises (exactly what the `cmd`
+        # self-test plant produces) would kill the whole audit instead of turning one
+        # record red.
         sent.clear()
+        dispatched.clear()
         try:
-            app.handle_tg_command(command)
+            app.handle_tg_command('分析')
         except Exception as exc:  # noqa: BLE001 - audit records failures
-            audit.record(f'cmd:{command}', False, f'{type(exc).__name__}: {exc}')
-            continue
-        audit.record(f'cmd:{command}', True)
-
-    # unknown input must not raise
-    for command in ('', '   ', '随便说说', '帮助\n\n', '详情' + 'x' * 500):
-        try:
-            app.handle_tg_command(command)
-        except Exception as exc:  # noqa: BLE001 - audit records failures
-            audit.record(f'cmd:edge:{command[:8]!r}', False, f'{type(exc).__name__}: {exc}')
+            audit.record('cmd:analysis-dispatches-auto-run', False,
+                         f'{type(exc).__name__}: {exc}')
         else:
-            audit.record(f'cmd:edge:{command[:8]!r}', True)
+            audit.record(
+                'cmd:analysis-dispatches-auto-run',
+                'auto_run' in dispatched,
+                f'「分析」没有分派到 auto_run（实际: {dispatched}）',
+            )
+
+        # unknown input must not raise
+        for command in ('', '   ', '随便说说', '帮助\n\n', '详情' + 'x' * 500):
+            try:
+                app.handle_tg_command(command)
+            except Exception as exc:  # noqa: BLE001 - audit records failures
+                audit.record(f'cmd:edge:{command[:8]!r}', False, f'{type(exc).__name__}: {exc}')
+            else:
+                audit.record(f'cmd:edge:{command[:8]!r}', True)
+    finally:
+        for name, value in originals_attrs.items():
+            setattr(app, name, value)
+        app.reset_tg_delivery_state()
 
 
 def audit_telegram_status(audit: Audit, root: Path) -> None:
@@ -2752,6 +2818,29 @@ def _stage_takes_workdir(fn: Callable[..., None]) -> bool:
     return fn.__code__.co_argcount > 2
 
 
+def _isolate_runtime_output(workdir: Path) -> None:
+    """Point every path the runtime stages write at `workdir`, **before** they run.
+
+    Why before, and why this is not the same as what `audit_reconciliation_gap`
+    already does: `audit_commands` drives `handle_tg_command('分析')`, which starts a
+    **daemon thread** that runs the real `auto_run()`. That thread calls
+    `okooo_mobile_cs._cache_dir()`, which reads `OKOOO_CACHE_DIR` **at call time** and
+    falls back to the relative default `reports/okooo_cache` — i.e. relative to the
+    process cwd, which is the checkout when you run the script from the repo root.
+    `audit_reconciliation_gap` does set the env, but it is a later stage, and setting
+    it there only helps threads that happen to read it afterwards. Verified: 6 clean
+    runs of this script left `reports/` in the repo root once (1/6), and in pytest the
+    parent's `_isolate_cwd_writes` teardown then fails the test.
+
+    Setting the env here — before the first runtime stage — removes the race: the
+    thread reads the workdir path no matter when it wakes up. The path is absolute, so
+    it does not depend on the cwd the thread happens to observe either.
+    """
+    os.environ['OKOOO_CACHE_DIR'] = str(workdir / 'okooo_cache')
+    os.environ['OKOOO_STORE_PATH'] = str(workdir / 'six_market_contradictions.json')
+    os.environ['MODELS_DIR'] = str(workdir / 'models')
+
+
 def run_stages(audit: Audit, root: Path, only: set[str] | None = None) -> None:
     """Run every stage in table order, or only those reporting in `only`.
 
@@ -2762,6 +2851,10 @@ def run_stages(audit: Audit, root: Path, only: set[str] | None = None) -> None:
     signatures — `audit_modules` takes no workdir but still belongs inside the
     block, and deriving the split from the signature silently moved it out.
     The self-test narrows the set; it never reorders or regroups it.
+
+    Note on the name: `_fresh_cwd()` creates a temporary directory but does **not**
+    change the process cwd. Paths are redirected through env and module globals
+    instead, which also keeps the redirect visible to background threads.
     """
     selected = [
         (label, fn, needs_workdir)
@@ -2776,6 +2869,9 @@ def run_stages(audit: Audit, root: Path, only: set[str] | None = None) -> None:
     if runtime:
         with _fresh_cwd() as tmp:
             workdir = Path(tmp)
+            # Before the first runtime stage, so a thread started by an earlier
+            # stage cannot write into the checkout. See `_isolate_runtime_output`.
+            _isolate_runtime_output(workdir)
             for _label, fn in runtime:
                 if _stage_takes_workdir(fn):
                     fn(audit, root, workdir)
