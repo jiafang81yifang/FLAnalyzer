@@ -9190,6 +9190,27 @@ def send_tg(text, parse_mode=None):
             if current:
                 parts.append(current)
         non_empty_parts = [(i, part) for i, part in enumerate(parts) if part.strip()]
+        # 逐字相同的分段只发一次（2026-12-11 实机：六页里第 3、4 页内容完全相同，
+        # 只有 `[3/6]`/`[4/6]` 序号不同）。去重要在**编号之前**做：先丢掉重复段，
+        # 再按剩下的段数编号，页码总数才等于实际发送条数——否则会发出
+        # `[4/6]` 却只有 5 条消息的错编号。
+        #
+        # 判据是「去掉首尾空白后逐字相同」，不是「相似」：同一份报告里两页的
+        # 读数本来就不可能逐字相同，逐字相同只能是同一块内容被投了两遍。
+        deduped: list[tuple[int, str]] = []
+        seen_parts: dict[str, int] = {}
+        for i, part in non_empty_parts:
+            key = part.strip()
+            if key in seen_parts:
+                print(
+                    f"   ⏭️ [TG发送] 第{len(deduped) + 1}段与第{seen_parts[key]}段内容完全相同，"
+                    f"跳过重复段（{len(key)} 字符）",
+                    flush=True,
+                )
+                continue
+            seen_parts[key] = len(deduped) + 1
+            deduped.append((i, part))
+        non_empty_parts = deduped
         total_valid = len(non_empty_parts)
         if total_valid == 0:
             print("   ⚠️ TG发送跳过：所有分段内容均为空白")

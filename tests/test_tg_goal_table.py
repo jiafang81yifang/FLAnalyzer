@@ -519,6 +519,44 @@ def test_d8_response_timeout_is_not_retried_as_a_resend(
     assert len(payloads) == 1, f"同一 payload 被投了 {len(payloads)} 次"
 
 
+def test_send_tg_never_posts_the_same_block_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """同一块正文即使被切成两条，也只发送一次；页码总数按实际发送数编。
+
+    缺陷现场（2026-12-11 实机）：六页里第 3、4 页内容完全相同，只有
+    `[3/6]`/`[4/6]` 序号不同。这里直接喂一份「同一页出现两次」的报告，
+    断言：只 POST 一次、而且编号是 `[1/2]`/`[2/2]` 而不是留下空号。
+    """
+    import app_v84_hermes as app
+
+    posted: list[str] = []
+
+    def _fake_post(url, payload):
+        posted.append(str(payload.get("text") or ""))
+        return True
+
+    page_a = '<pre>|  进球   |  0球  |\n|  球均赔  | 2.91  |</pre>'
+    page_b = '<pre>|  进球   |  3球  |\n|  球均赔  | 5.23  |</pre>'
+    duplicate = f'⚽【0球~7+ 均赔/比分表】0球~2球（1/3）\n{page_a}'
+    report = '\x0c'.join([duplicate, page_b, duplicate])
+
+    monkeypatch.setattr(app, "_tg_post", _fake_post)
+    monkeypatch.setattr(app, "SNIPER_BOT_TOKEN", "123456789:" + "A" * 30)
+    monkeypatch.setattr(app, "current_tg_chat_id", lambda: "1")
+    monkeypatch.setattr(app.time, "sleep", lambda *_a: None)
+    app.reset_tg_delivery_state()
+    try:
+        ok = app.send_tg(report, parse_mode="HTML")
+    finally:
+        app.reset_tg_delivery_state()
+
+    assert ok is True
+    assert len(posted) == 2, [p[:40] for p in posted]
+    assert posted[0].startswith("[1/2]"), posted[0][:40]
+    assert posted[1].startswith("[2/2]"), posted[1][:40]
+    # 重复的那一块只在第一条里出现一次。
+    assert sum("0球~2球（1/3）" in text for text in posted) == 1
+
+
 # ================================================================== D5 复用发送通道
 def test_d5_module_has_no_send_stack() -> None:
     """模块里不许自带发送栈：无 HTTP 客户端导入、无 token 参数、无独立发送函数。"""
