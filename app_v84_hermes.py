@@ -3331,12 +3331,6 @@ class UnifiedConvergenceArbitrator:
                     score_candidates[score_str] = cls._blank_candidate()
                 
                 score_candidates[score_str]['supporters'].append(v.module_name)
-                if (
-                    v.module_name == '比分博弈与压赔矩阵'
-                    and v.bookmaker_manipulation_detected
-                    and ScoreOddsAnalyzer.row_is_cold_hedge(score_str, v.raw_data)
-                ):
-                    score_candidates[score_str]['cold_hedge'] = True
                 if v.reasoning:
                     score_candidates[score_str]['reasoning'].append(f"[{v.module_name}]{v.reasoning[:60]}")
         
@@ -3675,48 +3669,14 @@ class ScoreOddsAnalyzer:
 
     @staticmethod
     def _outcome_group(score):
-        text = str(score or '').replace(':', '-').strip()
-        if '胜' in text and '负' not in text:
-            return '胜'
-        if '负' in text:
-            return '负'
-        if '平' in text:
-            return '平'
-        if '-' not in text:
-            return ''
-        try:
-            home_s, away_s = text.split('-', 1)
-            home_i, away_i = int(home_s), int(away_s)
-        except (TypeError, ValueError):
-            return ''
-        if home_i > away_i:
-            return '胜'
-        if home_i == away_i:
-            return '平'
-        return '负'
+        """比分 → 胜/平/负。**唯一判据**是 `blade_deepseek_pipeline._score_wdl`。
 
-    @staticmethod
-    def _is_cold_hedge(score, market, deviation, suppressed):
-        """高赔或闷平被压低，视为庄家隐性防范。热门浅压不算。"""
-        if not suppressed:
-            return False
-        text = str(score or '').strip()
-        try:
-            market_f = float(market)
-            dev = float(deviation)
-        except (TypeError, ValueError, OverflowError):
-            return False
-        if text in {'0-0', '1-1', '2-2', '3-3'}:
-            return True
-        return market_f >= 8.5 and dev >= 0.08
+        旧实现自己解析 `'胜' in text` / `split('-')`，那是仓里的第二份比分→方向
+        映射；两份并存时同一个比分可以在一处判「胜」、在另一处判空。这里只转发。
+        """
+        from blade_deepseek_pipeline import _score_wdl
 
-    @staticmethod
-    def row_is_cold_hedge(score, raw_data):
-        text = str(score or '').strip()
-        for rec in raw_data or []:
-            if isinstance(rec, dict) and str(rec.get('score') or '') == text and rec.get('is_cold_hedge'):
-                return True
-        return False
+        return str(_score_wdl(score) or '')
 
     def run_full_analysis(self):
         if self.df is None or self.df.empty:
@@ -3750,17 +3710,11 @@ class ScoreOddsAnalyzer:
                 continue
             deviation = -_rate
             suppressed = market < lottery and deviation >= self.min_depth
-            cold_hedge = self._is_cold_hedge(score, market, deviation, suppressed)
-            if cold_hedge:
-                signal = '恶意压赔防范'
-            elif suppressed and market <= 8.5:
-                signal = '焦点高热压榨'
-            elif suppressed and deviation >= 0.08:
-                signal = '深度压赔防范'
-            elif suppressed:
-                signal = '压赔防范'
-            else:
-                signal = '抽水标准'
+            # 档位（`signal_type`）在第一遍只占位，第二遍按**本场分位**填：
+            # `is_suppressed` 是「本场这一行竞彩比市均贵」，档位深浅取本场正折价率
+            # 的上四分位 / 中位。不再叠加 `market <= 8.5` / `deviation >= 0.08`
+            # 两个绝对阈值——那是与场次无关的固定刻度（全盘低赔的场次里 8.5 是
+            # 极端值，全盘高赔的场次里 8.5 是常态）。
             outcome = str(row.get('outcome_group') or '').strip() or self._outcome_group(score)
             records.append({
                 'score': score,
@@ -3772,11 +3726,34 @@ class ScoreOddsAnalyzer:
                 # 排序的 z_d 分量读它，量纲是赔率比值。
                 'discount_rate': _rate,
                 'is_suppressed': bool(suppressed),
-                'is_cold_hedge': bool(cold_hedge),
-                'signal_type': signal,
+                'signal_type': '',
             })
         if not records:
             return pd.DataFrame()
+
+        # ── 档位门槛：本场分位，不是字面量 ──
+        from scoreline_arbitration import quantile as _quantile
+
+        _positive = sorted(float(r['discount_rate']) for r in records
+                           if r['discount_rate'] > 0)
+        deep_floor = _quantile(_positive, 0.75)
+        mild_floor = _quantile(_positive, 0.50)
+        self.calibration = {
+            'available': deep_floor is not None and mild_floor is not None,
+            'sample_size': len(_positive),
+            'deep_floor': deep_floor,
+            'mild_floor': mild_floor,
+        }
+        for _r in records:
+            _rate = float(_r['discount_rate'])
+            if not _r['is_suppressed']:
+                _r['signal_type'] = '抽水标准'
+            elif deep_floor is not None and _rate >= deep_floor:
+                _r['signal_type'] = '深度压赔防范'
+            elif mild_floor is not None and _rate >= mild_floor:
+                _r['signal_type'] = '压赔防范'
+            else:
+                _r['signal_type'] = '轻压赔'
         out = pd.DataFrame(records)
 
         # ── 排序：本场 z 分数等权相加，不是名次、不是绝对刻度 ──
