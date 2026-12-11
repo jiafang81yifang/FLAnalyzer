@@ -320,7 +320,7 @@ def _protected_draw_score(v3s):
 
         C_draw      = 1 + α·ln(1 + N̄_non-draw / N_draw)
         W_balance   = exp(−Δ_wl² / (2τ²))
-        B_draw      = S平,raw · (exp(z_struct_平) − 1)   （z=本场三向短热项数差的标准化）
+        B_draw      = exp(z_struct_平) − 1              （z=本场三向短热项数差的标准化）
         S_draw,prot = S_draw,raw·C_draw + β·W_balance + B_draw
 
     α/τ/β 来自 `v3s['draw_protection']['params']`——那是本场标定值。历史版本把
@@ -340,7 +340,7 @@ def _protected_draw_score(v3s):
               for d in ('胜', '平', '负')}
     mean = sum(struct.values()) / 3
     sd = math.sqrt(sum((v - mean) ** 2 for v in struct.values()) / 3)
-    b_draw = (sc['平'] * (math.exp((struct['平'] - mean) / sd) - 1)) if sd > 0 else 0.0
+    b_draw = (math.exp((struct['平'] - mean) / sd) - 1) if sd > 0 else 0.0
     return sc['平'] * c_draw + beta * w_balance + b_draw
 
 

@@ -241,30 +241,48 @@ def _report(arb: dict[str, Any]) -> str:
 
 
 def _independent_scores(v3s: dict[str, Any]) -> dict[str, float]:
-    """从快照里的原始读数独立重算三向得分（`exp(mean z)`，z 是本场三向标准分）。
+    """从快照里的原始读数独立重算三向得分。
 
-    两轴与实现一致：`deviation`（均 |Δ|）与「市热−市短项数差」。某轴在本场三向
-    标准差为 0 时剔除该轴。不读 v3 已经算好的 `scores`。
+        z_k(d) = (x_k(d) − 三向均值_k) / 三向标准差_k
+        w_k    = 三向标准差_k / Σ_j 三向标准差_j
+        S(d)   = exp( Σ_k w_k·z_k(d) )
+
+    三轴与实现一致：`combined`（同向和）、`deviation`（均 |Δ|）、
+    `struct`（市热−市短项数差）。**权重由本场三向标准差现算**，不是等权——
+    这样几乎不动的那根轴（典型是 31 项齐全时固定 13/5/13 的 combined）拿不到
+    与主信号同样的票。某轴标准差为 0 时其权重为 0。
+
+    不读 v3 已经算好的 `scores`。
     """
     dirs = ('胜', '平', '负')
-    dev = {d: float(v3s['deviation'][d]) for d in dirs}
-    struct = {d: float(v3s['hot_counts'][d]) - float(v3s['short_counts'][d])
-              for d in dirs}
+    raw_axes = {
+        'combined': {d: float(v3s['combined_sum'][d]) for d in dirs},
+        'deviation': {d: float(v3s['deviation'][d]) for d in dirs},
+        'struct': {d: float(v3s['hot_counts'][d]) - float(v3s['short_counts'][d])
+                   for d in dirs},
+    }
 
     def _std(values: dict[str, float]) -> float:
         mean = sum(values.values()) / len(values)
         return math.sqrt(sum((v - mean) ** 2 for v in values.values()) / len(values))
 
-    axes = []
-    for raw in (dev, struct):
-        sd = _std(raw)
-        if sd > 0:
-            mean = sum(raw.values()) / len(raw)
-            axes.append((raw, mean, sd))
+    # 与实现同口径：均值与标准差都 round(..., 6) 后才参与 z 值计算。
+    stats = {name: (round(_std(values), 6),
+                    round(sum(values.values()) / len(values), 6))
+             for name, values in raw_axes.items()}
+    total_std = sum(sd for sd, _m in stats.values())
+    # 权重与实现同口径 round(..., 6)：不 round 会在 1e-4 的容差边界上抖动。
+    weights = {name: (round(sd / total_std, 6) if total_std > 0 else 0.0)
+               for name, (sd, _m) in stats.items()}
+
     out: dict[str, float] = {}
     for d in dirs:
-        parts = [(raw[d] - mean) / sd for raw, mean, sd in axes]
-        out[d] = round(math.exp(sum(parts) / len(parts)), 4)
+        parts = [(values[d] - stats[name][1]) / stats[name][0]
+                 for name, values in raw_axes.items() if stats[name][0] > 0]
+        w = [weights[name] for name in raw_axes if stats[name][0] > 0]
+        total_w = sum(w)
+        out[d] = round(math.exp(sum(p * wi for p, wi in zip(parts, w)) / total_w), 4) \
+            if total_w > 0 else 0.0
     return out
 
 
@@ -275,8 +293,8 @@ def _independent_draw_protection(v3s: dict[str, Any]) -> float:
         C     = 1 + α·ln(1 + N̄_non-draw / N_draw)
         τ     = quantile(|S_胜−S_平|, |S_平−S_负|, |S_胜−S_负| ; 0.25)
         B     = exp(z_struct_平) − 1
-        β     = (max(S_胜,S_负) − S_raw·C − B)/W(Δ_wl=τ)，缺口 ≤ 0 时 0
-        W     = exp(−Δ_wl²/(2τ²))
+        β     = (max(S_胜,S_负) − S_raw·C − B)/W(Δ_wl=0)，缺口 ≤ 0 时 0
+        W     = exp(−Δ_wl²/(2τ²))，W(0)=1 ⇒ β 等于缺口本身
     """
     dirs = ('胜', '平', '负')
     cs = {d: float(v3s['combined_sum'][d]) for d in dirs}
@@ -304,11 +322,14 @@ def _independent_draw_protection(v3s: dict[str, Any]) -> float:
     struct_mean = sum(struct.values()) / 3
     struct_sd = math.sqrt(sum((v - struct_mean) ** 2 for v in struct.values()) / 3)
     # B_draw 与得分同量纲：平局这一臂自己的得分 × (exp(z_struct_平) − 1)。
-    b_draw = (scores['平'] * (math.exp((struct['平'] - struct_mean) / struct_sd) - 1)) \
+    b_draw = (math.exp((struct['平'] - struct_mean) / struct_sd) - 1) \
         if struct_sd > 0 else 0.0
 
     gap = max(scores['胜'], scores['负']) - scores['平'] * c_draw - b_draw
-    beta = gap / math.exp(-0.5) if gap > 0 else 0.0
+    # β = 缺口 / W(Δ_wl=0)；W(0)=1 ⇒ β 就是缺口。除以 W(τ)≈0.6065 会放大 1.649 倍、
+    # 带内必然越过领先臂（那正是 82% 判平的那条路）。
+    w_at_full = math.exp(-(0.0 ** 2) / (2 * tau ** 2))
+    beta = gap / w_at_full if gap > 0 else 0.0
     return scores['平'] * c_draw + beta * w_balance + b_draw
 
 
@@ -342,7 +363,10 @@ def test_v3_direction_comes_from_three_way_scores_not_from_the_short_head() -> N
     rules = _rules(arb)
     v3s = rules['v3']
     assert v3s['combined_sum'] == {'胜': 4, '平': 1, '负': 5}, v3s['combined_sum']
-    assert v3s['scores'] == pytest.approx(_independent_scores(v3s), abs=1e-4), v3s['scores']
+    # 容差 2e-4：实现把三向均值/标准差/权重各 round(...,6)、得分 round(...,4)，
+    # 这些中间舍入可以在第 4 位小数上移动 1 个单位。判据仍能抓住真正的口径分叉
+    # （换轴、丢轴、权重算错都远大于 2e-4）。
+    assert v3s['scores'] == pytest.approx(_independent_scores(v3s), abs=2e-4), v3s['scores']
     assert rules['effective_direction'] == '负', rules
     assert rules['direction_rule'] == 'L-1', rules
     assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, rules
@@ -371,7 +395,10 @@ def test_hot_heavy_counts_still_decide_by_three_way_scores() -> None:
     v3s = rules['v3']
     assert v3s['short_counts'] == {'胜': 1, '平': 1, '负': 0}, v3s['short_counts']
     assert v3s['hot_counts'] == {'胜': 1, '平': 0, '负': 4}, v3s['hot_counts']
-    assert v3s['scores'] == pytest.approx(_independent_scores(v3s), abs=1e-4), v3s['scores']
+    # 容差 2e-4：实现把三向均值/标准差/权重各 round(...,6)、得分 round(...,4)，
+    # 这些中间舍入可以在第 4 位小数上移动 1 个单位。判据仍能抓住真正的口径分叉
+    # （换轴、丢轴、权重算错都远大于 2e-4）。
+    assert v3s['scores'] == pytest.approx(_independent_scores(v3s), abs=2e-4), v3s['scores']
     assert v3s['draw_protection']['s_draw_prot'] == pytest.approx(
         _independent_draw_protection(v3s), abs=5e-4)
     assert rules['effective_direction'] == '负' and rules['direction_rule'] == 'L-1', rules
@@ -392,7 +419,10 @@ def test_even_counts_still_decide_by_three_way_scores_under_v3() -> None:
     rules = _rules(arb)
     v3s = rules['v3']
     assert v3s['combined_sum'] == {'胜': 1, '平': 0, '负': 1}, v3s['combined_sum']
-    assert v3s['scores'] == pytest.approx(_independent_scores(v3s), abs=1e-4), v3s['scores']
+    # 容差 2e-4：实现把三向均值/标准差/权重各 round(...,6)、得分 round(...,4)，
+    # 这些中间舍入可以在第 4 位小数上移动 1 个单位。判据仍能抓住真正的口径分叉
+    # （换轴、丢轴、权重算错都远大于 2e-4）。
+    assert v3s['scores'] == pytest.approx(_independent_scores(v3s), abs=2e-4), v3s['scores']
     assert v3s['draw_protection']['available'] is False, v3s['draw_protection']
     assert any('平.N_draw' in str(m) for m in v3s['draw_protection']['missing']), \
         v3s['draw_protection']['missing']
@@ -487,7 +517,10 @@ def test_both_distributions_empty_under_v3_decides_by_deviation_not_by_counts() 
     rules = _rules(arb)
     v3s = rules['v3']
     assert v3s['combined_sum'] == {'胜': 0, '平': 0, '负': 0}, v3s['combined_sum']
-    assert v3s['scores'] == pytest.approx(_independent_scores(v3s), abs=1e-4), v3s['scores']
+    # 容差 2e-4：实现把三向均值/标准差/权重各 round(...,6)、得分 round(...,4)，
+    # 这些中间舍入可以在第 4 位小数上移动 1 个单位。判据仍能抓住真正的口径分叉
+    # （换轴、丢轴、权重算错都远大于 2e-4）。
+    assert v3s['scores'] == pytest.approx(_independent_scores(v3s), abs=2e-4), v3s['scores']
     assert v3s['likely_matrix'] == '未定', v3s['likely_matrix']
     assert v3s['degraded'] is True, v3s
     assert any('侧别不可判' in str(m) for m in v3s['missing']), v3s['missing']

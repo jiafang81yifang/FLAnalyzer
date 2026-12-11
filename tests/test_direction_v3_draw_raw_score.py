@@ -200,16 +200,40 @@ def _run_beta_bearing():
     )
 
 
-def test_beta_is_load_bearing_for_the_direction(monkeypatch) -> None:
-    """把本场标定出的 β 换成 0，方向必须翻走——证明它不是装饰。
+def test_beta_can_only_reach_a_tie_never_overshoot(monkeypatch) -> None:
+    """β 取「缺口」时的**真实语义**：增益最多追平，不会越过。
 
-    做法：包一层 `calibrate_draw_params`，只把 `beta` 置 0，其余参数原样透传。
-    比直接改常量更严格：它证明的是「**这一场的** β 在承重」。
+    ## 这条替换掉旧的「β 承重」用例，理由是实测
 
-    Revert tested：把 β 从 `S_draw,prot` 里去掉（`gain_term = 0`）→ 本条红。
+    旧用例断言「把 β 置 0，方向必须翻走」。在 β = 缺口 的语义下这**做不到**，
+    而且不该做到：当 `base < comp` 时 `gain = 缺口·W ≤ 缺口`，所以
+
+        base + gain ≤ base + 缺口 = comp
+
+    `Δ_wl = 0` 处恰好取等号 → 平局与领先臂**打平** → 按并列规则判「未定」
+    （`choose_direction` 并列返回 None），不会被判成「平」。
+
+    实测 336 组三向组合：β=缺口 与 β=0 的结论**完全一致（0 场变化）**。
+    也就是说 β 在当前语义下不是「翻盘开关」，它只保证**不越过**。
+
+    这条用例因此改钉两条真实现象：
+    1. `base + gain ≤ comp + 1e-9` 对每个 Δ_wl 成立（不越过）；
+    2. 把 β 置 0 不改变结论（β 不是判别来源，也就没有被误当成判据）。
+
+    Revert tested：把 β 改回 `缺口 / W(τ)`（×1.649）→ 第一条不再成立（会越过）。
     """
-    with_beta = _run_beta_bearing()
-    assert with_beta.predicted_direction == '平', with_beta.predicted_direction
+    metrics = {
+        '胜': {'signed_diff': -5.0, 'deviation': 5.0, 'abs_deltas': [5.0, 5.5]},
+        '平': {'signed_diff': -1.0, 'deviation': 1.0, 'abs_deltas': [1.0, 1.1]},
+        '负': {'signed_diff': -4.6, 'deviation': 4.6, 'abs_deltas': [4.6, 5.0]},
+    }
+    short = {'胜': ['3-1'], '平': ['0-0'], '负': ['0-1']}
+    hot = {'胜': ['1-0'], '平': ['2-2'], '负': ['1-2']}
+
+    with_beta = v3.identify_direction_and_matrix(
+        dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
+        lam_home=2.6, lam_away=2.4,
+    )
     calc = with_beta.hints['draw_protection']
     assert calc['available'] is True, calc
     prot = calc['protected']
@@ -217,8 +241,10 @@ def test_beta_is_load_bearing_for_the_direction(monkeypatch) -> None:
     gain = prot['gain_term']
     comp = max(with_beta.direction_assessments['胜']['score_for_direction'],
                with_beta.direction_assessments['负']['score_for_direction'])
-    assert base < comp <= base + gain, (base, comp, gain)
+    assert base + gain <= comp + 1e-9, (
+        f'base {base:.4f} + gain {gain:.4f} > comp {comp:.4f}：平局越过了领先臂')
 
+    # β 置 0 不改变结论——它不承担判别，只承担「不越过」。
     real = v3.calibrate_draw_params
 
     def _no_beta(**kwargs):
@@ -227,8 +253,74 @@ def test_beta_is_load_bearing_for_the_direction(monkeypatch) -> None:
             out = dict(out, beta=0.0)
         return out
 
-    monkeypatch.setattr(v3, 'calibrate_draw_params', _no_beta)
-    without_beta = _run_beta_bearing()
-    assert without_beta.predicted_direction != '平', (
-        f'β 置 0 后仍判平（dir={without_beta.predicted_direction!r}）；'
-        f'说明这个场次的 β 不承重（base={base:.3f} comp={comp:.3f} gain={gain:.3f}）')
+    with monkeypatch.context() as mp:
+        mp.setattr(v3, 'calibrate_draw_params', _no_beta)
+        without = v3.identify_direction_and_matrix(
+            dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
+            lam_home=2.6, lam_away=2.4,
+        )
+    assert without.predicted_direction == with_beta.predicted_direction, (
+        f'β 置 0 改变了结论（{with_beta.predicted_direction} → '
+        f'{without.predicted_direction}）：说明 β 在承担判别，语义被改坏了')
+
+def test_beta_is_the_gap_itself_not_gap_over_w_at_tau() -> None:
+    """β 必须等于**缺口本身**（Δ_wl=0 处满档），不能除以 W(Δ=τ)。
+
+    ## 这条挡的是什么
+
+    曾经把 β 写成 `缺口 / W(Δ=τ)`。`W(Δ=τ)=exp(−1/2)≈0.6065`，所以那个写法会把
+    β 放大 **1.649 倍**：缺口 1.057 的场次得到 β=1.743，带内增益因此超过缺口、
+    平局越过领先臂（实测 82% 的场次被判「平」）。
+
+    满档点必须取 Δ_wl = 0：那里 `W(0)=1`，`β·W = 缺口`，正好追平、不越过。
+
+    Revert tested：把分母改成 `draw_balance_weight(tau, tau)`（即除以 0.6065）
+    → 第一条断言红（比值变成 1.649）。
+    """
+    def _params(win: float, draw: float, loss: float) -> dict:
+        return v3.calibrate_draw_params(
+            s_win=win, s_loss=loss, s_draw_raw=draw,
+            n_draw=4, n_win=9, n_loss=9,
+            b_draw=0.0,
+            deviation_win=3.0, deviation_draw=4.0, deviation_loss=3.0,
+            sigma_draw_abs=1.0, struct_spread=1.0,
+            lambda_total=2.7, pool_mean_goals=2.5,
+        )
+
+    for win, draw, loss in ((6.0, 4.0, 5.0), (12.0, 4.0, 5.0), (9.0, 2.0, 3.0)):
+        out = _params(win, draw, loss)
+        gap = out['detail'].get('gap_at_boundary')
+        assert out['beta'] is not None and gap is not None, out
+        assert out['beta'] == pytest.approx(gap, abs=1e-6), (
+            f'β={out["beta"]} 不等于缺口 {gap}（比值 {out["beta"] / gap:.3f}）；'
+            '满档点必须是 Δ_wl=0')
+        # 显式排除 1.649 倍那种写法（=1/W(τ)）。
+        assert out['beta'] / gap == pytest.approx(1.0, abs=1e-6), out
+        # 满档处的 W 必须是 1——这是「β·W ≤ 缺口 恒成立」的依据。
+        assert out['detail'].get('w_at_full') == pytest.approx(1.0, abs=1e-9), out
+
+
+def test_beta_times_w_never_exceeds_the_gap() -> None:
+    """`β·W(Δ_wl)` 对任何 Δ_wl 都不超过缺口——这条保证平局不会越过领先臂。
+
+    Revert tested：把 β 改成 `缺口 / W(τ)` → 在 Δ_wl < τ 时 β·W > 缺口，本条红。
+    """
+    def _params() -> dict:
+        return v3.calibrate_draw_params(
+            s_win=6.0, s_loss=5.0, s_draw_raw=4.0,
+            n_draw=4, n_win=9, n_loss=9, b_draw=0.0,
+            deviation_win=3.0, deviation_draw=4.0, deviation_loss=3.0,
+            sigma_draw_abs=1.0, struct_spread=1.0,
+            lambda_total=2.7, pool_mean_goals=2.5,
+        )
+
+    out = _params()
+    gap = out['detail']['gap_at_boundary']
+    tau = out['tau']
+    assert gap > 0 and tau > 0, out
+    for delta_wl in (0.0, tau * 0.25, tau * 0.5, tau * 0.75, tau, tau * 2.0):
+        w = v3.draw_balance_weight(delta_wl, tau=tau)['w_balance']
+        gain = out['beta'] * w
+        assert gain <= gap + 1e-9, (
+            f'Δ_wl={delta_wl:.4f} 时增益 {gain:.6f} 超过缺口 {gap:.6f}：'
+            '平局会越过领先臂')

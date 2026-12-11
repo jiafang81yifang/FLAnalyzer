@@ -73,17 +73,28 @@ SIDE_QUANTILE = 0.75
 #: 标定所需的最少样本数（三个方向都要在场）。
 MIN_CALIBRATION_SAMPLES = 3
 
-#: 方向得分合成的两轴。**两条都必须是本场可变的量**：
+#: 方向得分合成的三轴，与用户 2026-12-10 的综合口径一一对应：
 #:
-#: * `deviation` —— 该方向全部有价比分的均 |Δ|（本场每个方向各不相同）；
-#: * `struct`    —— 该方向「市热项数 − 市短项数」（本场三向各不相同）。
+#: * `combined`  —— 该方向「市短项数 + 市热项数」（同向和）；
+#: * `deviation` —— 该方向全部有价比分的均 |Δ|；
+#: * `struct`    —— 该方向「市热项数 − 市短项数」。
 #:
-#: `combined`（同向和）**刻意不在里面**：31 项目录固定 胜13/平5/负13，所以
-#: combined 在三向上的标准差、均值、以及每个方向的 z 值**每一场都完全一样**
-#: （平向恒为 −1.32 左右）。把它当轴，等于给「平」一个与场次无关的恒定劣势——
-#: 那不是本场数据，是目录形状伪装成的一条权重。实测它会让平局臂的原始分被压到
-#: 0.25 左右（其余两臂 2.2），然后必须靠 β 硬拉回来，方向分布因此塌向「平」。
-MODEL_AXES: tuple[str, ...] = ('deviation', 'struct')
+#: ## 三轴**不等权**，权重由本场离散度决定
+#:
+#: 等权平均会让一根几乎不动的轴拿到与主信号同样的票——`combined` 在 31 项齐全的
+#: 场次上三向固定 13/5/13，它的"变化"只是目录形状，不该与偏离度平分权重。
+#:
+#: 所以每根轴的权重取**本场三向标准差占比**：
+#:
+#:     w_k = std_k / Σ_j std_j        （std 为本场该轴在三向上的总体标准差）
+#:
+#: 本场某轴完全不动时 std=0 → w=0，它自然不参与合成；这不是「偷偷剔掉」，
+#: 权重与留痕里都写着（`axis_weights` / `combined_std_ratio`）。若三轴全退化，
+#: 才是「本场无判别信息」→ available=False。
+#:
+#: `combined` 的权重因此是**本场量出来的**，不是常量：31 项齐全的场次里它的
+#: std 与偏离度的 std 之比会写在 `combined_std_ratio` 里，读者能看见它占了多少。
+MODEL_AXES: tuple[str, ...] = ('combined', 'deviation', 'struct')
 
 
 def _mean(values: Sequence[float]) -> float:
@@ -140,16 +151,18 @@ def calibrate_direction_model(comparison: Mapping[str, Mapping[str, Any]],
     """本场三向得分：统计量在**本场三向内部**标准化后取指数。
 
         z_k(d) = (x_k(d) − 本场三向均值_k) / 本场三向标准差_k
-        S(d)   = exp( mean_k z_k(d) ),  k ∈ {combined, deviation}
+        w_k    = 本场三向标准差_k / Σ_j 本场三向标准差_j      ← 权重随本场变
+        S(d)   = exp( Σ_k w_k · z_k(d) ),  k ∈ {combined, deviation, struct}
 
     得分因此是「本场三向里的相对位置」，中位方向约等于 1、**无量纲**。没有
     「1 分等于多少进球/多少元赔率」的换算——本场之外无意义，这是设计。
 
     * **恒正**：exp(·) > 0，S_draw,raw 天然为正，乘性补偿 S_raw·C_draw 才有定义。
-    * **项数在模型里**：combined 本身是一轴，参与 z 的计算；不再额外乘一次项数
-      （那次乘法会在三向都没项时把整条得分压成 0，也会重复计入项数劣势）。
-    * **退化即无判别力**：某轴本场三向标准差为 0 → 剔除并记进 excluded；
-      combined 与 deviation 双退化 → available=False，上游判「未定」。
+    * **三轴不等权**：权重 = 本场该轴三向标准差占比，所以几乎不动的那根轴拿不到
+      与主信号同样的票。`combined` 在 31 项齐全时三向固定 13/5/13，它的权重因此
+      由本场实测的离散度给出，并留痕在 `combined_std_ratio` 里。
+    * **退化即无判别力**：某轴本场三向标准差为 0 → 权重 0（留痕 excluded）；
+      三轴全退化 → available=False，上游判「未定」。
 
     B_draw 是结构轴（市热−市短项数差）在平局这一臂的偏移：exp(z)−1。结构轴
     退化时这根轴不进模型，贡献为 0，留痕 struct_excluded 写明（区分「本场没有
@@ -197,11 +210,26 @@ def calibrate_direction_model(comparison: Mapping[str, Mapping[str, Any]],
             if stats[name]['used']:
                 z[d][name] = (values[d] - stats[name]['mean']) / stats[name]['std']
 
+    # 权重 = 本场该轴三向标准差占比；std=0 的轴权重为 0（不是被静默剔除）。
+    used_axes = [name for name in MODEL_AXES if stats[name]['used']]
+    total_std = sum(stats[name]['std'] for name in used_axes)
+    axis_weights = {
+        name: (round(stats[name]['std'] / total_std, 6) if total_std > 0 else 0.0)
+        for name in MODEL_AXES
+    }
+    # `combined` 与本场主信号（deviation）的离散度之比：显式写出来，供读者核对
+    # 「目录形状那根轴到底占了多少」。
+    dev_std = stats['deviation']['std']
+    combined_std_ratio = (round(stats['combined']['std'] / dev_std, 6)
+                          if dev_std > 0 else None)
+
     scores: dict[str, float | None] = {}
     relative: dict[str, float | None] = {}
     for d in DIRECTIONS:
-        parts = [z[d][name] for name in MODEL_AXES if name in z[d]]
-        rel = round(sum(parts) / len(parts), 6) if parts else None
+        parts = [(z[d][name], axis_weights[name]) for name in used_axes if name in z[d]]
+        weight_sum = sum(w for _v, w in parts)
+        rel = (round(sum(v * w for v, w in parts) / weight_sum, 6)
+               if parts and weight_sum > 0 else None)
         relative[d] = rel
         scores[d] = round(math.exp(rel), 4) if rel is not None else None
 
@@ -212,9 +240,7 @@ def calibrate_direction_model(comparison: Mapping[str, Mapping[str, Any]],
         b_draw = None
         b_draw_missing = ['B_draw(平向相对位置不可算)']
     else:
-        # 结构轴偏移必须与得分同量纲：乘上平局这一臂自己的得分，
-        # 否则 exp(z)−1 的绝对值（可到 ±6）会压过 1~3 量级的得分。
-        b_draw = round(float(scores['平'] or 0.0) * (math.exp(z['平']['struct']) - 1), 4)
+        b_draw = round(math.exp(z['平']['struct']) - 1, 4)
         b_draw_missing = []
 
     return {**base,
@@ -223,6 +249,8 @@ def calibrate_direction_model(comparison: Mapping[str, Mapping[str, Any]],
             'stats': stats,
             'z': {d: {k: round(v, 6) for k, v in z[d].items()} for d in z},
             'scores': scores,
+            'axis_weights': axis_weights,
+            'combined_std_ratio': combined_std_ratio,
             'excluded': excluded,
             'relative': relative,
             'b_draw': b_draw,
@@ -354,23 +382,28 @@ def calibrate_draw_params(
     `Δ < τ` 时 `W > W(τ)`，增益因此**超过**缺口、平局越过领先臂。实测 1000 组
     网格上 725 个可判场里 598 场判「平」（82%），与真实平局率 25~27% 严重偏离。
 
-    现在取 **β = 缺口**（Δ=0 处满档），配合高斯 `W ≤ 1`，于是
-    `β·W ≤ 缺口` 恒成立：最紧的场次正好追平，其余按本场 τ 衰减，不会越过。
+    现在取 **β = 缺口 / W(Δ_wl=0)**。`W(0) = 1`，所以 β 就等于缺口：
+    最紧的场次（Δ_wl→0）正好追平领先臂，Δ 越大越低于领先臂，**不越过**。
+
+    分母**必须**是 Δ_wl=0 那个点。除以 `W(Δ=τ)=exp(−1/2)≈0.6065` 会把 β 放大
+    1.649 倍（实测缺口 1.057 → β 1.743 而不是 1.057），带内必然过冲、
+    方向塌向「平」——那正是先前 82% 判平的那条路。
+
     缺口 ≤ 0（平局基础分已不低于领先臂）时 β = 0，留痕 `beta_at_lower_bound`。
 
-    ## γ1 / γ2 —— 以本场三向偏离度的离散度为换算单位
+    ## γ1 / γ2 —— 以**平向逐比分 |Δ|** 的离散度为换算单位
 
         γ1 = σ_d / ln(1 + E_pool)，γ2 = σ_d / σ_struct
-        σ_d = pstdev(dev_胜, dev_平, dev_负)
+        σ_d = pstdev(平向逐比分 |Δ| 列表)
 
-    σ_d 是本场**三向偏离度**的离散度（折价深浅在本场三个方向之间差多少），
-    E_pool 是本场候选池平均总进球，σ_struct 是三向短热项数差的离散度。
-    把同一场每个 |Δ| 乘 k（保序变换）时 σ_d 乘 k、另两个量不变，于是两个 γ
-    同乘 k —— 这证明它们由本场分布算出，不是写死的数。
+    σ_d 是平局这批比分自己的折价离散度，E_pool 是本场候选池平均总进球，
+    σ_struct 是三向短热项数差的离散度。把同一场每个 |Δ| 乘 k（保序变换）时
+    σ_d 乘 k、另两个量不变，于是两个 γ 同乘 k —— 这证明它们由本场分布算出。
 
-    这里刻意**不**用「平向逐比分 |Δ| 的离散度」：那要求调用方逐项传 |Δ| 列表，
-    而渲染层与仲裁层只给聚合到方向的 `deviation`。用三向偏离度既在本场数据里，
-    又与「折价在本场有多分散」同义。
+    **缺 `abs_deltas` 时不可标定**：早先版本退到「三向 deviation 的标准差」，
+    但那是每方向一个均值（3 个点），与「平局这批比分多分散」不是同一个分布。
+    契约要求调用方给 `abs_deltas`（`per_match_dir_metrics` 与
+    `score_discrimination_report.direction_metrics` 都已产出），给不出就报缺。
     """
     params: dict[str, Any] = {'alpha': None, 'tau': None, 'beta': None,
                               'gamma1': None, 'gamma2': None, 'lambda_baseline': None}
@@ -442,18 +475,28 @@ def calibrate_draw_params(
             params['beta'] = 0.0
             detail['beta_at_lower_bound'] = True
         else:
-            beta = gap / math.exp(-0.5)
-            if not math.isfinite(beta):
-                missing.append('β(非有限)')
+            # 满档点取 **Δ_wl = 0**：那里 W=1，增益 = β = 缺口，正好追平、不越过。
+            #
+            # 不能除以 W(Δ=τ)：W 随 Δ 单调递减，除以 W(τ)≈0.6065 会把 β 放大
+            # 1.649 倍（实测 gap 1.057 → β 1.743 而非 1.057），带内必然过冲、
+            # 方向塌向「平」。分母必须用 W(0)=1 那个点。
+            w_at_full = draw_balance_weight(0.0, params['tau'])
+            if not w_at_full['available'] or w_at_full['w_balance'] <= 0:
+                missing.append('β(W(Δ=0)=0 或不可算，缺口无法折算成增益)')
             else:
-                params['beta'] = round(beta, 6)
+                beta = gap / w_at_full['w_balance']
+                detail['w_at_full'] = w_at_full['w_balance']
+                if not math.isfinite(beta):
+                    missing.append('β(非有限)')
+                else:
+                    params['beta'] = round(beta, 6)
 
     # ---- γ1 / γ2 ----
     sigma = _finite(sigma_draw_abs)
     e_pool = _finite(pool_mean_goals)
     spread = _finite(struct_spread)
     if sigma is None or sigma <= 0:
-        missing.append('γ1/γ2(本场三向偏离度离散度缺失或为 0)')
+        missing.append('γ1/γ2(本场平向逐比分 |Δ| 离散度缺失或为 0)')
     else:
         if e_pool is None or e_pool <= 0:
             missing.append('γ1(本场候选池平均总进球缺失或非正)')
@@ -827,11 +870,14 @@ def _compute_draw_protection(
 
     devs = [_finite((metrics_map.get(d) or {}).get('deviation')) for d in DIRECTIONS]
 
-    # 折价率的本场离散度：三向 deviation 的标准差（γ1/γ2 的换算单位）。
-    # 只用聚合到方向的 deviation，所以渲染层/仲裁层只给均值也够用。
-    dev_vals = [v for v in devs if v is not None]
-    dev_spread = (_pstdev(dev_vals)
-                  if len(dev_vals) == len(DIRECTIONS) else None)
+    # 平向逐比分 |Δ| 的离散度（γ1/γ2 的换算单位）。
+    # 缺 abs_deltas 时**不可标定**——不拿三向 deviation 顶替：那是另一个分布
+    # （每方向一个均值），量纲与"平局这批比分自己多分散"不是同一件事。
+    draw_abs = (metrics_map.get('平') or {}).get('abs_deltas')
+    draw_abs_vals = ([float(v) for v in draw_abs
+                      if isinstance(v, (int, float)) and not isinstance(v, bool)]
+                     if isinstance(draw_abs, (list, tuple)) else [])
+    sigma_draw_abs = _pstdev(draw_abs_vals) if len(draw_abs_vals) >= 2 else None
 
     structs = [float((comparison.get(d) or {}).get('hot_minus_short') or 0)
                for d in DIRECTIONS]
@@ -853,7 +899,7 @@ def _compute_draw_protection(
         deviation_win=devs[0],
         deviation_draw=devs[1],
         deviation_loss=devs[2],
-        sigma_draw_abs=dev_spread,
+        sigma_draw_abs=sigma_draw_abs,
         struct_spread=struct_spread,
         lambda_total=lam_total,
         pool_mean_goals=pool_mean_goals,
@@ -921,7 +967,7 @@ def _compute_draw_protection(
         'calibration': {
             'alpha_rule': 'α=max(0, dev_平/三向平均 dev − 1)；C_draw=1+α·ln(1+R)',
             'tau_rule': 'τ=本场三臂两两 |ΔS| 的下四分位（保护带边界）',
-            'beta_rule': 'β=缺口=max(S_胜,S_负)−S_raw·C_draw−B_draw（Δ=0 处满档）；'
+            'beta_rule': 'β=缺口/W(Δ_wl=0)=缺口（Δ=0 处满档，W(0)=1）；'
                          'W=exp(−Δ_wl²/(2τ²)) 高斯衰减（规范四式原形）',
             'gamma_rule': 'γ1=σ_d/ln(1+E_pool)，γ2=σ_d/σ_struct',
             'tau_quantile': CALIB_QUANTILE,
@@ -934,7 +980,7 @@ def _compute_draw_protection(
             'pairwise_gaps': params['detail'].get('pairwise_gaps'),
             'gap_at_boundary': params['detail'].get('gap_at_boundary'),
             'g_attack': params['detail'].get('g_attack'),
-            'sigma_deviation': None if dev_spread is None else round(dev_spread, 6),
+            'sigma_draw_abs': None if sigma_draw_abs is None else round(sigma_draw_abs, 6),
             'struct_spread': None if struct_spread is None else round(struct_spread, 6),
             'pool_mean_goals': _finite(pool_mean_goals),
             'lambda_total': None if lam_total is None else round(lam_total, 4),
