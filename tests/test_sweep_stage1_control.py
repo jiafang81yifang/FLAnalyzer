@@ -7,9 +7,13 @@ from the class surface crashed every live match at the final-score landing while
 * the stage-1 control runs the real `analyze_match` on a case's own odds, reaches
   the landing (`predicted_score` + `predicted_result` written), and is clean;
 * with `_score_wdl` removed from the class, the same control goes E1 on the
-  outer handler's `分析受阻`, the traceback and the TG `【分析异常】` body, and
-  writes no score;
-* `_swallowed_exception_lines` counts `分析受阻` / `分析异常` lines;
+  outer handler's `分析受阻`, the traceback, the TG `【分析异常】` body, the `None`
+  return and the empty first score;
+* `analyze_match` raising, returning `None`, or returning an empty first score
+  are each E1 on their own, not only when a log line happens to say so;
+* `_swallowed_exception_lines` counts the give-up markers (`分析受阻` / `分析异常`
+  / `不可判定` / `未形成` / `degraded`), exempting only the offline scrape's
+  all-inputs-missing settlement line;
 * `_run_once` returns what stage 2 printed to stderr, not only stdout.
 """
 from __future__ import annotations
@@ -39,26 +43,65 @@ def _stage1_case(S):
     return S._build_case(20261127 + seed)
 
 
+def _e1(S, result):
+    return [d for inv, d in S._check_stage1(result) if inv == 'E1']
+
+
 def test_stage1_control_reaches_the_landing_and_is_clean(S, tmp_path) -> None:
-    log, sent, record = S._run_stage1(_stage1_case(S), str(tmp_path / 'stage1'))
+    result = S._run_stage1(_stage1_case(S), str(tmp_path / 'stage1'))
+    record = result['record']
+    assert result['raised'] == ''
     assert record.get('predicted_score'), 'stage-1 control never reached the final-score landing'
+    assert result['returned'] == record['predicted_score']
     assert record.get('predicted_result') in ('胜', '平', '负'), record.get('predicted_result')
-    assert S._check_stage1(log, sent, record) == []
+    assert S._check_stage1(result) == []
 
 
 def test_stage1_control_is_red_without_the_class_attribute(S, tmp_path, monkeypatch) -> None:
     monkeypatch.delattr(S.PIPE.DeepSeekAnalyzer, '_score_wdl')
-    log, sent, record = S._run_stage1(_stage1_case(S), str(tmp_path / 'stage1'))
-    details = [d for inv, d in S._check_stage1(log, sent, record) if inv == 'E1']
+    result = S._run_stage1(_stage1_case(S), str(tmp_path / 'stage1'))
+    details = _e1(S, result)
     assert any('分析受阻' in d and '_score_wdl' in d for d in details), details
     assert any('Traceback' in d for d in details), details
     assert any(d.startswith('stage1_tg:') and '分析异常' in d for d in details), details
-    assert not record.get('predicted_score')
+    assert 'stage1_returned_none' in details, details
+    assert any(d.startswith('stage1_first_score_empty:') for d in details), details
+    assert not result['record'].get('predicted_score')
+
+
+def test_stage1_raise_is_red(S, tmp_path, monkeypatch) -> None:
+    def _boom(*_a, **_k):
+        raise RuntimeError('stage-1 forced failure')
+
+    monkeypatch.setattr(S.APP, 'analyze_match', _boom)
+    details = _e1(S, S._run_stage1(_stage1_case(S), str(tmp_path / 'stage1')))
+    assert 'stage1_raised:RuntimeError' in details, details
+    assert any(d.startswith('stage1_first_score_empty:') for d in details), details
+
+
+def test_stage1_none_return_is_red_without_any_log_line(S, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(S.APP, 'analyze_match', lambda *_a, **_k: None)
+    result = S._run_stage1(_stage1_case(S), str(tmp_path / 'stage1'))
+    assert result['log'] == ''
+    details = _e1(S, result)
+    assert 'stage1_returned_none' in details, details
+
+
+def test_stage1_empty_first_score_is_red(S) -> None:
+    details = _e1(S, {'log': '', 'sent': [], 'record': {}, 'returned': '', 'raised': ''})
+    assert details == ["stage1_first_score_empty:returned='' record=''"]
+
+
+def test_stage1_returned_score_must_be_the_stored_one(S) -> None:
+    details = _e1(S, {'log': '', 'sent': [], 'returned': '2-1', 'raised': '',
+                      'record': {'predicted_score': '1-0', 'predicted_result': '胜'}})
+    assert details == ["stage1_return_record_mismatch:'2-1'!='1-0'"]
 
 
 def test_stage1_flags_a_score_without_a_direction(S) -> None:
-    details = S._check_stage1('', [], {'predicted_score': '2-1', 'predicted_result': ''})
-    assert details == [('E1', "stage1_direction_missing:2-1->''")]
+    details = _e1(S, {'log': '', 'sent': [], 'returned': '2-1', 'raised': '',
+                      'record': {'predicted_score': '2-1', 'predicted_result': ''}})
+    assert details == ["stage1_direction_missing:2-1->''"]
 
 
 def test_stage1_selection_never_meets_the_pack_absent_cadence(S) -> None:
@@ -67,12 +110,22 @@ def test_stage1_selection_never_meets_the_pack_absent_cadence(S) -> None:
     assert not [s for s in chosen if s % 20 == 0]
 
 
-def test_outer_handler_lines_count_as_swallowed(S) -> None:
-    lines = S._swallowed_exception_lines(
-        "   ⚠️ 分析受阻: type object 'DeepSeekAnalyzer' has no attribute '_score_wdl'\n"
-        '⚠️【分析异常】主队 vs 客队\n'
-        '   ℹ️ 普通信息行\n')
-    assert len(lines) == 2
+@pytest.mark.parametrize('line', [
+    "   ⚠️ 分析受阻: type object 'DeepSeekAnalyzer' has no attribute '_score_wdl'",
+    '⚠️【分析异常】主队 vs 客队',
+    '   ℹ️ [方向] 本场不可判定（缺三向只数）',
+    '   ℹ️ [归因] 首选比分未形成',
+    '   [ou] degraded to market median',
+    '   ⚠️ [31全表未齐] 理论列未形成',
+    '      ⚠️ [六盘口×市均清算v2] 未形成 reason=missing_inputs:ou_line',
+])
+def test_give_up_markers_count_as_swallowed(S, line: str) -> None:
+    assert S._swallowed_exception_lines(line + '\n   ℹ️ 普通信息行\n') == [line.strip()]
+
+
+def test_only_the_offline_all_inputs_missing_settlement_is_exempt(S) -> None:
+    offline = '      ⚠️ [六盘口×市均清算v2] 未形成 reason=missing_inputs:ou_line/asian_handicap/correct_score'
+    assert S._swallowed_exception_lines(offline) == []
 
 
 def test_run_once_returns_stage2_stderr(S, tmp_path, monkeypatch) -> None:

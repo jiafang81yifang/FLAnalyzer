@@ -950,8 +950,13 @@ def _stage1_selected(seed: int) -> bool:
     return seed % _STAGE1_PERIOD == _STAGE1_SLOT
 
 
-def _run_stage1(case: dict[str, Any], workdir: str) -> tuple[str, list[str], dict[str, Any]]:
-    """Run the real `analyze_match` for `case`; return (stdout+stderr, sent, record)."""
+def _run_stage1(case: dict[str, Any], workdir: str) -> dict[str, Any]:
+    """Run the real `analyze_match` for `case`.
+
+    Returns `log` (stdout+stderr), `sent` (TG bodies), `record` (what history holds
+    for the match), `returned` (the call's return value) and `raised` (the
+    exception type name, `''` when the call returned).
+    """
     app = APP
     rec = case['rec']
     fid = str(rec['id'])
@@ -997,9 +1002,12 @@ def _run_stage1(case: dict[str, Any], workdir: str) -> tuple[str, list[str], dic
                                               side_effect=_model_reply))
         stack.enter_context(contextlib.redirect_stdout(buf))
         stack.enter_context(contextlib.redirect_stderr(buf))
+        returned: Any = None
+        raised = ''
         try:
-            app.analyze_match(m_obj)
+            returned = app.analyze_match(m_obj)
         except BaseException as exc:  # noqa: BLE001 - the harness must survive any case
+            raised = type(exc).__name__
             buf.write(f'\n[HARNESS-UNCAUGHT] {type(exc).__name__}: {exc}\n')
     record: dict[str, Any] = {}
     hist_path = state.get('HISTORY_FILE')
@@ -1008,11 +1016,32 @@ def _run_stage1(case: dict[str, Any], workdir: str) -> tuple[str, list[str], dic
             on_disk = json.load(fh)
         if isinstance(on_disk.get(fid), dict):
             record = on_disk[fid]
-    return buf.getvalue(), sent, record
+    return {'log': buf.getvalue(), 'sent': sent, 'record': record,
+            'returned': returned, 'raised': raised}
 
 
-def _check_stage1(log: str, sent: list[str], record: dict[str, Any]) -> list[tuple[str, str]]:
+def _check_stage1(result: dict[str, Any]) -> list[tuple[str, str]]:
+    """E1 for every way stage 1 can fail to land a first score.
+
+    Every generated case feeds a full 31 table, so the arbitration always has
+    candidates: `analyze_match` raising, returning `None` (its outer handler),
+    or landing an empty first score are all defects here, as is a returned score
+    that is not the one history stored.
+    """
+    log = str(result.get('log') or '')
+    sent = result.get('sent') or []
+    record = result.get('record') or {}
+    returned = result.get('returned')
     out: list[tuple[str, str]] = []
+    if result.get('raised'):
+        out.append(('E1', f'stage1_raised:{result["raised"]}'))
+    elif returned is None:
+        out.append(('E1', 'stage1_returned_none'))
+    score = str(record.get('predicted_score') or '')
+    if not score or (not result.get('raised') and not str(returned or '')):
+        out.append(('E1', f'stage1_first_score_empty:returned={returned!r} record={score!r}'))
+    elif returned is not None and str(returned) != score:
+        out.append(('E1', f'stage1_return_record_mismatch:{returned!r}!={score!r}'))
     for line in log.splitlines():
         text = line.strip()
         if any(marker in text for marker in _STAGE1_CRASH_MARKERS) or _STAGE1_CODE_DEFECT.search(text):
@@ -1020,7 +1049,6 @@ def _check_stage1(log: str, sent: list[str], record: dict[str, Any]) -> list[tup
     for body in sent:
         if '分析异常' in body:
             out.append(('E1', f'stage1_tg:{body.splitlines()[0][:80] if body else ""}'))
-    score = str(record.get('predicted_score') or '')
     if score and record.get('predicted_result') not in ('胜', '平', '负'):
         out.append(('E1', f'stage1_direction_missing:{score}->{record.get("predicted_result")!r}'))
     return out
@@ -1041,6 +1069,20 @@ _DESIGNED_REFUSALS = (
 )
 
 
+# A line carrying any of these admits that a step gave up, whatever its prefix:
+# `analyze_match`'s outer handler (`分析受阻` / `分析异常`), and the explicit
+# "cannot judge / not formed / degraded" exits that missing data now takes.
+# They are checked before the designed refusals, so a refusal line cannot
+# carry one of them through.
+_SWALLOWED_MARKERS = ('分析受阻', '分析异常', '不可判定', '未形成', 'degraded')
+# Stage 2 re-scrapes okooo with the network blocked; the empty scrape result then
+# has none of the three settlement inputs. Only that exact all-three-missing
+# line is offline noise — a settlement missing one or two inputs still counts.
+_OFFLINE_SCRAPE_NOT_FORMED = (
+    '[六盘口×市均清算v2] 未形成 reason=missing_inputs:ou_line/asian_handicap/correct_score',
+)
+
+
 def _swallowed_exception_lines(stdout: str) -> list[str]:
     """Lines where the pipeline admitted an exception and carried on."""
     out = []
@@ -1051,8 +1093,9 @@ def _swallowed_exception_lines(stdout: str) -> list[str]:
         if 'HARNESS-UNCAUGHT' in text or 'Traceback' in text:
             out.append(text)
             continue
-        # `analyze_match`'s outer handler: the whole match was abandoned.
-        if '分析受阻' in text or '分析异常' in text:
+        if any(text.endswith(noise) for noise in _OFFLINE_SCRAPE_NOT_FORMED):
+            continue
+        if any(marker in text for marker in _SWALLOWED_MARKERS):
             out.append(text)
             continue
         if any(marker in text for marker in _DESIGNED_REFUSALS):
@@ -1848,13 +1891,13 @@ def run_shard(cases: list[int], seed_base: int) -> dict[str, Any]:
                 })
                 defects = list(defects) or [('E9', 'replay_after_writeback_differs')]
             if _stage1_selected(seed):
-                s1_log, s1_sent, s1_record = _run_stage1(case, os.path.join(tmpdir, 'stage1'))
-                s1_defects = _check_stage1(s1_log, s1_sent, s1_record)
+                s1 = _run_stage1(case, os.path.join(tmpdir, 'stage1'))
+                s1_defects = _check_stage1(s1)
                 for invariant, detail in s1_defects:
                     failures.append({'invariant': invariant, 'detail': detail, 'case': case})
                 defects = list(defects) + s1_defects
                 coverage['stage1_analyze_match'] += 1
-                if s1_record.get('predicted_score'):
+                if s1['record'].get('predicted_score'):
                     coverage['stage1_first_score_landed'] += 1
             if not defects:
                 produced += 1
