@@ -518,7 +518,12 @@ def test_a_plant_that_cannot_land_is_reported_as_a_failure(which: str, capsys) -
     out = capsys.readouterr().out
     assert rc == 1, out[-2000:]
     assert '缺陷没能落地' in out, out[-2000:]
-    assert '未变红 0' not in out, out[-2000:]
+    # Exactly one category must be counted as not-proven. `rc == 1` alone is too
+    # weak: a plant that silently changes nothing also yields rc == 1 (the category
+    # stays green, which is also a FAIL) — so rc alone cannot tell "the guard fired"
+    # apart from "the plant did nothing". Pinning the counts says which.
+    assert '未变红 1' in out, out[-2000:]
+    assert '变红 0' in out, out[-2000:]
 
 
 def test_full_audit_has_no_second_module_registry() -> None:
