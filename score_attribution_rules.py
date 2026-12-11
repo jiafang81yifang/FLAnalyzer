@@ -7,20 +7,25 @@
 
 1. `static_matrix_type(score)` —— 纯字符串的 31 项固定表，返回
    `市短 / 市热 / 缺赔 / 未知`。这是**矩阵「分类」的唯一来源**，任何动态
-   逻辑都不得改写它。用途三项：缺赔判定（候选池默认剔除）、无赔率降级模式的
-   完整决策、复盘留痕的**静态基线归属**。
+   逻辑都不得改写它。用途**只有两项**（用户 2026-12-11 裁决收窄）：
+   分类标签、缺赔标记。它**不定方向、不剔除候选、不参与定序**。
 2. `dynamic_hot_short(score, odds_ctx)` —— #133 的去水隐含概率差。只负责本场
    排序与归因计数，不改 §1 的类型。
 3. 方向判定 —— 有赔率时头向由第 2 层的归因计数得出（用户硬要求）；完全无赔率
    时降级到第 1 层 + 规则 WL-2（按第一候选的胜平负反推），不搞隐式默认方向。
 
-## 静态表为什么不能单独定方向
+## 静态表为什么既不配定方向、也不配定序
 
 31 项表是**固定**的：胜 = 市短 4 + 市热 5 + 缺赔 4，平 = 2 + 2 + 1，
-负 = 市短 6 + 市热 3 + 缺赔 4。于是每场都数出同样的三向只数，头向恒定
-（恒为负：13 项）。它因此只能当**无赔率模式的降级路径**，不能当常规方向来源。
-`static_only_direction()` 把这件事显式做出来，并在返回值里标
-`degraded=True`，让读者一眼看出「这个方向没有赔率证据」。
+负 = 市短 6 + 市热 3 + 缺赔 4。三向只数每场都一样，所以：
+
+* 拿它定方向 → 头向每场恒为负（旧 `static_only_direction()` 正是如此，已删）；
+* 拿它分两组再交错定序 → 顺序只由表的书写形状决定，与场次无关；
+* 拿它的「缺赔」格去剔除候选 → 剔掉的不是「本场没有报价」的比分。
+
+用户 2026-12-11 裁决三项全禁。本模块里**唯一**的定序依据是本场动态去水概率差
+（`dynamic_hot_short` 的 `dynamic_diff`）；缺赔只做标记，剔除只依据「本场无该
+比分报价」这一事实（行上的 `missing`）。
 
 ## 规则编号与函数
 
@@ -52,55 +57,21 @@ from typing import Any
 
 import score_matrix_attribution as _sma
 
-#: 三个方向在 31 项表里的固定只数（用户给定，逐项可数）。
-#: 胜 13 = 市短4 + 市热5 + 缺赔4；平 5 = 2+2+1；负 13 = 市短6 + 市热3 + 缺赔4。
-STATIC_DIRECTION_COUNTS: dict[str, int] = {'胜': 13, '平': 5, '负': 13}
+# 历史：这里曾有 ``STATIC_DIRECTION_COUNTS = {'胜': 13, '平': 5, '负': 13}``、
+# ``STATIC_HEAD_DIRECTION = '负'`` 与一个 ``static_only_direction()``——后者把
+# 「静态表只数最多者」当无赔率模式的方向。三样都是「用静态 31 项目录定方向」：
+# 目录形状固定（13/5/13），所以头向每场恒为负。用户 2026-12-11 裁决整段删除；
+# 无赔率模式的唯一出口是 WL-2（按第一候选的胜平负反推）。
+#
+# 同一轮裁决还删/改了两个同类的固定刻度：
+#   * ``D2_GAP_MAX = 1``  —— D-2 的「胜/负信号接近」阈值，改为本场三向只数的
+#                            两两差分布（见 ``calibrate_parallel_gap_threshold``）；
+#   * ``D3_ATTACK_TOTAL_GOALS_MIN = 2.75`` —— 「对攻」阈值，改为与本场候选池
+#                            比分的平均总进球比较（见 ``_is_attacking``）；
+#   * ``D2_PARALLEL_LIMIT = 2`` 是没人读的死常量（并行方向恒为「平」一个），删除。
 
-#: 静态表的三向只数分布（用于 `static_only_direction` 的降级说明）。
-#: 静态层单独定方向时头向恒定为负 —— 这不是「本场信号」，是表的固定形状。
-STATIC_HEAD_DIRECTION = '负'
-
-#: 规则 D-2：胜/负信号「接近」的阈值（**归因侧只数差**）。
-#:
-#: ## 口径（本项目定义，原文未定义）
-#:
-#: 规则原文只说「胜 与 负 信号接近（平衡/对冲区间，差值不超过设定阈值）」，
-#: 没说什么量纲。本项目**定义为归因侧三向只数差**：
-#: `|归因侧胜只数 − 归因侧负只数|`。理由：归因层本身就是只数判据
-#: （`count_attribution` 比的是只数不是占比），在同一个量纲里设阈值才对得上。
-#: `diff` 口径（逐方向 `short−hot`）作为**独立读数**由 `_parallel_draw`
-#: 一并带出，供复盘对照，**不参与判定**。
-#:
-#: ## 标定（sweep_1000 的确定性网格，1000 组）
-#:
-#: 用 `scripts/calibrate_thresholds.py` 跑 `scripts/sweep_1000_regression.py`
-#: 的同一批用例（λ × OU × 亚盘 × 31 表四种形状 × 方向锁四态，无事后标签）：
-#:
-#:     gap 分位数：p5=0  p25=3  p50=8  p75=9  p90=12  p95=12
-#:     阈值  触发组数  触发率
-#:     ≤1    154      18.31%   ← 落在 5%~20% 目标区间
-#:     ≤2    196      23.31%   ← 超出
-#:     ≤3    219      26.04%
-#:
-#: 目标区间取 5%~20%：低于 5% 时 D-2 等于永不触发（规则写了不生效），
-#: 高于 20% 时「并行方向」等于给五分之一以上的场次都挂一个平局候选，
-#: 规则失去判别力。**取 1**（18.31%）。
-#:
-#: 早期版本取 2，依据是 2026-12-10 那 10 场复盘——那批夹具的 `side` 等参数
-#: 由「实际比分落在哪一侧第几位」反推，已实测会随事后参数翻转，**不能用来
-#: 标定**。那两个数字已撤回。
-D2_GAP_MAX = 1
-
-#: 规则 D-2 并行方向的最大条数（不替换主方向，只额外纳入）。
-D2_PARALLEL_LIMIT = 2
-
-#: 规则 D-3 的「对攻」判定阈值：本场期望总进球（λ 之和）达到此值即视为对攻。
-#:
-#: 依据：31 项表里 2-2 / 3-3 是最低的高比分平局（总 4 / 6 球）。期望总进球
-#: ≥ 2.75 时，2-2 才不是尾部事件（`_poisson_score_probs(1.45, 1.30)` 下
-#: 2-2 占 2.9%，而 1-1 占 9.6%）；低于该值时把 2-2 塞进候选等于凭空提高尾部
-#: 权重。没有 λ 可比时退回「按市热·平是否已进池」判定，见 `_is_attacking`。
-D3_ATTACK_TOTAL_GOALS_MIN = 2.75
+#: D-2 标定所需的最少样本数（三个方向都要在归因侧有只数）。
+D2_MIN_SAMPLES = 3
 
 #: **W-1 / L-1 的组序**，逐字取自规则原文
 #: （`internal/2026-12-10-attribution-rules-spec.md`）：
@@ -164,37 +135,6 @@ def static_baseline(score: Any) -> dict[str, Any]:
         'static_direction': str(tag.direction or ''),
         'static_in_31': bool(tag.is_known_31),
         'static_label': f'静态基线：{tag.matrix_label}',
-    }
-
-
-def static_only_direction(scores: Sequence[Any]) -> dict[str, Any]:
-    """**仅**用第 1 层推出的方向（无赔率模式的降级路径）。
-
-    存在的理由是让「降级」这件事可被看见：静态表的只数分布是固定的，所以只要
-    候选里 31 项齐全，头向**恒为负**（13 项）。返回值因此带
-    `degraded=True` 与 `degraded_reason`，任何调用方都不许把它当成赔率证据。
-    """
-    counts = {'胜': 0, '平': 0, '负': 0}
-    for score in (scores or []):
-        direction = static_direction(score)
-        if direction in counts:
-            counts[direction] += 1
-    head = ''
-    if any(counts.values()):
-        best = max(counts.values())
-        for direction in ('胜', '平', '负'):
-            if counts[direction] == best:
-                head = direction
-                break
-    return {
-        'direction': head,
-        'counts': counts,
-        'degraded': True,
-        'degraded_reason': (
-            '无赔率模式：方向由 31 项静态表只数得出，'
-            '而静态表的只数分布固定（胜13/平5/负13），头向不携带本场信号'
-        ),
-        'rule': 'WL-2',
     }
 
 
@@ -310,7 +250,7 @@ def head_direction_from_attribution(attribution: Any) -> dict[str, Any]:
         'side': side,
         'counts': counts,
         'gap': gap_counts,
-        # `gap_diff` 是 diff 口径的独立读数，**不参与判定**（见 D2_GAP_MAX）。
+        # `gap_diff` 是 diff 口径的独立读数，**不参与判定**。
         'gap_diff': gap_diff,
         'available': True,
         'reason': f'{side}侧只数 胜{counts["胜"]}／平{counts["平"]}／负{counts["负"]}',
@@ -321,9 +261,10 @@ def _direction_from_first_candidate(scores: Sequence[Any],
                                     odds_ctx: Any = None) -> dict[str, Any]:
     """WL-2：没有归因头时，按**第一候选**的胜平负反推方向。
 
-    「第一候选」= 有赔率上下文时按池内理论概率最高者；没有时按
-    `static_only_direction` 的降级只数。刻意**没有**「默认取平」或「默认取胜」
-    这一层：那正是用户点名禁止的隐式默认。
+    「第一候选」= 有赔率上下文时按池内理论概率最高者，没有时按调用方给的顺序
+    首位。刻意**没有**「默认取平」或「默认取胜」这一层：那正是用户点名禁止的
+    隐式默认。**也不再用静态表只数定方向**——静态表形状固定（13/5/13），拿它
+    定方向等于每场恒判同一个方向。
     """
     ordered = [str(s) for s in (scores or []) if str(s or '').strip()]
     if not ordered:
@@ -350,53 +291,127 @@ def _direction_from_first_candidate(scores: Sequence[Any],
     }
 
 
+def calibrate_parallel_gap_threshold(signals: Any) -> dict[str, Any]:
+    """D-2「胜/负信号接近」的阈值：**本场三向只数的两两差**（取代 `D2_GAP_MAX=1`）。
+
+    口径：取本场归因侧三向只数的三组两两绝对差，阈值 = 其余两对里较小的那个，
+    判据 `|胜−负| < 阈值`（严格小于）。含义是「胜与负的差距，比本场其余两对里
+    最紧的那一对还紧」才算接近。
+
+    阈值完全由本场三个只数决定：3 项候选的场次与 13 项候选的场次各按各的尺度
+    判「接近」，同一个 gap 数值在两场可以给出相反结论。**没有绝对刻度。**
+
+    三向只数不全、或三组两两差全相等（分不出哪一对最紧）时**不可标定**，
+    返回 ``available=False`` + ``missing``，D-2 不触发。
+    """
+    counts = None
+    if isinstance(signals, dict) and isinstance(signals.get('counts'), dict):
+        raw = signals['counts']
+        if all(isinstance(raw.get(d), (int, float)) and not isinstance(raw.get(d), bool)
+               for d in ('胜', '平', '负')):
+            counts = {d: float(raw[d]) for d in ('胜', '平', '负')}
+    if counts is None:
+        return {'available': False, 'missing': ['D-2 阈值不可标定（缺归因侧三向只数）'],
+                'threshold': None, 'gap': None, 'pairs': {}}
+    if len(counts) < D2_MIN_SAMPLES:
+        return {'available': False,
+                'missing': [f'D-2 阈值不可标定（三向样本 {len(counts)} < {D2_MIN_SAMPLES}）'],
+                'threshold': None, 'gap': None, 'pairs': {}}
+    pairs = {
+        '胜-平': abs(counts['胜'] - counts['平']),
+        '平-负': abs(counts['平'] - counts['负']),
+        '胜-负': abs(counts['胜'] - counts['负']),
+    }
+    others = sorted([pairs['胜-平'], pairs['平-负']])
+    if others[0] == others[1] == pairs['胜-负']:
+        return {'available': False,
+                'missing': ['D-2 阈值不可标定（三组两两只数差全相等，分不出哪一对最紧）'],
+                'threshold': None, 'gap': pairs['胜-负'],
+                'pairs': {k: round(v, 4) for k, v in pairs.items()}}
+    return {'available': True, 'missing': [], 'threshold': round(others[0], 6),
+            'gap': round(pairs['胜-负'], 6),
+            'pairs': {k: round(v, 4) for k, v in pairs.items()}}
+
+
 def _parallel_draw(head: Any, signals: Any) -> dict[str, Any]:
     """D-2：胜负信号接近时，把「平」作为**并行方向**纳入（不替换主方向）。
 
-    ## 判据口径（本项目定义，原文未定义）
+    ## 判据口径
 
-    规则原文只写「胜 与 负 信号接近（差值不超过设定阈值）」，没说量纲。
-    本项目**定义为归因侧只数差** `|胜只数 − 负只数|`（见 `D2_GAP_MAX`）。
+    规则原文只写「胜 与 负 信号接近（差值不超过设定阈值）」，没说量纲。本项目
+    定义为归因侧**只数差** `|胜只数 − 负只数|`，阈值由本场三向只数的两两差
+    （见 ``calibrate_parallel_gap_threshold``）——**不是固定的 1 只**。
+    `gap` 与阈值同源（都来自本场 `counts`），不读调用方另填的数。
 
     `diff` 口径（逐方向 `short − hot` 之差）作为**独立读数**一并带出
-    （键 `gap_diff`），供复盘对照，**不参与判定**。两个口径在多数场次同向、
-    在个别场次会给出不同结论，所以必须分开记，不能拿一个顶另一个。
+    （键 `gap_diff`），供复盘对照，**不参与判定**。
     """
     if str(head or '') not in ('胜', '负'):
         return {'parallel': [], 'rule': 'D-2', 'triggered': False,
                 'reason': '归因头向不是胜/负，D-2 不适用'}
-    gap = None
-    if isinstance(signals, dict) and signals.get('gap') is not None:
-        gap = int(signals['gap'])
-    # 独立读数：diff 口径（不参与判定）。缺读数时给 None，不拿 0 顶替。
     gap_diff = None
     try:
         gap_diff = signals.get('gap_diff') if isinstance(signals, dict) else None
         gap_diff = int(gap_diff) if gap_diff is not None else None
     except (TypeError, ValueError):
         gap_diff = None
-    if gap is None:
-        return {'parallel': [], 'rule': 'D-2', 'triggered': False, 'gap_diff': gap_diff,
-                'reason': '缺归因侧三向只数，D-2 不判定（不猜）'}
-    if gap > D2_GAP_MAX:
+    calib = calibrate_parallel_gap_threshold(signals)
+    if not calib['available']:
+        return {'parallel': [], 'rule': 'D-2', 'triggered': False,
+                'gap': calib.get('gap'), 'gap_diff': gap_diff, 'threshold': None,
+                'calibration': calib,
+                'reason': '；'.join(calib['missing']) + '，D-2 不判定（不并入平）'}
+    gap = calib['gap']
+    threshold = calib['threshold']
+    if gap >= threshold:
         return {'parallel': [], 'rule': 'D-2', 'triggered': False, 'gap': gap,
-                'gap_diff': gap_diff,
-                'reason': f'胜/负只数差 {gap} > {D2_GAP_MAX}，信号不接近，不并入平'}
+                'gap_diff': gap_diff, 'threshold': threshold, 'calibration': calib,
+                'reason': (f'胜/负只数差 {gap:g} 不小于本场阈值 {threshold:g}'
+                           f'（本场三组两两只数差 {calib["pairs"]}），信号不接近，不并入平')}
     return {
         'parallel': ['平'],
         'rule': 'D-2',
         'triggered': True,
         'gap': gap,
         'gap_diff': gap_diff,
+        'threshold': threshold,
+        'calibration': calib,
         'reason': (
-            f'胜/负只数差 {gap} ≤ {D2_GAP_MAX}（平衡/对冲区间），'
+            f'胜/负只数差 {gap:g} 小于本场阈值 {threshold:g}'
+            f'（本场三组两两只数差 {calib["pairs"]}），'
             '把平作为并行方向纳入候选（不替换主方向）（D-2）'
         ),
     }
 
 
+def _pool_mean_goals_from_ctx(ctx: Any) -> float | None:
+    """本场候选池比分的平均总进球（只数有报价的项；不足一项返回 None）。"""
+    rows = ctx.get('rows') if isinstance(ctx, dict) else None
+    totals: list[float] = []
+    for row in (rows or []):
+        if not isinstance(row, dict) or row.get('missing'):
+            continue
+        parts = str(row.get('score') or '').replace('：', '-').replace(':', '-').split('-')
+        if len(parts) != 2:
+            continue
+        try:
+            totals.append(float(int(parts[0]) + int(parts[1])))
+        except (TypeError, ValueError):
+            continue
+    return sum(totals) / len(totals) if totals else None
+
+
 def _is_attacking(odds_ctx: Any) -> dict[str, Any]:
-    """D-3 的「偏对攻 / 偏稳健」判定。"""
+    """D-3 的「偏对攻 / 偏稳健」判定：**λ_total 与本场候选池平均总进球比较**。
+
+    历史：拿 λ_total 与固定值 2.75 比。同一个固定值在候选构成不同的场次上含义
+    完全不同（候选全是 1-0/1-1 时 2.6 已是高进球，候选满是 2-1/3-2 时反而是低
+    进球），已按用户裁决删除。现在的基线来自本场自己的比分构成。
+
+    λ 缺失时退回「本场市热组里有没有市热·平（2-2/3-3）」——那也是本场数据。
+    连市热组都没有、或有 λ 但本场基线标不出时**无法分流**，返回 resolved=False
+    由调用方两组并列提示，不默认稳健。
+    """
     ctx = odds_ctx if isinstance(odds_ctx, dict) else {}
     total = None
     for key in ('expected_total_goals', 'total_goals_lambda'):
@@ -409,20 +424,22 @@ def _is_attacking(odds_ctx: Any) -> dict[str, Any]:
         if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (lam_h, lam_a)):
             total = float(lam_h) + float(lam_a)
     if total is None:
-        # 没有 λ 可比：退回「市热·平是否已在本场市热组」——市热·平（2-2/3-3）
-        # 本来就只在对攻场次进池（它们要求更高的进球数）。
         pool = ctx.get('pool_by_score') if isinstance(ctx.get('pool_by_score'), dict) else {}
         if pool:
             hot_draw_in_pool = any(pool.get(s) == '市热' for s in DRAW_HOT_SCORES)
             return {'attacking': hot_draw_in_pool, 'basis': '市热·平是否在本场市热组',
-                    'expected_total_goals': None, 'resolved': True}
-        # 连市热组都没有：**无法分流**。这里不许默认成「稳健」——那等于把所有
-        # 平局无脑锁死在 0-0/1-1，正是用户明令禁止的。交给调用方两组都提示。
+                    'expected_total_goals': None, 'baseline': None, 'resolved': True}
         return {'attacking': None, 'basis': '缺源（既无 λ 也无本场市热组）',
-                'expected_total_goals': None, 'resolved': False}
-    return {'attacking': total >= D3_ATTACK_TOTAL_GOALS_MIN,
-            'basis': f'期望总进球 {total:.2f} vs 阈值 {D3_ATTACK_TOTAL_GOALS_MIN}',
-            'expected_total_goals': total, 'resolved': True}
+                'expected_total_goals': None, 'baseline': None, 'resolved': False}
+    baseline = _pool_mean_goals_from_ctx(ctx)
+    if baseline is None or baseline <= 0:
+        return {'attacking': None,
+                'basis': (f'λ_total={total:.2f} 但本场候选池平均总进球不可标定，'
+                          '无法判对攻'),
+                'expected_total_goals': total, 'baseline': baseline, 'resolved': False}
+    return {'attacking': total > baseline,
+            'basis': f'λ_total {total:.2f} vs 本场候选池平均总进球 {baseline:.2f}',
+            'expected_total_goals': total, 'baseline': round(baseline, 6), 'resolved': True}
 
 
 def _draw_candidates(odds_ctx: Any) -> dict[str, Any]:
@@ -430,7 +447,7 @@ def _draw_candidates(odds_ctx: Any) -> dict[str, Any]:
 
     `odds_ctx['v3_draw']` 在场（仲裁接入点由 `arbitration_inputs` 放入）时，分流
     **只看 v3** 的 `P_hot|draw = σ(γ1·G_attack + γ2·ΔM_draw)`：λ 阈值
-    `D3_ATTACK_TOTAL_GOALS_MIN` 那条旧判据在这条链上没有决策效力。v3 给不出
+    λ 与本场候选池基线那条判据在这条链上没有决策效力。v3 给不出
     分组时两组并列、标未分流，不回落到 λ 阈值。
     """
     ctx = odds_ctx if isinstance(odds_ctx, dict) else {}
@@ -520,12 +537,34 @@ def _operator_override(operator_lock: Any) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 # 候选筛选
 # --------------------------------------------------------------------------- #
-def _candidate_universe(scores: Sequence[Any], *, allow_missing: bool) -> dict[str, Any]:
-    """候选宇宙：默认剔除缺赔（用户「常规过滤默认排除缺赔」）。
+def _candidate_universe(
+    scores: Sequence[Any], *, allow_missing: bool, odds_ctx: Any = None,
+) -> dict[str, Any]:
+    """候选宇宙：缺赔**只标记不剔除**（用户 2026-12-11 第 2 条）。
 
-    `allow_missing=True` 时保留，并在每一项上标 `missing_odds=True`——那是
-    「显式放开」，读者必须看得出这一项没有市场独立报价。
+    历史：这里拿静态 31 项目录的 `缺赔` 分类把候选剔出去。那是用**目录的形状**
+    当判据——被剔的比分未必本场没有报价，而目录里被划成缺赔的格子即使本场有
+    报价也照样被丢掉。现在：
+
+    * 剔除**只**依据「本场没有该比分赔率」这一事实：`odds_ctx['rows']` 里该
+      比分的 `missing` 为真，或本场 31 表里没有这一格。
+    * 静态 `缺赔` 分类保留为**标记**（`static_missing_odds`），进留痕，不影响
+      是否入池。
+    * `allow_missing=True` 时不剔除任何项（显式放开），标记照打。
+    * 没有赔率上下文时**不做任何剔除**（无法证明某比分本场没报价），
+      全部项带 `quote_missing=None`（未知，不是「没缺」）。
     """
+    rows = odds_ctx.get('rows') if isinstance(odds_ctx, dict) else None
+    quote_state: dict[str, bool] = {}
+    if isinstance(rows, (list, tuple)):
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            key = _sma._normalize_score(row.get('score'))
+            if key:
+                quote_state[key] = bool(row.get('missing'))
+    has_quotes = bool(quote_state)
+
     kept: list[dict[str, Any]] = []
     excluded: list[dict[str, Any]] = []
     for score in (scores or []):
@@ -533,13 +572,22 @@ def _candidate_universe(scores: Sequence[Any], *, allow_missing: bool) -> dict[s
         if not text:
             continue
         item = static_baseline(text)
-        if item['static_matrix_type'] == '缺赔' and not allow_missing:
-            item['excluded_reason'] = '缺赔项默认剔除（可显式放开）'
+        item['static_missing_odds'] = item['static_matrix_type'] == '缺赔'
+        if not has_quotes:
+            item['quote_missing'] = None
+        elif text in quote_state:
+            item['quote_missing'] = quote_state[text]
+        else:
+            # 本场 31 表里没有这一格：这就是「本场无该比分报价」本身。
+            item['quote_missing'] = True
+        item['missing_odds'] = bool(item.get('quote_missing'))
+        if item['quote_missing'] is True and not allow_missing:
+            item['excluded_reason'] = '本场无该比分报价（行情缺失），剔除'
             excluded.append(item)
             continue
-        item['missing_odds'] = item['static_matrix_type'] == '缺赔'
         kept.append(item)
-    return {'kept': kept, 'excluded': excluded}
+    return {'kept': kept, 'excluded': excluded,
+            'quote_source': 'rows' if has_quotes else '无赔率上下文'}
 
 
 #: `decide_trace` 允许出现的规则编号（用户 2026-12-10 给定的八条）。
@@ -595,7 +643,7 @@ def decide_attribution(
     rules: list[dict[str, str]] = []
 
     # ---- 第 1 层：静态基线归属（每项都带，作为并列展示的「分类」）--------
-    universe = _candidate_universe(score_list, allow_missing=allow_missing)
+    universe = _candidate_universe(score_list, allow_missing=allow_missing, odds_ctx=ctx)
     items: list[dict[str, Any]] = []
     for baseline in universe['kept']:
         dynamic = dynamic_hot_short(baseline['score'], ctx)
@@ -615,8 +663,9 @@ def decide_attribution(
             'local_pool_source': 'dynamic（去水概率差）' if dynamic['available'] else '缺源',
         })
     if universe['excluded']:
-        rules.append({'rule': '缺赔默认剔除',
-                      'reason': f'{len(universe["excluded"])} 项缺赔已剔除（可 allow_missing 放开）'})
+        rules.append({'rule': '本场无报价剔除',
+                      'reason': (f'{len(universe["excluded"])} 项本场无报价已剔除'
+                                 '（可 allow_missing 放开）')})
 
     # ---- 方向：operator 锁（O-1）> 归因头（W-1/L-1/D-1）> WL-2 ----------
     override = _operator_override(operator_lock)
@@ -759,21 +808,25 @@ def _candidate_entry(score: str, items: list[dict[str, Any]], effective: str,
 
 def _build_candidates(items: list[dict[str, Any]], *, effective: str, parallel: list[str],
                       ctx: dict[str, Any], lock_scores: list[str]) -> list[dict[str, Any]]:
-    """按 W-1 / L-1 / D-3 的规则产出候选（位次即列表顺序）。
+    """按 W-1 / L-1 / D-3 产出候选；**位次只由本场去水概率差决定**。
 
-    * 主方向：先取**该方向的市热组**、再取**该方向的市短组**，两组都必须出现
-      （规则三赛前过滤：不得让某一侧被全数丢弃而失去分歧对照）；
-    * 每个方向组内按池内理论概率降序（没有概率时保持输入次序）；
-    * `平` 在 `parallel` 里时，按 D-3 分流追加平局候选；
-    * operator 锁给了比分清单时，锁内比分排在最前（O-1）。
+    * 主方向：本场归属为市热/市短的两组都要出现（规则三：不得整侧丢弃）；
+      组内与组间按本场 `dynamic_diff` 降序。
+    * 本场没有去水概率差的比分（缺赔 / 不在池）排在所有有读数项之后，相对次序
+      取输入次序——**不拿静态 31 项分类补位**（用户 2026-12-11 第 1 条）。
+    * 平局按 D-3 分流追加；operator 锁给的比分排最前（O-1）。
     """
-    probs = ctx.get('probs') if isinstance(ctx.get('probs'), dict) else {}
+    input_pos = {item['score']: index for index, item in enumerate(items)}
+    diff_by_score: dict[str, float] = {}
+    for item in items:
+        value = item.get('dynamic_diff')
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            diff_by_score[item['score']] = float(value)
 
-    def _prob(score: str) -> float:
-        try:
-            return float(probs.get(score, 0.0) or 0.0)
-        except (TypeError, ValueError, OverflowError):
-            return 0.0
+    def _key(score: str) -> tuple[float, int, str]:
+        diff = diff_by_score.get(score)
+        return (-diff if diff is not None else float('inf'),
+                input_pos.get(score, 0), score)
 
     out: list[dict[str, Any]] = []
 
@@ -789,38 +842,34 @@ def _build_candidates(items: list[dict[str, Any]], *, effective: str, parallel: 
         for score in lock_scores:
             _push(score, 'O-1', 'operator 锁指定的比分（O-1）')
 
-    # ---- 主方向的双矩阵可见性 -------------------------------------------
     direction = effective
     if direction in ('胜', '负'):
         rule = 'W-1' if direction == '胜' else 'L-1'
-        pools: dict[str, list[dict[str, Any]]] = {'市热': [], '市短': []}
+        pools: dict[str, list[str]] = {'市热': [], '市短': []}
         for item in items:
             if item['static_direction'] != direction:
                 continue
             pool = str(item.get('local_pool') or '')
             if pool in pools:
-                pools[pool].append(item)
+                pools[pool].append(item['score'])
         for pool in ('市热', '市短'):
-            group = sorted(pools[pool], key=lambda i: (-_prob(i['score']), i['score']))
-            for item in group:
-                _push(item['score'], rule,
-                      f'{direction}向·{pool}组（本场归属），两组并列可见（{rule}）')
-        # 动态层缺源时，静态表给出的两组同样要可见——那是无赔率降级路径。
+            for score in sorted(pools[pool], key=_key):
+                _push(score, rule,
+                      f'{direction}向·本场{pool}组，按本场去水概率差定序（{rule}）')
+        # 本场没有去水概率差时**不拿静态分类补位**：方向内的项按输入次序留存，
+        # 由「留存」规则给出，读者能看出定序依据缺失。
         if not any(out):
             for item in items:
                 if item['static_direction'] != direction:
                     continue
-                if item['static_matrix_type'] in ('市热', '市短'):
-                    _push(item['score'], rule,
-                          f'{direction}向·静态{item["static_matrix_type"]}组'
-                          f'（动态层缺源，降级到静态基线）（{rule}）')
+                _push(item['score'], rule,
+                      f'{direction}向·本场无去水概率差，按输入次序留存（{rule}）')
     elif direction == '平':
         draw = _draw_candidates(ctx)
         for score in draw['scores']:
             if any(i['score'] == score for i in items):
                 _push(score, 'D-3', draw['reason'])
 
-    # ---- D-2 并行方向 ----------------------------------------------------
     if '平' in parallel and effective != '平':
         draw = _draw_candidates(ctx)
         for score in draw['scores']:
@@ -828,11 +877,10 @@ def _build_candidates(items: list[dict[str, Any]], *, effective: str, parallel: 
                 _push(score, 'D-2',
                       f'胜负信号接近，平作为并行方向纳入（{draw["reason"]}）')
 
-    # ---- 其余比分按概率补在后面（不删项，位次靠后）----------------------
-    rest = [i for i in items if i['score'] not in {c['score'] for c in out}]
-    rest.sort(key=lambda i: (-_prob(i['score']), i['score']))
-    for item in rest:
-        _push(item['score'], '留存', '未进主方向候选，按池内概率留存在后')
+    rest = [i['score'] for i in items if i['score'] not in {c['score'] for c in out}]
+    rest.sort(key=_key)
+    for score in rest:
+        _push(score, '留存', '未进主方向候选，按本场去水概率差留存在后')
 
     for index, entry in enumerate(out, start=1):
         entry['rank'] = index
@@ -883,6 +931,32 @@ def summarize_two_ranks(decisions: Any) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 # 引擎存活集内的规则层定序（生产入口）
 # --------------------------------------------------------------------------- #
+def _dynamic_order_keys(decision: Any) -> tuple[dict[str, float], dict[str, str]]:
+    """从 `decide_attribution` 的结果取本场定序依据。
+
+    返回 `({比分: dynamic_diff}, {比分: 本场归属})`。两项都只来自第 2 层（去水
+    隐含概率差）；缺读数的比分**不出现在** `diff_of` 里（而不是补 0），定序时
+    排在有读数项之后。两者全空（本场没有任何赔率上下文）时返回 `({}, {})`，
+    调用方退回引擎原序，**不拿静态 31 项分类顶替**。
+    """
+    diff_of: dict[str, float] = {}
+    pool_of: dict[str, str] = {}
+    items = decision.get('items') if isinstance(decision, dict) else None
+    for item in (items or []):
+        if not isinstance(item, dict):
+            continue
+        score = str(item.get('score') or '')
+        if not score:
+            continue
+        pool = str(item.get('local_pool') or '')
+        if pool:
+            pool_of[score] = pool
+        diff = item.get('dynamic_diff')
+        if isinstance(diff, (int, float)) and not isinstance(diff, bool):
+            diff_of[score] = float(diff)
+    return diff_of, pool_of
+
+
 def order_engine_survivors(
     survivors: Any,
     *,
@@ -940,29 +1014,63 @@ def order_engine_survivors(
                       f'存活集内 {len(dropped)} 项方向外不参与定序：{dropped}',
         })
 
-    kept_sorted = sorted(kept, key=_pos)
-    hot = [s for s in kept_sorted if static_matrix_type(s) == '市热']
-    short = [s for s in kept_sorted if static_matrix_type(s) == '市短']
-    other = [s for s in kept_sorted if static_matrix_type(s) not in ('市热', '市短')]
+    # ---- 定序：**只用本场动态去水概率差**；静态 31 项目录不参与排序 ----------
+    #
+    # 历史（用户 2026-12-11 第 1 条点名）：这里拿静态 31 项目录的 `市热` / `市短`
+    # 分类把候选分成两组，再按「W-1 市热在前 / L-1 市短在前」交错排列。那个排列
+    # 与场次无关——同一批比分在任何一个场次上都排成同一个次序，因为分组依据是
+    # 目录的书写形状，不是本场的赔率。已删除。
+    #
+    # 现在：组标签取**本场**归属（`dynamic_hot_short` 的去水概率差），组内与组间
+    # 一律按本场 `dynamic_diff` 降序；没有读数的项排在最后、相对次序取引擎原序。
+    # 本场完全没有赔率上下文时退回引擎原序——**也不拿静态分类顶替**。
+    diff_of, pool_of = _dynamic_order_keys(decision)
+    if diff_of:
+        def _dyn_pos(score: str) -> tuple[float, int, str]:
+            diff = diff_of.get(score)
+            # 本场没有该比分去水概率差（缺赔/不在池）→ 排在所有有读数项之后，
+            # 位次由引擎原序决定，不拿 0 冒充「不冷不热」。
+            return (-diff if diff is not None else float('inf'),
+                    engine_pos.get(score, len(engine_pos)), score)
+        kept_sorted = sorted(kept, key=_dyn_pos)
+    else:
+        kept_sorted = sorted(kept, key=_pos)
+
+    # operator 锁指定的比分（O-1）排在定序最前：那是操作员写下的结论，优先级
+    # 高于「本场谁更热」这一层排序；锁以外仍按本场去水概率差。
+    lock_lead = [str(x) for x in (decision.get('operator_override') or {}).get('scores') or []
+                 if str(x) in set(kept)]
+
+    dynamic_hot = [x for x in kept_sorted if pool_of.get(x) == '市热']
+    dynamic_short = [x for x in kept_sorted if pool_of.get(x) == '市短']
+    other = [x for x in kept_sorted if pool_of.get(x) not in ('市热', '市短')]
     ordered: list[str] = []
-    if effective in ('胜', '负') and hot and short:
-        # W-1 / L-1：两组都必须可见 → 交替取，保证第一、第二候选分属两组。
-        # **组序按规则原文**（见 `GROUP_ORDER_W1` / `GROUP_ORDER_L1` 的注释与行号）：
-        # W-1 市热在前、L-1 市短在前。两向不许统一。
+    if effective in ('胜', '负') and dynamic_hot and dynamic_short:
+        # W-1 / L-1 要求「该方向两侧都可见」。组序仍按规则原文（W-1 市热在前 /
+        # L-1 市短在前，见 `GROUP_ORDER_W1` / `GROUP_ORDER_L1`），但**组内的先后
+        # 与分组本身都来自本场去水概率差**——把静态表整体倒转不改变任何结果。
         _order = group_order_for(effective)
-        _by_pool = {'市热': hot, '市短': short}
-        first_group = _by_pool.get(_order[0], hot)
-        second_group = _by_pool.get(_order[1], short)
+        _by_pool = {'市热': dynamic_hot, '市短': dynamic_short}
+        first_group = _by_pool.get(_order[0], dynamic_hot)
+        second_group = _by_pool.get(_order[1], dynamic_short)
         for pair in zip(first_group, second_group):
-            ordered.extend([s for s in pair if s not in ordered])
-        ordered.extend([s for s in first_group + second_group if s not in ordered])
+            ordered.extend([x for x in pair if x not in ordered])
+        ordered.extend([x for x in first_group + second_group if x not in ordered])
         trace.append({
             'rule': 'W-1' if effective == '胜' else 'L-1',
-            'reason': f'{effective}向：静态市热组 {hot} 与静态市短组 {short} 交错排列，两组均可见',
+            'reason': (f'{effective}向：本场市热组 {dynamic_hot} 与本场市短组 '
+                       f'{dynamic_short} 按去水概率差交错，两组均可见'),
         })
     else:
         ordered = kept_sorted
-    ordered.extend([s for s in other if s not in ordered])
+    ordered.extend([x for x in other if x not in ordered])
+
+    if lock_lead:
+        ordered = lock_lead + [x for x in ordered if x not in lock_lead]
+        trace.append({
+            'rule': 'O-1',
+            'reason': f'operator 锁指定的比分 {lock_lead} 排在定序最前（O-1）',
+        })
 
     # D-3：方向=平时，把平局两组都提到前面并标分流结果。
     if effective == '平':
@@ -1037,10 +1145,10 @@ V3_RULE_RELATION: dict[str, dict[str, Any]] = {
     'L-1': {'power': True, 'note': '头向改取 v3 三向得分最高者（C-1 作废）；组序市短在前不变'},
     'WL-2': {'power': True, 'note': 'v3 未判出方向且无人工锁时按第一候选反推；仲裁比分不改写'},
     'D-1': {'power': True, 'note': '平头向只来自 v3：S_draw,prot 超过胜/负两臂'},
-    'D-2': {'power': False, 'note': '只数差 gap≤D2_GAP_MAX 并入平向作废，由 v3 的 '
+    'D-2': {'power': False, 'note': '只数差的本场分位判据在本链上作废，由 v3 的 '
                                    'W_balance=exp(−Δ_wl²/(2τ²)) 进入 S_draw,prot 取代；本链不产生并行平向'},
     'D-3': {'power': True, 'note': '分流改由 v3 P_hot|draw=σ(γ1·G_attack+γ2·ΔM_draw) 给出；'
-                                  'λ≥D3_ATTACK_TOTAL_GOALS_MIN 阈值在本链无决策效力'},
+                                  'λ 对本场候选池均值的判据在本链无决策效力'},
     'O-1': {'power': True, 'note': '唯一锁源：source==operator'},
     'O-2': {'power': True, 'note': '本模块不生成锁；非 operator 锁只留痕'},
 }

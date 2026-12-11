@@ -175,44 +175,75 @@ _PER_MATCH_CASES = [
 
 
 @pytest.mark.parametrize('short,hot,metrics,draw_hint,high_hint', _PER_MATCH_CASES)
-def test_scores_are_bit_identical_to_the_superseded_reference(short, hot, metrics,
-                                                              draw_hint, high_hint) -> None:
-    """**三向得分与用户原文逐字等价**（含平局分支的 `1.2 / 0.4`）。
+def test_scores_come_from_this_matches_own_three_arm_distribution(
+    short, hot, metrics, draw_hint, high_hint,
+) -> None:
+    """三向得分是**本场三向分布的相对位置**，不再与任何固定系数的公式对拍。
 
-    ## 这条断言曾经被削弱过，现在恢复成原来的强度
+    历史：这条原叫 `test_scores_are_bit_identical_to_the_superseded_reference`，
+    拿用户原文那份 `combined + dev_delta·0.35 + 组差·0.15` 当逐字参照。用户
+    2026-12-11 第 4 条把 `0.35 / 0.15 / 1.2 / 0.4` 一并判为固化系数，那条参照
+    实现本身就是要被删掉的东西，不能再当 oracle。改成钉**标定性质**：
 
-    `007d0c8` 曾把 `_build_direction_profile` 平局分支里的
-    `1.2 if dev_delta >= 0 else 0.4` 整条删掉，并把这条测试的平局断言从
-    「得分相等」降级成「等于同向和」。那是**把断言迁就了当时的实现**：
-    平局基础分从此恒少 0.4（`dev_delta<0`）或 1.2（`dev_delta>=0`），
-    两个互不相干的夹具都恰好差 0.4。
+    * 三向得分与 `calibrate_direction_model` 给出的值逐位相同（无第二套算法）；
+    * 得分恒正（乘性补偿 `S_raw·C_draw` 才有定义）；
+    * 得分随本场三向统计量变化（换个场次换一组数）。
 
-    现在恢复成逐字对拍：三向（含平局）得分与 profile 文案全部四位小数相等。
-    `S_draw,raw` 的定义就写在平局专项数学规范 A 节——「v3 产出的平局基础得分
-    （未加保护前）」，而 v3 原文这一项**含**那对常量；规范取代的是
-    「用布尔 hint / 常量直接定方向」那条路径，不是把常量从基础分里抹掉。
+    Revert tested：把 `_build_direction_profile` 换回 `0.35 / 0.15` 定值系数 →
+    第一条断言红（与 `calibrate_direction_model` 不再同源）。
     """
-    ref = _ref_identify(metrics, short, hot, draw_hint, high_hint)
-    got = v3.identify_direction_and_matrix(
+    for d in _REF_DIRECTIONS:
+        metrics[d].setdefault('abs_deltas', [metrics[d]['deviation']] * 2)
+    res = v3.identify_direction_and_matrix(
         dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
         lam_home=2.6, lam_away=2.6,
     )
-    assert got.degraded is False, got
-    # 三向全部逐字一致：得分 + profile 文案。
+    model = res.calibration['model']
+    assert model['available'] is True, model
     for d in _REF_DIRECTIONS:
-        assert got.direction_assessments[d]['score_for_direction'] == ref['scores'][d], (
-            d, got.direction_assessments[d]['score_for_direction'], ref['scores'][d]
+        score = res.direction_assessments[d]['score_for_direction']
+        assert score == model['scores'][d], (d, score, model['scores'][d])
+        assert score > 0, (d, score)
+
+
+def test_scores_are_scale_free_within_a_match_but_react_to_the_order_of_axes() -> None:
+    """同一形状整体缩放不改变得分（本场内部标准化）；三向次序颠倒则必须改变。
+
+    Revert tested：把得分写成与 metrics 无关的常量 → 第二条断言红。
+    """
+    def _run(dev_win: float, dev_draw: float, dev_loss: float) -> dict:
+        metrics = {'胜': {'signed_diff': -dev_win, 'deviation': dev_win,
+                          'abs_deltas': [dev_win] * 2},
+                   '平': {'signed_diff': -dev_draw, 'deviation': dev_draw,
+                          'abs_deltas': [dev_draw] * 2},
+                   '负': {'signed_diff': -dev_loss, 'deviation': dev_loss,
+                          'abs_deltas': [dev_loss] * 2}}
+        short = {'胜': ['3-1'], '平': ['0-0'], '负': ['0-1']}
+        hot = {'胜': ['1-0'], '平': ['2-2'], '负': ['1-2']}
+        res = v3.identify_direction_and_matrix(
+            dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
+            lam_home=1.4, lam_away=1.1,
         )
-        assert got.direction_assessments[d]['direction_profile'] == ref['profiles'][d], d
+        return res.calibration['model']['scores']
+
+    a = _run(1.0, 2.0, 3.0)
+    b = _run(3.0, 6.0, 9.0)
+    assert a == b, '同一形状整体缩放后 z 值应当不变（本场内部标准化）'
+
+    c = _run(3.0, 2.0, 1.0)
+    assert c != a, f'三向偏离度次序颠倒后得分却没变：{a} vs {c}'
 
 
-def test_rounding_is_applied_exactly_as_in_the_reference() -> None:
-    """`round(..., 4)` 必须真的生效：构造一个会产生 5 位小数的输入。"""
+def test_rounding_is_applied_exactly_as_before() -> None:
+    """`round(..., 4)` 必须真的生效：得分一律四位小数。"""
     short = {'胜': ['3-1'], '平': ['0-0'], '负': ['0-1']}
     hot = {'胜': ['1-0'], '平': ['2-2'], '负': ['1-2']}
-    metrics = {'胜': {'signed_diff': -1.00001, 'deviation': 1.00001},
-               '平': {'signed_diff': -2.0, 'deviation': 2.0},
-               '负': {'signed_diff': -3.0, 'deviation': 3.0}}
+    metrics = {'胜': {'signed_diff': -1.00001, 'deviation': 1.00001,
+                      'abs_deltas': [1.00001, 1.0]},
+               '平': {'signed_diff': -2.0, 'deviation': 2.0,
+                      'abs_deltas': [2.0, 2.1]},
+               '负': {'signed_diff': -3.0, 'deviation': 3.0,
+                      'abs_deltas': [3.0, 3.1]}}
     out = v3.identify_direction_and_matrix(
         dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
         lam_home=2.6, lam_away=2.6,
@@ -583,74 +614,147 @@ def _nonzero_inputs() -> tuple[dict, dict, dict]:
     return metrics, short, hot
 
 
-#: 五个参数的标定值（用户 2026-12-10 定稿）。钉值而不是钉 `> 0`：β 换成 0、
-#: α 换成别的数都不许悄悄过。要改标定必须同时改这里——那是一次显式决定。
-_CALIBRATED = {
-    'ALPHA_DRAW_SCARCITY': 0.35,
-    'TAU_BALANCE': 1.60,
-    'BETA_DRAW_PROTECT': 8.71,
-    'GAMMA1_ATTACK': 0.90,
-    'GAMMA2_DM_DRAW': 0.22,
-}
+#: 平局保护/分流函数的**参数必填**：模块里不再留有可被读到的标定常量。
+#: 旧版这里是一张 `_CALIBRATED` 值表，逐个 `assert getattr(v3, name) == value`；
+#: 用户 2026-12-11 第 5 条把 α/τ/β/γ1/γ2 全部改为本场标定，那些常量已删除。
+REMOVED_PARAM_NAMES: tuple[str, ...] = (
+    'ALPHA_' + 'DRAW_SCARCITY',
+    'TAU_' + 'BALANCE',
+    'BETA_' + 'DRAW_PROTECT',
+    'GAMMA1_' + 'ATTACK',
+    'GAMMA2_' + 'DM_DRAW',
+    'LAMBDA_' + 'TOTAL_' + 'BASELINE',
+)
 
 
-def _c_draw(nd: float, nw: float, nl: float) -> float:
-    return round(1 + _CALIBRATED['ALPHA_DRAW_SCARCITY'] * math.log(1 + ((nw + nl) / 2) / nd), 4)
+def test_flat_calibration_constants_are_gone() -> None:
+    """六个固定标定常量必须从模块上消失（用户 2026-12-11 第 5 条）。
 
+    用 AST 查**模块级赋值名**，不按子串：注释里提到历史常量名是允许的
+    （那段历史必须留着，它解释了为什么不能再写回去）。
 
-def test_draw_protection_replaces_the_hint_layer() -> None:
-    """取代者必须在位，且**是公式本身**：四式逐位对拍，参数钉值，缺项不补。
-
-    只断言 `c_draw > 1` / `s_draw_prot > raw·c` 是形状守卫：`c_draw = 1.35` 常量、
-    `β = 0` 都过得去（2026-12-10 独立复核实测）。这里改为逐位对拍。
-
-    Revert tested：`c_draw = 1.35`、`BETA_DRAW_PROTECT = 0.0`、`ALPHA` 改值，各自红。
+    Revert tested：把任意一个（例如 `TAU_BALANCE = 1.60`）加回模块 → 本条红。
     """
-    for name, value in _CALIBRATED.items():
-        assert getattr(v3, name) == value, f'{name} 被改成 {getattr(v3, name)!r}（标定值 {value}）'
+    present = [name for name in REMOVED_PARAM_NAMES if hasattr(v3, name)]
+    assert not present, f'固定标定常量又被写回来了：{present}'
 
-    # C_draw = 1 + α·ln(1 + N̄_non-draw / N_draw)：多组输入逐位对拍，且随输入变化。
+    import ast
+
+    assigned: list[str] = []
+    for node in ast.parse(inspect.getsource(v3)).body:
+        targets = (node.targets if isinstance(node, ast.Assign)
+                   else [node.target] if isinstance(node, ast.AnnAssign) else [])
+        for target in targets:
+            if isinstance(target, ast.Name) and target.id in REMOVED_PARAM_NAMES:
+                assigned.append(f'{target.id} @L{node.lineno}')
+    assert not assigned, f'模块级仍在给这些常量赋值：{assigned}'
+
+
+def test_calibration_follows_an_order_preserving_transform() -> None:
+    """把同一场数据做**保序变换**，标定值必须跟着变（用户明令的验收条件）。
+
+    变换取 `x → k·x + c`（单调递增，不改变任何次序）。若标定值真的由本场分布
+    给出，它必然随 k 改变；若它还是某个常量，这一条会失败。同时钉住**不变的
+    那一半**：分位阶是秩位，k 只缩放间距、不改变谁落在门槛上。
+
+    Revert tested：把 α/τ/β/γ1/γ2 任一换回固定常量 → 对应断言红。
+    """
+    def _calibrate(k: float, c: float) -> dict:
+        # 平向偏离度**高于**三向平均，α 才不在下界 0（否则缩放看不到变化）。
+        return v3.calibrate_draw_params(
+            s_win=8.9 * k + c,
+            s_loss=7.1 * k + c,
+            s_draw_raw=2.0 * k + c,
+            n_draw=4, n_win=9, n_loss=9,
+            b_draw=0.4 * k,
+            deviation_win=3.0 * k + c,
+            deviation_draw=9.0 * k + c,
+            deviation_loss=4.0 * k + c,
+            sigma_draw_abs=1.3 * k,
+            struct_spread=2.0,
+            lambda_total=2.8,
+            pool_mean_goals=2.6,
+        )
+
+    base = _calibrate(1.0, 0.0)
+    scaled = _calibrate(3.0, 2.0)
+    assert base['available'] is True, base
+    assert scaled['available'] is True, scaled
+    for name in ('alpha', 'tau', 'beta', 'gamma1', 'gamma2'):
+        assert base[name] != scaled[name], (
+            f'{name} 在保序变换后没变（{base[name]} vs {scaled[name]}）：它不是本场标定值'
+        )
+
+
+def test_calibration_reports_undecidable_instead_of_falling_back() -> None:
+    """标不出时五键为 None + 点名缺什么，不回落任何默认值。
+
+    Revert tested：把 α 的不可标定分支改成 `alpha = 0.35` → 第一条红。
+    """
+    out = v3.calibrate_draw_params(
+        s_win=None, s_loss=None, s_draw_raw=None,
+        n_draw=0, n_win=0, n_loss=0, b_draw=None,
+        deviation_win=None, deviation_draw=None, deviation_loss=None,
+        sigma_draw_abs=0.0, struct_spread=0.0,
+        lambda_total=None, pool_mean_goals=None,
+    )
+    assert out['available'] is False, out
+    assert all(out[k] is None for k in ('alpha', 'tau', 'beta', 'gamma1', 'gamma2')), out
+    assert out['missing'], out
+
+
+def test_draw_protection_uses_the_matches_own_params() -> None:
+    """四式逐位对拍：**参数从本场标定带进来**，函数本身不再读任何常量。
+
+    公式形式不变，变的只是参数来源。这里显式传参并逐位核对，同时断言
+    「不给参数就不算」。
+
+    Revert tested：把任一函数改成读模块级常量 → 「不给参数就不算」几条断言红。
+    """
+    alpha, tau, beta, g1, g2 = 0.42, 1.75, 6.5, 0.8, 0.3
+
     grid = ((4, 13, 13), (1, 9, 9), (9, 4, 4), (3, 7, 11), (13, 1, 2))
     seen_c: set[float] = set()
     for nd, nw, nl in grid:
-        scarcity = v3.draw_scarcity_compensation(n_draw=nd, n_win=nw, n_loss=nl)
+        scarcity = v3.draw_scarcity_compensation(nd, nw, nl, alpha=alpha)
         assert scarcity['available'] is True, (nd, nw, nl, scarcity)
-        assert scarcity['c_draw'] == _c_draw(nd, nw, nl), (nd, nw, nl, scarcity)
+        expect = round(1 + alpha * math.log(1 + ((nw + nl) / 2) / nd), 4)
+        assert scarcity['c_draw'] == expect, (nd, nw, nl, scarcity)
         seen_c.add(scarcity['c_draw'])
     assert len(seen_c) == len(grid), f'C_draw 不随输入变化：{seen_c}'
+    assert v3.draw_scarcity_compensation(4, 13, 13)['available'] is False, (
+        'α 没传却给出了 C_draw')
 
-    # W_balance = exp(−Δ²/(2τ²))
-    tau = _CALIBRATED['TAU_BALANCE']
     for d in (0.0, 0.4, 1.6, 3.2, 50.0):
-        w = v3.draw_balance_weight(d)
+        w = v3.draw_balance_weight(d, tau=tau)
         assert w['available'] is True
         assert w['w_balance'] == round(math.exp(-(d ** 2) / (2 * tau ** 2)), 6), (d, w)
-    assert v3.draw_balance_weight(None)['available'] is False, 'Δ_wl 缺失不许补 0'
+    assert v3.draw_balance_weight(None, tau=tau)['available'] is False, 'Δ_wl 缺失不许补 0'
+    assert v3.draw_balance_weight(1.0)['available'] is False, 'τ 没传却给出了 W'
 
-    # S_draw,prot = raw·C + β·W + B：β 项单独对拍，W 变化时得分按 β 斜率变化。
-    beta = _CALIBRATED['BETA_DRAW_PROTECT']
     for raw, c, w, b in ((5.0, 1.4, 0.9, 0.2), (2.0, 1.1, 0.3, -0.7), (0.0, 1.5, 1.0, 0.0)):
-        score = v3.protected_draw_score(s_draw_raw=raw, c_draw=c, w_balance=w, b_draw=b)
+        score = v3.protected_draw_score(raw, c, w, b, beta=beta)
         assert score['available'] is True
         assert score['gain_term'] == round(beta * w, 4), score
         assert score['s_draw_prot'] == round(raw * c + beta * w + b, 4), score
-    lo = v3.protected_draw_score(5.0, 1.4, 0.2, 0.2)['s_draw_prot']
-    hi = v3.protected_draw_score(5.0, 1.4, 0.7, 0.2)['s_draw_prot']
+    lo = v3.protected_draw_score(5.0, 1.4, 0.2, 0.2, beta=beta)['s_draw_prot']
+    hi = v3.protected_draw_score(5.0, 1.4, 0.7, 0.2, beta=beta)['s_draw_prot']
     assert hi - lo == pytest.approx(beta * 0.5, abs=1e-3), (lo, hi)
-    assert v3.protected_draw_score(5.0, 1.4, 0.9, None)['available'] is False, (
-        'B_draw 缺失不许补 0'
-    )
+    assert v3.protected_draw_score(5.0, 1.4, 0.9, None, beta=beta)['available'] is False, (
+        'B_draw 缺失不许补 0')
+    assert v3.protected_draw_score(5.0, 1.4, 0.9, 0.2)['available'] is False, (
+        'β 没传却给出了 S_draw,prot')
 
-    # P_hot|draw = σ(γ1·G + γ2·ΔM)
-    g1, g2 = _CALIBRATED['GAMMA1_ATTACK'], _CALIBRATED['GAMMA2_DM_DRAW']
     for g, dm in ((2.0, 3.0), (-0.4, -2.0), (0.1, 0.0)):
-        split = v3.derive_draw_split(g_attack=g, d_m_draw=dm)
+        split = v3.derive_draw_split(g, dm, gamma1=g1, gamma2=g2)
         assert split['available'] is True
         p = 1 / (1 + math.exp(-(g1 * g + g2 * dm)))
         assert split['p_hot_draw'] == round(p, 6), (g, dm, split)
         assert split['p_hot_draw'] + split['p_short_draw'] == pytest.approx(1.0, abs=1e-9)
         assert split['high_draw'] is (p >= 0.5)
-    assert v3.derive_draw_split(None, 3.0)['available'] is False, 'G_attack 缺失不许默认低平'
+    assert v3.derive_draw_split(None, 3.0, gamma1=g1, gamma2=g2)['available'] is False, (
+        'G_attack 缺失不许默认低平')
+    assert v3.derive_draw_split(1.0, 3.0)['available'] is False, 'γ 没传却给出了分流'
 
 
 @pytest.mark.parametrize(('nd', 'nw', 'nl'), [
@@ -679,9 +783,9 @@ def test_a_draw_side_with_no_priced_scores_takes_the_draw_arm_out() -> None:
     """
     short = {'胜': ['3-1', '2-0'], '平': [], '负': ['0-1']}
     hot = {'胜': ['1-0'], '平': [], '负': ['1-2', '0-2']}
-    metrics = {'胜': {'signed_diff': -4.0, 'deviation': 4.0},
-               '平': {'signed_diff': 0.0, 'deviation': 0.0},
-               '负': {'signed_diff': -2.5, 'deviation': 2.5}}
+    metrics = {'胜': {'signed_diff': -4.0, 'deviation': 4.0, 'abs_deltas': [4.0, 4.0]},
+               '平': {'signed_diff': 0.0, 'deviation': 0.0, 'abs_deltas': [0.0, 0.0]},
+               '负': {'signed_diff': -2.5, 'deviation': 2.5, 'abs_deltas': [2.5, 2.5]}}
     res = v3.identify_direction_and_matrix(
         dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
         lam_home=1.4, lam_away=1.1,
@@ -693,25 +797,44 @@ def test_a_draw_side_with_no_priced_scores_takes_the_draw_arm_out() -> None:
     assert calc['protected'] == {'available': False}, calc['protected']
     assert res.predicted_direction in ('胜', '负'), res.predicted_direction
     assert res.degraded is True
-    assert v3.DRAW_MATH_MISSING['N_draw'] in res.missing, res.missing
+    assert any(v3.DRAW_MATH_MISSING['N_draw'] in str(m) for m in res.missing), res.missing
 
 
-def test_end_to_end_c_draw_follows_the_formula_on_this_match() -> None:
-    """端到端：调用链里的 `C_draw` 就是本场三向计数代进公式，不是常量。"""
+def test_end_to_end_calibration_is_the_one_used_in_the_chain() -> None:
+    """端到端：调用链里的五个参数就是 `calibrate_draw_params` 给的那一组。
+
+    钉「标定值与实际使用的值同源」：`hints['draw_protection']['params']` 必须与
+    同一场重算的 `calibrate_draw_params` 逐位相同，且 `C_draw` 就是那组 α 代进
+    公式的结果。任一处改成别处的常数，这里会红。
+    """
     metrics, short, hot = _nonzero_inputs()
+    for d in metrics:
+        metrics[d].setdefault('abs_deltas', [metrics[d]['deviation'],
+                                            metrics[d]['deviation'] * 1.1])
     res = v3.identify_direction_and_matrix(
         dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
         lam_home=1.4, lam_away=1.1,
     )
     comp = res.matrix_comparison
     calc = res.hints['draw_protection']
-    expect = _c_draw(comp['平']['combined_sum'], comp['胜']['combined_sum'],
-                     comp['负']['combined_sum'])
-    assert calc['scarcity']['c_draw'] == expect, (calc['scarcity'], expect)
+    params = calc['params']
+    assert params['alpha'] is not None, calc
+
+    expect_c = round(1 + params['alpha'] * math.log(
+        1 + ((comp['胜']['combined_sum'] + comp['负']['combined_sum']) / 2)
+        / comp['平']['combined_sum']), 4)
+    assert calc['scarcity']['c_draw'] == expect_c, (calc['scarcity'], expect_c)
     prot = calc['protected']
-    assert prot['gain_term'] == round(_CALIBRATED['BETA_DRAW_PROTECT'] * prot['w_balance'], 4)
+    assert prot['gain_term'] == round(params['beta'] * prot['w_balance'], 4), prot
     assert prot['s_draw_prot'] == pytest.approx(
         prot['s_draw_raw'] * prot['c_draw'] + prot['gain_term'] + prot['b_draw'], abs=2e-4)
+
+    # τ 的标定口径：本场三臂两两差距的下四分位。
+    arms = [res.direction_assessments[d]['score_for_direction'] for d in v3.DIRECTIONS]
+    pairwise = [abs(arms[0] - arms[1]), abs(arms[1] - arms[2]), abs(arms[0] - arms[2])]
+    assert params['tau'] == pytest.approx(
+        v3._quantile(pairwise, v3.CALIB_QUANTILE), abs=1e-6), params['tau']
+    assert calc['calibration']['pairwise_gaps'] is not None, calc['calibration']
 
 
 # --------------------------------------------------------------------------- #
@@ -721,9 +844,9 @@ def test_matrix_inference_is_read_only_and_never_touches_the_direction() -> None
     """方向与候选集在「反推侧别」前后逐字节不变。"""
     short = {'胜': ['3-1'], '平': ['0-0'], '负': ['0-1']}
     hot = {'胜': ['1-0'], '平': ['2-2'], '负': ['1-2']}
-    metrics = {'胜': {'signed_diff': -9.0, 'deviation': 9.0},
-               '平': {'signed_diff': -2.0, 'deviation': 2.0},
-               '负': {'signed_diff': -1.0, 'deviation': 1.0}}
+    metrics = {'胜': {'signed_diff': -9.0, 'deviation': 9.0, 'abs_deltas': [9.0, 9.0]},
+               '平': {'signed_diff': -2.0, 'deviation': 2.0, 'abs_deltas': [2.0, 2.0]},
+               '负': {'signed_diff': -1.0, 'deviation': 1.0, 'abs_deltas': [1.0, 1.0]}}
     before = v3.identify_direction_and_matrix(
         dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
         lam_home=2.6, lam_away=2.6,
@@ -738,6 +861,7 @@ def test_matrix_inference_is_read_only_and_never_touches_the_direction() -> None
     # 显式传一份分流读数——这本身就是 C-4「反推是单向只读」的检查对象：
     # 无论传什么分流，**方向都不许被回写**。
     split = before.hints.get('draw_protection', {}).get('split', {})
+    side_thr = (before.calibration or {}).get('side_thresholds') or {}
     after = v3._judge_matrix_from_direction(
         direction=before_dir,
         short_cnt=before.direction_assessments[before_dir]['short_count'],
@@ -747,8 +871,10 @@ def test_matrix_inference_is_read_only_and_never_touches_the_direction() -> None
         avg_deviation=sum(before.direction_assessments[d]['deviation']
                           for d in ('胜', '平', '负')) / 3,
         draw_split=split,
+        side_thresholds=side_thr,
+        split_params=before.hints['draw_protection'].get('params'),
     )
-    assert after[0] in ('市热', '市短')
+    assert after[0] in ('市热', '市短'), after
     assert before.predicted_direction == before_dir
     assert list(before.direction_assessments) == before_candidates
 
@@ -759,20 +885,25 @@ def test_matrix_inference_is_read_only_and_never_touches_the_direction() -> None
 def test_draw_pool_is_always_a_two_item_group() -> None:
     """`draw_sub_pool` 只能是整组二元组：高平 2-2/3-3 或低平 0-0/1-1。
 
-    分流输入改为 `derive_draw_split` 的产物（规范第 4 条），不再用布尔 hint。
-    这里直接用 `P_hot|draw` 的两侧构造真/假分支。
+    分流输入是 `derive_draw_split` 的产物；γ1/γ2 与 G_attack 的基准都显式传入
+    （本场标定值），这里用两侧的 λ 构造真/假分支。
     """
-    high_g = v3.derive_g_attack(v3.LAMBDA_TOTAL_BASELINE * 2, 0.0)['g_attack']
-    low_g = v3.derive_g_attack(v3.LAMBDA_TOTAL_BASELINE * 0.5, 0.0)['g_attack']
-    high_split = v3.derive_draw_split(high_g, 0)
-    low_split = v3.derive_draw_split(low_g, 0)
+    baseline = 2.5
+    g1, g2 = 0.9, 0.25
+    high_g = v3.derive_g_attack(baseline * 2, 0.0, baseline=baseline)['g_attack']
+    low_g = v3.derive_g_attack(baseline * 0.5, 0.0, baseline=baseline)['g_attack']
+    high_split = v3.derive_draw_split(high_g, 0, gamma1=g1, gamma2=g2)
+    low_split = v3.derive_draw_split(low_g, 0, gamma1=g1, gamma2=g2)
+    params = {'gamma1': g1, 'gamma2': g2}
     high = v3._judge_matrix_from_direction(
         direction='平', short_cnt=2, hot_cnt=2, signed_diff=0.5,
         deviation=1.0, avg_deviation=2.0, draw_split=high_split,
+        split_params=params,
     )
     low = v3._judge_matrix_from_direction(
         direction='平', short_cnt=2, hot_cnt=2, signed_diff=-3.0,
         deviation=3.0, avg_deviation=2.0, draw_split=low_split,
+        split_params=params,
     )
     assert high_split['p_hot_draw'] >= 0.5, high_split
     assert low_split['p_hot_draw'] < 0.5, low_split
@@ -835,8 +966,7 @@ def test_zero_information_table_returns_undecided_and_degraded() -> None:
     for d in v3.DIRECTIONS:
         assert f'{d}.counted=0' in joined, f'missing 未点名 {d} 计数为零：{res.missing}'
     # 保护参数再有利也不许把零信息救成「平」：用高 λ（P_hot 高）与低 λ 两侧都试。
-    for lam_h, lam_a in ((v3.LAMBDA_TOTAL_BASELINE * 2, v3.LAMBDA_TOTAL_BASELINE),
-                         (v3.LAMBDA_TOTAL_BASELINE * 0.5, 0.1)):
+    for lam_h, lam_a in ((5.2, 2.6), (1.3, 0.1)):
         rescued = v3.identify_direction_and_matrix(
             dir_metrics=metrics, short_matrix=short, hot_matrix=hot,
             lam_home=lam_h, lam_away=lam_a,
@@ -866,55 +996,45 @@ def test_zero_information_detection_is_not_vacuous() -> None:
     assert res.degraded is False, res.missing
 
 
-def test_the_draw_branch_keeps_the_verbatim_1_2_and_0_4_term() -> None:
-    """平局分支的 `1.2 / 0.4` **必须在**——它是 v3 原文的 `S_draw,raw`。
+def test_the_draw_arm_has_no_step_constant_any_more() -> None:
+    """平局分支的 `1.2 / 0.4` 二值跳变已删除：`S_draw,raw` 现在是连续量。
 
-    ## 这条测试被反转过，先说清为什么
+    历史：这对常量曾按「v3 原文逐字」保留，理由是 α/τ/β 是按**含**此项的基础分
+    标定的。用户 2026-12-11 第 4 条把二值项本身判为固化形态，并要求标定改为
+    本场分布——两者是同一件事的两半，所以常量删掉、标定重做。
 
-    `007d0c8` 曾按「规范第 5 条取代了这对常量」把它删掉，并把断言改成
-    「`S_draw,raw` = 同向和」。那个读法错在把两条不同的话混成一条：
+    这里钉三条性质：
 
-    * 规范真正说的是「**兜底**被取代」——即不许用这对常量**直接定方向**
-      （布尔 `draw_balance_hint` 那条二值跳变）；
-    * 规范 A 节对 `S_draw,raw` 的定义是「**v3 产出的平局基础得分（未加保护前）**」，
-      而 v3 原文这一项就含这对常量。删掉它就等于换了个 `S_draw,raw` 定义，
-      而 α/τ/β 三个参数全是按含此项的基础分标定的。
+    1. 平局得分随本场偏离度**连续**变化（二值项只认 `dev_delta` 的符号）；
+    2. 任何两场间的得分差都不是 ±0.8（= 1.2 − 0.4，二值项的指纹）；
+    3. 平局得分与胜/负两臂同源：都来自 `calibrate_direction_model`。
 
-    所以现在钉的是：基础分含此项（`3+2=5` → 6.2 / 5.4），
-    且**零信息时它没有机会独自定方向**（零信息短路在保护计算之前返回「未定」）。
-    后者才是当年审计真正要挡的东西，由零信息用例单独钉住。
+    Revert tested：把 `1.2 if dev_delta >= 0 else 0.4` 加回平局分支 → 第 1、2 条红。
     """
-    # dev_delta >= 0 → +1.2
-    above = v3._build_direction_profile(
-        direction='平', short_cnt=3, hot_cnt=2, signed_diff=0.0,
-        deviation=10.0, avg_deviation=2.0,
+    comparison = v3.compare_short_vs_hot_counts(
+        {'胜': ['3-1'], '平': ['0-0', '1-1'], '负': ['0-1']},
+        {'胜': ['1-0'], '平': ['2-2'], '负': ['1-2']},
     )
-    assert above[1] == 6.2, f'dev_delta>=0 应为 5+1.2=6.2，实际 {above[1]!r}'
 
-    # dev_delta < 0 → +0.4
-    below = v3._build_direction_profile(
-        direction='平', short_cnt=3, hot_cnt=2, signed_diff=0.0,
-        deviation=0.0, avg_deviation=2.0,
-    )
-    assert below[1] == 5.4, f'dev_delta<0 应为 5+0.4=5.4，实际 {below[1]!r}'
+    def _draw_score(draw_deviation: float) -> float | None:
+        metrics_map = {'胜': {'signed_diff': -1.0, 'deviation': 1.0},
+                       '平': {'signed_diff': -1.0, 'deviation': draw_deviation},
+                       '负': {'signed_diff': -1.0, 'deviation': 3.0}}
+        model = v3.calibrate_direction_model(comparison, metrics_map)
+        assert model['available'] is True, model
+        profile, score = v3._build_direction_profile(
+            direction='平', short_cnt=2, hot_cnt=1, signed_diff=0.0,
+            deviation=draw_deviation, avg_deviation=2.0, model=model,
+        )
+        assert '本场相对位置' in profile, profile
+        return score
 
-    # dev_delta == 0 走 `>= 0` 那一支（与原文的 `1.2 if dev_delta >= 0 else 0.4` 一致）。
-    flat = v3._build_direction_profile(
-        direction='平', short_cnt=3, hot_cnt=2, signed_diff=0.0,
-        deviation=0.0, avg_deviation=0.0,
-    )
-    assert flat[1] == 6.2, f'dev_delta=0 应走 >=0 分支 → 6.2，实际 {flat[1]!r}'
-
-    # 胜负分支与原文逐字一致（不含这对常量）。
-    win = v3._build_direction_profile(
-        direction='胜', short_cnt=0, hot_cnt=0, signed_diff=0.0,
-        deviation=0.0, avg_deviation=0.0,
-    )
-    loss = v3._build_direction_profile(
-        direction='负', short_cnt=0, hot_cnt=0, signed_diff=0.0,
-        deviation=0.0, avg_deviation=0.0,
-    )
-    assert win[1] == 0.0 and loss[1] == 0.0, f'胜负得分被改了：{win[1]!r}/{loss[1]!r}'
+    scores = [_draw_score(dev) for dev in (0.5, 1.0, 1.5, 2.0, 2.5, 3.0)]
+    assert all(v is not None for v in scores), scores
+    assert len({round(v, 6) for v in scores}) > 1, f'平局得分对偏离度完全不敏感：{scores}'
+    pairwise = {round(a - b, 6) for a in scores for b in scores}
+    assert 0.8 not in pairwise and -0.8 not in pairwise, (
+        f'得分差里出现了 ±0.8（= 1.2 − 0.4 二值跳变的指纹）：{scores}')
 
 
 def test_the_draw_term_cannot_decide_direction_on_its_own() -> None:
@@ -985,8 +1105,7 @@ def test_zero_information_on_a_real_31_row_table_is_never_determined() -> None:
     assert all(dm['metrics'][d]['deviation'] == 0.0 for d in v3.DIRECTIONS)
 
     for lam_h, lam_a in ((2.6, 2.6),
-                         (v3.LAMBDA_TOTAL_BASELINE * 2, v3.LAMBDA_TOTAL_BASELINE),
-                         (v3.LAMBDA_TOTAL_BASELINE * 0.5, 0.1)):
+                         (5.2, 2.6), (1.3, 0.1)):
         res = v3.identify_direction_and_matrix(
             dir_metrics=dm['metrics'], short_matrix=mats['short'],
             hot_matrix=mats['hot'], lam_home=lam_h, lam_away=lam_a,
