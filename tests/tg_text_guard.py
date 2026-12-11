@@ -45,7 +45,10 @@ PRODUCT_NAMES = frozenset({'DeepSeek'})
 _TITLE_RE = re.compile(r'^\[周[一二三四五六日天]\s*\d{3}\].+?\svs\s.+?\s\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}\s*$')
 
 #: 拉丁令牌：字母开头，可带数字/下划线/点分（`P_hot`、`S_draw,prot` 的 `prot`、
-#: `hot_minus_short` 的 `hot`）。单字母（`A`、`B`）也算——`候选A` 就是要抓的形态。
+#: `hot_minus_short` 的 `hot`）。单字母也算——旧写法「候选A / 候选B」里那个
+#: 裸字母就是要抓的形态（现已中文化成「候选一／候选二」，见
+#: `tests/test_tg_text_guards.py::test_legacy_candidate_letter_suffix_is_flagged`，
+#: 那条用例把这里说的坏样张真的喂进去）。
 _LATIN_TOKEN_RE = re.compile(r'[A-Za-z][A-Za-z0-9_]*(?:\.[0-9]+)?')
 
 #: HTML 标记（渲染器出口的包装），不是正文。剥离后再扫。
