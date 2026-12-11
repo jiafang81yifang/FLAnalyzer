@@ -28,7 +28,8 @@
 * 五处 × 四种锁来源的行为表（`operator` 收窄、其余三种一律不收窄）；
 * 源码级守卫：除 `operator_locked_direction` 内部与报告展示外，全仓不得再有
   函数直接拿台账锁当方向前提；
-* 002 那场输入：台账锁「平」不得改变方向，方向必须来自归因头向。
+* 002 那场输入（实际 0-0）：经统一收敛仲裁 → 归因规则层，v3 平局保护判平、
+  最终 2-2／3-3 整组并列；非 operator 锁不改方向，operator 锁照常覆盖。
 """
 from __future__ import annotations
 
@@ -268,3 +269,112 @@ def test_all_five_filters_go_through_the_operator_gate() -> None:
         )
 
 
+# --------------------------------------------------------------------------- #
+# 4. 002 那场（贝蒂斯 vs 科莫，实际 0-0）：经仲裁 → 规则层，v3 平局保护判平
+# --------------------------------------------------------------------------- #
+#: 平局保护四参数（用户 2026-12-10 逐字定义），测试里写字面量做独立重算。
+BETA, ALPHA, TAU, GAMMA1, GAMMA2 = 8.71, 0.35, 1.6, 0.9, 0.22
+
+#: 002 当场的模块票：主胜一票置信最高，平局两票（低平 1-1/0-0、高平 2-2/3-3）。
+VERDICTS_002 = (
+    ('名单过滤模块', 'home', '1-0', '2-0', 0.70),
+    ('泊松期望模型', 'draw', '1-1', '0-0', 0.60),
+    ('拓扑博弈论过滤器', 'draw', '2-2', '3-3', 0.55),
+)
+
+
+def _battle_002():
+    """002 贝蒂斯 vs 科莫：原文实际 0-0、原候选 1-0/2-0。"""
+    fixtures = importlib.import_module('battle_fixtures')
+    return next(f for f in fixtures.build_all(pipe) if f['id'] == '002')
+
+
+def _arbitrate_002(lock=None):
+    fx = _battle_002()
+    rows = DSA._raw_odds_rows(fx['pack'])
+    odds = app.ScoreOddsAnalyzer.frame_from_odds(
+        {r['score']: r['market'] for r in rows if r['market'] is not None},
+        {r['score']: r['jc'] for r in rows if r['jc'] is not None},
+    ).to_dict(orient='records')
+    collector = app.OneMatchOnePlanCollector(match_name=fx['spec']['name'], fixture_id='002')
+    ctx = {'ou_line': 2.5, 'match_name': fx['spec']['name'], 'lam_home': 1.5, 'lam_away': 1.5}
+    if lock is not None:
+        ctx['direction_lock_payload'] = {'direction_lock': lock}
+        collector.direction_lock_payload = ctx['direction_lock_payload']
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        for module, direction, first, second, confidence in VERDICTS_002:
+            collector.register(app.ModuleVerdict(
+                module, direction=direction, first_score=first,
+                second_score=second, confidence=confidence,
+            ))
+        arb = app.run_match_analysis_pipeline('002', ctx, odds, collector=collector)
+    rules = arb.get('attribution_rules') or {}
+    assert rules.get('available'), arb.get('arbitration_log')
+    return fx, arb, rules
+
+
+def _protected_draw_score(v3s):
+    """连续四式独立重算（不取舍入后的中间项）：
+
+        C_draw      = 1 + α·ln(1 + N̄_non-draw / N_draw)
+        W_balance   = exp(−Δ_wl² / (2τ²))
+        B_draw      = (dev_平 − avg_dev)·0.35 + (hot_平 − short_平)·0.15
+        S_draw,prot = S_draw,raw·C_draw + β·W_balance + B_draw
+    """
+    import math
+    cs, sc, dev = v3s['combined_sum'], v3s['scores'], v3s['deviation']
+    c_draw = 1 + ALPHA * math.log(1 + ((cs['胜'] + cs['负']) / 2) / cs['平'])
+    w_balance = math.exp(-((sc['胜'] - sc['负']) ** 2) / (2 * TAU ** 2))
+    b_draw = ((dev['平'] - (dev['胜'] + dev['平'] + dev['负']) / 3) * 0.35
+              + (v3s['hot_counts']['平'] - v3s['short_counts']['平']) * 0.15)
+    return sc['平'] * c_draw + BETA * w_balance + b_draw
+
+
+def test_case_002_is_called_a_draw_by_the_protected_draw_score() -> None:
+    """002 验收点：判平，S_draw,prot≈17.8632 > S_胜≈13.0352，最终 2-2／3-3 整组并列。"""
+    import math
+    fx, arb, rules = _arbitrate_002()
+    v3s = rules['v3']
+    s_prot = _protected_draw_score(v3s)
+    assert s_prot == pytest.approx(17.8632, abs=5e-4), s_prot
+    assert v3s['draw_protection']['s_draw_prot'] == pytest.approx(s_prot, abs=5e-4), v3s
+    assert v3s['scores']['胜'] == pytest.approx(13.0352, abs=5e-4), v3s['scores']
+    assert s_prot > max(v3s['scores']['胜'], v3s['scores']['负']), v3s['scores']
+    # 平局分流：P_hot|draw = σ(γ1·G_attack + γ2·ΔM_draw) ≥ 0.5 → 高平组。
+    split = v3s['split']
+    p_hot = 1 / (1 + math.exp(-(GAMMA1 * split['g_attack'] + GAMMA2 * split['d_m_draw'])))
+    assert p_hot == pytest.approx(split['p_hot_draw'], abs=5e-4), split
+    assert p_hot >= 0.5, split
+    assert v3s['predicted_direction'] == '平', v3s
+    assert rules['effective_direction'] == '平' and rules['direction_rule'] == 'D-1', rules
+    assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, rules
+    assert rules['draw_group'] == ['2-2', '3-3'], rules['draw_group']
+    assert arb['final_direction'] == '平', arb['final_direction']
+    assert (arb['final_first_score'], arb['final_second_score']) == ('2-2', '3-3'), arb
+    assert pipe._score_wdl(fx['spec']['actual']) == arb['final_direction'], fx['spec']['actual']
+    text = str(arb.get('arbitration_log') or '')
+    assert '平局组 2-2／3-3 整组并列' in text, text
+    assert '平局平衡提示' not in text, text
+
+
+@pytest.mark.parametrize('source', ['seeded', 'payload', None, 'market', ''])
+def test_case_002_ignores_a_non_operator_lock(source) -> None:
+    """台账锁写「胜」（原候选 1-0/2-0 的方向）：非 operator 来源不改方向，仍判平并留痕。"""
+    inner = {'locked': True, 'direction': '胜', 'scores': ['1-0', '2-0']}
+    if source is not None:
+        inner['source'] = source
+    _fx, arb, rules = _arbitrate_002(inner)
+    assert rules['effective_direction'] == '平', (source, rules)
+    assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, (source, rules)
+    assert rules['lock']['operator'] is False, (source, rules['lock'])
+    assert rules['lock']['downgraded'] == '胜→平', (source, rules['lock'])
+    assert arb['final_direction'] == '平', (source, arb['final_direction'])
+
+
+def test_case_002_operator_lock_still_overrides() -> None:
+    """同一场，来源标成 operator 的「负」锁 → 显式覆盖，方向=负。"""
+    _fx, arb, rules = _arbitrate_002({'locked': True, 'direction': '负', 'source': 'operator'})
+    assert rules['effective_direction'] == '负', rules
+    assert rules['direction_rule'] == 'O-1', rules
+    assert rules['source'] == DSA.DIRECTION_SOURCE_OPERATOR, rules
+    assert arb['final_direction'] == '负', arb['final_direction']

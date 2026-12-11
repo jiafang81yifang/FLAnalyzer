@@ -172,12 +172,6 @@ KNOWN_UNWIRED_GAPS: dict[str, str] = {
         'RiskFirstDecisionEngine / apply_hard_risk_gate。属于未接线的真实缺口，'
         '不是「该模块没用」。要接线还是要从构建清单摘掉，需要单独一单决定。'
     ),
-    'score_attribution_rules': (
-        '31 项归因规则层（W-1/L-1/WL-2/D-1/D-2/D-3/O-1/O-2，order_engine_survivors）'
-        '唯一的生产调用点在五阶绞杀 run_critical_matrix 里、对引擎存活集定序；引擎删除后'
-        '程序不再 import 它，只有测试与 scripts/calibrate_thresholds.py 在用。属于未接线的'
-        '真实缺口：要接到统一收敛仲裁上还是从构建清单摘掉，需要单独一单决定。'
-    ),
 }
 
 

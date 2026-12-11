@@ -36,6 +36,14 @@
 | O-2 | 禁自动加锁：本模块绝不生成锁 | `decide_attribution`（只读） |
 
 返回值里每一项都带 `rule` 字段，可直接回溯到上表。
+
+## 生产入口
+
+`UnifiedConvergenceArbitrator.arbitrate`（`app_v84_hermes`）每场都按
+`arbitration_inputs` → `order_engine_survivors` → `settle_arbitration` 走一遍
+本模块：头向取 `score_direction_v3` 的方向，候选取仲裁的模块推荐比分，
+锁取仲裁的同一把锁。只有 O-1 / W-1 / L-1 / D-1 定出方向且方向内有候选时
+才改写仲裁比分；各规则在 v3 下还剩多少决定权见 `V3_RULE_RELATION`。
 """
 from __future__ import annotations
 
@@ -418,7 +426,37 @@ def _is_attacking(odds_ctx: Any) -> dict[str, Any]:
 
 
 def _draw_candidates(odds_ctx: Any) -> dict[str, Any]:
-    """D-3：定平后按低进球/对攻分流市短·平与市热·平，**不许锁死在 1-1/0-0**。"""
+    """D-3：定平后按低进球/对攻分流市短·平与市热·平，**不许锁死在 1-1/0-0**。
+
+    `odds_ctx['v3_draw']` 在场（仲裁接入点由 `arbitration_inputs` 放入）时，分流
+    **只看 v3** 的 `P_hot|draw = σ(γ1·G_attack + γ2·ΔM_draw)`：λ 阈值
+    `D3_ATTACK_TOTAL_GOALS_MIN` 那条旧判据在这条链上没有决策效力。v3 给不出
+    分组时两组并列、标未分流，不回落到 λ 阈值。
+    """
+    ctx = odds_ctx if isinstance(odds_ctx, dict) else {}
+    v3_draw = ctx.get('v3_draw')
+    if isinstance(v3_draw, dict):
+        pool = [str(s) for s in (v3_draw.get('draw_sub_pool') or [])]
+        basis = str(v3_draw.get('matrix_reason') or '')
+        if len(pool) == 2:
+            high = pool == list(DRAW_HOT_SCORES)
+            label = '对攻' if high else '稳健'
+            group = '市热·平' if high else '市短·平'
+            return {'scores': pool, 'tendency': label,
+                    'short_group': list(DRAW_SHORT_SCORES),
+                    'hot_group': list(DRAW_HOT_SCORES),
+                    'degraded': False,
+                    'rule': 'D-3', 'basis': f'v3 分流：{basis}',
+                    'reason': f'v3 平局分流（{basis}），平局候选取{group} '
+                              f'{pool[0]}／{pool[1]} 整组并列，不选单点（D-3）'}
+        return {'scores': list(DRAW_SHORT_SCORES) + list(DRAW_HOT_SCORES),
+                'tendency': '未分流',
+                'short_group': list(DRAW_SHORT_SCORES),
+                'hot_group': list(DRAW_HOT_SCORES),
+                'degraded': True,
+                'rule': 'D-3', 'basis': f'v3 分流不可用：{basis or "缺 G_attack 或 ΔM_draw"}',
+                'reason': ('v3 平局分流不可用：市短·平 0-0／1-1 与市热·平 2-2／3-3 '
+                           '两组并列提示，不默认锁死任一组（D-3）')}
     tendency = _is_attacking(odds_ctx)
     if not tendency['resolved']:
         # 缺源：两组平局比分**并列提示**，并明确「未分流」。
@@ -979,3 +1017,388 @@ def order_engine_survivors(
         'dropped_out_of_direction': dropped,
         'decision': decision,
     }
+
+
+# --------------------------------------------------------------------------- #
+# 统一收敛仲裁接入点（生产入口：`UnifiedConvergenceArbitrator.arbitrate`）
+# --------------------------------------------------------------------------- #
+#: 「方向有证据」的四条规则：O-1 是操作员显式锁；W-1 / L-1 / D-1 的头向来自
+#: v3 三向得分。只有这四条允许改写仲裁比分。
+#:
+#: WL-2 不在里面：它是「没有头向时按第一候选反推」，而仲裁的第一候选就是仲裁
+#: 原首选——规则层在这条上没有任何新信息，改写只会把 W-1/L-1 的组序硬套到一个
+#: 没有方向证据的结论上。
+ARBITRATION_EVIDENCE_RULES: frozenset[str] = frozenset({'O-1', 'W-1', 'L-1', 'D-1'})
+
+#: 接到仲裁上之后，各规则编号与核心判别逻辑 v3 的关系（编号全部保留可追溯）。
+#: `power` = 该编号在这条链上是否还有决策效力。
+V3_RULE_RELATION: dict[str, dict[str, Any]] = {
+    'W-1': {'power': True, 'note': '头向改取 v3 三向得分最高者（C-1「归因侧只数最多」作废）；组序市热在前不变'},
+    'L-1': {'power': True, 'note': '头向改取 v3 三向得分最高者（C-1 作废）；组序市短在前不变'},
+    'WL-2': {'power': True, 'note': 'v3 未判出方向且无人工锁时按第一候选反推；仲裁比分不改写'},
+    'D-1': {'power': True, 'note': '平头向只来自 v3：S_draw,prot 超过胜/负两臂'},
+    'D-2': {'power': False, 'note': '只数差 gap≤D2_GAP_MAX 并入平向作废，由 v3 的 '
+                                   'W_balance=exp(−Δ_wl²/(2τ²)) 进入 S_draw,prot 取代；本链不产生并行平向'},
+    'D-3': {'power': True, 'note': '分流改由 v3 P_hot|draw=σ(γ1·G_attack+γ2·ΔM_draw) 给出；'
+                                  'λ≥D3_ATTACK_TOTAL_GOALS_MIN 阈值在本链无决策效力'},
+    'O-1': {'power': True, 'note': '唯一锁源：source==operator'},
+    'O-2': {'power': True, 'note': '本模块不生成锁；非 operator 锁只留痕'},
+}
+
+_DIRECTION_SET = ('胜', '平', '负')
+
+
+def arbitration_odds_rows(raw_score_odds_list: Any) -> list[dict[str, Any]]:
+    """仲裁的 `(score, market_avg, lottery_odds)` 行 → 31 表行（`_raw_odds_rows` 的形状）。
+
+    仲裁侧的行出自 `ScoreOddsAnalyzer.frame_from_odds`，键是 `market_avg` /
+    `lottery_odds`；v3 的 `per_match_matrices` / `per_match_dir_metrics` 与第 2 层
+    `dynamic_hot_short` 读的是 `_raw_odds_rows` 的行（`market` / `jc` /
+    `diff_exact` / `prob_diff`）。这里只换键名，31 项补位与去水概率差交给
+    `_raw_odds_rows` 自己算——不另写一份分组判据。
+    """
+    import blade_deepseek_pipeline as _pipe  # 惰性：避免与 pipeline 循环导入
+
+    if hasattr(raw_score_odds_list, 'to_dict'):
+        raw_score_odds_list = raw_score_odds_list.to_dict(orient='records')
+    by_score: dict[str, dict[str, Any]] = {}
+    for row in (raw_score_odds_list or []):
+        if not isinstance(row, dict):
+            continue
+        score = _sma._normalize_score(row.get('score'))
+        if not score:
+            continue
+        market = row.get('market_avg', row.get('market_odds_raw'))
+        jc = row.get('lottery_odds', row.get('jc_odds_raw'))
+        by_score[score] = {'score': score, 'market_odds_raw': market, 'jc_odds_raw': jc}
+    if not by_score:
+        return []
+    return _pipe.DeepSeekAnalyzer._raw_odds_rows({'rows': list(by_score.values())})
+
+
+def _v3_snapshot(result: dict[str, Any]) -> dict[str, Any]:
+    """`evaluate_match_direction` 的结论 → 规则层留痕用的平铺快照（只读，不判定）。"""
+    assessments = result.get('direction_assessments') or {}
+    comparison = result.get('matrix_comparison') or {}
+    dp = result.get('draw_protection') or {}
+    protected = dp.get('protected') or {}
+    scarcity = dp.get('scarcity') or {}
+    balance = dp.get('balance') or {}
+    split = dp.get('split') or {}
+
+    def _per(source: dict[str, Any], key: str) -> dict[str, Any]:
+        return {d: source[d][key] for d in _DIRECTION_SET
+                if isinstance(source.get(d), dict) and key in source[d]}
+
+    return {
+        'available': bool(result.get('available')),
+        'degraded': bool(result.get('degraded')),
+        'reason': str(result.get('reason') or ''),
+        'missing': list(result.get('missing') or []),
+        'predicted_direction': str(result.get('predicted_direction') or ''),
+        'direction_reason': str(result.get('direction_reason') or ''),
+        'scores': _per(assessments, 'score_for_direction'),
+        'combined_sum': _per(comparison, 'combined_sum'),
+        'short_counts': _per(comparison, 'short_count'),
+        'hot_counts': _per(comparison, 'hot_count'),
+        'signed_diff': {d: round(float(v), 4) for d, v in _per(assessments, 'signed_diff').items()},
+        'deviation': {d: round(float(v), 4) for d, v in _per(assessments, 'deviation').items()},
+        'likely_matrix': str(result.get('likely_matrix') or ''),
+        'matrix_reason': str(result.get('matrix_reason') or ''),
+        'draw_sub_pool': list(result.get('draw_sub_pool') or []) or None,
+        'draw_protection': {
+            'available': bool(dp.get('available')),
+            'missing': list(dp.get('missing') or []),
+            's_draw_raw': protected.get('s_draw_raw'),
+            'c_draw': scarcity.get('c_draw'),
+            'n_draw': scarcity.get('n_draw'),
+            'n_bar_non_draw': scarcity.get('n_bar_non_draw'),
+            'delta_wl': balance.get('delta_wl'),
+            'w_balance': balance.get('w_balance'),
+            'b_draw': protected.get('b_draw'),
+            'gain_term': protected.get('gain_term'),
+            's_draw_prot': protected.get('s_draw_prot'),
+            'params': dict(dp.get('params') or {}),
+        },
+        'split': {k: split.get(k) for k in (
+            'available', 'g_attack', 'd_m_draw', 'z', 'p_hot_draw', 'p_short_draw',
+            'prefer', 'high_draw', 'reason')},
+    }
+
+
+def _v3_draw_split(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """D-3 在本链上的唯一输入：v3 的平局分组。
+
+    v3 判「平」时取它的 `draw_sub_pool`；方向来自别处（例如人工锁「平」）时取 v3
+    同一次计算里的分流 `P_hot|draw`——那条公式不依赖 v3 判出的方向。两者都给不出
+    时 `draw_sub_pool=None`，`_draw_candidates` 两组并列、不默认任一组。
+    """
+    pool = snapshot.get('draw_sub_pool')
+    if pool:
+        return {'draw_sub_pool': list(pool), 'matrix_reason': snapshot.get('matrix_reason') or ''}
+    split = snapshot.get('split') or {}
+    if split.get('available'):
+        high = bool(split.get('high_draw'))
+        return {
+            'draw_sub_pool': list(DRAW_HOT_SCORES if high else DRAW_SHORT_SCORES),
+            'matrix_reason': (f'P_hot|draw={float(split["p_hot_draw"]):.3f}'
+                              f'{" ≥ " if high else " < "}0.5，{split.get("prefer") or ""}'),
+        }
+    return {'draw_sub_pool': None,
+            'matrix_reason': '；'.join(str(m) for m in snapshot.get('missing') or [])
+            or str(split.get('reason') or '')}
+
+
+def arbitration_inputs(raw_score_odds_list: Any, *, lam_home: Any = None,
+                       lam_away: Any = None) -> dict[str, Any]:
+    """仲裁接入点的上游：v3 定方向 → `order_engine_survivors` 的入参。
+
+    方向判定的唯一出口是 `score_direction_v3.evaluate_match_direction`（v3 §4），
+    本函数不另判方向，只把它的结论译成规则层的两个入参：
+
+    * `head_direction`：v3 判出 胜/平/负 时取之；`未定` 或本场没有有价 31 表时为空，
+      规则层随即走 WL-2（不猜）；
+    * `odds_ctx`：`rows`（第 2 层本场归属）、`lam_home/lam_away`、`v3_draw`
+      （D-3 只认 v3 的分流）。**不放** `attribution`：那是 C-1 单侧只数的入口，
+      放进去会让 `head_direction_from_attribution` 与 D-2 的旧判据重新生效。
+    """
+    import score_direction_v3 as _v3
+
+    rows = arbitration_odds_rows(raw_score_odds_list)
+    result = _v3.evaluate_match_direction(rows, lam_home=lam_home, lam_away=lam_away)
+    snapshot = _v3_snapshot(result)
+    direction = snapshot['predicted_direction']
+    head = direction if direction in _DIRECTION_SET else ''
+    odds_ctx: dict[str, Any] = {
+        'rows': rows,
+        'lam_home': lam_home,
+        'lam_away': lam_away,
+        'v3_draw': _v3_draw_split(snapshot),
+    }
+    return {
+        'head_direction': head,
+        'odds_ctx': odds_ctx,
+        'v3': snapshot,
+        'priced_rows': sum(1 for r in rows if not r.get('missing')),
+    }
+
+
+def _source_codes() -> dict[str, str]:
+    import blade_deepseek_pipeline as _pipe
+
+    dsa = _pipe.DeepSeekAnalyzer
+    return {
+        'attribution': dsa.DIRECTION_SOURCE_ATTRIBUTION,
+        'operator': dsa.DIRECTION_SOURCE_OPERATOR,
+        'fallback': dsa.DIRECTION_SOURCE_FALLBACK,
+        'unformed': dsa.DIRECTION_SOURCE_UNFORMED,
+    }
+
+
+#: 本链上各来源的展示名。`attribution` 在这条链上的含义是 v3 三向得分（不是
+#: C-1 的单侧只数），所以不复用 pipeline 里那句「市热/市短三向只数归因」。
+_SOURCE_LABELS: dict[str, str] = {
+    'attribution': 'v3 三向得分（同向和 + 均差/偏离度 + 平局保护）',
+    'operator': '人工锁（操作员 /方向）',
+    'fallback': '无归因头向，按第一候选反推（WL-2）',
+    'unformed': '未形成（v3 未判出方向、无人工锁、无可反推的候选）',
+}
+
+
+def settle_arbitration(ordered: dict[str, Any], inputs: dict[str, Any], *,
+                       engine_first: Any = '', engine_second: Any = '',
+                       lock: Any = None) -> dict[str, Any]:
+    """`order_engine_survivors` 的产物 → 仲裁可用的结论（两个比分 + 方向 + 留痕）。
+
+    改写仲裁比分要三条同时成立：
+
+    1. 方向有证据：`direction_rule ∈ ARBITRATION_EVIDENCE_RULES`；
+    2. 定序里有方向内的项（`order_engine_survivors` 把方向外的项留在尾部；方向内
+       一项都没有时它的首位是方向外的比分——那不是方向内结论，不采用）；
+    3. 由此取到的首选非空。
+
+    任一条不成立时仲裁比分与方向原样保留，`reason` 写明没改写的原因。次选只取
+    方向内的项；方向内只有一项时次选留空，不拿方向外的项凑数。
+    """
+    codes = _source_codes()
+    decision = ordered.get('decision') if isinstance(ordered.get('decision'), dict) else {}
+    snapshot = inputs.get('v3') if isinstance(inputs.get('v3'), dict) else {}
+    effective = str(ordered.get('effective_direction') or '')
+    rule = str(decision.get('direction_rule') or '')
+    allowed = {effective, *(ordered.get('parallel_directions') or [])} - {''}
+    ranked = [str(s) for s in (ordered.get('ranked') or [])]
+    in_direction = [s for s in ranked if static_direction(s) in allowed]
+    primary = in_direction[0] if in_direction else ''
+    secondary = in_direction[1] if len(in_direction) > 1 else ''
+    engine_first = str(engine_first or '')
+    engine_second = str(engine_second or '')
+
+    evidence = rule in ARBITRATION_EVIDENCE_RULES
+    applied = bool(evidence and primary)
+    if not evidence:
+        reason = ('WL-2：v3 未判出方向且无人工锁，按第一候选反推即仲裁原首选；'
+                  '规则层不改写仲裁比分')
+    elif not primary:
+        reason = (f'方向={effective}（{rule}），但仲裁候选 {len(ranked)} 项均在方向外；'
+                  '规则层不改写仲裁比分，不拿方向外的项冒充方向内结论')
+    elif (primary, secondary) == (engine_first, engine_second):
+        reason = f'规则层 {primary}/{secondary or "-"} 与仲裁原首选一致（{rule}）'
+    else:
+        reason = (f'仲裁原首选 {engine_first or "-"}/{engine_second or "-"} → '
+                  f'规则层 {primary}/{secondary or "-"}（{rule}）')
+
+    if rule == 'O-1':
+        source = codes['operator']
+    elif rule in ('W-1', 'L-1', 'D-1'):
+        source = codes['attribution']
+    elif effective:
+        source = codes['fallback']
+    else:
+        source = codes['unformed']
+    label_key = next((k for k, v in codes.items() if v == source), 'unformed')
+
+    inner = lock if isinstance(lock, dict) else {}
+    if isinstance(inner.get('direction_lock'), dict):
+        inner = inner['direction_lock']
+    lock_dir = str(inner.get('direction') or '')
+    lock_dir = {'home': '胜', 'draw': '平', 'away': '负'}.get(lock_dir, lock_dir)
+    lock_source = str(inner.get('source') or '')
+    lock_present = bool(inner) and bool(inner.get('locked'))
+    lock_operator = lock_present and lock_source == 'operator'
+    downgraded = ''
+    if (lock_present and not lock_operator and lock_dir in _DIRECTION_SET
+            and effective and lock_dir != effective):
+        downgraded = f'{lock_dir}→{effective}'
+
+    v3_fields = {k: snapshot.get(k) for k in (
+        'scores', 'combined_sum', 'signed_diff', 'deviation', 'likely_matrix')}
+    trace = [dict(entry) for entry in (ordered.get('decide_trace') or [])]
+    for entry in trace:
+        if entry.get('rule') == rule and rule in ('W-1', 'L-1', 'D-1'):
+            entry['v3'] = v3_fields
+            break
+
+    draw_group: list[str] = []
+    draw = decision.get('draw_tendency') if isinstance(decision.get('draw_tendency'), dict) else {}
+    if effective == '平' and draw and not draw.get('degraded'):
+        draw_group = [s for s in (draw.get('scores') or []) if s in ranked]
+
+    return {
+        'available': True,
+        'applied': applied,
+        'reason': reason,
+        'final_first': primary if applied else engine_first,
+        'final_second': secondary if applied else engine_second,
+        'final_direction': effective if applied else '',
+        'engine_first': engine_first,
+        'engine_second': engine_second,
+        'effective_direction': effective,
+        'direction_rule': rule,
+        'direction_reason': str(decision.get('direction_reason') or ''),
+        'source': source,
+        'source_label': _SOURCE_LABELS[label_key],
+        'parallel_directions': list(ordered.get('parallel_directions') or []),
+        'ranked': ranked,
+        'in_direction': in_direction,
+        'rank1_matrix_type': static_matrix_type(primary) if primary else '',
+        'rank2_matrix_type': static_matrix_type(secondary) if secondary else '',
+        'draw_group': draw_group,
+        'draw_tendency': dict(draw),
+        'decide_trace': trace,
+        'v3': snapshot,
+        'priced_rows': int(inputs.get('priced_rows') or 0),
+        'lock': {'present': lock_present, 'direction': lock_dir, 'source': lock_source,
+                 'operator': lock_operator, 'downgraded': downgraded},
+        'rule_relation': {k: dict(v) for k, v in V3_RULE_RELATION.items()},
+    }
+
+
+def _signed(value: Any, digits: int = 4) -> str:
+    try:
+        return f'{float(value):+.{digits}f}'
+    except (TypeError, ValueError):
+        return '-'
+
+
+def format_arbitration_rules_lines(settled: dict[str, Any]) -> list[str]:
+    """仲裁日志里的「归因规则层」几行：方向来源 / v3 读数 / 平局保护 / 定序 / 改写与否。"""
+    s = settled if isinstance(settled, dict) else {}
+    if not s:
+        return []
+    tag = '[归因规则层]'
+    v3s = s.get('v3') if isinstance(s.get('v3'), dict) else {}
+    effective = str(s.get('effective_direction') or '')
+    lines = [
+        f'{tag} 【方向来源】' + (f'方向={effective}' if effective else '方向=未形成')
+        + f'｜来源={s.get("source_label") or "-"}'
+        + (f'｜规则={s["direction_rule"]}' if s.get('direction_rule') else '')
+    ]
+    lock = s.get('lock') if isinstance(s.get('lock'), dict) else {}
+    if lock.get('operator'):
+        lines.append(f'{tag} 方向来源=人工锁｜方向锁={lock.get("direction") or "-"}（O-1）')
+    elif lock.get('downgraded'):
+        lines.append(
+            f'{tag} 方向锁={lock.get("direction") or "-"}（来源 {lock.get("source") or "未标注"}）'
+            f'低于归因方向，未采用：{lock["downgraded"]}（O-2）'
+        )
+
+    if not v3s.get('available'):
+        lines.append(f'{tag} v3 缺源（{v3s.get("reason") or "本场没有有价 31 表"}），不猜方向，头向留空')
+    elif v3s.get('predicted_direction') not in _DIRECTION_SET:
+        lines.append(
+            f'{tag} v3 方向未定（{"、".join(v3s.get("missing") or []) or v3s.get("reason") or "缺项"}），不猜方向'
+        )
+    if v3s.get('scores'):
+        sc = v3s['scores']
+        cs = v3s.get('combined_sum') or {}
+        sh = v3s.get('short_counts') or {}
+        ht = v3s.get('hot_counts') or {}
+
+        def _cnt(c: dict[str, Any]) -> str:
+            return '／'.join(f'{d}{int(c.get(d, 0) or 0)}' for d in _DIRECTION_SET)
+
+        lines.append(
+            f'{tag} v3 三向得分 胜/平/负 = '
+            + '／'.join(_signed(sc.get(d)) for d in _DIRECTION_SET)
+            + f'｜同向和 {"/".join(str(int(cs.get(d, 0) or 0)) for d in _DIRECTION_SET)}'
+            + f'｜市短 {_cnt(sh)}｜市热 {_cnt(ht)}'
+        )
+        dp = v3s.get('draw_protection') or {}
+        if dp.get('available'):
+            params = dp.get('params') or {}
+            lines.append(
+                f'{tag} 平局保护 S_draw,prot={_signed(dp.get("s_draw_prot"))} = '
+                f'S_draw,raw {float(dp["s_draw_raw"]):.4f}×C_draw {float(dp["c_draw"]):.4f}'
+                f' + β {params.get("beta")}×W_balance {float(dp["w_balance"]):.6f}'
+                f' + B_draw {_signed(dp.get("b_draw"))}'
+                f'（Δ_wl={float(dp["delta_wl"]):.4f}，τ={params.get("tau")}，α={params.get("alpha")}）'
+            )
+        else:
+            lines.append(
+                f'{tag} 平局保护 不可评估：{"、".join(dp.get("missing") or []) or "缺项"}'
+                '（平这一臂不参与三向比较）'
+            )
+        if v3s.get('likely_matrix'):
+            lines.append(
+                f'{tag} 侧别反推={v3s["likely_matrix"]}（{v3s.get("matrix_reason") or "-"}），'
+                '只作下游读数，不回写方向'
+            )
+    group = s.get('draw_group') or []
+    draw = s.get('draw_tendency') if isinstance(s.get('draw_tendency'), dict) else {}
+    if len(group) == 2:
+        lines.append(f'{tag} 平局组 {group[0]}／{group[1]} 整组并列，不选单点（{draw.get("basis") or "D-3"}）')
+    elif effective == '平' and draw:
+        lines.append(f'{tag} {draw.get("reason") or "平局分流未形成"}')
+    ranked = s.get('ranked') or []
+    if ranked:
+        lines.append(
+            f'{tag} 定序 {"、".join(ranked[:8])}{"…" if len(ranked) > 8 else ""}'
+            f'｜方向内 {len(s.get("in_direction") or [])} 项'
+        )
+    trace = s.get('decide_trace') or []
+    if trace:
+        lines.append(f'{tag} 规则留痕 ' + '｜'.join(
+            f'{t.get("rule")}：{t.get("reason")}' for t in trace if isinstance(t, dict)))
+    verdict = '已改写' if s.get('applied') else '未改写'
+    lines.append(f'{tag} {verdict}：{s.get("reason") or "-"}')
+    return lines
