@@ -17,13 +17,16 @@
 * 判等键必须先做**行级归一**（去每行首尾空白 + 空行不参与）才判得出来
   （`test_line_level_key_matches_the_real_pair`）。
 
-## 这份文件的四类断言
+## 这份文件的五类断言
 
 1. 判据：真实那对原文在旧判据下不等、在新判据下相等；
 2. 发送层：喂这对原文，只发一次，且**不静默**——日志点名、`last_tg_send_state()`
    报出丢掉了几段；
 3. 装配链路：在真实数据下**不产生**重复页（这条是「根因是否在装配侧」的直接判据）；
-4. 反向：把新判据退回 `strip()`，第 2 类断言必须红。
+4. 页内拆条：一页超长被拆成 n 条时，各条标题带 `第N段/共M段` 续页标记、
+   两两不同；n=1 时标题与 `page_title()` 逐字相同；拆开后的表体拼回来逐行等于
+   不拆分时那一页；
+5. 边界：拆分出的各条正文不同，发送层**不许**按标题丢（同名 ≠ 同内容）。
 """
 from __future__ import annotations
 
@@ -272,45 +275,85 @@ def _wide_overflow_pages() -> list[str]:
     )
 
 
-def test_renderer_repeats_the_page_title_when_one_page_overflows() -> None:
-    """现状（如实钉住）：一页超长被按行拆开时，拆出来的每条**都挂同一个页标题**。
+def test_renderer_marks_every_split_part_with_its_own_title() -> None:
+    """一页超长被按行拆开时，**每条标题都带续页标记**，且两两不同。
 
-    这条**不是**在说「已经修好」，而是把这个真实形状钉在测试里：
-    `391b952` 的原实现就是这样（实测 4 条消息、页 1 标题出现 2 次）。
-    读者看到的是两条标题完全一样的消息——这正是实机报告里第 3、4 条的形状。
+    缺陷现场（用户 2026-12-11 亲测）：一页被拆成 8 条，8 条顶着同一个页标题
+    `⚽【0球~7+ 均赔/比分表】0球~2球（1/3）` 发给读者——读者无法分辨是第几段，
+    也无法知道表在哪里断。
 
-    本用例绿色 = 「形状仍然存在」。真正的「页标题不得重复」是下面那条 xfail。
+    修法在渲染层：拆分时标题追加 `第N段/共M段`（中文，无拉丁字符）。
+    本用例用真实宽带比分形状把该页顶过 4096，断言标记齐全、段落数自洽。
     """
     pages = _wide_overflow_pages()
     titles = [page.splitlines()[0] for page in pages]
-    assert len(pages) == 4, [len(p) for p in pages]
-    assert titles.count(PAGE1_TITLE) == 2, titles
+    page1_titles = [t for t in titles if t.startswith(PAGE1_TITLE)]
+    assert len(page1_titles) >= 2, titles
+    # 每条都带「第N段/共M段」，且 N 从 1 递增、M 等于该页实际段数。
+    total = len(page1_titles)
+    for index, title in enumerate(page1_titles, 1):
+        assert title == f'{PAGE1_TITLE}第{index}段/共{total}段', title
+    # 整份输出里页标题两两不同（续页标记让它们互不相同）。
+    assert len(titles) == len(set(titles)), f'页标题仍重复：{titles}'
+    # 标记必须是中文，不许夹拉丁字符。
+    assert not re.search(r'[A-Za-z]', ''.join(page1_titles).replace(PAGE1_TITLE, ''))
+    # 没被拆的那两页标题一字不动。
+    assert titles[-2] == '⚽【0球~7+ 均赔/比分表】3球~5球（2/3）'
+    assert titles[-1] == '⚽【0球~7+ 均赔/比分表】6球~7+（3/3）'
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='已知未修：0球~7+ 表某页超过 Telegram 单条上限时，按行拆出的每条都重挂同一个页标题'
-           '（391b952 原实现即如此）。发送层不能按「同名」丢，因为拆分出的各条正文不同、'
-           '丢了会丢数据。修法应落在渲染层（分条标题带上分条号），本轮按用户决定未改。',
-)
 def test_no_page_title_repeats_in_one_rendered_output() -> None:
-    """应当成立、**当前不成立**：同一份渲染输出里页标题不得重复。
+    """同一份渲染输出里页标题不得重复（一页被拆成 n 条时各条带自己的续页标记）。
 
-    实测红线（`391b952` 与本分支都红）：
+    修复前（`391b952`）实测红：
 
         pages = 4 [3858, 859, 3101, 2113]
           [1] ⚽【0球~7+ 均赔/比分表】0球~2球（1/3）
-          [2] ⚽【0球~7+ 均赔/比分表】0球~2球（1/3）
-          [3] ⚽【0球~7+ 均赔/比分表】3球~5球（2/3）
-          [4] ⚽【0球~7+ 均赔/比分表】6球~7+（3/3）
+          [2] ⚽【0球~7+ 均赔/比分表】0球~2球（1/3）   ← 与第 1 条同名
         重复页标题数 = 1
+        E   assert 4 == 3
 
-    故意写成 `xfail(strict=True)`：一旦有人把渲染层的分条标题修好，这条会变红
-    （XPASS 被 strict 判失败），提醒把标记摘掉——而不是让它悄悄变成绿。
+    修复后：第 1、2 条分别带 `第1段/共2段`、`第2段/共2段`，标题两两不同。
     """
     pages = _wide_overflow_pages()
     titles = [page.splitlines()[0] for page in pages]
     assert len(titles) == len(set(titles)), f'页标题重复：{titles}'
+    # 每条消息本身仍不超 Telegram 上限（续页标记只加了标题，表体没变胖）。
+    assert all(len(page) <= tgt.TELEGRAM_TEXT_LIMIT for page in pages), [
+        len(page) for page in pages
+    ]
+
+
+def test_split_parts_rejoin_to_exactly_the_unsplit_page() -> None:
+    """拆分后各段表体拼起来**逐行等于**不拆分时那一页：信息不丢、不重。
+
+    「不拆分时的那一页」由 `build_goal_table_pages_lines` 直接给出（它不做长度切分），
+    所以这是拿两个独立出口互相对拍，不是自证。各段都重挂表头，拼接时去掉每段第一行。
+    """
+    pages = _wide_overflow_pages()
+    page1_parts = [page for page in pages if page.splitlines()[0].startswith(PAGE1_TITLE)]
+    assert len(page1_parts) >= 2, [p.splitlines()[0] for p in pages]
+
+    def grid_rows(message: str) -> list[str]:
+        return [ln for ln in message.split('\n') if ln.startswith('|')]
+
+    rejoined: list[str] = []
+    for part in page1_parts:
+        rows = grid_rows(part)
+        assert rows and '进球' in rows[0], rows[:1]      # 每段都重挂表头
+        rejoined.extend(rows[1:])                        # 去掉重挂的表头
+
+    scores = '/'.join(['2-1', '3-0', '1-0', '0-1'] * 4)
+    odds = '/'.join(['9.75', '27.00', '11.00', '6.00'] * 4)
+    data = {
+        key: {col: ('1' if key == 'avg' else scores if key.endswith('_score') else odds)
+              for col in tgt.COLS}
+        for key in tgt.DATA_KEYS
+    }
+    unsplit = tgt.build_goal_table_pages_lines(data, compact=True)[0][1:]
+    assert rejoined == unsplit, (
+        f'拼接后与不拆分时不一致：拼接 {len(rejoined)} 行 / 原 {len(unsplit)} 行'
+    )
 
 
 def test_send_layer_does_not_drop_split_parts_because_their_bodies_differ(
@@ -318,15 +361,16 @@ def test_send_layer_does_not_drop_split_parts_because_their_bodies_differ(
 ) -> None:
     """页内拆分出来的两条**正文不同**，发送层不许丢——丢了就是丢数据。
 
-    这一条划清两种形状的边界，避免把「标题相同」误当成「内容重复」：
+    这一条划清两种形状的边界，避免把「同一页被拆开」误当成「同一页发两遍」：
 
-      * 实机那对重复页（夹具 `tg_duplicate_pair_real.txt`）：**同一页**发两遍，
+      * 实盘那对重复页（夹具 `tg_duplicate_pair_real.txt`）：**同一页**发两遍，
         行级归一后正文完全相同 → 发送层丢第二条（信息无损失），见上文用例；
       * 页内拆分（本用例）：同一页被切成两段，**正文是这一页的不同行**
         → 发送层必须原样发出两段，`dropped` 必须是 0。
 
-    实测：pages=4，发送层 POST 4 条，`last_tg_send_state()['dropped'] == 0`，
-    其中前两条页标题相同但正文不同（一条带 `赔率总和` 行，一条带 `除数分母`/`球均赔` 行）。
+    拆分后两段的页标题由渲染层加上续页标记（`第1段/共2段` / `第2段/共2段`），
+    所以标题也不再相同；但**判据是正文**，与标题无关——即便有人把标题改回同名，
+    发送层也不能因此丢段（`dropped` 仍须为 0）。
     """
     pages = _wide_overflow_pages()
     posted: list[str] = []
@@ -342,10 +386,14 @@ def test_send_layer_does_not_drop_split_parts_because_their_bodies_differ(
     assert len(posted) == 4, [p[:40] for p in posted]
     state = app.last_tg_send_state()
     assert state == {'total': 4, 'sent': 4, 'dropped': 0}, state
-    # 前两条页标题相同、正文不同：这不是「重复页」，是同一页的两段。
-    first_lines = [
-        next(ln for ln in text.split('\n') if ln.strip() and not ln.strip().startswith('['))
-        for text in posted[:2]
-    ]
-    assert first_lines[0] == first_lines[1] == PAGE1_TITLE
-    assert posted[0] != posted[1]
+
+    def first_line(text: str) -> str:
+        return next(
+            ln for ln in text.split('\n')
+            if ln.strip() and not ln.strip().startswith('[')
+        )
+
+    # 前两条都是第 1 页的两段：标题带各自的续页标记，正文不同。
+    assert first_line(posted[0]) == f'{PAGE1_TITLE}第1段/共2段', first_line(posted[0])
+    assert first_line(posted[1]) == f'{PAGE1_TITLE}第2段/共2段', first_line(posted[1])
+    assert posted[0] != posted[1], '两段内容相同，夹具已失真'
