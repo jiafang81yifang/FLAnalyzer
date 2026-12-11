@@ -30,7 +30,11 @@ def S():
 
 
 UNBALANCED_HTML = '<b>标题</b>\n<pre>|1-0|8.50|\n|0-0|9.10|\n'
-BARE_LT = '分流依据：P_hot｜draw=0.1860 → < 0.5（v3 derive_draw_split 判定：市短低平(0-0/1-1)）\n'
+#: 一段**确实含裸 `<`** 的正文样张。它不是任何现存文案的拷贝：报告面中文化后
+#: σ 判定式那行已不再出现裸 `<`（改成「倾市热高平概率=0.19 → 小于 0.50」），
+#: 所以这里显式构造一个 HTML 敌对样张——E5 的「裸 `<` 交给 Telegram 会 400」
+#: 这条判据必须继续被测，不能因为生产文案变干净就把用例弱化成空断言。
+BARE_LT = '分流依据：倾市热高平概率 0.19 → < 0.50（判别模块分流判定：市短低平）\n'
 
 
 def _e5(defects):
@@ -74,16 +78,33 @@ def test_delivery_mode_lookup(S):
 
 
 def test_real_empty_render_fallback_is_judged_by_its_send_mode(S, tmp_path):
-    """Sweep case 14 (seed 20261141) takes the empty-render fallback and ships
-    「→ < 0.5」 as plain text. It must be clean as sent, and the very same body
-    must turn red the moment the capture says it went out as HTML."""
+    """空渲染兜底（`render_fallback='empty'`）的正文按**实际投递模式**判 E5。
+
+    ## 这条用例测什么，以及为什么样张要自己拼
+
+    它测的是「同一个正文，纯文本投递不该因裸 `<` 被判红，HTML 投递必须判红」——
+    也就是 `_check_report` 是否读了 `_sent_modes`，而不是一律按 HTML 判。
+
+    报告面中文化之后，σ 判定式那行已不再出现裸 `<`（改成「倾市热高平概率=0.19
+    → 小于 0.50」），真实兜底正文里一个 `<` 都没有了。**前提没了不等于判据没了**：
+    E5 的「裸 `<` 交给 Telegram 会 400」仍然必须被测。所以这里在真实产物后面
+    追加一段确实含 `<` 的样张（`BARE_LT`），既保住「真实 emit 产出的正文」这一层，
+    也保住「裸 `<` 的判定」这一层——不做成空断言，也不把生产文案改回去迁就测试。
+    """
     case = S._build_case(20261127 + 14)
     case['render_fallback'] = 'empty'
     sent, out = S._run_once(case, os.path.join(tmp_path, 'h.json'))
-    text = max((t for t in sent if t), key=len)
-    assert '→ < 0.5' in text
+    real_body = max((t for t in sent if t), key=len)
+    # 真实兜底正文：纯文本、无标签。
     assert [pm for pm, _ in case['_sent_modes']] == [None]
+    assert '<pre>' not in real_body, '兜底正文不该带等宽块标签'
+    # 造一个既来自真实路径、又确实含裸 `<` 的样张。
+    body = real_body + '\n' + BARE_LT
+    case['_sent_modes'] = [(None, body)]
+    sent = [body]
+    assert '<' in body, '前提：样张必须真的含裸 `<`，否则这条用例测不到东西'
     assert _e5(S._check_report(case, sent, out)) == []
 
-    case['_sent_modes'] = [('HTML', body) for _pm, body in case['_sent_modes']]
+    # 同一个正文，一旦投递方式是 HTML，裸 `<` 必须被判红。
+    case['_sent_modes'] = [('HTML', body)]
     assert 'chunk_tag_unbalanced' in _e5(S._check_report(case, sent, out))
