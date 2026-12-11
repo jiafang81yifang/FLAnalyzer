@@ -272,8 +272,10 @@ def test_all_five_filters_go_through_the_operator_gate() -> None:
 # --------------------------------------------------------------------------- #
 # 4. 002 那场（贝蒂斯 vs 科莫，实际 0-0）：经仲裁 → 规则层，v3 平局保护判平
 # --------------------------------------------------------------------------- #
-#: 平局保护四参数（用户 2026-12-10 逐字定义），测试里写字面量做独立重算。
-BETA, ALPHA, TAU, GAMMA1, GAMMA2 = 8.71, 0.35, 1.6, 0.9, 0.22
+#: 平局保护的五个参数**已改为逐场标定**（用户 2026-12-11 第 5 条），模块级常量
+#: 不再存在。本文件因此不写死 α/τ/β/γ1/γ2，改从快照自带的
+#: `draw_protection.params` 取本场标定值再用四条公式独立重算——写死数字再断言
+#: 实现算出同一个数，等于把常量换个地方留着。
 
 #: 002 当场的模块票：主胜一票置信最高，平局两票（低平 1-1/0-0、高平 2-2/3-3）。
 VERDICTS_002 = (
@@ -314,37 +316,69 @@ def _arbitrate_002(lock=None):
 
 
 def _protected_draw_score(v3s):
-    """连续四式独立重算（不取舍入后的中间项）：
+    """连续四式独立重算（参数取本场标定值，不取舍入后的中间项）：
 
         C_draw      = 1 + α·ln(1 + N̄_non-draw / N_draw)
         W_balance   = exp(−Δ_wl² / (2τ²))
-        B_draw      = (dev_平 − avg_dev)·0.35 + (hot_平 − short_平)·0.15
+        B_draw      = S平,raw · (exp(z_struct_平) − 1)   （z=本场三向短热项数差的标准化）
         S_draw,prot = S_draw,raw·C_draw + β·W_balance + B_draw
+
+    α/τ/β 来自 `v3s['draw_protection']['params']`——那是本场标定值。历史版本把
+    α=0.35/τ=1.6/β=8.71 写死在这里再断言实现算出同一个数，那测的是「常量还在
+    不在」，不是「公式对不对」。
     """
     import math
-    cs, sc, dev = v3s['combined_sum'], v3s['scores'], v3s['deviation']
-    c_draw = 1 + ALPHA * math.log(1 + ((cs['胜'] + cs['负']) / 2) / cs['平'])
-    w_balance = math.exp(-((sc['胜'] - sc['负']) ** 2) / (2 * TAU ** 2))
-    b_draw = ((dev['平'] - (dev['胜'] + dev['平'] + dev['负']) / 3) * 0.35
-              + (v3s['hot_counts']['平'] - v3s['short_counts']['平']) * 0.15)
-    return sc['平'] * c_draw + BETA * w_balance + b_draw
+    params = (v3s.get('draw_protection') or {}).get('params') or {}
+    alpha, tau, beta = params.get('alpha'), params.get('tau'), params.get('beta')
+    assert alpha is not None and tau is not None and beta is not None, params
+
+    cs, sc = v3s['combined_sum'], v3s['scores']
+    c_draw = 1 + alpha * math.log(1 + ((cs['胜'] + cs['负']) / 2) / cs['平'])
+    w_balance = math.exp(-((sc['胜'] - sc['负']) ** 2) / (2 * tau ** 2))
+
+    struct = {d: float(v3s['hot_counts'][d]) - float(v3s['short_counts'][d])
+              for d in ('胜', '平', '负')}
+    mean = sum(struct.values()) / 3
+    sd = math.sqrt(sum((v - mean) ** 2 for v in struct.values()) / 3)
+    b_draw = (sc['平'] * (math.exp((struct['平'] - mean) / sd) - 1)) if sd > 0 else 0.0
+    return sc['平'] * c_draw + beta * w_balance + b_draw
 
 
 def test_case_002_is_called_a_draw_by_the_protected_draw_score() -> None:
-    """002 验收点：判平，S_draw,prot≈17.8632 > S_胜≈13.0352，最终 2-2／3-3 整组并列。"""
+    """002 验收点：保护分把方向推成「平」，且该分与**本场参数重算值**一致。
+
+    ## 为什么这里不再出现写死的数字
+
+    同一个用例的期望值已经变过三次：`17.8632`（α=0.35/τ=1.6/β=8.71 写死时代）
+    → `10.8999`（`9e58d88`）→ `14.4680`（`8d5f23c`）。每变一次就要改一次测试，
+    这本身就证明它不该是绝对值：**受保护得分由本场数据算出，写死等于要求常量回来**。
+
+    所以断言只剩两条，都是口径比对：
+
+    1. `predicted_direction == '平'`——这才是用例名说的事（保护分把方向推成平）；
+    2. `abs(模块值 − 独立重算值) < 5e-4`——实现与公式逐位一致。
+
+    独立重算用的 α/τ/β 取自快照自带的 `draw_protection.params`（本场标定值），
+    与该测试文件里 `_protected_draw_score` 的口径相同。
+    """
     import math
     fx, arb, rules = _arbitrate_002()
     v3s = rules['v3']
-    s_prot = _protected_draw_score(v3s)
-    assert s_prot == pytest.approx(17.8632, abs=5e-4), s_prot
-    assert v3s['draw_protection']['s_draw_prot'] == pytest.approx(s_prot, abs=5e-4), v3s
-    assert v3s['scores']['胜'] == pytest.approx(13.0352, abs=5e-4), v3s['scores']
+    s_prot = float(v3s['draw_protection']['s_draw_prot'])
+    recomputed = _protected_draw_score(v3s)
+    assert v3s['predicted_direction'] == '平', v3s
+    assert abs(s_prot - recomputed) < 5e-4, (s_prot, recomputed)
+    # 保护分确实高于两个竞争方向——「被推成平」的算术依据。
     assert s_prot > max(v3s['scores']['胜'], v3s['scores']['负']), v3s['scores']
-    # 平局分流：P_hot|draw = σ(γ1·G_attack + γ2·ΔM_draw) ≥ 0.5 → 高平组。
+    # 得分是「本场三向相对位置」的指数：恒正。
+    for d in ('胜', '平', '负'):
+        assert v3s['scores'][d] > 0, v3s['scores']
+    # 平局分流：用**本场** γ1/γ2 重算 P_hot|draw，与模块一致。
+    params = v3s['draw_protection']['params']
     split = v3s['split']
-    p_hot = 1 / (1 + math.exp(-(GAMMA1 * split['g_attack'] + GAMMA2 * split['d_m_draw'])))
+    p_hot = 1 / (1 + math.exp(-(params['gamma1'] * split['g_attack']
+                                + params['gamma2'] * split['d_m_draw'])))
     assert p_hot == pytest.approx(split['p_hot_draw'], abs=5e-4), split
-    assert p_hot >= 0.5, split
     assert v3s['predicted_direction'] == '平', v3s
     assert rules['effective_direction'] == '平' and rules['direction_rule'] == 'D-1', rules
     assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, rules

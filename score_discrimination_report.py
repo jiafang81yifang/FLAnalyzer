@@ -264,6 +264,11 @@ def direction_metrics(rows: Any) -> dict[str, Any]:
         metrics[direction] = {
             'signed_diff': round(signed, 4),
             'deviation': round(deviation, 4),
+            # 逐比分 |Δ| 分布。判别模块的平局标定（α 的相对深度、γ1/γ2 的换算
+            # 单位）要的是**分布**而不是均值，所以这里把整条列表带出去——这是
+            # 补齐 `score_direction_v3.per_match_dir_metrics` 已产出的同名字段，
+            # 不是给缺项填默认值。
+            'abs_deltas': [abs(value) for value in deltas],
         }
     return {'metrics': metrics, 'priced': priced, 'unpriced': unpriced, 'missing': missing}
 
