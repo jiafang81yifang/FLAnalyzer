@@ -19,7 +19,7 @@
     跑 40 场（约 5 秒）。
   * **1000 场全批**：留在手工/融合轮跑
     `python3 scripts/sweep1000_score_diff.py --repo <checkout> --cases 1000 \
-     --check --compare tests/fixtures/score_regression/baseline-1000-v2.json`。
+     --check --compare tests/fixtures/score_regression/baseline-1000-v3.json`。
     那一轮才回答「同质化改善了多少」。
 
 ## 不许联网、不许在 checkout 留文件
@@ -91,7 +91,9 @@ def _args(**over):
         'seed': 20261127, 'order_seed': 0, 'min_distinct': 8,
         'max_first_share': 0.40, 'max_direction_share': 0.70,
         'min_input_kinds': 100, 'min_sensitivity': 0.20,
-        'shift_scale': 1.10, 'shift_add': 0.5, 'min_first_change_rate': 0.03,
+        'shift_scale': 1.10, 'shift_add': 0.5,
+        'scale_factors': [1.10, 0.80], 'relative_floor': 0.20,
+        'deepen_factor': 0.45, 'min_fill_rate': 0.95,
     }
     base.update(over)
     ns = types.SimpleNamespace(**base)
@@ -102,15 +104,22 @@ def _args(**over):
 # --------------------------------------------------------------------------- #
 # 合成 fixture：一条记录的两种形状（健康 / 输入退化）
 # --------------------------------------------------------------------------- #
-def _record(case_id: str, *, market_scale: float = 1.0, jc_scale: float = 0.86) -> dict:
-    """一条足以喂动门禁的记录：31 项市均 + 31 项竞彩 + 一对 λ。"""
+def _record(case_id: str, *, market_scale: float = 1.0,
+            jc_scale: float = 0.86) -> dict:
+    """一条足以喂动门禁的记录：16 项市均 + 16 项竞彩 + 一对 λ。
+
+    竞彩折价**逐项不同**（`jc_scale` 再乘一个按格子变化的系数）。若所有项共用同一个
+    折价率，去水后的 `z(市均) - z(竞彩)` 会全部相等，判据只能靠浮点尾数决胜负——
+    那样的夹具会把「并列」当成本场信号，测出来的红绿都没有意义。
+    """
     market, jc = {}, {}
     for home in range(4):
         for away in range(4):
             score = f'{home}-{away}'
             odd = round((6.0 + 3.0 * (home + away)) * market_scale, 2)
             market[score] = odd
-            jc[score] = round(odd * jc_scale, 2)
+            per_cell = 0.86 + 0.02 * home - 0.03 * away
+            jc[score] = round(odd * jc_scale * per_cell, 2)
     return {
         'id': case_id,
         'correct_score_page_avg': market,
@@ -132,7 +141,7 @@ def _rows(pairs, n: int) -> list[dict]:
 
 
 def _checks(gate, *, rows_first, rows_second=None, division, a4=None, a5=None,
-            sensitive=True, cases_n=40):
+            a6=None, sensitive=True, cases_n=40):
     """把合成行装配成完整断言集，返回 (checks, 渲染文本)。"""
     rows_second = rows_second if rows_second is not None else rows_first
     summary = gate.summarize(rows_first, {})
@@ -144,7 +153,11 @@ def _checks(gate, *, rows_first, rows_second=None, division, a4=None, a5=None,
         diff_rerun=diff_rerun, diff_order=diff_order, summary=summary,
         a4=a4 if a4 is not None else empty_a4,
         a5=a5 if a5 is not None else {'rows': [], 'changed': 0, 'n': 0,
-                                      'rate': 1.0, 'scale': 1.10, 'shift': 0.0},
+                                      'rate': 0.0, 'factors': [1.10, 0.80]},
+        a6=a6 if a6 is not None else {
+            'rows': [], 'n': 0, 'floor': 0.20,
+            'invert': {'changed': 0, 'rate': 1.0, 'floor': 0.20},
+            'deepen': {'changed': 0, 'rate': 1.0, 'floor': 0.20, 'factor': 0.45}},
         division=division,
         hash_rerun=(gate.canonical_hash(rows_first), gate.canonical_hash(rows_second)),
         sensitive=sensitive,
@@ -254,52 +267,222 @@ def test_a0_floor_scales_with_batch_size():
 
 
 # --------------------------------------------------------------------------- #
-# 守卫 3：首选不看赔率 → A5 必须红
+# 守卫 3：A5 是**不变性**断言——等比缩放后结论必须逐场不变
 # --------------------------------------------------------------------------- #
-def test_a5_red_when_picks_ignore_odds_entirely():
-    """首选完全不随市均平移变化时 A5 必须红。
+def _relative_runner(gate):
+    """一个**真的**只由本场相对位置决定首选的 runner。
 
-    A5 与 A4 是两条：A4 带 `+0.5` 常数，连「市均全是 1.05」这种退化表也会动，
-    只能当必要条件；A5 是纯乘，更严。这里用一个恒返回同一对的 runner 直接证。
+    判据 = `z(市均去水隐含概率) - z(竞彩去水隐含概率)` 的最大者，纯本场标准化。
+    等比缩放下逐位不变，所以它是 A5 该绿的对照组。
     """
+    import math
+
+    def devig(odds):
+        inv = {k: 1.0 / v for k, v in odds.items() if v and v > 1.0}
+        total = sum(inv.values())
+        return {k: v / total for k, v in inv.items()} if total > 0 else {}
+
+    def zs(vec):
+        vals = list(vec.values())
+        if len(vals) < 2:
+            return {k: 0.0 for k in vec}
+        mu = sum(vals) / len(vals)
+        sd = math.sqrt(sum((v - mu) ** 2 for v in vals) / len(vals)) or 1e-12
+        return {k: (v - mu) / sd for k, v in vec.items()}
+
+    def runner(case):
+        market, jc = gate.record_odds(case['rec'], 'page_avg')
+        common = [s for s in market if s in jc]
+        if len(common) < 2:
+            return {'id': case['id'], 'first': '', 'second': '', 'direction': ''}
+        pm = devig({s: market[s] for s in common})
+        pj = devig({s: jc[s] for s in common})
+        zm, zj = zs(pm), zs(pj)
+        combined = {s: zm[s] - zj[s] for s in common}
+        order = sorted(common, key=lambda s: -combined[s])
+        head = order[0]
+        home, away = (int(x) for x in head.split('-', 1))
+        direction = '胜' if home > away else ('平' if home == away else '负')
+        return {'id': case['id'], 'first': head,
+                'second': order[1] if len(order) > 1 else '', 'direction': direction}
+
+    return runner
+
+
+def test_a5_green_for_a_purely_relative_criterion():
+    """A5 对**纯相对**判据必须是绿的：等比缩放不改相对位置，结论逐位不变。
+
+    这是 A5 反转后的正面方向。红了说明 A5 的变换写错了（例如夹了 1.01 下限），
+    不是被测判据的问题。
+    """
+    gate = _gate()
+    cases = [_case(i) for i in range(20)]
+    a5 = gate.check_scale_invariance(_relative_runner(gate), cases, (1.10, 0.80))
+    assert a5['changed'] == 0, f'纯相对判据不该随等比缩放改变: {a5["changed"]}/{a5["n"]}'
+    checks, text = _checks(gate, rows_first=_rows(('0-2', '0-1'), len(cases)),
+                           division=_healthy_division(gate, len(cases)), a5=a5)
+    assert checks['A5']['pass'] is True, text
+    assert 'PASS A5' in text
+
+
+def test_a5_red_when_criterion_reads_absolute_magnitude():
+    """判据读了**绝对量级**时，等比缩放必然改结论 → A5 必须红。
+
+    构造一个明摆着依赖绝对赔率的 runner（市均 >= 15 取一项，否则取另一项）。
+    这正是 `_is_cold_hedge` 里 `market >= 8.5` 那种缺陷的最小模型。
+    """
+    gate = _gate()
+    cases = [_case(i) for i in range(20)]
+
+    def absolute_runner(case):
+        market, _ = gate.record_odds(case['rec'], 'page_avg')
+        if not market:
+            return {'id': case['id'], 'first': '', 'second': '', 'direction': ''}
+        pricey = max(market, key=lambda s: market[s])
+        cheap = min(market, key=lambda s: market[s])
+        # **固定绝对门槛**（这正是被测缺陷的形状，例如生产码里的 market >= 8.5）。
+        # 不能取本场中点：中点会跟着一起缩放，永远跨不过去，那样构造不出敏感性。
+        head = pricey if market[pricey] >= 20.0 else cheap
+        return {'id': case['id'], 'first': head, 'second': '', 'direction': '胜'}
+
+    a5 = gate.check_scale_invariance(absolute_runner, cases, (1.10, 0.80))
+    assert a5['changed'] > 0, '依赖绝对量的判据必须被判出「随缩放改变」'
+    checks, text = _checks(gate, rows_first=_rows(('0-2', '0-1'), len(cases)),
+                           division=_healthy_division(gate, len(cases)), a5=a5)
+    assert checks['A5']['pass'] is False, text
+    assert 'FAIL A5' in text and '绝对量' in text, text
+
+
+def test_a5_sees_second_score_drift_even_when_first_is_stable():
+    """首选不变、次选变了，A5 也必须红（三者并看）。
+
+    这条钉的是一个真实签名：本仓 `_is_cold_hedge` 的 `market >= 8.5` 不改方向，
+    它改「哪些比分算冷门票」，于是次选整批换掉。若 A5 只看首选，这种缺陷会漏掉。
+    """
+    gate = _gate()
+    cases = [_case(i) for i in range(12)]
+    state = {'flip': False}
+
+    def first_stable_second_drift(case):
+        # 首选恒为 0-2；次选跟着市均量级变——模拟「候选池构成被绝对门槛改写」
+        market, _ = gate.record_odds(case['rec'], 'page_avg')
+        cheapest = min(market.values()) if market else 0.0
+        state['flip'] = not state['flip']
+        second = '1-1' if cheapest < 7.0 else '2-2'
+        return {'id': case['id'], 'first': '0-2', 'second': second, 'direction': '负'}
+
+    a5 = gate.check_scale_invariance(first_stable_second_drift, cases, (1.10, 0.80))
+    checks, text = _checks(gate, rows_first=_rows(('0-2', '1-1'), len(cases)),
+                           division=_healthy_division(gate, len(cases)), a5=a5)
+    assert checks['A5']['pass'] is False, text
+    assert 'FAIL A5' in text, text
+
+
+def test_a5_transform_is_strictly_multiplicative():
+    """A5 的缩放不许取整、不许夹下限——否则会把变换的锅算到判据头上。"""
+    gate = _gate()
+    case = _case(0)
+    market, _ = gate.record_odds(case['rec'], 'page_avg')
+    scaled = gate.scale_market_exact(case['rec'], 1.10)
+    after, _ = gate.record_odds(scaled, 'page_avg')
+    for score, value in market.items():
+        assert after[score] == pytest.approx(value * 1.10), score
+    # 夹下限会把缩放后低于 1.01 的项拉平，等于在变换里又埋一个绝对量
+    tiny = {'0-0': 1.05}
+    assert gate.scale_market_exact({'correct_score_page_avg': dict(tiny)}, 0.80)[
+        'correct_score_page_avg']['0-0'] == pytest.approx(0.84)
+
+
+# --------------------------------------------------------------------------- #
+# 守卫 4：A6 相对结构敏感性（改结构不改量级）
+# --------------------------------------------------------------------------- #
+def test_a6_green_for_a_purely_relative_criterion():
+    """纯相对判据在 A6 两个子判据上都该达标，否则门槛设错了。"""
+    gate = _gate()
+    cases = [_case(i) for i in range(20)]
+    a6 = gate.check_relative_structure(_relative_runner(gate), cases, 0.20, 0.45)
+    assert a6['invert']['rate'] >= 0.20, a6['invert']
+    assert a6['deepen']['rate'] >= 0.20, a6['deepen']
+    checks, text = _checks(gate, rows_first=_rows(('0-2', '0-1'), len(cases)),
+                           division=_healthy_division(gate, len(cases)), a6=a6)
+    assert checks['A6']['pass'] is True, text
+
+
+def test_a6_red_when_picks_ignore_relative_structure():
+    """首选恒定时两个子判据都不达标，A6 必须红。"""
     gate = _gate()
     cases = [_case(i) for i in range(12)]
 
     def constant_runner(case):
         return {'id': case['id'], 'first': '3-0', 'second': '2-0', 'direction': '胜'}
 
-    a5 = gate.check_full_shift(constant_runner, cases, 1.10)
-    assert a5['n'] == len(cases)
-    assert a5['changed'] == 0
-    assert a5['rate'] == 0.0
-
+    a6 = gate.check_relative_structure(constant_runner, cases, 0.20, 0.45)
+    assert a6['invert']['rate'] == 0.0 and a6['deepen']['rate'] == 0.0
     checks, text = _checks(gate, rows_first=_rows(('3-0', '2-0'), len(cases)),
-                           division=_healthy_division(gate, len(cases)), a5=a5)
-    assert checks['A5']['pass'] is False, '首选不变时 A5 必须红'
-    assert 'FAIL A5' in text, text
-    assert '首选对赔率量级不敏感' in text, text
+                           division=_healthy_division(gate, len(cases)), a6=a6)
+    assert checks['A6']['pass'] is False, text
+    assert 'FAIL A6' in text and '门槛' in text, text
 
 
-def test_a5_green_when_picks_do_follow_odds():
-    """对照组：首选随平移变化时 A5 必须能绿——否则 A5 就是恒红。
+def test_a6_invert_preserves_the_odds_multiset():
+    """结构倒置只换位置，赔率多重集合必须一模一样。"""
+    gate = _gate()
+    case = _case(0)
+    market, _ = gate.record_odds(case['rec'], 'page_avg')
+    flipped, _ = gate.record_odds(gate.invert_market_structure(case['rec']), 'page_avg')
+    assert sorted(round(v, 6) for v in market.values()) == \
+        sorted(round(v, 6) for v in flipped.values())
+    assert max(market, key=lambda s: market[s]) == min(flipped, key=lambda s: flipped[s])
 
-    构造要点：用「市均赔率最接近 20.0 的那一项」当首选。整体 ×1.10 会改变谁最接近
-    20.0，所以这个 runner 是**真**对赔率量级敏感的。若改用「市均最低项」，×1.10 是
-    保序的，首选恒不变——那反而测不出 A5 能绿。
+
+def test_a6_deepen_touches_exactly_one_jc_cell():
+    """单点深压只动「最热比分」那一个竞彩格，市均一个数都不许改。"""
+    gate = _gate()
+    case = _case(0)
+    market_before, jc_before = gate.record_odds(case['rec'], 'page_avg')
+    deepened = gate.deepen_hottest_jc(case['rec'], 0.45)
+    market_after, jc_after = gate.record_odds(deepened, 'page_avg')
+    assert market_after == market_before, '市均不许被改'
+    hottest = min(market_before, key=lambda s: market_before[s])
+    changed = [s for s in jc_before if jc_before[s] != jc_after.get(s)]
+    assert changed == [hottest], f'只该改 {hottest}，实际改了 {changed}'
+
+
+# --------------------------------------------------------------------------- #
+# 守卫 5：A2 的第三个口径——首选非空率（防大面积无结论）
+# --------------------------------------------------------------------------- #
+def test_a2_red_when_many_cases_come_back_empty():
+    """22% 的场次交白卷时 A2 必须红。
+
+    这一条防的是一个真实踩过的坑：前两个口径（去重值、最大单一占比）只在**非空**
+    场次上算占比，于是一大批「并列不投票」的空结论完全看不见。非空率单独成口径后
+    才堵得住。
     """
     gate = _gate()
-    cases = [_case(i) for i in range(12)]
+    n = 50
+    empty = 11                      # 22%
+    rows = ([{'id': f'#e{i}', 'first': '', 'second': '', 'direction': ''}
+             for i in range(empty)]
+            + [{'id': f'#f{i}', 'first': f'{i % 5}-0', 'second': '', 'direction': '胜'}
+               for i in range(n - empty)])
+    checks, text = _checks(gate, rows_first=rows,
+                           division=_healthy_division(gate, n), cases_n=n)
+    a2 = checks['A2']
+    assert a2['pass_fill'] is False, a2
+    assert a2['fill_rate'] == pytest.approx(0.78, abs=1e-6)
+    assert a2['pass'] is False, '无结论占比过高时 A2 整体必须红'
+    assert 'FAIL A2' in text and '没有结论' in text, text
 
-    def sensitive_runner(case):
-        market = gate.record_odds(case['rec'], 'page_avg')[0]
-        nearest = min(market, key=lambda k: abs(market[k] - 20.0))
-        return {'id': case['id'], 'first': nearest, 'second': '', 'direction': '胜'}
 
-    a5 = gate.check_full_shift(sensitive_runner, cases, 1.10)
-    assert a5['changed'] > 0, '构造前提：这个 runner 必须真的随 ×1.10 改变首选'
-    checks, text = _checks(gate, rows_first=_rows(('3-0', '2-0'), len(cases)),
-                           division=_healthy_division(gate, len(cases)), a5=a5)
-    assert checks['A5']['pass'] is True, text
+def test_a2_green_when_every_case_has_a_conclusion():
+    """对照组：全场次都有结论时非空率口径必须绿。"""
+    gate = _gate()
+    rows = [{'id': f'#f{i}', 'first': f'{i % 5}-0', 'second': '', 'direction': '胜'}
+            for i in range(20)]
+    checks, text = _checks(gate, rows_first=rows,
+                           division=_healthy_division(gate, 20), cases_n=20)
+    assert checks['A2']['pass_fill'] is True, text
+    assert checks['A2']['fill_rate'] == pytest.approx(1.0)
 
 
 # --------------------------------------------------------------------------- #
@@ -308,8 +491,8 @@ def test_a5_green_when_picks_do_follow_odds():
 @pytest.mark.parametrize('name, must_contain', [
     ('red-A0-fixture-degraded.txt', ['FAIL A0', '夹具退化']),
     ('red-A2-max-share.txt', ['FAIL A2', '分布塌在一个点上']),
-    ('red-A5-constant-identity.txt', ['FAIL A5', '首选对赔率量级不敏感']),
-    ('red-A5-vs-A4-discrimination.txt', ['PASS A4', 'FAIL A5']),
+    ('red-A5-scale-variance.txt', ['FAIL A5', '绝对量']),
+    ('red-A6-structure-insensitive.txt', ['FAIL A6', '门槛']),
 ])
 def test_red_samples_still_show_the_failure(name, must_contain):
     """四个红样张是留给后来人的现场。它们必须仍然含着那几条 FAIL 字样。"""
@@ -321,12 +504,16 @@ def test_red_samples_still_show_the_failure(name, must_contain):
 
 
 def test_baseline_fixture_matches_the_published_numbers():
-    """1000 场基线是本门禁的比较对象，五个数字必须与报告一致。
+    """1000 场基线是本门禁的比较对象，几个数字必须与报告一致。
 
     有人手改基线（比如把 51.20% 改成 30%）会让 `--compare` 从此失去意义，
     所以这里把口径钉死。
+
+    读的是 **v3**（A5 反转 + A6 之后那版）。`baseline-1000-v2.json` 保留在库里
+    不删：它是 A5 还是「敏感性」语义时的历史基线，删了会让主分支上引用过它的
+    记录凭空消失。
     """
-    path = FIXTURES / 'baseline-1000-v2.json'
+    path = FIXTURES / 'baseline-1000-v3.json'
     assert path.is_file(), f'基线缺失: {path}'
     payload = json.loads(path.read_text(encoding='utf-8'))
     summary = payload['summary']
@@ -337,8 +524,20 @@ def test_baseline_fixture_matches_the_published_numbers():
     assert summary['max_first_value'] == '0-2'
     assert summary['max_first_share'] == pytest.approx(0.5120, abs=1e-4)
     assert summary['second_rate'] == pytest.approx(0.7870, abs=1e-4)
+    # A2 三口径：非空率必须满、去重值够多、最大单一占比超标 → 整体红
+    assert checks['A2']['fill_rate'] == pytest.approx(1.0, abs=1e-4)
+    assert checks['A2']['pass_fill'] is True
+    assert checks['A2']['pass_share'] is False
     assert checks['A2']['pass'] is False, '基线里 A2 就该是红的（旧树的主病）'
-    assert checks['A5']['rate'] == pytest.approx(0.059, abs=1e-4)
+    # A5 反转后：等比缩放改变 522/1000，判据混了绝对量 → 红
+    assert checks['A5']['changed'] == 522
+    assert checks['A5']['pass'] is False
+    # A6：结构倒置达标、单点深压不达标 → 整体红
+    assert checks['A6']['invert']['rate'] == pytest.approx(0.98, abs=1e-4)
+    assert checks['A6']['deepen']['rate'] == pytest.approx(0.019, abs=1e-4)
+    assert checks['A6']['pass_invert'] is True
+    assert checks['A6']['pass_deepen'] is False
+    assert checks['A6']['pass'] is False
 
 
 # --------------------------------------------------------------------------- #
@@ -406,7 +605,7 @@ def test_gate_runs_against_this_checkout_without_writing_into_it(tmp_path):
 
     assert '【输入多样性】' in out, out[-3000:]
     assert '【回归断言】' in out, out[-3000:]
-    assert 'A0 输入多样性' in out and 'A5 全量平移首选变化率' in out
+    assert 'A0 输入多样性' in out and 'A5 等比缩放不变性' in out
     # 40 场里 A0 必须绿：当前树用的是 page_avg，每场一张表。
     assert 'PASS A0' in out, out[-3000:]
     # 退出码由断言决定，红就该是 1，不红就该是 0——两者都合法，只要求它明确。

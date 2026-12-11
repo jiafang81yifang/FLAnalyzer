@@ -142,7 +142,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 DETAIL_CAP = 20
 
 #: 断言全集，顺序即打印顺序。main 用它统计失败条数，别在两处各写一份。
-ASSERTION_KEYS = ('A0', 'A1', 'A2', 'A3', 'A4', 'A5', 'D1', 'D2')
+ASSERTION_KEYS = ('A0', 'A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'D1', 'D2')
 
 NEW_FIRST_KEYS = (
     'final_first_score', 'first_score', 'primary_score', 'primary',
@@ -729,6 +729,117 @@ def shift_record(rec: dict, scale: float, shift: float) -> dict:
     return out
 
 
+_MARKET_KEYS = ('correct_score_books_avg', 'correct_score_page_avg',
+                'correct_score_site_avg')
+
+
+def _map_market(rec: dict, fn) -> dict:
+    """对记录里每条市均表逐项套 `fn(option, 原始值)`；`fn` 返回 None 表示原样保留。"""
+    out = dict(rec)
+    for key in _MARKET_KEYS:
+        source = rec.get(key)
+        if not isinstance(source, dict) or not source:
+            continue
+        moved = {}
+        for option, value in source.items():
+            if isinstance(value, dict):
+                odd_key = 'odds' if value.get('odds') is not None else (
+                    'avg' if value.get('avg') is not None else None)
+                if odd_key is None:
+                    moved[option] = value
+                    continue
+                new = fn(option, value[odd_key])
+                moved[option] = value if new is None else {**value, odd_key: new}
+            else:
+                new = fn(option, value)
+                moved[option] = value if new is None else new
+        out[key] = moved
+    return out
+
+
+def scale_market_exact(rec: dict, factor: float) -> dict:
+    """市均**逐项 x factor，不取整、不夹到 1.01**。
+
+    ## 为什么必须精确（这是实现上的坑，不是洁癖）
+
+    A5 断言「等比缩放后结论不变」。若变换里带 `round(..., 2)`，本来**恰好相等**的
+    两个折价率会被舍入拆成不同值，判据就可能因此翻结论——那是变换制造的假红，
+    不是被测判据的问题。
+
+    实测（另一条线在实验树上踩过）：取整版本在 1000 场里多出 9 场假红、
+    200 场里多出 2 场。用精确乘法后这些假红消失。
+
+    `max(1.01, ...)` 同理不能用：它是**绝对下限**，会把缩放后低于 1.01 的项拉平，
+    等于在变换里又埋一个绝对量。
+    """
+    def fn(_option, value):
+        number = _to_float(value)
+        return None if number is None else number * factor
+    return _map_market(rec, fn)
+
+
+def invert_market_structure(rec: dict) -> dict:
+    """把本场市均**按大小整体倒置**：最贵的变最便宜，反之亦然。
+
+    关键性质：赔率的**多重集合完全不变**（还是那几个数），只有「哪个比分配哪个价」
+    被反转；绝对量级一点没动。所以它只改相对结构——这正是 A6a 要测的东西。
+    """
+    out = dict(rec)
+    for key in _MARKET_KEYS:
+        source = rec.get(key)
+        if not isinstance(source, dict) or len(source) < 2:
+            continue
+        priced = []
+        for option, value in source.items():
+            raw = value.get('odds') if isinstance(value, dict) else value
+            number = _to_float(raw)
+            if number is not None:
+                priced.append((option, number))
+        if len(priced) < 2:
+            continue
+        priced.sort(key=lambda pair: pair[1])
+        order = [option for option, _ in priced]
+        desc = [number for _, number in reversed(priced)]
+        flipped = dict(source)
+        for option, number in zip(order, desc):
+            original = source[option]
+            flipped[option] = ({**original, 'odds': number}
+                               if isinstance(original, dict) else number)
+        out[key] = flipped
+    return out
+
+
+def deepen_hottest_jc(rec: dict, factor: float = 0.45) -> dict:
+    """只把**本场市均最低（最热）**那个比分的**竞彩**赔率 x factor。
+
+    只动一个点、只动竞彩那一路；市均整张表一个数都不改，所以绝对量级完全不变。
+    一个真在用相对折价信息的判据必须能感觉到这一下，感觉不到就等于没读竞彩那一路。
+    """
+    market, _jc = record_odds(rec, 'page_avg')
+    if not market:
+        return dict(rec)
+    hottest = min(market, key=lambda option: market[option])
+    out = dict(rec)
+    for key in ('correct_score_jc_official', 'jc_score_odds'):
+        source = rec.get(key)
+        if not isinstance(source, dict) or hottest not in source:
+            continue
+        value = source[hottest]
+        if isinstance(value, dict):
+            number = _to_float(value.get('odds'))
+            if number is None:
+                continue
+            new = {**value, 'odds': number * factor}
+        else:
+            number = _to_float(value)
+            if number is None:
+                continue
+            new = number * factor
+        out[key] = {**source, hottest: new}
+        break
+    return out
+
+
 def check_sensitivity(runner, cases: list[dict], scale: float, shift: float,
                       limit: int) -> dict:
     picked = cases[:limit] if limit > 0 else list(cases)
@@ -748,51 +859,167 @@ def check_sensitivity(runner, cases: list[dict], scale: float, shift: float,
             'scale': scale, 'shift': shift}
 
 
-def check_full_shift(runner, cases: list[dict], scale: float = 1.10) -> dict:
-    """A5：**全批每一场**市均 ×1.10（不加常数），首选必须有一定比例改变。
+def check_scale_invariance(runner, cases: list[dict],
+                           factors: tuple = (1.10, 0.80)) -> dict:
+    """A5：市均**整体等比缩放后，首选/次选/方向三者逐场必须完全不变**。
 
-    与 A4 是两件事，都要：
+    ## 这条是**不变性**断言，不是敏感性断言（方向曾经设错过）
 
-      A4 只抽 40 场、且 ×1.10 + 0.5 —— 加常数会把整张表整体抬高，连
-         「赔率全是 1.05」这种退化表也会变，所以它只能证明「有个输入进去了」。
-      A5 跑满全批、纯乘法 —— 整体缩放不改变任何一项的相对大小，是更严的
-         必要条件：若结论真是赔率的函数、且赔率有结构，那么把结构整体放大
-         应当能推动一部分场次跨过排序边界。
+    等比缩放 `x k` 不改变任何**相对**位置：哪项更贵、哪项更便宜、两项之比、本场内的
+    分位数与 z 分数，全都逐一保持。所以一个由「本场相对位置」构成的判据，在 `x k` 下
+    结论**必然逐位不变**——这不是迟钝，这是相对判据的定义。
 
-    实测基线（1000 场，page_avg）：首选变化 5.90%（59 场）、成对变化 19.90%。
-    门槛取 3.00%：低于它就说明首选基本不动，正是「换了个恒等式仍然同质化」。
+    实测（另一条线独立复验）：z(log 市均去水隐含概率)、z(折价率)、两分量相加，
+    在 x1.10 前后最大差都在 1e-15 量级，即浮点噪声。
+
+    **所以「缩放后结论改变」才是缺陷**：说明判据里混进了**绝对量**——绝对赔率差、
+    绝对门槛、未经标准化的量级。
+
+    ## 它探的正是 `market >= 8.5` 这类缺陷
+
+    本仓 `ScoreOddsAnalyzer._is_cold_hedge` 里有 `market_f >= 8.5`。这是**分类**阈值
+    而不是判定阈值：它不改方向，它改「哪些比分算冷门票」。实测（1000 场，page_avg）：
+
+        x1.10 等比：首选 5.00%  次选/成对 15.00%  方向 2.50%
+        x0.80 等比：首选 0.50%  次选/成对 46.00%  方向 0.00%
+
+    「首选只变 0.5%、次选变了 46%」就是这个签名的指纹：候选池的次选整批换掉。
+    三者并看才看得出 52.20% 的场次被绝对门槛改写。
+
+    ## 门槛
+
+    零容忍：任何一场的首选/次选/方向变了即红（`changed == 0` 才算过）。
+    `rate` 只用于报告。
+
+    ## 变换必须精确
+
+    缩放走 `scale_market_exact`（无 `round`、无 `max(1.01, ...)`）。取整会把本来相等的
+    两个折价率拆成不同值，制造假红（实测取整版 1000 场多 9 场假红）。
     """
-    rows, changed = [], 0
+    rows = []
+    changed_any = 0
     for case in cases:
         before = runner(case)
-        after = runner({'id': case['id'], 'family': case.get('family', ''),
-                        'rec': shift_record(case['rec'], scale, 0.0)})
-        first_changed = before['first'] != after['first']
-        changed += 1 if first_changed else 0
+        per_factor = []
+        case_changed = False
+        for factor in factors:
+            after = runner({'id': case['id'], 'family': case.get('family', ''),
+                            'rec': scale_market_exact(case['rec'], factor)})
+            triple_same = (before['first'] == after['first']
+                           and before['second'] == after['second']
+                           and before['direction'] == after['direction'])
+            case_changed = case_changed or not triple_same
+            per_factor.append({'factor': factor,
+                               'after': f'{after["first"] or "-"}/{after["second"] or "-"}',
+                               'direction': after['direction'] or '-',
+                               'same': triple_same})
+        changed_any += 1 if case_changed else 0
         rows.append({'id': case['id'],
-                     'before_first': before['first'] or '-',
-                     'after_first': after['first'] or '-',
                      'before': f'{before["first"] or "-"}/{before["second"] or "-"}',
-                     'after': f'{after["first"] or "-"}/{after["second"] or "-"}',
-                     'first_changed': first_changed,
-                     'pair_changed': (before['first'], before['second'])
-                     != (after['first'], after['second'])})
+                     'direction': before['direction'] or '-',
+                     'per_factor': per_factor,
+                     'changed': case_changed})
     n = len(rows)
-    return {'rows': rows, 'changed': changed, 'n': n,
-            'rate': (changed / n) if n else 0.0, 'scale': scale}
+    return {'rows': rows, 'changed': changed_any, 'n': n,
+            'rate': (changed_any / n) if n else 0.0,
+            'factors': list(factors)}
 
 
-def render_full_shift(a5: dict) -> str:
-    rows = [[r['id'], r['before'], r['after'],
-             '首选变' if r['first_changed'] else ('仅次选变' if r['pair_changed'] else '不变')]
-            for r in a5['rows'][:DETAIL_CAP]]
-    head = (f'【全量平移首选变化率】全批 {a5["n"]} 场市均 ×{num(a5["scale"])}'
-            f'（不加常数）：首选改变 {a5["changed"]}/{a5["n"]} = {pct(a5["rate"])}')
+def render_scale_invariance(a5: dict) -> str:
+    factors = a5['factors']
+    headers = ['fixture', '原首选/次选']
+    for factor in factors:
+        headers += [f'x{num(factor)}', f'方向x{num(factor)}']
+    headers.append('结论')
+    rows = []
+    for r in a5['rows'][:DETAIL_CAP]:
+        cells = [r['id'], r['before']]
+        for entry in r['per_factor']:
+            cells += [entry['after'], entry['direction']]
+        cells.append('不变' if not r['changed'] else '★变')
+        rows.append(cells)
+    factor_text = ' / '.join(f'x{num(f)}' for f in factors) or '-'
+    head = (f'【等比缩放不变性】全批 {a5["n"]} 场 {factor_text} 后'
+            f'结论改变 {a5["changed"]}/{a5["n"]} = {pct(a5["rate"])}'
+            f'（要求 0，任何一场变了即红）')
     if a5['n'] > DETAIL_CAP:
         head += f'（只列前 {DETAIL_CAP} 条）'
-    return head + '\n  ' + table(['fixture', '平移前', '平移后', '首选'],
-                                 rows or [['-', '-', '-', '-']],
-                                 ['left', 'left', 'left', 'left'])
+    aligns = ['left', 'left'] + ['left', 'left'] * len(factors) + ['left']
+    return head + '\n  ' + table(headers, rows or [['-'] * len(headers)], aligns)
+
+
+def check_relative_structure(runner, cases: list[dict],
+                             floor: float = 0.20,
+                             deepen_factor: float = 0.45) -> dict:
+    """A6：改**相对结构**、不改绝对量级，首选改变率必须 >= floor。两个子判据都要。
+
+      A6a 结构倒置  把本场市均按大小整体倒置（最贵变最便宜）。
+                    赔率的多重集合完全不变，只换「谁配哪个价」。
+      A6b 单点深压  只把本场市均**最低（最热）**那个比分的**竞彩**赔率 x deepen_factor。
+                    市均一个数都不改，只加深一个点上的折价。
+
+    与 A5 正交互补：A5 管「量级不许影响结论」，A6 管「结构必须影响结论」。
+    两条合起来才说明判据**真的**建立在相对信息上。
+
+    ## 门槛 0.20 的依据
+
+    参照判据取 `z(市均去水隐含概率) - z(竞彩去水隐含概率)` 的最大者（纯本场标准化，
+    在 A5 侧实测 0.00% 随缩放改变）。同一批变换喂给参照判据：
+
+        结构倒置    100.00%
+        单点深压     22.00%（x0.5）
+
+    所以 0.20 是「参照判据实测值之下留一点余量」的落点：它能通过一个真在用相对信息的
+    判据，又能拒掉「结构反转了首选却基本不动」的判据。深压用 x0.45（比标定时的 x0.5
+    更深），参照判据在这个深度上的改变率只会更高，所以 0.20 依然成立。
+    """
+    rows = []
+    invert_changed = deepen_changed = n = 0
+    for case in cases:
+        before = runner(case)
+        inverted = runner({'id': case['id'], 'family': case.get('family', ''),
+                           'rec': invert_market_structure(case['rec'])})
+        deepened = runner({'id': case['id'], 'family': case.get('family', ''),
+                           'rec': deepen_hottest_jc(case['rec'], deepen_factor)})
+        inv_changed = before['first'] != inverted['first']
+        dep_changed = before['first'] != deepened['first']
+        n += 1
+        invert_changed += 1 if inv_changed else 0
+        deepen_changed += 1 if dep_changed else 0
+        rows.append({'id': case['id'],
+                     'before': before['first'] or '-',
+                     'inverted': inverted['first'] or '-',
+                     'deepened': deepened['first'] or '-',
+                     'invert_changed': inv_changed,
+                     'deepen_changed': dep_changed})
+    return {
+        'rows': rows, 'n': n,
+        'invert': {'changed': invert_changed,
+                   'rate': (invert_changed / n) if n else 0.0,
+                   'floor': floor},
+        'deepen': {'changed': deepen_changed,
+                   'rate': (deepen_changed / n) if n else 0.0,
+                   'floor': floor, 'factor': deepen_factor},
+        'floor': floor,
+    }
+
+
+def render_relative_structure(a6: dict) -> str:
+    inv, dep = a6['invert'], a6['deepen']
+    headers = ['fixture', '原首选', '结构倒置后', f'最热竞彩x{num(dep["factor"])}后',
+               '倒置', '深压']
+    rows = [[r['id'], r['before'], r['inverted'], r['deepened'],
+             '变' if r['invert_changed'] else '不变',
+             '变' if r['deepen_changed'] else '不变']
+            for r in a6['rows'][:DETAIL_CAP]]
+    head = (f'【相对结构敏感性】全批 {a6["n"]} 场：'
+            f'结构倒置改变 {inv["changed"]}/{a6["n"]} = {pct(inv["rate"])}'
+            f'（门槛 >= {pct(inv["floor"])}）｜'
+            f'最热竞彩x{num(dep["factor"])} 改变 {dep["changed"]}/{a6["n"]}'
+            f' = {pct(dep["rate"])}（门槛 >= {pct(dep["floor"])}）')
+    if a6['n'] > DETAIL_CAP:
+        head += f'（只列前 {DETAIL_CAP} 条）'
+    return head + '\n  ' + table(headers, rows or [['-'] * 6], ['left'] * 6)
 
 
 def render_sensitivity(a4: dict) -> str:
@@ -818,8 +1045,8 @@ def canonical_hash(rows: list[dict]) -> str:
     return hashlib.sha256(blob.encode('utf-8')).hexdigest()
 
 
-def build_checks(*, diff_rerun, diff_order, summary, a4, a5, division, hash_rerun,
-                 sensitive, order_a, order_c, args) -> dict:
+def build_checks(*, diff_rerun, diff_order, summary, a4, a5, a6, division,
+                 hash_rerun, sensitive, order_a, order_c, args) -> dict:
     return {
         'A0': {'market_kinds': division['market_kinds'],
                # 门槛随批量伸缩：要求**至少一半场次**的市均表互不相同。
@@ -837,7 +1064,13 @@ def build_checks(*, diff_rerun, diff_order, summary, a4, a5, division, hash_reru
         'A2': {'value': summary['distinct_first'], 'floor': args.min_distinct,
                'n': summary['n'],
                'share': summary['max_first_share'], 'top_value': summary['max_first_value'],
-               'share_ceiling': args.max_first_share},
+               'share_ceiling': args.max_first_share,
+               # 第三个口径：**首选非空率**。前两个口径只在非空场次上算占比，
+               # 一批里 22% 的场次因「并列不投票」直接交白卷时它们完全看不见——
+               # 这是真实踩过的坑，所以门禁必须单独堵「大面积无结论」。
+               'filled': summary['filled'],
+               'fill_rate': (summary['filled'] / summary['n']) if summary['n'] else 0.0,
+               'fill_floor': args.min_fill_rate},
         'A3': {'share': summary['max_direction_share'],
                'ceiling': args.max_direction_share, 'counts': summary['direction_counts']},
         'A4': (dict(a4, floor=args.min_sensitivity, available=True) if sensitive else {
@@ -845,11 +1078,19 @@ def build_checks(*, diff_rerun, diff_order, summary, a4, a5, division, hash_reru
             'scale': args.shift_scale, 'shift': args.shift_add,
             'floor': args.min_sensitivity, 'available': False,
             'reason': '该段读的是预计算结果，市均平移无法改变它'}),
-        'A5': (dict(a5, floor=args.min_first_change_rate, available=True) if sensitive else {
-            'rows': [], 'changed': 0, 'n': 0, 'rate': 0.0,
-            'scale': 1.10, 'shift': 0.0,
-            'floor': args.min_first_change_rate, 'available': False,
-            'reason': '该段读的是预计算结果，市均平移无法改变它'}),
+        # A5 是**不变性**断言：等比缩放不改变任何相对位置，结论必须逐场不变。
+        'A5': (dict(a5, available=True) if sensitive else {
+            'rows': [], 'changed': 0, 'n': 0, 'rate': 0.0, 'factors': [],
+            'available': False,
+            'reason': '该段读的是预计算结果，等比缩放无法重放'}),
+        # A6 是**相对结构**敏感性：只改结构、不改量级，首选必须相当比例改变。
+        'A6': (dict(a6, available=True) if sensitive else {
+            'rows': [], 'n': 0,
+            'invert': {'changed': 0, 'rate': 0.0, 'floor': args.relative_floor},
+            'deepen': {'changed': 0, 'rate': 0.0, 'floor': args.relative_floor,
+                       'factor': args.deepen_factor},
+            'floor': args.relative_floor, 'available': False,
+            'reason': '该段读的是预计算结果，结构变换无法重放'}),
         'D1': {'hash_a': hash_rerun[0], 'hash_b': hash_rerun[1],
                'seed': args.seed, 'order_seed': args.order_seed},
         'D2': {'same': diff_order['same'], 'n': diff_order['n'],
@@ -896,19 +1137,26 @@ def render_checks(checks: dict) -> str:
     a2 = checks['A2']
     ok_distinct = a2['value'] >= a2['floor']
     ok_share = a2['share'] <= a2['share_ceiling']
-    ok = ok_distinct and ok_share
+    ok_fill = a2['fill_rate'] >= a2['fill_floor']
+    ok = ok_distinct and ok_share and ok_fill
     a2['pass'] = ok
     a2['pass_distinct'] = ok_distinct
     a2['pass_share'] = ok_share
+    a2['pass_fill'] = ok_fill
     failed += 0 if ok else 1
     detail = []
+    if not ok_fill:
+        empty = a2['n'] - a2['filled']
+        detail.append(f'首选非空率 {pct(a2["fill_rate"])} 低于门槛 '
+                      f'{pct(a2["fill_floor"])}（{empty}/{a2["n"]} 场没有结论）')
     if not ok_distinct:
         detail.append(f'{a2["n"]} 场里只有 {a2["value"]} 个不同首选取值，'
                       f'门槛 {a2["floor"]}；取值种类过少')
     if not ok_share:
         detail.append(f'最大单一取值 {a2["top_value"]} 占 {pct(a2["share"])}，'
                       f'上限 {pct(a2["share_ceiling"])}；分布塌在一个点上')
-    blocks.append(('PASS' if ok else 'FAIL', 'A2 跨场首选分布（两口径）',
+    blocks.append(('PASS' if ok else 'FAIL', 'A2 跨场首选分布（三口径）',
+                   f'非空率 {pct(a2["fill_rate"])}（门槛 ≥ {pct(a2["fill_floor"])}）｜'
                    f'去重值 {a2["value"]} 个（门槛 ≥ {a2["floor"]}）｜'
                    f'最大单一取值 {a2["top_value"] or "-"} 占 {pct(a2["share"])}'
                    f'（上限 {pct(a2["share_ceiling"])}）', detail))
@@ -928,7 +1176,7 @@ def render_checks(checks: dict) -> str:
     a4 = checks['A4']
     if not a4.get('available', True):
         a4['pass'] = True
-        blocks.append(('N/A', 'A4 赔率敏感性', a4.get('reason') or '不适用', []))
+        blocks.append(('N/A', 'A4 读取证明（必要）', a4.get('reason') or '不适用', []))
     else:
         ok = a4['rate'] >= a4['floor']
         a4['pass'] = ok
@@ -939,7 +1187,7 @@ def render_checks(checks: dict) -> str:
                       f'门槛 {pct(a4["floor"])}']
             detail += [f'{r["id"]}：{r["before"]} → {r["after"]}（不变）'
                        for r in a4['rows'] if not r['changed']]
-        blocks.append(('PASS' if ok else 'FAIL', 'A4 赔率敏感性',
+        blocks.append(('PASS' if ok else 'FAIL', 'A4 读取证明（必要）',
                        f'{a4["changed"]}/{a4["n"]} 场结论随平移改变 = {pct(a4["rate"])}'
                        f'（门槛 ≥ {pct(a4["floor"])}；平移=×{num(a4["scale"])}'
                        f'+{num(a4["shift"])}）', detail))
@@ -947,21 +1195,55 @@ def render_checks(checks: dict) -> str:
     a5 = checks['A5']
     if not a5.get('available', True):
         a5['pass'] = True
-        blocks.append(('N/A', 'A5 全量平移首选变化率', a5.get('reason') or '不适用', []))
+        blocks.append(('N/A', 'A5 等比缩放不变性', a5.get('reason') or '不适用', []))
     else:
-        ok = a5['rate'] >= a5['floor']
+        ok = a5['changed'] == 0
         a5['pass'] = ok
         failed += 0 if ok else 1
         detail = []
         if not ok:
-            detail = [f'全批 ×{num(a5["scale"])} 后只有 {a5["changed"]}/{a5["n"]} 场首选改变'
-                      f'= {pct(a5["rate"])}，门槛 {pct(a5["floor"])}；'
-                      '首选对赔率量级不敏感']
-            detail += [f'{r["id"]}：{r["before_first"]} → {r["after_first"]}（首选不变）'
-                       for r in a5['rows'] if not r['first_changed']]
-        blocks.append(('PASS' if ok else 'FAIL', 'A5 全量平移首选变化率',
-                       f'×{num(a5["scale"])} 后 {a5["changed"]}/{a5["n"]} 场首选改变'
-                       f' = {pct(a5["rate"])}（门槛 ≥ {pct(a5["floor"])}）', detail))
+            detail = [f'{a5["changed"]}/{a5["n"]} 场结论随等比缩放改变（要求 0）；'
+                      '判据里混进了绝对量（例如 market >= 8.5 这类绝对门槛）']
+            for row in a5['rows']:
+                if not row['changed']:
+                    continue
+                shifts = '、'.join(
+                    f'×{num(e["factor"])}→{e["after"]}' for e in row['per_factor']
+                    if not e['same'])
+                detail.append(f'{row["id"]}：原 {row["before"]} ｜ {shifts}')
+        factors = '/'.join(f'×{num(f)}' for f in a5['factors']) or '-'
+        blocks.append(('PASS' if ok else 'FAIL', 'A5 等比缩放不变性',
+                       f'{factors} 后结论改变 {a5["changed"]}/{a5["n"]}'
+                       f' = {pct(a5["rate"])}（要求 0）', detail))
+
+    a6 = checks['A6']
+    if not a6.get('available', True):
+        a6['pass'] = True
+        blocks.append(('N/A', 'A6 相对结构敏感性', a6.get('reason') or '不适用', []))
+    else:
+        inv, dep = a6['invert'], a6['deepen']
+        ok_inv = inv['rate'] >= inv['floor']
+        ok_dep = dep['rate'] >= dep['floor']
+        ok = ok_inv and ok_dep
+        a6['pass'] = ok
+        a6['pass_invert'] = ok_inv
+        a6['pass_deepen'] = ok_dep
+        failed += 0 if ok else 1
+        detail = []
+        if not ok_inv:
+            detail.append(f'结构倒置后只有 {inv["changed"]}/{a6["n"]} 场首选改变'
+                          f'= {pct(inv["rate"])}，门槛 {pct(inv["floor"])}')
+            detail += [f'{r["id"]}：{r["before"]} → {r["inverted"]}（倒置后首选不变）'
+                       for r in a6['rows'] if not r['invert_changed']]
+        if not ok_dep:
+            detail.append(f'最热竞彩 ×{num(dep["factor"])} 后只有 {dep["changed"]}/{a6["n"]}'
+                          f' 场首选改变 = {pct(dep["rate"])}，门槛 {pct(dep["floor"])}')
+            detail += [f'{r["id"]}：{r["before"]} → {r["deepened"]}（深压后首选不变）'
+                       for r in a6['rows'] if not r['deepen_changed']]
+        blocks.append(('PASS' if ok else 'FAIL', 'A6 相对结构敏感性',
+                       f'结构倒置 {pct(inv["rate"])}（门槛 ≥ {pct(inv["floor"])}）｜'
+                       f'最热竞彩×{num(dep["factor"])} {pct(dep["rate"])}'
+                       f'（门槛 ≥ {pct(dep["floor"])}）', detail))
 
     d1 = checks['D1']
     ok = d1['hash_a'] == d1['hash_b']
@@ -1131,10 +1413,15 @@ def main(argv=None) -> int:
                         help='A2 门槛之二：最大单一首选取值占比上限')
     parser.add_argument('--min-input-kinds', type=int, default=100,
                         help='A0 门槛：本批市均去重值个数下限（防夹具退化）')
-    parser.add_argument('--min-first-change-rate', type=float, default=0.03,
-                        help='A5 门槛：全批市均纯乘 1.10 后首选改变率下限')
-    parser.add_argument('--full-shift-scale', type=float, default=1.10,
-                        help='A5 用的乘数（纯乘法，不加常数）')
+    parser.add_argument('--scale-factors', type=float, nargs='+',
+                        default=[1.10, 0.80],
+                        help='A5 用的等比缩放倍数（要求结论逐场不变）')
+    parser.add_argument('--relative-floor', type=float, default=0.20,
+                        help='A6 门槛：结构倒置与单点深压的首选改变率下限')
+    parser.add_argument('--deepen-factor', type=float, default=0.45,
+                        help='A6b 用的竞彩乘数')
+    parser.add_argument('--min-fill-rate', type=float, default=0.95,
+                        help='A2 门槛：首选非空率下限（防大面积无结论）')
     parser.add_argument('--max-direction-share', type=float, default=0.70,
                         help='A3 上限：单一方向占比')
     parser.add_argument('--min-sensitivity', type=float, default=0.20,
@@ -1193,10 +1480,15 @@ def main(argv=None) -> int:
         sensitive = bool(not frozen and getattr(source, 'market_sensitive', False))
         a4 = (check_sensitivity(source, cases, args.shift_scale, args.shift_add,
                                 args.sensitivity_cases) if sensitive else {})
-        a5 = check_full_shift(source, cases, args.full_shift_scale) if sensitive else {}
+        a5 = (check_scale_invariance(source, cases, tuple(args.scale_factors))
+              if sensitive else {})
+        a6 = (check_relative_structure(source, cases, args.relative_floor,
+                                       args.deepen_factor)
+              if sensitive else {})
 
         checks = build_checks(diff_rerun=diff_rerun, diff_order=diff_order,
-                              summary=summary, a4=a4, a5=a5, division=division,
+                              summary=summary, a4=a4, a5=a5, a6=a6,
+                              division=division,
                               hash_rerun=(canonical_hash(rows_first), canonical_hash(rows_second)),
                               sensitive=sensitive,
                               order_a=[r['id'] for r in rows_first],
@@ -1213,7 +1505,8 @@ def main(argv=None) -> int:
             blocks.append(render_diff(diff_order).replace('两遍逐场对比', '换顺序逐场对比'))
         if sensitive:
             blocks.append(render_sensitivity(checks['A4']))
-            blocks.append(render_full_shift(checks['A5']))
+            blocks.append(render_scale_invariance(checks['A5']))
+            blocks.append(render_relative_structure(checks['A6']))
         blocks.append(render_checks(checks))
         payload['checks'] = checks
 
