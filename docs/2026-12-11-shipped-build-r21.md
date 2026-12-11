@@ -33,26 +33,31 @@ r20 删除五阶绞杀引擎后，`score_attribution_rules` 失去唯一的生�
 `app_v84_hermes.py` 第 3468 / 3473 / 3480 行依次调 `arbitration_inputs`、`order_engine_survivors`、`settle_arbitration`。
 方向判别没有第二个出处，规则层只对仲裁候选内的比分定序。`scripts/full_audit.py` 的 `KNOWN_UNWIRED_GAPS` 删去该条，`tests/test_runtime.py` 钉 `gaps == 1`，且唯一的 gap 名必须是 `api-import:known-gap:market_guardrails`。
 
-## 门禁（改 pin 的提交上实测，严格串行，原始尾部）
+## 门禁（实测于 `1bfa224`（tag commit），严格串行，原始尾部）
 
-改 pin 的提交 = `b32bcf4` + 本文档 + r20 文档缺口一句 + 安装器 pin 与注释 + `full_audit` pin 锚点，不改任何被构建的模块，
-所以单文件与 `b32bcf4` 逐字节相同。下表尾部实测于 `05d4de1`（与本提交只差本节回填的文字，未推送）；
-原始输出在 Project store `internal/integration-all-raw/pin-r21-05d4de1/`，本提交本身串行重跑九项的原始输出在同目录 `pin-r21-final/`。
+`1bfa224` = `b32bcf4` + 改 pin 的提交 `9a74db9`（安装器 pin 与注释、`full_audit` pin 锚点、r20 / r21 文档）+ sweep E5 判据修正
+（`scripts/sweep_100k_e2e.py`、`tests/test_sweep_e5_mode_aware.py`），不改任何被构建的模块，所以单文件与 `b32bcf4` 逐字节相同。
+九项都在 `1bfa224` 上单跑过，原始输出在 Project store `internal/integration-all-raw/r21-ship-e2e-1bfa224/gates/`。
+
+实测于 `1bfa224`（tag commit）：
 
 | # | 项 | 原始尾部 |
 |---|---|---|
 | 1 | `verify_embedded_modules.py` | `TOTAL 26  PROBLEMS 0` / `EXIT=0` |
 | 2 | `full_audit.py`（`NODE_PATH` 已导出） | `TOTAL 720  PASS 719  FAIL 0  GAP 1` / `EXIT=0`；`pin:*` 六项全 PASS；仓库根无 `reports/` |
 | 3 | `full_audit.py --self-test` | `SELFTEST 类别 45  已自检 45  无法自检 0  用例 48  变红 48  未变红 0` / `EXIT=0` |
-| 4 | `pytest --collect-only -q` | `3605 tests collected` / `EXIT=0` |
-| 5 | `pytest -q -rs`（无 deselect） | `3602 passed, 3 skipped` / `EXIT=0` |
+| 4 | `pytest --collect-only -q` | `3611 tests collected in 2.71s` / `EXIT=0` |
+| 5 | `pytest -q -rs`（无 deselect） | `3608 passed, 3 skipped in 1772.60s (0:29:32)` / `EXIT=0` |
 | 6 | `build_single_file.py` ×2 | 两次 `82fea9afe594af27ee110734e1e54c40b15984c305469bb019cff67ea457c210`、`stat -c %s` 两次 `4505033`，`cmp` IDENTICAL，与已提交的 app 相同，`git status` 空 |
 | 7 | `sweep_1000_regression.py` | `1000 组长跑汇总：通过 1000 / 失败 0 / 共 1000` / `ALL GREEN` / `EXIT=0` |
-| 8 | `ruff check . --output-format=concise` | 基线 `b32bcf4` 151 / 本提交 151；去行列号排序后 `comm -13` 0 行，`comm -23` 0 行 |
+| 8 | `ruff check . --output-format=concise` | 基线 `b32bcf4` 151 / `1bfa224` 151；去行列号排序后 `comm -13` 0 行，`comm -23` 0 行 |
 | 9 | 单文件启动（空目录只放单文件） | AppTest `exceptions: 0`、`st.error blocks: 0`，`score_direction_v3` / `score_discrimination_report` / `score_attribution_rules` 均 `loaded from <embedded:…>`；`streamlit run` headless `health: ok`、`GET / -> 200`、`Traceback count: 0` / `EXIT=0` |
 
+`05d4de1`（回填前那次）实测 3605 collected / 3602 passed, 3 skipped，加 6 条正控前。
+
 - 3 个 skip 与 r20 相同：粘度乘数 TODO、缺 `openpyxl`、live AH HTTP 405。
-- sweep E5 模式感知修正（其后的 master 提交）：`scripts/sweep_100k_e2e.py` 的逐块标签平衡只判按 HTML 投递的正文，`parse_mode=None` 的空渲染回落正文（Telegram 不做 HTML 解析）不再被误判 `chunk_tag_unbalanced`；不改 app 与内嵌模块，单文件 sha 不变。正控在 `tests/test_sweep_e5_mode_aware.py`。该提交 `1bfa224`（即 tag commit）上实测：`3611 tests collected`、`3608 passed, 3 skipped`，单文件隔离端到端 `sweep_100k_e2e.py --cases 1000` `produced=1000 failed=0`，其余七项尾部与上表相同。
+- sweep E5 模式感知修正：`scripts/sweep_100k_e2e.py` 的逐块标签平衡只判按 HTML 投递的正文，`parse_mode=None` 的空渲染回落正文（Telegram 不做 HTML 解析）不再被误判 `chunk_tag_unbalanced`；不改 app 与内嵌模块，单文件 sha 不变。正控在 `tests/test_sweep_e5_mode_aware.py`（6 条，第 4/5 行比 `05d4de1` 多出的就是这 6 条）。
+- 单文件隔离端到端（`1bfa224` worktree 构建产物单独放进空目录，`sweep_100k_e2e.py --cases 1000`）：`REPORT n_cases=1000 produced=1000 failed=0`，E1–E10 全 0，`SWEEP_RC= 0 ISOLATION_OK= True`。
 - 方向锁覆盖（第 7 项）：`{'none': 252, '胜': 252, '平': 248, '负': 248}`；表形覆盖 `hot_many/short_many/all_equal/many_missing` 各 250。
 
 ## 已知缺口（GAP 1 条，单独计数，不算 PASS）
