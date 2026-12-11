@@ -115,7 +115,7 @@ try {
 # 9c2ddd4 = r22 hotfix：模块级 _score_wdl 挂到 DeepSeekAnalyzer 类面
 #           （staticmethod，不复制判据）；修实盘每场「分析受阻」——
 #           analyze_match 比分落盘处 AttributeError，方向锁 DTI 后校验从未执行
-$PinCommit = '9120c54a58e2899cbb63aa1eeb7163a0a1b96beb'
+$PinCommit = 'c5b906dca7e344452795579930d943a0dfe68f45'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
