@@ -44,6 +44,34 @@ GATE_RELPATH = Path('scripts') / 'sweep1000_score_diff.py'
 FIXTURES = ROOT / 'tests' / 'fixtures' / 'score_regression'
 
 
+@pytest.fixture(autouse=True)
+def _models_dir_off_the_checkout(tmp_path_factory, monkeypatch):
+    """把 `MODELS_DIR` 指到临时目录，别让本文件的任何一条用例碰 checkout。
+
+    ## 为什么必须有这条
+
+    `app._configured_models_dir()` 在**调用时**读 `MODELS_DIR`，缺省回退到相对的
+    `models`。而 import `app_v84_hermes` / 跑一次判定都会初始化
+    `models/data/feature_store.db`。于是「导入一下」就等于写 checkout——
+    实测本文件 13 条用例里 12 条都会触发这次写入。
+
+    ## 边界：这条 fixture 管不到 conftest 的那次写入
+
+    实测（2026-12-11）：**跑任何一个测试文件**都会改写
+    `models/data/feature_store.db`，包括与本门禁无关的
+    `tests/test_identity_helpers.py`。原因是 `tests/conftest.py` 的 session 级
+    `_redirect_runtime_output` 会 `import app_v84_hermes` 去 patch 它的模块属性，
+    而这次 import 早于本文件的任何 fixture。
+
+    那是全仓既有行为，不归本文件修（也修不了——它是 session 级、先于模块级）。
+    这里能保证的是：**本文件的用例自身**不再额外往 checkout 写。checkout 会不会被
+    本门禁写，由 `test_gate_runs_against_this_checkout_...` 用 subprocess 单独证明。
+    """
+    root = tmp_path_factory.mktemp('models-dir')
+    monkeypatch.setenv('MODELS_DIR', str(root))
+    return root
+
+
 def _gate():
     """导入门禁脚本。用文件路径导入，避免 `scripts` 不是包时踩 import 语义。"""
     import importlib.util
@@ -316,6 +344,39 @@ def test_baseline_fixture_matches_the_published_numbers():
 # --------------------------------------------------------------------------- #
 # 真链路：小批跑通，且不在 checkout 留文件
 # --------------------------------------------------------------------------- #
+#: 快照跳过的目录：版本库、字节码缓存、测试/静态检查缓存。它们要么不是产物，
+#: 要么每次跑都会变，纳入比较只会制造噪声。
+_SNAPSHOT_SKIP = frozenset({'.git', '__pycache__', '.pytest_cache', '.ruff_cache',
+                            '.mypy_cache', 'dist', 'node_modules'})
+
+
+def _tree_snapshot(root: Path) -> dict:
+    """整棵树的 `{相对路径: (大小, mtime_ns)}`，用来判断跑前跑后有没有多出/改写文件。
+
+    ## 为什么不能只看根目录名字
+
+    `models/data/` 在本仓**本来就有**，app 往里写 `feature_store.db` 时顶层名字集合
+    完全不变。提交进 `023c445` 的初版就是只比顶层名字，实测漏掉了这次写入。
+
+    ## 为什么不能只比大小
+
+    SQLite 原地覆盖同尺寸页时文件大小**一字节都不变**（实测 db 稳定在 36864B）。
+    只比大小同样假绿。所以把 `mtime_ns` 一起纳入：这条用例的运行窗口只有几秒，
+    checkout 里本来不该有任何文件被触碰，mtime 变即视为被改写。
+    """
+    snapshot = {}
+    for path in root.rglob('*'):
+        rel = path.relative_to(root)
+        if any(part in _SNAPSHOT_SKIP for part in rel.parts):
+            continue
+        if path.is_file():
+            try:
+                info = path.stat()
+                snapshot[str(rel)] = (info.st_size, info.st_mtime_ns)
+            except OSError:
+                snapshot[str(rel)] = (-1, -1)
+    return snapshot
+
 def test_gate_runs_against_this_checkout_without_writing_into_it(tmp_path):
     """在**本 checkout** 上小批跑一遍真链路，证明门禁可用且不留临时文件。
 
@@ -326,14 +387,14 @@ def test_gate_runs_against_this_checkout_without_writing_into_it(tmp_path):
       * 跑完之后 checkout 根目录没有**新增**任何条目（`models/`、`reports/`
         在本仓本来就存在且被 gitignore，这里比的是「跑前跑后有没有多出来」）。
     """
-    before = {p for p in ROOT.iterdir()}
-    before_models = {p.name for p in (ROOT / 'models').iterdir()} \
-        if (ROOT / 'models').is_dir() else set()
-    before_reports = {p.name for p in (ROOT / 'reports').iterdir()} \
-        if (ROOT / 'reports').is_dir() else set()
+    before = _tree_snapshot(ROOT)
     env = dict(os.environ)
     env['PYTHONDONTWRITEBYTECODE'] = '1'
-    env.pop('MODELS_DIR', None)
+    # 必须**显式设到 tmp**，不能 pop：
+    # `app._configured_models_dir()` 在调用时读 `MODELS_DIR`，pop 掉它会让 app
+    # 回退到相对的 `models`，于是 db 反而写进 checkout —— 那是测试自己制造的污染。
+    # 设到 tmp 还有第二重意义：它同时证明 app 真的尊重这个环境变量。
+    env['MODELS_DIR'] = str(tmp_path / 'models')
     result = subprocess.run(
         [sys.executable, str(ROOT / GATE_RELPATH), '--repo', str(ROOT),
          '--cases', '40', '--check'],
@@ -351,18 +412,15 @@ def test_gate_runs_against_this_checkout_without_writing_into_it(tmp_path):
     # 退出码由断言决定，红就该是 1，不红就该是 0——两者都合法，只要求它明确。
     assert result.returncode in (0, 1), result.stderr[-2000:]
 
-    after = {p for p in ROOT.iterdir()}
-    assert after == before, f'checkout 根目录多了 {sorted(p.name for p in after - before)}'
+    # 全树递归快照（相对路径 + 大小），不是只看根目录那几层名字：
+    # `models/data/` 这种**已存在**的目录里新写一个文件，光比顶层名字是看不出来的。
+    after = _tree_snapshot(ROOT)
+    added = sorted(set(after) - set(before))
+    changed = sorted(k for k in set(after) & set(before) if after[k] != before[k])
+    assert not added, f'checkout 里多出文件: {added}'
+    assert not changed, f'checkout 里文件被改写（大小或 mtime 变了）: {changed}'
 
-    after_models = {p.name for p in (ROOT / 'models').iterdir()} \
-        if (ROOT / 'models').is_dir() else set()
-    after_reports = {p.name for p in (ROOT / 'reports').iterdir()} \
-        if (ROOT / 'reports').is_dir() else set()
-    assert after_models == before_models, f'models/ 里多了 {after_models - before_models}'
-    assert after_reports == before_reports, f'reports/ 里多了 {after_reports - before_reports}'
-
-    # 子进程的 cwd 是 tmp_path：app 若按默认相对路径建 `models/`，要落在那里，
-    # 不能落进 checkout。
-    stray_in_tmp = tmp_path / 'models'
-    if stray_in_tmp.exists():
-        assert str(stray_in_tmp).startswith(str(tmp_path))
+    # 反过来证明「设了 MODELS_DIR 就真的落在那儿」——否则这条用例只是碰巧没写。
+    tmp_models = tmp_path / 'models'
+    assert tmp_models.is_dir(), f'MODELS_DIR 已指向 {tmp_models}，app 却没在那里建目录'
+    assert any(tmp_models.rglob('*')), 'MODELS_DIR 指向的目录是空的，环境变量可能没被尊重'
