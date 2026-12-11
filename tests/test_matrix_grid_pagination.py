@@ -428,7 +428,7 @@ def test_page_one_carries_the_match_title_before_the_section_title() -> None:
     lines = [ln for ln in first_page.splitlines() if ln.strip()]
     assert lines[0].startswith('[周六001]'), lines[0]
     # 抬头下紧跟每场必有的 API-Football 连通行，再往下才是段标题。
-    assert lines[1].startswith('API-Football：'), lines[1]
+    assert lines[1].startswith('外部赛事接口：'), lines[1]
     assert '31项市均×竞彩对比表】（1/' in lines[2], lines[2]
 
 

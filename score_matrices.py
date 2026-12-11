@@ -1381,12 +1381,20 @@ _GOAL_COL_MIN_WIDTH = 9
 
 
 def _display_width(text: str) -> int:
-    """终端显示宽度：CJK 全角字符占 2 列，其余占 1 列。
+    """终端显示宽度：CJK 全角字符占 2 列，**组合符 0 列**，其余占 1 列。
 
     等宽对齐必须按显示宽度算，不能按 ``len``——「球」在 len 里是 1，
     在终端里占 2 列，混排时整张表会歪。
+
+    组合符记 0 列的理由见 `blade_deepseek_pipeline._display_width`：它叠在
+    前一个字上、终端不占位，但 `east_asian_width` 会把它判成 1 列宽。
     """
-    return sum(2 if unicodedata.east_asian_width(ch) in 'WF' else 1 for ch in text)
+    total = 0
+    for ch in text:
+        if unicodedata.combining(ch):
+            continue
+        total += 2 if unicodedata.east_asian_width(ch) in 'WF' else 1
+    return total
 
 
 def _fit_display(text: str, width: int) -> str:

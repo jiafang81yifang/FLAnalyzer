@@ -166,7 +166,7 @@ def test_battle_review_lists_every_match_with_its_side() -> None:
     assert 'N1｜实际 2-2 → 两者皆非' in body, body
     # 每场都要给出两个候选各自的归属。复盘出口用 `预测一/预测二`：
     # `scripts/scan_report_surfaces.py` 的 BANNED 含「首选/次选」，而
-    # `候选A…候选B` / `①…②` 两个扫描模式要求同向，不能拿来标跨方向的记录。
+    # `候选一…候选二` / `①…②` 两个扫描模式要求同向，不能拿来标跨方向的记录。
     assert '预测一 1-2 属市热' in body, body
     assert '预测二 0-0 属市短' in body, body
 

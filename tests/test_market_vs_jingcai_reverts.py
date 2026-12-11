@@ -253,8 +253,12 @@ def test_len_based_width_turns_the_alignment_guard_red() -> None:
     所以换成 `len` 会真的把行宽算错、断言红。
     """
     module = _mutated_module(
-        [("    import unicodedata\n"
-          "    return sum(2 if unicodedata.east_asian_width(ch) in 'WF' else 1 for ch in str(text or ''))",
+        [("    total = 0\n"
+          "    for ch in str(text if text is not None else ''):\n"
+          "        if unicodedata.combining(ch):\n"
+          "            continue\n"
+          "        total += 2 if unicodedata.east_asian_width(ch) in 'WF' else 1\n"
+          "    return total",
           "    return len(str(text or ''))")],
         'mut_len_width',
     )

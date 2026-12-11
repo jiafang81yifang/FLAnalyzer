@@ -163,8 +163,12 @@ def test_dropping_the_difference_lines_turns_both_guards_red() -> None:
 # --------------------------------------------------------------------------- #
 def test_len_width_turns_the_alignment_guard_red() -> None:
     module = _mutated(
-        [("    import unicodedata\n"
-          "    return sum(2 if unicodedata.east_asian_width(ch) in 'WF' else 1 for ch in str(text or ''))",
+        [("    total = 0\n"
+          "    for ch in str(text if text is not None else ''):\n"
+          "        if unicodedata.combining(ch):\n"
+          "            continue\n"
+          "        total += 2 if unicodedata.east_asian_width(ch) in 'WF' else 1\n"
+          "    return total",
           "    return len(str(text or ''))")],
         'mut_len_w',
     )
@@ -256,10 +260,10 @@ def test_table_outside_pre_block_turns_the_guard_red() -> None:
     """
     module = _mutated(
         [("            if pre_flags[index][0] and line.strip():\n"
-          "                block.append(line)\n"
+          "                _take(line)\n"
           "                continue",
           "            if False:\n"
-          "                block.append(line)\n"
+          "                _take(line)\n"
           "                continue")],
         'mut_no_pre',
     )

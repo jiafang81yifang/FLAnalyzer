@@ -57,10 +57,10 @@ LOG_PROBE_ERROR = '      🌐 [API-Football] 未连通（探测异常：RuntimeE
 LOG_NO_KEY = '      🌐 [API-Football] 未配置 key（未启用，不会发任何请求；市场数据只用澳客）'
 
 # ---- 手抄的 TG 行 ---------------------------------------------------------- #
-TG_OK = 'API-Football：已连通（今日 1234/7500）'
-TG_NETWORK = 'API-Football：未连通（网络失败）— 市场数据仅澳客'
-TG_NO_KEY = 'API-Football：未配置 key — 市场数据仅澳客'
-TG_NOT_PROBED = 'API-Football：本次未探测'
+TG_OK = '外部赛事接口：已连通（今日 1234/7500）'
+TG_NETWORK = '外部赛事接口：未连通（网络失败）— 市场数据仅澳客'
+TG_NO_KEY = '外部赛事接口：未配置密钥 — 市场数据仅澳客'
+TG_NOT_PROBED = '外部赛事接口：本次未探测'
 
 
 class _Resp:
@@ -354,7 +354,7 @@ def test_status_payload_carries_no_key_material() -> None:
 def test_tg_lines_are_chinese(code) -> None:
     status = {'ok': code == 'ok', 'reason_code': code, 'used': 1, 'limit': 2, 'http_status': 503}
     line = DA.api_football_status_tg_line({'api_football_status': status})
-    assert line.startswith('API-Football：'), line
+    assert line.startswith('外部赛事接口：'), line
     assert not pipe.has_english_prose(line), line
     assert '本次未探测' not in line
 

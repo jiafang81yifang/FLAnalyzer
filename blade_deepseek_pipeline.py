@@ -138,13 +138,25 @@ _DIFF_EPS = 1e-9
 
 
 def _display_width(text: Any) -> int:
-    """终端显示宽度：CJK 全角占 2 列，其余占 1 列。
+    """终端显示宽度：CJK 全角占 2 列，**组合符 0 列**，其余占 1 列。
 
     等宽对齐必须按显示宽度算，不能按 `len`——「球」「【」在 `len` 里各是 1，
     在等宽终端里占 2 列，混排时整张表会歪，`|` 列边界对不上。
+
+    组合符（`unicodedata.combining() != 0`）必须记 **0** 列：它叠在前一个字
+    上，终端里不占位，但 `east_asian_width` 把 U+0304 一类判成 `A`（Ambiguous），
+    按 1 列算会让整行比同表其它行多 1 列、`|` 全部左移一格。r23 实测到的
+    `N̄_non-draw` 那行短 1 列就是这个原因；标签改中文后这行会消失，但任何带
+    变音符的队名（`Müller`）都会复发同一缺陷，所以修在度量函数里。
     """
     import unicodedata
-    return sum(2 if unicodedata.east_asian_width(ch) in 'WF' else 1 for ch in str(text or ''))
+
+    total = 0
+    for ch in str(text if text is not None else ''):
+        if unicodedata.combining(ch):
+            continue
+        total += 2 if unicodedata.east_asian_width(ch) in 'WF' else 1
+    return total
 
 
 def _fit_display(text: Any, width: int) -> str:
@@ -3319,7 +3331,7 @@ _FJ_MISSING_LABELS: dict[str, str] = {
     'primary_score': '首选比分',
     'secondary_score': '次选比分',
     'direction': '主推方向',
-    'ou': 'ou_line',
+    'ou': '盘口线',
 }
 
 #: 渲染 ⚠️ 汇总行时用的字段名（这里说的是「缺哪一项结论」）。
@@ -4807,11 +4819,11 @@ class DeepSeekAnalyzer:
             left, right = text.split('-', 1)
             goals = int(left) + int(right)
         if line is None:
-            return {'available': False, 'line': '大小球区间: 未形成（缺 ou_line）'}
+            return {'available': False, 'line': '大小球区间: 未形成（缺 盘口线）'}
         try:
             line_f = float(line)
         except (TypeError, ValueError, OverflowError):
-            return {'available': False, 'line': f'大小球区间: 未形成（ou_line 非数值: {line!r}）'}
+            return {'available': False, 'line': f'大小球区间: 未形成（盘口线 非数值: {line!r}）'}
         if goals is None:
             return {
                 'available': False,
@@ -7780,28 +7792,31 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def api_football_status_tg_line(payload: Any) -> str:
-        """每场 TG 报告里的 API-Football 连通行。只读 `payload['api_football_status']`。
+        """每场 TG 报告里的外部赛事接口连通行。只读 `payload['api_football_status']`。
 
         键缺失（老 bundle、本进程没抓过这一场）写「本次未探测」，绝不留空、
         绝不默认成已连通。结构里本来就不带 key，这里也只读结论与用量。
+
+        **报告面只用中文**（用户 2026-12-11）：这一行在 TG 正文里，接口的产品名
+        属于「英文缩写/品牌名」那类被禁的写法，所以统一写「外部赛事接口」。
         """
         holder = payload if isinstance(payload, dict) else {}
         status = holder.get('api_football_status')
         code = str(status.get('reason_code') or '') if isinstance(status, dict) else ''
         if not code:
-            return 'API-Football：本次未探测'
+            return '外部赛事接口：本次未探测'
         if code == 'ok' and status.get('ok') is True:
             used, limit = status.get('used'), status.get('limit')
             if isinstance(used, int) and isinstance(limit, int):
-                return f'API-Football：已连通（今日 {used}/{limit}）'
-            return 'API-Football：已连通'
+                return f'外部赛事接口：已连通（今日 {used}/{limit}）'
+            return '外部赛事接口：已连通'
         if code == 'missing_key':
-            return 'API-Football：未配置 key — 市场数据仅澳客'
+            return '外部赛事接口：未配置密钥 — 市场数据仅澳客'
         reason = DeepSeekAnalyzer._API_FOOTBALL_TG_REASONS.get(code, '原因未识别')
         http_status = status.get('http_status')
         if code == 'http_error' and isinstance(http_status, int) and http_status != 200:
             reason = f'接口状态码 {http_status}'
-        return f'API-Football：未连通（{reason}）— 市场数据仅澳客'
+        return f'外部赛事接口：未连通（{reason}）— 市场数据仅澳客'
 
     @staticmethod
     def build_deepseek_only_tg_sections(*args: Any, **kwargs: Any) -> list[str]:
@@ -9238,11 +9253,26 @@ class DeepSeekAnalyzer:
         )
         out: list[str] = []
         block: list[str] = []
+        #: 当前 `<pre>` 块内各行共同的显示宽度。宽度一变就是另一张表，必须另起
+        #: 一个 `<pre>`——否则三张不同宽度的表会被收进同一个等宽块，读者看到的
+        #: 是一个梯形（实测 r23：逐场拆解段 70/67/36 三张表挤在一个块里）。
+        block_width: int | None = None
 
         def _flush() -> None:
+            nonlocal block_width
             if block:
                 out.append('<pre>' + escape('\n'.join(block)) + '</pre>')
                 block.clear()
+            block_width = None
+
+        def _take(text: str) -> None:
+            """把一个表体行放进当前块；宽度变了就先收口上一块。"""
+            nonlocal block_width
+            width = _display_width(text)
+            if block and block_width is not None and width != block_width:
+                _flush()
+            block.append(text)
+            block_width = width
 
         # 只有**成块的**表才进 `<pre>`：连续 ≥ `TABLE_MIN_ROWS` 行、同一显示宽度。
         # 单行不包——一行三格的东西在报告里是「一行数据」而不是「一张表」，
@@ -9277,7 +9307,7 @@ class DeepSeekAnalyzer:
                     if not _piece:
                         continue
                     if pre_flags[index][_piece_index] and _piece.strip():
-                        block.append(_piece)
+                        _take(_piece)
                     elif bold_line and index == first_content:
                         _flush()
                         out.append(f'<b>{escape(_piece.lstrip())}</b>')
@@ -9286,7 +9316,7 @@ class DeepSeekAnalyzer:
                         out.append(escape(_piece))
                 continue
             if pre_flags[index][0] and line.strip():
-                block.append(line)
+                _take(line)
                 continue
             _flush()
             if bold_line and index == first_content:
@@ -10325,7 +10355,7 @@ class DeepSeekAnalyzer:
 
         逐场那两格用 `预测一/预测二`，不用「首选/次选」：复盘出口的措辞铁律
         禁止那对词（`scripts/scan_report_surfaces.py` 的 BANNED），而且这两个
-        标签也不能和 `候选A…候选B` / `①…②` 撞上——那两个模式要求同向，而
+        标签也不能和 `候选一…候选二` / `①…②` 撞上——那两个模式要求同向，而
         已落盘的候选本来就允许跨方向，撞上就会把一个合法记录判成冲突。
         """
         summary = DeepSeekAnalyzer.summarize_actual_score_attribution(items)
@@ -10616,14 +10646,22 @@ def build_hot_short_contrast(pack: Any = None, judgement: Any = None,
     short_median = _median([v for v in short_diffs if isinstance(v, (int, float))])
 
     # 差值指向：两市的中位数差谁更极端，指向哪一侧。两条都没有时留空。
+    # 文案必须带上**本场两个中位数**（用户 2026-12-11：报告里不许出现与场次
+    # 无关的固定定性句）；分支仍是可复算的比较，不是写死的结论。
     points_to = ''
     if hot_median is not None and short_median is not None:
         if abs(short_median) > abs(hot_median):
-            points_to = '压短一侧更极端（市短比分被压得更狠，资金与阻力同向指向市短）'
+            points_to = (
+                f'压短一侧更极端（市短中位差 {short_median:+.2f} vs 市热中位差 {hot_median:+.2f}）'
+            )
         elif abs(hot_median) > abs(short_median):
-            points_to = '堆热一侧更极端（市热比分被堆得更高，属于顺水推舟式拥挤）'
+            points_to = (
+                f'堆热一侧更极端（市热中位差 {hot_median:+.2f} vs 市短中位差 {short_median:+.2f}）'
+            )
         else:
-            points_to = '两侧幅度相当（堆热与压短对称，不构成单向指向）'
+            points_to = (
+                f'两侧幅度相当（市热中位差 {hot_median:+.2f}、市短中位差 {short_median:+.2f}）'
+            )
 
     focus = str(defense_focus or '')
     if focus not in ('home_win', 'away_win', 'draw', 'neutral'):
@@ -10791,18 +10829,12 @@ def format_judgement_reasoning_lines(contrast: Any, judgement: Any = None) -> li
         )
         # 「无阻力」的判据只认已算出来的事实：市热项多于市短项、且市热头向
         # 不比市短头向弱 —— 这种形状下庄家没有在市热方向上设阻力。
-        no_resistance = (
-            len(hot_scores) > len(short_scores)
-            and int(hot_lead.get('count') or 0) >= int(short_lead.get('count') or 0)
-        )
-        judge = (
-            '属顺水推舟式诱盘：市热方向项数占优且没有反向阻力，'
-            '该方向的高概率比分按第一法则剥离，不进入第三步的候选'
-            if no_resistance else
-            '市热方向未取得项数与头向的双重优势，不存在无阻力放行，'
-            '按市短一侧的压制读数保留冷门候选'
-        )
-        lines.append(f' {JUDGEMENT_STEP_HEADINGS[0]}：{crowd}；{judge}')
+        #
+        # 用户 2026-12-11：原来这里是一对**写死的定性模板**（一句讲「顺水推舟」，
+        # 另一句讲「压制读数」），不管哪场都印同一句话，属于必须清除的固化特征。
+        # 处置是**删**——不再换成新句式；读者要的是上面的 `crowd` 读数
+        # （本场项数与头向），那已经有值了。
+        lines.append(f' {JUDGEMENT_STEP_HEADINGS[0]}：{crowd}')
     else:
         lines.append(
             f' {JUDGEMENT_STEP_HEADINGS[0]}：无数据（原因：31 全表市热市短两组均未形成，'

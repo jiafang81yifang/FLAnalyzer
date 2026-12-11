@@ -476,7 +476,7 @@ COMMON = {'match': 'A vs B', 'lam_h': 1.45, 'lam_a': 1.1,
 
 
 def test_verdict_states_a_conflict_instead_of_naming_a_direction() -> None:
-    """It used to print `候选A 2-0｜候选B 1-2｜方向 未形成` — a pair with no verdict."""
+    """It used to print `候选一 2-0｜候选二 1-2｜方向 未形成` — a pair with no verdict."""
     text = _verdict({**COMMON, 'predicted_score': '2-0', 'second_score': '1-2'})
     assert '方向不一致' in text, text
     assert '不给出单一候选' in text, text
@@ -486,7 +486,7 @@ def test_verdict_states_a_conflict_instead_of_naming_a_direction() -> None:
 
 
 def test_verdict_does_not_let_a_lock_contradict_the_candidates() -> None:
-    """The lock used to overwrite `direction`, yielding `候选A 2-0｜方向 负`."""
+    """The lock used to overwrite `direction`, yielding `候选一 2-0｜方向 负`."""
     text = _verdict({**COMMON, 'predicted_score': '2-0', 'second_score': '3-0',
                      'direction_lock': {'locked': True, 'direction': '负'}})
     stated = re.search(r'方向\s*([胜平负])', text)
@@ -510,7 +510,7 @@ def test_verdict_reports_a_cross_pair_even_with_a_agreeing_lock() -> None:
 def test_verdict_explains_an_absent_second_candidate() -> None:
     text = _verdict({**COMMON, 'predicted_score': '2-1', 'second_score': '',
                      'second_score_absent_reason': 'direction_mismatch'})
-    assert '候选B 未形成' in text, text
+    assert '候选二 未形成' in text, text
     assert '方向不一致' in text, text
 
 
@@ -519,7 +519,7 @@ def test_dual_score_write_clears_a_previous_reason() -> None:
 
     Without an authoritative write the record kept
     `second_score_absent_reason='direction_mismatch'` and the report rendered
-    `候选A 2-0｜候选B 3-0｜方向 胜｜候选B 因方向不一致未形成` — three clauses
+    `候选一 2-0｜候选二 3-0｜方向 胜｜候选二 因方向不一致未形成` — three clauses
     contradicting each other.
     """
     record: dict[str, object] = {}
@@ -544,7 +544,7 @@ def test_dual_score_write_clears_a_previous_reason() -> None:
 def test_dual_score_write_clears_a_previous_second_candidate() -> None:
     """A single-score run after a clean pair must not leave the old candidate.
 
-    Keeping it rendered `候选A 1-1｜候选B 3-0｜两候选方向不一致` — a conflict
+    Keeping it rendered `候选一 1-1｜候选二 3-0｜两候选方向不一致` — a conflict
     fabricated from the *previous* match's score.
     """
     record: dict[str, object] = {}
@@ -560,7 +560,7 @@ def test_dual_score_write_clears_a_previous_second_candidate() -> None:
     verdict = _verdict({**COMMON, 'predicted_score': '1-1', 'second_score': '',
                         'second_score_absent_reason': ''})
     assert '方向不一致' not in verdict, f'no conflict exists here: {verdict}'
-    assert '候选B 未形成' in verdict, verdict
+    assert '候选二 未形成' in verdict, verdict
 
 
 def test_dual_score_write_keeps_an_earlier_first_score() -> None:
@@ -617,17 +617,17 @@ def test_report_surface_scan_catches_direction_contradictions() -> None:
     scan = importlib.import_module('scripts.scan_report_surfaces')
     fake: list[tuple[str, dict[str, int]]] = []
     scan._record('probe',
-                 '候选A 2-0｜候选B 1-2｜方向 未形成｜置信度 中偏高（70.0%）', fake)
+                 '候选一 2-0｜候选二 1-2｜方向 未形成｜置信度 中偏高（70.0%）', fake)
     assert fake and fake[0][1], 'a cross-direction pair with no conflict statement must be dirty'
     assert 'pair_cross_direction' in fake[0][1], fake
 
     fake2: list[tuple[str, dict[str, int]]] = []
-    scan._record('probe2', '候选A 2-0｜候选B 3-0｜方向 负｜置信度 中偏高（70.0%）', fake2)
+    scan._record('probe2', '候选一 2-0｜候选二 3-0｜方向 负｜置信度 中偏高（70.0%）', fake2)
     assert 'stated_direction_contradicts_pair' in fake2[0][1], fake2
 
     fake3: list[tuple[str, dict[str, int]]] = []
     scan._record('probe3',
-                 '候选A 2-0｜候选B 1-2｜两候选方向不一致（2-0为胜，1-2为负），'
+                 '候选一 2-0｜候选二 1-2｜两候选方向不一致（2-0为胜，1-2为负），'
                  '不能作为同一注的两个候选；此处不给出单一候选', fake3)
     assert not fake3[0][1], f'a stated conflict is clean: {fake3}'
 
@@ -636,7 +636,7 @@ def test_report_surface_scan_catches_direction_contradictions() -> None:
     # still see it — otherwise a regression there is invisible again.
     fake4: list[tuple[str, dict[str, int]]] = []
     scan._record('probe4',
-                 '候选A 2-0｜候选B 3-0｜方向 胜｜置信度 中偏高（70.0%）｜候选B 因方向不一致未形成',
+                 '候选一 2-0｜候选二 3-0｜方向 胜｜置信度 中偏高（70.0%）｜候选二 因方向不一致未形成',
                  fake4)
     assert 'self_contradicting_conflict_claim' in fake4[0][1], (
         f'a same-direction pair claiming a conflict must be dirty: {fake4}'

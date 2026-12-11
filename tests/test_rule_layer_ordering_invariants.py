@@ -122,7 +122,7 @@ def test_ranked_is_the_same_multiset_as_the_survivors(label, survivors) -> None:
 def test_two_ranks_differ_whenever_two_candidates_exist(label, survivors) -> None:
     """存活集 ≥ 2 时，`rank1_score` 与 `rank2_score` 必须不同。
 
-    同一比分占两个位次等于只给了一个候选，报告会印成「候选A X｜候选B X」。
+    同一比分占两个位次等于只给了一个候选，报告会印成「候选一 X｜候选二 X」。
     """
     for head in ('胜', '平', '负'):
         out = _run(survivors, head)

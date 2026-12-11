@@ -40,14 +40,55 @@ from typing import Any, ClassVar
 
 DIRECTIONS: tuple[str, str, str] = ('胜', '平', '负')
 
-#: 用户点名的四个平局具体比分（低平两项 + 高平两项）与独立列出的「平其它」。
-DRAW_SPECIFIC_SCORES: tuple[str, ...] = ('0-0', '1-1', '2-2', '3-3')
-DRAW_OTHER_SCORE = '平其它'
+#: 平局比分清单**不在本模块存**（用户 2026-12-11：渲染层不许再存一份比分清单）。
+#: 唯一来源是判别模块 `score_direction_v3` 的 `DRAW_SPECIFIC_SCORES` /
+#: `DRAW_OTHER_SCORE` / `SHORT_SCORES['平']` / `HOT_SCORES['平']`。
+#: 读不到就显式打印「平局比分来源缺」并跳过该行，**绝不回落任何清单**。
+DRAW_SOURCE_MISSING = '平局比分来源缺'
+
+
+def draw_score_sets(*, v3: Any = None) -> dict[str, tuple[str, ...]] | None:
+    """平局比分三件套，全部取自判别模块；缺名或缺模块 → `None`。
+
+    返回 `{'specific': 4 项, 'low': 市短低平 2 项, 'high': 市热高平 2 项,
+    'other': 平其它}`。任何一项取不到都返回 `None`——半份清单比没有清单更危险，
+    它会让报告在「有 2 项、缺 2 项」时看起来正常。
+    """
+    module = v3 if v3 is not None else _maybe_v3()
+    if module is None:
+        return None
+    specific = [str(s) for s in (getattr(module, 'DRAW_SPECIFIC_SCORES', None) or [])]
+    other = str(getattr(module, 'DRAW_OTHER_SCORE', '') or '')
+    low = [str(s) for s in ((getattr(module, 'SHORT_SCORES', {}) or {}).get('平') or [])]
+    high = [str(s) for s in ((getattr(module, 'HOT_SCORES', {}) or {}).get('平') or [])]
+    if not specific or not other or not low or not high:
+        return None
+    return {
+        'specific': tuple(specific), 'other': (other,),
+        'low': tuple(low), 'high': tuple(high),
+    }
+
+
+def _maybe_v3() -> Any:
+    """尽力取判别模块；缺模块返回 `None`（调用方据此显式报「来源缺」）。"""
+    try:
+        return _load_v3()
+    except ScoreDirectionV3Unavailable:
+        return None
 
 #: 31 项目中「缺赔」的九个目录格（结构上就没有独立市场报价，不是今天漏抓）。
-MISSING_DIRECTORY_SCORES: tuple[str, ...] = (
-    '5-0', '5-1', '5-2', '胜其它', '平其它', '0-5', '1-5', '2-5', '负其它',
-)
+#: **不在本层写死**：唯一出处是 `score_matrix_attribution.OTHER_MATRIX`
+#: （31 项固定目录归属）。本层只是读它、拍平成一个元组，供夹具与自检使用。
+def missing_directory_scores() -> tuple[str, ...]:
+    import score_matrix_attribution as sma
+
+    out: list[str] = []
+    for scores in (sma.OTHER_MATRIX or {}).values():
+        out.extend(str(s) for s in scores)
+    return tuple(out)
+
+
+MISSING_DIRECTORY_SCORES: tuple[str, ...] = missing_directory_scores()
 
 #: 31 项总数（市短 12 + 市热 10 + 缺赔 9），矩阵覆盖率的分母。
 TOTAL_DIRECTORY_SCORES = 31
@@ -102,21 +143,24 @@ REQUIRED_V3_NAMES: tuple[str, ...] = (
 #: 全部参数与判定都在 v3 里（`ALPHA_DRAW_SCARCITY` / `TAU_BALANCE` /
 #: `BETA_DRAW_PROTECT` / `GAMMA1_ATTACK` / `GAMMA2_DM_DRAW`），
 #: 渲染层只回显 `hints['draw_protection']['params']`。
+#: 渲染标签一律**中文**（用户 2026-12-11：TG 报告面除队名外不得出现英文）。
+#: 第一列是取值键（内部标识，不上面），第二列是报告上的中文名，第三列是 v3 落点。
+#: 每个值都来自本场 `hints['draw_protection']`，本层不存任何比分清单。
 DRAW_PROTECTION_FIELDS: tuple[tuple[str, str, str], ...] = (
-    ('N_draw', 'N_draw（平局有效具体比分数）', 'scarcity.n_draw'),
-    ('N_non_draw_mean', 'N̄_non-draw（胜/负两向平均项数）', 'scarcity.n_bar_non_draw'),
-    ('C_draw', 'C_draw（稀疏度补偿系数）', 'scarcity.c_draw'),
-    ('delta_wl', 'Δ_wl（胜负分歧度）', 'balance.delta_wl'),
-    ('W_balance', 'W_balance（胶着权重）', 'balance.w_balance'),
-    ('S_draw_raw', 'S_draw,raw（平局原始得分）', 'protected.s_draw_raw'),
-    ('B_draw', 'B_draw（均差/偏离度调整项）', 'protected.b_draw'),
-    ('S_draw_prot', 'S_draw,prot（受保护得分）', 'protected.s_draw_prot'),
-    ('S_win', 'S_win（竞争方向·胜 得分）', 'competing.s_win'),
-    ('S_loss', 'S_loss（竞争方向·负 得分）', 'competing.s_loss'),
-    ('G_attack', 'G_attack（进球/对攻倾向指数）', 'g_attack.g_attack'),
-    ('delta_M_draw', 'ΔM_draw（平向 hot−short 差）', 'split.d_m_draw'),
-    ('P_hot_draw', 'P_hot｜draw（倾市热高平概率）', 'split.p_hot_draw'),
-    ('P_short_draw', 'P_short｜draw（倾市短低平概率）', 'split.p_short_draw'),
+    ('N_draw', '平局项数（有效具体比分）', 'scarcity.n_draw'),
+    ('N_non_draw_mean', '胜负两向平均项数', 'scarcity.n_bar_non_draw'),
+    ('C_draw', '稀疏度补偿系数', 'scarcity.c_draw'),
+    ('delta_wl', '胜负分歧度', 'balance.delta_wl'),
+    ('W_balance', '胶着权重', 'balance.w_balance'),
+    ('S_draw_raw', '平局原始得分', 'protected.s_draw_raw'),
+    ('B_draw', '均差偏离调整项', 'protected.b_draw'),
+    ('S_draw_prot', '平局受保护得分', 'protected.s_draw_prot'),
+    ('S_win', '竞争方向·胜 得分', 'competing.s_win'),
+    ('S_loss', '竞争方向·负 得分', 'competing.s_loss'),
+    ('G_attack', '对攻倾向指数', 'g_attack.g_attack'),
+    ('delta_M_draw', '平向市热市短差', 'split.d_m_draw'),
+    ('P_hot_draw', '倾市热高平概率', 'split.p_hot_draw'),
+    ('P_short_draw', '倾市短低平概率', 'split.p_short_draw'),
 )
 
 #: 标定参数：(键名, 中文标签)。**本模块不写死任何数值**——
@@ -126,8 +170,8 @@ DRAW_PARAM_FIELDS: tuple[tuple[str, str], ...] = (
     ('alpha', 'α（稀疏度补偿强度）'),
     ('tau', 'τ（胶着带宽）'),
     ('beta', 'β（保护增益）'),
-    ('gamma1', 'γ1（G_attack 敏感度）'),
-    ('gamma2', 'γ2（ΔM_draw 敏感度）'),
+    ('gamma1', 'γ1（对攻倾向敏感度）'),
+    ('gamma2', 'γ2（平向市热市短差敏感度）'),
 )
 
 #: `identify_direction_and_matrix` 的**必填入参**（v3 签名，无默认值）。
@@ -239,18 +283,20 @@ def direction_metrics(rows: Any) -> dict[str, Any]:
 #: 渲染层只读 `res.hints['draw_protection']` 里模块算好的数，一个阈值都不重复定义。
 
 
-def _draw_rows(rows: Any) -> dict[str, dict[str, Any]]:
-    """四个平局具体比分 + `平其它` 的报价底座。"""
+def _draw_rows(rows: Any, drawset: dict[str, tuple[str, ...]] | None) -> dict[str, dict[str, Any]]:
+    """平局各比分的报价底座。比分清单**只从判别模块来**（`drawset`）；缺来源就空表。"""
+    if not drawset:
+        return {}
     by_score = {str(r.get('score') or ''): r for r in (rows or [])}
     out: dict[str, dict[str, Any]] = {}
-    for score in (*DRAW_SPECIFIC_SCORES, DRAW_OTHER_SCORE):
+    for score in (*drawset['specific'], *drawset['other']):
         row = by_score.get(score) or {}
         market = _finite(row.get('market'))
         jc = _finite(row.get('jc'))
         delta = (market - jc) if (market is not None and jc is not None) else None
-        if score in ('0-0', '1-1'):
+        if score in drawset['low']:
             side = '市短低平'
-        elif score in ('2-2', '3-3'):
+        elif score in drawset['high']:
             side = '市热高平'
         else:
             side = '平其它（缺赔目录格）'
@@ -320,7 +366,7 @@ def _draw_protection(res: Any) -> dict[str, Any]:
                 'matrix_comparison.平.hot_minus_short',
             )
             if raw is not None:
-                derived[key] = 'v3 matrix_comparison.平.hot_minus_short'
+                derived[key] = '判别模块的方向比对读数（平向市热市短差）'
         number = _finite(raw)
         values[key] = number
         if number is None:
@@ -362,14 +408,15 @@ def _draw_protection(res: Any) -> dict[str, Any]:
 
 
 def _split_from_probability(p_hot: float | None, res: Any) -> tuple[dict[str, Any], str]:
-    """分流结论**直接读 v3 的判定**（`split.prefer` / `split.high_draw`），不自己比阈值。
+    """分流结论**直接读判别模块的判定**（`split.prefer` / `split.high_draw`），不自己比阈值。
 
-    `P_hot|draw ≥ 0.5` 这条界线在 v3 的 `derive_draw_split` 里，渲染层只转述它的
+    `P_hot|draw ≥ 0.5` 这条界线在判别模块的 `derive_draw_split` 里，渲染层只转述它的
     `prefer` 字符串。自己再比一次 0.5 就是第二套阈值判断——两边一旦分叉，同一场
     会出现两个分流结论。
 
-    概率与 v3 判定都缺失时**不猜**：模块给了 `draw_sub_pool` 就转述并标明
-    「概率未形成」，两者都没有写未定。
+    比分池同样只读模块（`draw_score_sets()`）：高平/低平两组比分**不在本层存**。
+    概率与判定都缺失时**不猜**：模块给了 `draw_sub_pool` 就转述并标明「概率未形成」，
+    两者都没有写未定。
     """
     hints = getattr(res, 'hints', None)
     block = hints.get('draw_protection') if isinstance(hints, dict) else {}
@@ -379,30 +426,42 @@ def _split_from_probability(p_hot: float | None, res: Any) -> tuple[dict[str, An
     high = split_block.get('high_draw')
     pool = getattr(res, 'draw_sub_pool', None)
     pool_list = [str(s) for s in pool] if isinstance(pool, (list, tuple)) else []
+    drawset = draw_score_sets()
 
     if p_hot is not None and isinstance(high, bool):
-        scores = ['2-2', '3-3'] if high else ['0-0', '1-1']
         label = '市热高平' if high else '市短低平'
+        if drawset is None:
+            basis = (
+                f'倾市热高平概率={p_hot:.2f} → {"≥" if high else "<"} 0.50'
+                f'（判别模块分流判定：{prefer or label}）｜{DRAW_SOURCE_MISSING}，本行不比分明细'
+            )
+            return {'pool': [], 'label': label}, basis
+        scores = list(drawset['high'] if high else drawset['low'])
         basis = (
-            f'P_hot｜draw={p_hot:.4f} → {"≥" if high else "<"} 0.5'
-            f'（v3 derive_draw_split 判定：{prefer or label}）'
+            f'倾市热高平概率={p_hot:.2f} → {"≥" if high else "<"} 0.50'
+            f'（判别模块分流判定：{prefer or label}）'
         )
         if pool_list and set(pool_list) != set(scores):
-            basis += f'｜注意：模块 draw_sub_pool={pool_list} 与 v3 分流判定不一致'
+            basis += f'｜注意：模块比分池={pool_list} 与分流判定不一致'
         return {'pool': scores, 'label': label}, basis
     if pool_list:
-        low = set(pool_list) == {'0-0', '1-1'}
-        high_pool = set(pool_list) == {'2-2', '3-3'}
+        if drawset is None:
+            return (
+                {'pool': pool_list, 'label': '未定'},
+                f'倾市热高平概率未形成，按模块比分池={pool_list} 转述｜{DRAW_SOURCE_MISSING}',
+            )
+        low = set(pool_list) == set(drawset['low'])
+        high_pool = set(pool_list) == set(drawset['high'])
         label = '市短低平' if low else ('市热高平' if high_pool else '未定')
         return (
             {'pool': pool_list, 'label': label},
-            f'P_hot｜draw 未形成，按模块 draw_sub_pool={pool_list} 转述',
+            f'倾市热高平概率未形成，按模块比分池={pool_list} 转述',
         )
     gap = '、'.join(
         str(m) for m in (block.get('split_missing') or []) if str(m or '').strip()
     )
     reason = f'（缺 {gap}）' if gap else ''
-    return {'pool': [], 'label': '未定'}, f'P_hot｜draw 未形成{reason}，模块也未给 draw_sub_pool'
+    return {'pool': [], 'label': '未定'}, f'倾市热高平概率未形成{reason}，模块也未给比分池'
 
 
 def match_facts(pack: Any = None, *, lam_home: Any = None, lam_away: Any = None) -> dict[str, Any]:
@@ -414,7 +473,7 @@ def match_facts(pack: Any = None, *, lam_home: Any = None, lam_away: Any = None)
 
     missing: list[str] = list(metrics_info['missing'])
     if not parts['short'] and not parts['hot']:
-        missing.append('split_hot_short 分组（市短与市热均为空）')
+        missing.append('市热市短分组（市短与市热均为空）')
     for direction in DIRECTIONS:
         if not parts['short'] and not parts['hot']:
             break
@@ -430,7 +489,7 @@ def match_facts(pack: Any = None, *, lam_home: Any = None, lam_away: Any = None)
         'metrics': metrics_info['metrics'],
         'priced': metrics_info['priced'],
         'unpriced': metrics_info['unpriced'],
-        'draw_rows': _draw_rows(rows),
+        'draw_rows': _draw_rows(rows, draw_score_sets()),
         'missing': list(dict.fromkeys(missing)),
         'lam_home': _finite(lam_home),
         'lam_away': _finite(lam_away),
@@ -438,7 +497,11 @@ def match_facts(pack: Any = None, *, lam_home: Any = None, lam_away: Any = None)
 
 
 def _grid(header: list[str], rows: list[list[str]], aligns: list[str]) -> list[str]:
-    """等宽网格：复用 pipeline 的唯一实现，渲染前先自检对齐。"""
+    """等宽网格：复用 pipeline 的唯一实现，渲染前先自检对齐。
+
+    本函数只渲染**一页**。整段太长时由装配侧 `paginate_grid_section` 按行分页
+    （每页重挂表头），本层不重复实现分页——分页与补位都只有一处实现。
+    """
     import blade_deepseek_pipeline as pipe
 
     grid = pipe.build_grid_lines(header, rows, aligns=aligns)
@@ -449,14 +512,14 @@ def _grid(header: list[str], rows: list[list[str]], aligns: list[str]) -> list[s
 
 
 def _fmt(value: Any) -> str:
-    """数值只留有效位（四位小数口径），缺值写「未定」。"""
+    """报告面数值：定点 2 位（用户 2026-12-11），缺值写「未定」、不写 0.00。"""
     number = _finite(value)
-    return '未定' if number is None else f'{round(number, 4):.4f}'
+    return '未定' if number is None else f'{number:.2f}'
 
 
 def _fmt_signed(value: Any) -> str:
     number = _finite(value)
-    return '未定' if number is None else f'{round(number, 4):+.4f}'
+    return '未定' if number is None else f'{number:+.2f}'
 
 
 def _score_list(scores: Any) -> str:
@@ -507,10 +570,10 @@ def _count_tier_lines(facts: dict[str, Any]) -> list[str]:
 # --------------------------------------------------------------------------- #
 def _draw_lines(facts: dict[str, Any], protection: dict[str, Any],
                 actual: str, direction: str) -> list[str]:
-    """平局专项三张表：四个具体比分报价 → 保护量 → 分流量。
+    """平局专项三张表：平局比分报价 → 保护量 → 分流量。
 
     表的顺序就是规范 §D 的判定顺序（定方向 → 平局保护 → 分流），也是读者追问
-    「为什么是平、平又是哪一档」的顺序。全部数字 `round(...,4)`，一个不省。
+    「为什么是平、平又是哪一档」的顺序。数字一律按报告面口径 2 位小数。
     """
     lines = _draw_price_table(facts, actual)
     lines.extend(_draw_protection_table(protection, direction))
@@ -519,10 +582,15 @@ def _draw_lines(facts: dict[str, Any], protection: dict[str, Any],
 
 
 def _draw_price_table(facts: dict[str, Any], actual: str) -> list[str]:
-    """四个平局具体比分的报价与命中状态，`平其它` 单独一行。"""
+    """平局各比分的报价与命中状态。比分清单只读判别模块；读不到就点名跳过。"""
+    drawset = draw_score_sets()
+    if drawset is None:
+        return [f'  {DRAW_SOURCE_MISSING}：判别模块未给出平局比分，本表跳过（不回落任何清单）']
     rows: list[list[str]] = []
-    for score in (*DRAW_SPECIFIC_SCORES, DRAW_OTHER_SCORE):
-        info = facts['draw_rows'][score]
+    for score in (*drawset['specific'], *drawset['other']):
+        info = facts['draw_rows'].get(score)
+        if not info:
+            continue
         if not info['priced']:
             state = '缺赔，无有价'
         elif not actual:
@@ -535,7 +603,7 @@ def _draw_price_table(facts: dict[str, Any], actual: str) -> list[str]:
             score, info['side'],
             '—' if info['market'] is None else f'{info["market"]:.2f}',
             '—' if info['jc'] is None else f'{info["jc"]:.2f}',
-            '—' if info['delta'] is None else f'{info["delta"]:+.4f}',
+            '—' if info['delta'] is None else f'{info["delta"]:+.2f}',
             state,
         ])
     return _grid(
@@ -578,7 +646,7 @@ def _draw_protection_table(protection: dict[str, Any], direction: str) -> list[s
         params = protection['params']
         # 参数只回显模块带出的值，**本模块不定义也不校验这些数**。
         shown = '、'.join(
-            f'{label.split("（")[0]}={params[key]:.4f}'
+            f'{label.split("（")[0]}={params[key]:.2f}'
             for key, label in DRAW_PARAM_FIELDS
         )
         lines.append(' 参数：' + shown)
@@ -626,24 +694,29 @@ def _draw_split_table(protection: dict[str, Any], direction: str) -> list[str]:
     lines = _grid(['量', '取值', '单位'], rows, ['left', 'left', 'left'])
     derived = protection.get('derived') or {}
     if derived.get('delta_M_draw'):
-        lines.append(' 取值来源：ΔM_draw 取自 ' + derived['delta_M_draw'] + '（同一份 v3 输出）')
+        lines.append(' 取值来源：平向市热市短差取自 ' + derived['delta_M_draw'] + '（同一份判别模块输出）')
     lines.append(' 分流依据：' + protection['split_basis'])
     if direction == '平' and split_ok is False:
         gap = '、'.join(protection.get('split_missing') or []) or '分流项'
         lines.append(' 缺件：' + gap)
-        # 这一行是给读者的判读提示：方向与比分池是两个决定，不要混为一谈。
+        # 把「方向成立不依赖分流」这件事写成**本场读数**，不印固定判读模板。
+        prot = values.get('S_draw_prot')
+        win = values.get('S_win')
+        loss = values.get('S_loss')
+        best = max(win, loss) if win is not None and loss is not None else None
         lines.append(
-            ' 判读：方向=平来自平局保护项（C_draw/W_balance/S_draw,prot），'
-            '不依赖 λ；分流只是「定平后选高平还是低平」，缺它不影响方向成立。'
+            f' 方向与分流：方向=平由平局保护项定（受保护得分 {_fmt(prot)}'
+            f' 对 竞争方向最高 {_fmt(best)}），不依赖 λ；'
+            f'分流项缺「{gap}」，只影响比分池、不影响方向成立。'
         )
     return lines
 
 
 def _cell(value: float | None, missing: bool) -> str:
-    """一位量：有值就 `round(...,4)` 原样输出，缺就写「未定」。"""
+    """表内一个量：有值按报告面口径 2 位输出，缺就写「未定」、绝不写 0.00。"""
     if missing or value is None:
         return '未定'
-    return '未定' if not _is_finite(value) else f'{round(value, 4):.4f}'
+    return '未定' if not _is_finite(value) else f'{value:.2f}'
 
 
 def _is_finite(value: Any) -> bool:
@@ -675,15 +748,15 @@ def _overtake_verdict(direction: str, prot: float | None,
     """保护得分是否反超竞争方向——结论只陈述数值关系，不改方向。
 
     `direction` 已经是判别模块定的方向；这一行是**读者核对用**，写清
-    「平局保护得分 vs 胜/负得分」的相对关系，以及方向是不是平。
+    「平局受保护得分 vs 胜/负得分」的相对关系，以及方向是不是平。
     """
     if prot is None or win is None or loss is None:
-        return '未定（缺 S_draw,prot / S_win / S_loss）'
+        return '未定（缺 平局受保护得分 / 胜向得分 / 负向得分）'
     best = max(win, loss)
     who = '胜' if win >= loss else '负'
     relation = '高于' if prot > best else ('等于' if prot == best else '低于')
     return (
-        f'S_draw,prot={prot:.4f} {relation} 竞争方向最高分（{who}={best:.4f}）'
+        f'平局受保护得分={prot:.2f} {relation} 竞争方向最高分（{who}={best:.2f}）'
         f'｜本场方向={direction or "未定"}'
     )
 
@@ -692,39 +765,43 @@ def _overtake_verdict(direction: str, prot: float | None,
 # 第 3 件：规则一
 # --------------------------------------------------------------------------- #
 def _structure_label(profile: Any, deviation: float | None) -> str:
-    """规则一的结构标签：**直接读 v3 的 `direction_profile`**，不另判一遍。
+    """规则一的结构标签：**直接读判别模块的 `direction_profile`**，不另判一遍。
 
-    v3 的 `_build_direction_profile` 对胜/负分支把「偏离度低于/高于三向均值」写进
-    `direction_profile`，平分支走的是另一条支路（少比分专项，不参与偏离度分档）。
+    判别模块的 `_build_direction_profile` 对胜/负分支把「偏离度低于/高于三向均值」
+    写进 `direction_profile`，平分支走的是另一条支路（少比分专项，不参与偏离度分档）。
     所以这里按方向分开映射：
 
         胜/负 · 低于均值 → 偏离小、结构稳
         胜/负 · 高于均值 → 折让/偏离大、结构分化
         胜/负 · 居中     → 偏离居中、结构中性
-        平               → 平局少比分专项（v3 平向独立分支，不做偏离度分档）
+        平               → 平局少比分专项（平向独立分支，不做偏离度分档）
 
-    阈值与比较对象都在 v3 里，渲染层再算一遍就是第二套判别逻辑——两边一旦分叉，
+    阈值与比较对象都在判别模块里，渲染层再算一遍就是第二套判别逻辑——两边一旦分叉，
     同一场比赛的「结构稳/分化」会有两个答案。
     """
     if deviation is None:
         return '未定（该方向无有价项）'
     text = str(profile or '')
     if '平局少比分专项' in text:
-        return '平局少比分专项（v3 平向独立分支，不做偏离度分档）'
+        return '平局少比分专项（平向独立分支，不做偏离度分档）'
     if '偏离度低于均值' in text:
         return '偏离小、结构稳'
     if '偏离度高于均值' in text:
         return '折让/偏离大、结构分化'
     if '偏离度居中' in text:
         return '偏离居中、结构中性'
-    return '未定（v3 未给出该方向的结构标签）'
+    return '未定（判别模块未给出该方向的结构标签）'
 
 
 def _rule_one_lines(comparison: dict[str, Any], metrics: dict[str, dict[str, float]],
                     assessments: dict[str, Any] | None = None) -> list[str]:
-    """每方向「市短项数 + 市热项数 = 同向数量和」+ 均差 + 偏离度 + abs_diff。
+    """每方向「市短项数 + 市热项数 = 同向数量和」+ 均差 + 偏离度 + 结构判定。
 
     数字全部来自本场 `split_hot_short` 与本场指标，**不读静态 9/4/9**。
+
+    「偏离度」与「绝对偏离度」在本段是**同一个数**（`deviation` 就是 |Δ| 均值），
+    旧表把它印成两列，同一信息在一张表里出现两次。这里只留一列，口径写在表外
+    一行（用户 2026-12-11 的简洁要求；不删任何数字）。单位进表头，格子只放数。
     """
     deviations = [
         float(metrics[d]['deviation']) for d in DIRECTIONS if d in metrics
@@ -739,18 +816,19 @@ def _rule_one_lines(comparison: dict[str, Any], metrics: dict[str, dict[str, flo
         dev = _finite((metrics.get(direction) or {}).get('deviation'))
         rows.append([
             direction, str(short_n), str(hot_n), f'{short_n}+{hot_n}={short_n + hot_n}',
-            _fmt_signed(signed), _fmt(dev), _fmt(dev),
+            _fmt_signed(signed), _fmt(dev),
             _structure_label((assessments or {}).get(direction, {}).get('direction_profile'), dev),
         ])
     lines = _grid(
-        ['方向', '市短项数', '市热项数', '同向数量和', '均差', '偏离度', 'abs_diff', '结构判定'],
+        ['方向', '市短项数', '市热项数', '同向数量和', '均差', '偏离度', '结构判定'],
         rows,
-        ['center', 'right', 'right', 'center', 'right', 'right', 'right', 'left'],
+        ['center', 'right', 'right', 'center', 'right', 'right', 'left'],
     )
-    tail = '' if avg_deviation is None else f'｜三向偏离度均值 {avg_deviation:.4f}'
+    tail = '' if avg_deviation is None else f'｜三向偏离度均值 {avg_deviation:.2f}'
     lines.append(
         ' 规则一：均差=该方向有价项 Δ 均值（Δ=市均−竞彩，负为折让）'
-        '｜偏离度=abs_diff=|Δ| 均值｜结构判定读 v3 的 direction_profile（与三向均值比）'
+        '｜偏离度=绝对偏离度（|Δ| 均值）'
+        '｜结构判定读判别模块的方向画像（与该方向三向均值比）'
         + tail
     )
     return lines
@@ -774,7 +852,7 @@ def _rule_two_lines(comparison: dict[str, Any], res: Any) -> list[str]:
     return [
         ' 规则二：' + '、'.join(terms),
         ' 同向之和：' + '、'.join(totals),
-        f' 联合规则一后定方向：{chosen}｜{reason or "v3 未给出理由"}',
+        f' 联合规则一后定方向：{chosen}｜{reason or "判别模块未给出理由"}',
     ]
 
 
@@ -784,7 +862,7 @@ def _rule_two_lines(comparison: dict[str, Any], res: Any) -> list[str]:
 def _reverse_lines(res: Any) -> list[str]:
     matrix = str(getattr(res, 'likely_matrix', '') or '未定')
     reason = str(getattr(res, 'matrix_reason', '') or '')
-    return [f' 反推矩阵：倾向 {matrix} 比分｜{reason or "v3 未给出理由"}']
+    return [f' 反推矩阵：倾向 {matrix} 比分｜{reason or "判别模块未给出理由"}']
 
 
 # --------------------------------------------------------------------------- #
@@ -809,7 +887,7 @@ def _land_score(direction: str, matrix: str, facts: dict[str, Any],
     if direction == '平':
         scores = [s for s in pool if s]
         if not scores:
-            return {'scores': [], 'basis': '平局分组为空（v3 draw_sub_pool 未给出比分）'}
+            return {'scores': [], 'basis': '平局分组为空（判别模块未给出平局比分池）'}
         return {'scores': scores, 'basis': '平局按整组并列给出，不缩成单点'}
 
     groups = facts['short_by_dir'] if matrix == '市短' else facts['hot_by_dir']
@@ -858,11 +936,11 @@ def _final_lines(res: Any, facts: dict[str, Any], landed: dict[str, Any],
     missing_n = len(facts['parts']['missing'])
 
     if actual:
-        column_hit = '1/1 = 1.0000' if actual in hot_set else '0/1 = 0.0000'
+        column_hit = '1/1 = 1.00' if actual in hot_set else '0/1 = 0.00'
         if actual in scores:
-            exact, exact_basis = '1/1 = 1.0000', '实际比分即本场归属比分'
+            exact, exact_basis = '1/1 = 1.00', '实际比分即本场归属比分'
         else:
-            exact, exact_basis = '0/1 = 0.0000', '实际比分不是本场归属比分'
+            exact, exact_basis = '0/1 = 0.00', '实际比分不是本场归属比分'
         if direction == '平':
             exact_basis += '（平局按整组口径）'
     else:
@@ -877,7 +955,7 @@ def _final_lines(res: Any, facts: dict[str, Any], landed: dict[str, Any],
         # 方向理由已经在「联合规则一后定方向」那一行给过全文（同一信息只出现一次），
         # 这里只留结论本身——长句塞进表格会把整张表撑宽。
         ['方向判定', direction, '见上「联合规则一后定方向」'],
-        ['矩阵覆盖率', f'{covered}/{TOTAL_DIRECTORY_SCORES} = {coverage:.4f}',
+        ['矩阵覆盖率', f'{covered}/{TOTAL_DIRECTORY_SCORES} = {coverage:.2f}',
          '市短{}/市热{}/同价{}/缺赔{}'.format(
              len(short_set), len(hot_set), len(facts['parts']['edge']), missing_n)],
         ['全列命中率', column_hit, '实际比分是否落在本场市热全列'],
@@ -906,10 +984,10 @@ def _undetermined_lines(facts: dict[str, Any], actual: str,
     lines = _count_tier_lines(facts)
     lines.extend(_draw_lines(facts, _draw_protection(empty), actual, '未定'))
     lines.extend(_grid(
-        ['方向', '市短项数', '市热项数', '同向数量和', '均差', '偏离度', 'abs_diff', '结构判定'],
-        [[d, '未定', '未定', '未定', '未定', '未定', '未定', '未定（缺本场指标）']
+        ['方向', '市短项数', '市热项数', '同向数量和', '均差', '偏离度', '结构判定'],
+        [[d, '未定', '未定', '未定', '未定', '未定', '未定（缺本场指标）']
          for d in DIRECTIONS],
-        ['center', 'right', 'right', 'center', 'right', 'right', 'right', 'left'],
+        ['center', 'right', 'right', 'center', 'right', 'right', 'left'],
     ))
     lines.append(' 规则二：未定（缺本场分组或本场指标，不回落静态计数）')
     lines.append(' 同向之和：未定、未定、未定')
