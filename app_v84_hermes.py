@@ -3789,34 +3789,56 @@ class ScoreOddsAnalyzer:
                 return [None] * n
             return [(v - median) / (1.4826 * mad) for v in values]
 
-        # ln 市均去水隐含概率：先按本场全部有价行把 1/市均 归一成概率，再取对数。
-        markets = [float(r['market_avg']) for r in records]
-        inverse_total = sum(1.0 / m for m in markets if m > 0) or 1.0
-        log_probs = [
-            math.log((1.0 / m) / inverse_total) if m > 0 else None for m in markets
-        ]
-        # z_d 的输入用比值折价率 `d = (市均−竞彩)/市均`（用户给定的定义）。
+        # ── z_p：ln 市均去水隐含概率 ──
         #
-        # ⚠️ 已知的数学边界（必须让裁决者看到）：`d` 在市场整体 ×k 时是仿射变换
-        # `d' = a + b·d`，而中位数/MAD 标准化对仿射变换**严格不变**（实测 z 的
-        # 最大差 1.8e-15）。所以「市均 ×1.10 后首选必须改变」(A4/A5) 在
-        # `z_d = z(折价率)` 这个结构下**恒为 0%**，不是实现问题。
-        # 改用原始赔率差 `Δ = 市均 − 竞彩` 又会退回到「长尾高赔优先」
-        # （实测 A2 单值 81.25%、A3 98.75%）——两条路都撞墙，需要裁决。
-        discounts = [float(r['discount_rate']) for r in records]
-        z_p = _robust_z([v for v in log_probs if v is not None])
-        z_d = _robust_z(discounts)
+        # 先按本场全部有价行把 1/市均 归一成概率，再取对数。任一侧非有限
+        # （夹具与实盘都出现过 NaN / inf / 1e400）时该行记 `None`。
+        markets = [float(r['market_avg']) for r in records]
+        _usable_inverse = [
+            (index, 1.0 / m) for index, m in enumerate(markets)
+            if math.isfinite(m) and m > 0
+            and math.isfinite(1.0 / m) and 1.0 / m > 0
+        ]
+        inverse_total = sum(value for _i, value in _usable_inverse) or 1.0
+        log_probs: list[float | None] = [None] * len(markets)
+        for index, value in _usable_inverse:
+            log_probs[index] = math.log(value / inverse_total)
+
+        # ── z_d：比值折价率 `d = (市均 − 竞彩) / 市均`（用户给定的定义） ──
+        #
+        # 任一侧非有限时该行记 `None`：**一个 NaN 会让中位数与 MAD 全变 NaN**，
+        # 整列 z_d 就此失效（实测某场 z_d 全空，排序退化成只看 z_p）。所以先剔
+        # 掉缺失行、算完 z 再按原下标填回，位置一一对应。
+        rates: list[float | None] = []
+        for r in records:
+            m = float(r['market_avg'])
+            j = float(r['lottery_odds'])
+            if not (math.isfinite(m) and math.isfinite(j)) or m <= 0:
+                rates.append(None)
+                continue
+            value = (m - j) / m
+            rates.append(value if math.isfinite(value) else None)
+
+        def _z_with_gaps(values: list[float | None]) -> list[float | None]:
+            """对带缺失的列做稳健 z：只对有限项标准化，再按下标填回。"""
+            pairs = [(i, v) for i, v in enumerate(values) if v is not None]
+            z_finite = _robust_z([v for _i, v in pairs])
+            out: list[float | None] = [None] * len(values)
+            for (i, _v), z in zip(pairs, z_finite):
+                out[i] = None if z is None else round(z, 6)
+            return out
+
+        z_p = _z_with_gaps(log_probs)
+        z_d = _z_with_gaps(rates)
         combined: list[float] = []
         for index in range(len(records)):
             parts = [
-                value for value in (z_p[index] if index < len(z_p) else None,
-                                    z_d[index] if index < len(z_d) else None)
-                if value is not None
+                value for value in (z_p[index], z_d[index]) if value is not None
             ]
-            combined.append(sum(parts) if parts else float('-inf'))
-        out['z_price'] = [None if v is None else round(v, 6) for v in z_p]
-        out['z_discount'] = [None if v is None else round(v, 6) for v in z_d]
-        out['combined'] = [None if v == float('-inf') else round(v, 6) for v in combined]
+            combined.append(round(sum(parts), 6) if parts else float('-inf'))
+        out['z_price'] = z_p
+        out['z_discount'] = z_d
+        out['combined'] = [None if v == float('-inf') else v for v in combined]
 
         # 并列：`combined` 完全相同的行构成一组，标进 `rank_tie` 并作为
         # `tie_groups` 交出去。**不打破并列**——不做「挑一个推荐」，
