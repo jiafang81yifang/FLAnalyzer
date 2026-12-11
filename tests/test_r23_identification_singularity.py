@@ -342,28 +342,33 @@ def test_A1_three_matches_trace_back_to_statistics() -> None:
             assert out['missing'], f"{case['id']} 首选为空却没有点名缺什么"
 
 
-def test_A2_undetermined_direction_still_carries_a_traceable_pick() -> None:
-    """方向定不出来时，首选仍必须可反查、且**标明它是折价读数而不是归因结论**。
+def test_A2_undetermined_direction_returns_no_direction() -> None:
+    """入参全缺时**不许**返回任何具体方向，必须空方向 + 逐条点名。
 
-    背景（用户 2026-12-11 的 E1 判据）：真实路径上出现空首选，会被判成回归。
-    所以方向不可判定时，首选取**本场折价最深**的那一项，方向按该比分反推，
-    `direction_source` 带 `degraded`，`missing` 点名原因 —— 三步都必须在场，
-    否则读者分不清「没有方向」与「有方向但不在折价最深那一项上」。
+    这条钉的是一个具体的历史缺陷：`arbitrate_match_prediction` 曾经有一条降级
+    路径「取本场折价最深的那一项，再拿它反推方向」。折价率 `(M−J)/M` 随赔率
+    单调增大，所以那条路径必然偏向长尾高赔比分、方向必然偏向某一侧；实测把
+    1000 场门禁的 A3 最大方向占比从 67% 推到 98.7%。
 
-    变异（`A2`）：把 `missing` 恒置空列表，或去掉 `degraded` 标记 —— 本守卫红。
+    正确行为：`main_direction is None`、`primary_score is None`，
+    `missing` 逐条点名缺什么，`draw_gate.allow_draw_override is None`。
+
+    变异（`A2`）：把降级路径（取折价最深比分 + 反推方向）加回去 —— 本守卫红。
     """
     items = [sa.ScorelineOdds('1-1', 6.0, 5.5), sa.ScorelineOdds('2-2', 14.0, 13.0),
-             sa.ScorelineOdds('0-0', 8.0, 7.6)]
+             sa.ScorelineOdds('0-0', 8.0, 7.6), sa.ScorelineOdds('4-2', 60.0, 20.0)]
     out = sa.arbitrate_match_prediction(
         items, s_draw_prot=None, s_win=None, s_loss=None,
         model_top_direction=None, ou_line=None)
-    assert out['primary_score'] == '1-1'      # 本场折价最深（8.33%）
-    assert out['main_direction'] == '平'      # 按该比分反推
-    assert sa.DIRECTION_SOURCE_DEGRADED_MARK in str(out['direction_source'])
-    assert out['missing']
-    assert any('不可判定' in m for m in out['missing'])
+    assert out['main_direction'] in (None, ''), out['main_direction']
+    assert out['primary_score'] is None, out['primary_score']
+    assert out['secondary_score'] is None
+    assert out['missing'], '缺项必须逐条点名'
+    assert any('不可判定' in m or '未定' in m for m in out['missing'])
     assert out['draw_gate']['allow_draw_override'] is None
     assert out['ou_call'] == '待定'
+    # 哪怕场里有极端高赔比分（4-2 @60），也不许拿它反推方向
+    assert 'degraded' not in str(out['direction_source'])
 
 
 def test_A3_no_priced_score_at_all_gives_no_primary() -> None:

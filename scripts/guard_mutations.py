@@ -150,6 +150,22 @@ MUTATIONS: list[tuple[str, str, str, str, str]] = [
         '    core_defense_floor: float | None = 0.05',
         'test_gate_signature_exposes_no_literal_defaults',
     ),
+    (
+        'A2 把「取折价最深比分反推方向」的降级路径加回去',
+        'scoreline_arbitration.py',
+        '    elif missing:\n'
+        '        # 方向未定：候选保持空，`primary_score` 为 None。\n'
+        '        missing.append("方向未定，首选与次选不可判定（不按任何比分反推方向）")',
+        '    elif missing:\n'
+        '        deepest = sorted([x for x in valid_all if x.discount_rate > 0],\n'
+        '                        key=lambda x: x.discount_rate, reverse=True)\n'
+        '        if deepest:\n'
+        '            candidate_scores = deepest\n'
+        '            derived = _side_of(deepest[0].score)\n'
+        '            main_direction = derived if derived in DIRECTIONS else None\n'
+        '            direction_source = "本场折价最深比分反推方向·degraded"',
+        'test_A2_undetermined_direction_returns_no_direction',
+    ),
     # ---- 体检线清单（固化点清除）----
     (
         'F1 候选池写死排除清单',
