@@ -3054,7 +3054,7 @@ DEFECTS: tuple[Defect, ...] = (
              ''),)),
     Defect('pin', '把 $PinCommit 从不可变 SHA 改成分支名',
            (('install_blade_quant.ps1',
-             "$PinCommit = 'b32bcf48c513cbcac5c4ec9c8db82370e9dc1ffc'",
+             "$PinCommit = '9c2ddd4d7e4ce22c23b596b89b97985bc4607bac'",
              "$PinCommit = 'master'"),)),
     Defect('hint', '用法提示里的分支名改成 cursor/* 分支',
            (('install_blade_quant.ps1',
