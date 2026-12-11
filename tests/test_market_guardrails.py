@@ -1,7 +1,16 @@
 """market_guardrails 的四道护栏 + 两阶段清算测试。
 
-期望值全部是手写常量，不用被测代码算期望。
-C1–C10 每条至少一条测试，测试名以契约编号开头，方便逐个对照。
+## 这一份为什么被重写
+
+原文件的期望值大多是**与场次无关的固定刻度**（`ΔW < 5.0pp`、`4 席`、`2.0 倍`、
+`1.35`、`+0.50`、`−0.50`、`+20.0`、`2.50`、`0.60`）以及两份写死的比分清单。
+用户 2026-12-11 裁决这类一律清除，所以判据本身换了形态：能用本场分布标定的
+改成**分位/次序**，本场没有分布可标的（`tier_diff`、单个权重对）改成
+**显式参数或不可判定**。
+
+测试因此也换了形态：不再钉「某常量等于几」，而是钉
+**「同一组输入下，结论由本场哪一个统计量决定」**，并用
+「把本场分布整体缩放/平移后结论不变」与「换一组分布结论相反」两种方向反证。
 """
 from __future__ import annotations
 
@@ -40,55 +49,88 @@ def _heat(scores: list[str]) -> list[dict]:
 
 
 # --------------------------------------------------------------------------- #
-# C1 护栏 4：ΔW 的 5.0 是百分点，引擎权重是 0–1
+# C1 护栏 4：首/次相对差是本场读数，门槛必须显式给
 # --------------------------------------------------------------------------- #
-def test_c1_decay_fires_at_4_9_percentage_points() -> None:
-    """手写权重 0.30 / 0.251 → ΔW = 0.049（4.9pp）< 5.0pp → 降级到 0.60。"""
+def test_c1_relative_gap_is_dimensionless() -> None:
+    """同一对权重的相对差与尺度无关：(0.30, 0.251) 与 (0.90, 0.753) 相对差相同。
+
+    历史实现比的是「百分点差 5.0」，那在两种尺度上含义完全不同。现在报的是
+    `ΔW / max(W1, W2)`，无量纲。
+
+    Revert tested：把 `relative_gap` 改回 `raw * 100` → 两条断言都红。
+    """
+    small = g.guardrail_4_confidence_decay(0.30, 0.251, gap_threshold=0.2)
+    large = g.guardrail_4_confidence_decay(0.90, 0.753, gap_threshold=0.2)
+
+    # 实现把相对差 round(...,6) 后回显，所以容差取 1e-6。
+    assert small['relative_gap'] == pytest.approx(0.049 / 0.30, abs=1e-6)
+    assert large['relative_gap'] == pytest.approx(small['relative_gap'], abs=1e-6)
+
+
+def test_c1_threshold_must_be_given_explicitly() -> None:
+    """不给 gap_threshold → `undecidable` + 点名，**不回落 5pp 也不回落比例**。
+
+    这一场只有一个权重对，本场没有分布可标定「多小才算分不开」。
+
+    Revert tested：把缺门槛分支改成 `limit = 0.05` → 第一条断言红。
+    """
     out = g.guardrail_4_confidence_decay(0.30, 0.251)
 
-    assert out['status'] == 'ok'
-    assert out['delta_w_raw'] == pytest.approx(0.049, abs=1e-9)
-    assert out['delta_w_pp'] == pytest.approx(4.9, abs=1e-9)
-    assert out['threshold_pp'] == 5.0
-    assert out['triggered'] is True
-    assert out['system_confidence'] == 0.60
-
-
-def test_c1_does_not_fire_at_5_1_percentage_points() -> None:
-    """手写权重 0.30 / 0.249 → ΔW = 0.051（5.1pp）>= 5.0pp → 不降级。"""
-    out = g.guardrail_4_confidence_decay(0.30, 0.249)
-
-    assert out['delta_w_raw'] == pytest.approx(0.051, abs=1e-9)
-    assert out['delta_w_pp'] == pytest.approx(5.1, abs=1e-9)
+    assert out['status'] == g.STATUS_UNDECIDABLE, out
+    assert out['relative_gap'] == pytest.approx(0.049 / 0.30, abs=1e-6), out
     assert out['triggered'] is False
-    assert out['system_confidence'] is None
+    assert [e['field'] for e in out['missing']] == ['gap_threshold']
 
 
-def test_c1_engine_scale_delta_w_is_never_compared_to_5_directly() -> None:
-    """真实引擎尺度的 ΔW（0.109806）不得触发降级 —— 它换算后是 10.98pp。
+def test_c1_verdict_flips_with_the_threshold() -> None:
+    """同一对权重，门槛 0.2 判「分不开」、门槛 0.1 判「分得开」。
 
-    这条是 C1 的原始反例：规格的 ``ΔW < 5.0`` 若直接比 0–1 尺度，0.109806 < 5.0
-    恒真，每一场都会被钉到 0.60。用引擎实测值当输入，确认现在不降级。
+    这证明门槛真的在承重，而且它现在由调用方按本场给。
     """
-    out = g.guardrail_4_confidence_decay(0.377404, 0.267598)
+    wide = g.guardrail_4_confidence_decay(0.30, 0.251, gap_threshold=0.2)
+    tight = g.guardrail_4_confidence_decay(0.30, 0.251, gap_threshold=0.1)
 
-    assert out['delta_w_raw'] == pytest.approx(0.109806, abs=1e-9)
-    assert out['delta_w_pp'] == pytest.approx(10.9806, abs=1e-6)
-    assert out['triggered'] is False
+    assert wide['triggered'] is True and tight['triggered'] is False
+    assert wide['decay_ratio'] is not None and tight['decay_ratio'] is None
 
 
-def test_c1_multi_signal_conflict_alone_decays() -> None:
-    """ΔW 足够大但多向冲突 → 仍然降级（规范的两个条件是「或」）。"""
-    out = g.guardrail_4_confidence_decay(0.90, 0.10, multi_signal_conflict=True)
+def test_c1_never_returns_a_constant_confidence() -> None:
+    """降级只报「折扣比」，不报固定置信度（0.60 那种结论值已删除）。
 
-    assert out['delta_w_pp'] == pytest.approx(80.0, abs=1e-9)
+    Revert tested：把 `system_confidence` 写回 0.60 → 第一条断言红。
+    """
+    out = g.guardrail_4_confidence_decay(0.30, 0.251, gap_threshold=0.2)
+
+    assert out['system_confidence'] is None, out
+    assert out['decay_required'] is True
+    assert 0.0 <= out['decay_ratio'] <= 1.0, out
+
+
+def test_c1_boolean_conflict_hint_is_rejected_as_invalid() -> None:
+    """`multi_signal_conflict=True` 是布尔 hint，必须判非法而不是当判据。
+
+    Revert tested：把 `isinstance(..., bool)` 分支去掉 → 本条红。
+    """
+    out = g.guardrail_4_confidence_decay(0.90, 0.10, multi_signal_conflict=True,
+                                         gap_threshold=0.2)
+
+    assert out['status'] == 'invalid', out
+    assert [e['field'] for e in out['invalid']] == ['multi_signal_conflict']
+
+
+def test_c1_conflict_intensity_alone_decays() -> None:
+    """权重差足够大但冲突强度（连续量）超门槛 → 仍然降级。"""
+    out = g.guardrail_4_confidence_decay(0.90, 0.10, multi_signal_conflict=0.5,
+                                         gap_threshold=0.2)
+
+    assert out['relative_gap'] == pytest.approx(0.888889, abs=1e-6)
     assert out['triggered'] is True
-    assert out['system_confidence'] == 0.60
+    assert out['system_confidence'] is None
 
 
 def test_c1_missing_weight_is_reported_not_defaulted() -> None:
     """权重缺失 → 报缺，不给 0，也不降级。"""
-    out = g.guardrail_4_confidence_decay(None, 0.25)
+    out = g.guardrail_4_confidence_decay(None, 0.25, gap_threshold=0.2)
 
     assert out['status'] == 'skipped'
     assert out['system_confidence'] is None
@@ -98,43 +140,104 @@ def test_c1_missing_weight_is_reported_not_defaulted() -> None:
 # --------------------------------------------------------------------------- #
 # C2 护栏 3：席位 = 市热组里该方向的比分个数（判据 split_hot_short）
 # --------------------------------------------------------------------------- #
-def test_c2_trap_fires_on_four_seats_and_positive_delta() -> None:
-    """主胜占 4 席且 1-0 的 Δ=+0.60 > +0.50 → 该比分权重 ×0.20 且失去首选资格。"""
+def test_c2_seat_share_beats_equal_split_and_delta_above_own_quantile() -> None:
+    """席位超过等分份额（1/3）且 Δ 高于本场市热组上四分位 → 命中。
+
+    历史判据是「>= 4 席」+「Δ > +0.50」两个固定刻度。现在：
+    * 席位：某方向席位份额 > 1/3（三向等分）；
+    * Δ：严格高于本场市热组全部有价 Δ 的上四分位。
+
+    Revert tested：把席位门槛改回固定 4、Δ 门槛改回 0.50 → 本夹具仍命中，
+    但 `test_c2_small_pool_four_seats_is_not_enough` 会红（4 席在 15 项里只占
+    26.7%，等分份额下不构成集中）。
+    """
     hot = ['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2']
-    out = g.guardrail_3_inducing_trap(hot, {'1-0': 0.60, '2-0': 0.10})
+    deltas = {'1-0': 0.60, '2-0': 0.10, '2-1': 0.05, '3-0': 0.02,
+              '1-1': 0.01, '0-1': 0.00, '0-0': -0.01, '0-2': -0.02}
+    out = g.guardrail_3_inducing_trap(hot, deltas)
 
     assert out['seats'] == {'H': 4, 'D': 2, 'A': 2}
+    assert out['seat_share_threshold'] == pytest.approx(1 / 3, abs=1e-6)  # round(...,6)
+    assert out['seat_shares']['H'] == pytest.approx(0.5, abs=1e-9)
     assert out['hot_directions'] == ['H']
     assert out['triggered'] is True
     assert out['flag'] == 'INDUCING_TRAP'
-    assert out['trap_scores'] == ['1-0']
-    assert out['weight_multipliers'] == {'1-0': 0.20}
-    assert out['first_pick_eligible'] == {'1-0': False}
+    # 上四分位门槛 0.0625：0.60 与 0.10 都在门槛之上，两项都进命中集。
+    assert out['trap_scores'] == ['1-0', '2-0'], out['trap_scores']
+    assert out['first_pick_eligible'] == {'1-0': False, '2-0': False}
+    # 乘子由本场 Δ 离散度折算，不再是固定 0.20——只要求是本场函数值。
+    assert 0.0 < out['weight_multipliers']['1-0'] < 1.0
     assert out['seat_source'] == 'split_hot_short.hot'
 
 
-def test_c2_three_seats_is_below_threshold() -> None:
-    """3 席 < 4 席 → 不触发（阈值不得被悄悄放宽）。"""
-    hot = ['1-0', '2-0', '2-1', '1-1', '0-0', '0-1', '0-2', '2-2']
-    out = g.guardrail_3_inducing_trap(hot, {'1-0': 0.90})
+def test_c2_trap_threshold_moves_with_this_matches_delta_distribution() -> None:
+    """同一组席位，**换一个本场 Δ 分布**（让另一个比分折得更深）→ 命中项随之改变。
+
+    注意不能只做整体平移：分位门槛会一起平移，结论不变。要证明门槛真的吃
+    分布，必须换**次序**。
+
+    Revert tested：把 Δ 门槛换回固定 0.50 → 两组的命中项都只剩 1-0，第二条断言红。
+    """
+    hot = ['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2']
+    base = {'1-0': 0.60, '2-0': 0.10, '2-1': 0.05, '3-0': 0.02,
+            '1-1': 0.01, '0-1': 0.00, '0-0': -0.01, '0-2': -0.02}
+    # 换次序：把 3-0 顶到最高，1-0 降到中游。
+    flipped = dict(base, **{'3-0': 0.95, '2-1': 0.70, '1-0': 0.03})
+
+    a = g.guardrail_3_inducing_trap(hot, base)
+    b = g.guardrail_3_inducing_trap(hot, flipped)
+    assert a['trap_scores'] == ['1-0', '2-0'], a['trap_scores']
+    assert b['trap_scores'] == ['2-1', '3-0'], b['trap_scores']
+    assert a['trap_scores'] != b['trap_scores']
+
+
+def test_c2_small_pool_four_seats_is_not_enough() -> None:
+    """4 席在 15 项里只占 26.7% < 1/3 → 不构成集中（固定 4 席会误判）。
+
+    Revert tested：席位门槛改回「>= 4」→ 本条红。
+    """
+    hot = (['1-0', '2-0', '2-1', '3-0']
+           + ['1-1', '0-0', '0-1', '0-2', '2-2', '3-3',
+              '1-2', '1-3', '2-3', '0-3', '0-4'])
+    out = g.guardrail_3_inducing_trap(hot, {'1-0': 9.0})
+
+    assert out['seats']['H'] == 4
+    assert out['seat_shares']['H'] < 1 / 3
+    assert 'H' not in out['hot_directions'], out['hot_directions']
+    assert out['triggered'] is False
+
+
+def test_c2_three_seats_out_of_five_is_enough() -> None:
+    """3 席在 5 项里占 60% > 1/3 → 构成集中（固定 4 席会漏判）。"""
+    hot = ['1-0', '2-0', '2-1', '0-1', '0-0']
+    deltas = {'1-0': 0.90, '2-0': 0.10, '2-1': 0.05, '0-1': 0.01, '0-0': 0.00}
+    out = g.guardrail_3_inducing_trap(hot, deltas)
 
     assert out['seats']['H'] == 3
+    assert out['seat_shares']['H'] == pytest.approx(0.6, abs=1e-9)
+    assert out['hot_directions'] == ['H']
+    assert out['triggered'] is True
+
+
+def test_c2_undecidable_when_hot_delta_distribution_is_too_small() -> None:
+    """市热组有价 Δ 少于 3 项 → Δ 门槛不可标定，不回落任何刻度。
+
+    Revert tested：缺样本分支改成用 0.50 判 → 第一条断言红。
+    """
+    hot = ['1-0', '2-0', '2-1', '3-0', '0-1']
+    out = g.guardrail_3_inducing_trap(hot, {'1-0': 0.90})
+
+    assert out['status'] == g.STATUS_UNDECIDABLE, out
     assert out['triggered'] is False
-    assert out['trap_scores'] == []
-
-
-def test_c2_delta_exactly_at_threshold_does_not_fire() -> None:
-    """Δ = +0.50 是「> +0.50」的边界，不得命中。"""
-    hot = ['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2']
-    out = g.guardrail_3_inducing_trap(hot, {'1-0': 0.50})
-
-    assert out['triggered'] is False
+    assert out['delta_threshold'] is None
+    assert out['missing']
 
 
 def test_c2_seats_count_scores_not_ranks_or_odds() -> None:
     """席位只数同向比分个数：赔率高低不影响，聚合比分也不额外加权。"""
     hot = ['1-0', '2-0', '2-1', '3-0', '胜其它', '0-1', '0-0', '0-2']
-    out = g.guardrail_3_inducing_trap(hot, {'1-0': 0.90})
+    deltas = {'1-0': 0.90, '2-0': 0.2, '2-1': 0.1, '3-0': 0.05, '0-1': 0.0, '0-0': -0.1}
+    out = g.guardrail_3_inducing_trap(hot, deltas)
 
     assert out['seats'] == {'H': 5, 'D': 1, 'A': 2}
     assert out['hot_directions'] == ['H']
@@ -160,7 +263,7 @@ def test_c2_rows_without_score_are_missing_not_zero_seats() -> None:
 
 
 def test_c2_hot_seats_without_score_deltas_is_missing() -> None:
-    """有 4 席但没给逐比分 Δ → 报缺，不猜成 0 再判「不触发」。"""
+    """有席位但没给逐比分 Δ → 报缺，不猜成 0 再判「不触发」。"""
     hot = ['1-0', '2-0', '2-1', '3-0', '1-1', '0-1', '0-0', '0-2']
     out = g.guardrail_3_inducing_trap(hot, None)
 
