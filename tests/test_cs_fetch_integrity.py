@@ -355,6 +355,44 @@ def test_relay_can_be_switched_off_with_the_env_var(
     assert '代读未尝试' in str(out.get('reason_detail') or ''), out.get('reason_detail')
 
 
+def test_multiple_relay_templates_are_tried_in_order(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """`OKOOO_CS_RELAY` 可配多条（逗号分隔）：第一条被封时按序换下一条。
+
+    这条路径的可用性随时段变化（2026-12-11 成功、2026-12-12 连试 8 次全失败），
+    所以必须能不改代码就换取文出口。这里模拟「第一条回 WAF 页、第二条回真页面」。
+    """
+    monkeypatch.setenv('OKOOO_CACHE_DIR', str(tmp_path))
+    monkeypatch.setenv(
+        'OKOOO_CS_RELAY',
+        'https://relay-a.example/{url}, https://relay-b.example/{url}',
+    )
+    relay_bytes = (FIXTURES / 'okooo_cs_relay_1341289_20261211.html').read_bytes()
+    seen: list[str] = []
+
+    def handler(url: str, headers: dict[str, Any]):
+        seen.append(url)
+        if url.startswith('https://relay-a.example/'):
+            return _Resp(200, _waf_page())
+        if url.startswith('https://relay-b.example/'):
+            return _Resp(200, relay_bytes)
+        if url.startswith('https://m.okooo.com/jczq/'):
+            return _Resp(200, (FIXTURES / 'okooo_jczq_list_20261126.html').read_bytes())
+        return _blocked(url, headers)
+
+    out = cs.scrape_okooo_mobile_cs_zuizhi(
+        '1341289', force_refresh=True, patience_retries=0, session=_Session(handler),
+    )
+    assert out['available'] is True, out.get('reason')
+    assert out['cs_fetch_relay_url'].startswith('https://relay-b.example/'), out.get('cs_fetch_relay_url')
+    # 两条都被请求过，且顺序是 a → b。
+    relay_calls = [u for u in seen if 'relay-' in u]
+    assert relay_calls[0].startswith('https://relay-a.example/'), relay_calls
+    assert any(u.startswith('https://relay-b.example/') for u in relay_calls), relay_calls
+    assert out['correct_score_books_n'] == 27
+
+
 def test_source_urls_cover_two_distinct_hosts_and_skip_the_dead_cgi_path() -> None:
     """直连候选：桌面 `/cs/` + 手机同路径（两个主机名），不含已死的 CGI 写法。"""
     urls = cs.cs_source_urls('1341289')

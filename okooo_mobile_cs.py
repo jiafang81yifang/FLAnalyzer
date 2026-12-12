@@ -166,14 +166,22 @@ _MOBILE_WARMUP_URL = 'https://m.okooo.com/jczq/'
 #: 代读（reader relay）兜底模板。`{url}` 是被代读的原始地址。
 #:
 #: 为什么需要它：澳客对 `/soccer/match/<id>/cs/` 这类**子页**做的是 path 级拦截
-#: （2026-12-11 现场：同出口 `m.okooo.com/jczq/` 200、`/formation/` 200、`/history/`
-#: 200、`/jingcai/` 200，而 `/cs/` 稳定 405 + 阿里云 WAF 页 + `x-cache-status: MISS`；
-#: 换 UA / Referer / cookie / HTTP 版本 / headless Chrome 全部同样 405）。也就是说
-#: 本机出口对澳客是通的，只有这条路径被拦。此时**换出口无效**，而经第三方取文服务
-#: 从它的出口去取同一 URL 是真实可行的第二条路径（实测返回完整 `table#datatable`，
-#: 27 家公司、25 项均值，与页面结构一致）。
+#: （2026-12-11 现场：同出口 `jingcai/` 200、`/formation/` 200、`/history/` 200、
+#: `/exchanges/` 200，而 `/cs/` 稳定 405 + 阿里云 WAF 页 + `x-cache-status: MISS`；
+#: 换 UA / Referer / cookie 预热 / HTTP 版本 / 完整浏览器头 / headless Chrome
+#: 全部同样 405）。也就是说本机出口对澳客是通的，只有这条路径被拦，
+#: 所以「换出口」无效，而经第三方取文服务从它的出口取同一 URL 是另一条真实路径。
 #:
-#: 可用 `OKOOO_CS_RELAY` 覆盖（留空 = 关闭代读），模板里必须有 `{url}`。
+#: **可用性实测记录（同一份代码、同一个 URL）**：
+#:   2026-12-11 20:27 UTC  `200 / 186093` 字节，含 `table#datatable`、
+#:                          27 家公司 / 25 项均值 —— 成功；
+#:   2026-12-11 23:58 UTC  `200 / 2685` 字节（WAF 页）—— 失败；
+#:   2026-12-12 12:57-12:59 UTC 连试 8 次全部 `200 / 2685`（WAF 页）—— 失败。
+#: 即代读可用性**随时段变化**，不能保证随时可抓。因此：
+#:   * 返回体必须含 `table#datatable` 才算成功（否则把 WAF 页当成功就是第二个
+#:     「把失败说成成功」，见 `_relay_fetch_cs`）；
+#:   * 支持配置多条代读模板（逗号分隔，按序尝试），运维可在某条被封时换另一条；
+#:     留空即关闭代读。
 _CS_RELAY_DEFAULT = 'https://r.jina.ai/{url}'
 #: 代读服务靠这个头回**原始 HTML**；不带它回的是它自己的 Markdown 摘要，
 #: 里面没有 `table#datatable`，解析不出来。
@@ -636,11 +644,20 @@ def cs_source_urls(match_id: Any) -> list[str]:
     ]
 
 
-def _cs_relay_template() -> str:
-    """代读模板：`OKOOO_CS_RELAY` 覆盖，留空/不含 `{url}` 即视为关闭。"""
+def _cs_relay_templates() -> list[str]:
+    """代读模板列表：`OKOOO_CS_RELAY` 覆盖（逗号分隔，按序尝试）。
+
+    留空 = 关闭代读；不含 `{url}` 的条目视为无效条目并跳过。默认只有一条
+    （`_CS_RELAY_DEFAULT`）。配多条的意义：某一家取文服务被封时，运维可以在
+    不改代码的前提下换另一条路线——这也是「至少两条真实可用的替代抓取路径」
+    里代读这一侧的可运维性。
+    """
     raw = os.environ.get('OKOOO_CS_RELAY')
-    template = _CS_RELAY_DEFAULT if raw is None else str(raw).strip()
-    return template if '{url}' in template else ''
+    if raw is None:
+        candidates = [_CS_RELAY_DEFAULT]
+    else:
+        candidates = [part.strip() for part in str(raw).split(',')]
+    return [item for item in candidates if '{url}' in item]
 
 
 def _relay_fetch_cs(url: str, *, proxies: Any = None, session: Any = None,
@@ -655,29 +672,45 @@ def _relay_fetch_cs(url: str, *, proxies: Any = None, session: Any = None,
     校验很硬：拿回来的 HTML 必须**含 `table#datatable`** 才算成功。代读服务在源站
     也给它 405 时，会把那张 WAF 错误页原样回给我们（HTTP 200 + 小体积），
     只看状态码会把它当成抓取成功——那是第二个「把失败说成成功」。
+
+    多条模板时按序试，第一条给出可解析页面就返回；全失败时返回**最后一次**的结果，
+    但 `relay_url` 填第一次尝试的地址，`relay_attempts` 记录每一条各自的结果。
     """
-    template = _cs_relay_template()
-    if not template:
+    templates = _cs_relay_templates()
+    if not templates:
         return {
             'ok': False, 'url': url, 'status': 0, 'bytes': 0, 'title': '',
             'blocked': False, 'origin_blocked': False, 'cache_hit': False,
             'error': 'relay_disabled', 'html': '', 'encoding': '',
             'transport_error': '', 'channel': 'relay', 'relay_url': '',
-            'x_cache_status': '', 'age': '',
+            'x_cache_status': '', 'age': '', 'relay_attempts': [],
         }
-    relay_url = template.format(url=url)
-    info = _http_attempt(
-        relay_url, proxies=proxies, session=session, referer=_CS_RELAY_REFERER,
-        timeout=timeout, extra_headers=_CS_RELAY_HEADERS,
-    )
-    info['channel'] = 'relay'
-    info['relay_url'] = relay_url
-    info['relay_of'] = url
-    if info.get('ok') and 'id="datatable"' not in str(info.get('html') or '').lower():
-        # 代读服务自己也拿到拦截页：200 + WAF 正文。这不是成功。
-        info['ok'] = False
-        info['blocked'] = True
-        info['error'] = 'relay_returned_unparseable_page'
+    attempts: list[dict[str, Any]] = []
+    info: dict[str, Any] = {}
+    for template in templates:
+        relay_url = template.format(url=url)
+        info = _http_attempt(
+            relay_url, proxies=proxies, session=session, referer=_CS_RELAY_REFERER,
+            timeout=timeout, extra_headers=_CS_RELAY_HEADERS,
+        )
+        info['channel'] = 'relay'
+        info['relay_url'] = relay_url
+        info['relay_of'] = url
+        if info.get('ok') and 'id="datatable"' not in str(info.get('html') or '').lower():
+            # 代读服务自己也拿到拦截页：200 + WAF 正文。这不是成功。
+            info['ok'] = False
+            info['blocked'] = True
+            info['error'] = 'relay_returned_unparseable_page'
+        attempts.append({
+            'relay_url': relay_url,
+            'status': int(info.get('status') or 0),
+            'bytes': int(info.get('bytes') or 0),
+            'ok': bool(info.get('ok')),
+            'error': str(info.get('error') or ''),
+        })
+        info['relay_attempts'] = list(attempts)
+        if info.get('ok'):
+            return info
     return info
 
 
