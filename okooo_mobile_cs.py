@@ -1707,10 +1707,19 @@ def scrape_okooo_mobile_cs_zuizhi(match_id: Any, proxies: Any = None, session: A
         if relay_attempt and _relay_err == 'relay_disabled':
             _relay_note = '代读未尝试（OKOOO_CS_RELAY 已关闭）'
         elif relay_attempt:
-            _relay_note = (
-                '代读已尝试（成功但页面无 table#datatable）' if relay_attempt.get('status')
-                else f'代读已尝试（{_relay_err or "未取得响应"}）'
-            )
+            _relay_status = int(relay_attempt.get('status') or 0)
+            _relay_bytes = int(relay_attempt.get('bytes') or 0)
+            if _relay_err == 'relay_returned_unparseable_page':
+                # 代读服务自己也被源站拦：把 WAF 页原样回给我们（HTTP 200 + 小体积）。
+                # 措辞不能说「成功」——那不是成功，只是拿到了别人的错误页。
+                _relay_note = (
+                    f'代读已尝试（{_relay_status} 但拿到的是拦截页，{_relay_bytes} 字节，'
+                    '无 table#datatable；代读服务同样被源站拦）'
+                )
+            elif _relay_status:
+                _relay_note = f'代读已尝试（HTTP {_relay_status}，{_relay_bytes} 字节）'
+            else:
+                _relay_note = f'代读已尝试（{_relay_err or "未取得响应"}）'
         else:
             _relay_note = '代读未尝试'
         if origin_blocked:

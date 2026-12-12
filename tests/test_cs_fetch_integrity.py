@@ -330,6 +330,10 @@ def test_relay_reports_itself_bypassable_and_keeps_honest_when_it_also_fails(
     assert out.get('relay_attempted') is True
     detail = str(out.get('reason_detail') or '') + str(out.get('error') or '')
     assert '代读' in detail, detail
+    # 措辞不许把「拿到别人的拦截页」说成成功（这一条是实测踩出来的：
+    # 曾经写成「代读已尝试（成功但页面无 table#datatable）」，读起来像成了）。
+    assert '代读已尝试（成功' not in detail, detail
+    assert '拦截页' in detail, detail
 
 
 def test_relay_can_be_switched_off_with_the_env_var(
