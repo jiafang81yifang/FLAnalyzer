@@ -318,9 +318,14 @@ def test_numbers_scores_and_units_are_preserved(
     一字未改（仍是定点 2 位的有符号差值），只是列名不再带希腊字母。
     """
     body = _run_emit(monkeypatch, tmp_path, _record(), MODEL_BODY_CHINESE)
-    # 31 全表的关键数字必须还在。占比与差值现在是**定点 2 位**（全仓数值规范），
-    # 所以是 `7.59%` / `7.24%` / `-3.73`，不是 `7.6%` / `-3.7`。
-    for value in ('3.40', '7.59%', '7.24%', '-3.73'):
+    # 31 全表的关键数字必须还在。占比与 Δ 现在是**定点 2 位**（全仓数值规范），
+    # 所以是 `9.23%` / `7.24%` / `-2.09`，不是 `9.2%` / `-2.1`。
+    #
+    # 2026-12-11（缺陷 A）之后市均占比的分母只含**市均有报价**的项（竞彩不再
+    # 参与归一），所以那三格由 `7.59% / 7.24% / -3.73` 变成 `9.23% / 7.24% / -2.09`：
+    # 竞彩占比与 Δ 的公式都没变，变的是市均一侧的分母。竞彩那一格（7.24%）不变，
+    # 正是「竞彩列不受影响」的旁证。
+    for value in ('3.40', '9.23%', '7.24%', '-2.09'):
         assert value in body, f'数据被转换器改坏：{value} 不见了'
     assert '对理论差' in body, '差值列被删了'
     assert 'Δ' not in body, f'报告面不该再出现希腊字母 Δ：{body[:1500]}'
@@ -408,10 +413,23 @@ def test_all_31_rows_still_render_with_their_numbers() -> None:
     for option in pipe.JCZQ_ALL_OPTIONS:
         assert option in text, f'31 表丢了 {option} 这一行'
     # 来源列是缩写（全角 2 字，显示宽度 4）；长名与英文标识不再上表。
-    assert '澳比' in text and '竞比' in text, text[:800]
+    # 2026-12-11（缺陷 A）：市均没报价的 9 行来源列印 `—`，所以只剩「澳比」。
+    assert '澳比' in text, text[:800]
+    assert '竞比' not in text, text[:800]
     assert '澳客桌面比分均' not in text and 'desktop_cs' not in text, text[:800]
     # 数字列原样（行里只有数字，列名在表头）。
     assert re.search(r'^\s+\d{2}\s+\S+\s+\d+\.\d{2}\s+\d+\.\d\d%', text, re.M), text[:800]
+    # 市均没报价的行：市均两列与来源列是 `—`，竞彩两列仍是真数。
+    # 行数由 pack 自己决定（本夹具的 `_page22_keys()` 给了多少项就多少项），
+    # 不写死一个数字——那是夹具细节，不是被测契约。
+    expected_absent = sum(1 for r in pack['rows'] if r['market'] is None)
+    absent = [ln for ln in lines if ln.split()[2:3] == ['—']]
+    assert len(absent) == expected_absent, (len(absent), expected_absent, absent[:3])
+    assert expected_absent > 0, '夹具必须留至少一行市均缺报价，否则这条守卫是空转'
+    for row in absent:
+        cells = row.split()
+        assert cells[3] == '—' and cells[7] == '—', row
+        assert re.match(r'^\d+\.\d{2}$', cells[4]), row
 
 
 def test_all_31_rows_have_the_same_display_width() -> None:

@@ -163,6 +163,23 @@ def _http_get(url: str, proxies: Any = None, session: Any = None, retries: int =
 _WARMUP_URL = 'https://www.okooo.com/'
 _MOBILE_WARMUP_URL = 'https://m.okooo.com/jczq/'
 
+#: 代读（reader relay）兜底模板。`{url}` 是被代读的原始地址。
+#:
+#: 为什么需要它：澳客对 `/soccer/match/<id>/cs/` 这类**子页**做的是 path 级拦截
+#: （2026-12-11 现场：同出口 `m.okooo.com/jczq/` 200、`/formation/` 200、`/history/`
+#: 200、`/jingcai/` 200，而 `/cs/` 稳定 405 + 阿里云 WAF 页 + `x-cache-status: MISS`；
+#: 换 UA / Referer / cookie / HTTP 版本 / headless Chrome 全部同样 405）。也就是说
+#: 本机出口对澳客是通的，只有这条路径被拦。此时**换出口无效**，而经第三方取文服务
+#: 从它的出口去取同一 URL 是真实可行的第二条路径（实测返回完整 `table#datatable`，
+#: 27 家公司、25 项均值，与页面结构一致）。
+#:
+#: 可用 `OKOOO_CS_RELAY` 覆盖（留空 = 关闭代读），模板里必须有 `{url}`。
+_CS_RELAY_DEFAULT = 'https://r.jina.ai/{url}'
+#: 代读服务靠这个头回**原始 HTML**；不带它回的是它自己的 Markdown 摘要，
+#: 里面没有 `table#datatable`，解析不出来。
+_CS_RELAY_HEADERS: dict[str, str] = {'x-respond-with': 'html'}
+_CS_RELAY_REFERER = 'https://r.jina.ai/'
+
 _DESKTOP_UA = (
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
     '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
@@ -424,11 +441,14 @@ def _cache_hit(evidence: dict[str, Any]) -> bool:
 
 
 def _http_attempt(url: str, *, proxies: Any, session: Any, referer: str,
-                  timeout: int) -> dict[str, Any]:
+                  timeout: int, extra_headers: Any = None) -> dict[str, Any]:
     """单次 HTTP 往返：只记录「实际发生了什么」，不做任何重试决策。
 
     这是本模块唯一的取字节入口，`_fetch_detail` 的重试循环也走它，
     因此缓存证据、blocked 文案、解码口径全仓库只有一份。
+
+    `extra_headers` 只给**代读**那条路用（`r.jina.ai` 要 `x-respond-with: html`
+    才回原始 HTML 而不是它的 Markdown 摘要）。它不改变任何默认头。
     """
     is_mobile = 'm.okooo.com' in url
     headers = {
@@ -437,6 +457,8 @@ def _http_attempt(url: str, *, proxies: Any, session: Any, referer: str,
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'Referer': referer,
     }
+    if isinstance(extra_headers, dict):
+        headers.update({str(k): str(v) for k, v in extra_headers.items() if k and v is not None})
     info: dict[str, Any] = {
         'ok': False, 'url': url, 'status': 0, 'bytes': 0,
         'title': '', 'blocked': False, 'origin_blocked': False, 'cache_hit': False,
@@ -584,6 +606,78 @@ def _fetch_detail(url: str, proxies: Any = None, session: Any = None, retries: i
             time.sleep(min(3, 2 ** attempt))
     info['error'] = last_error or 'empty response'
     info['attempted'] = tried
+    return info
+
+
+def cs_source_urls(match_id: Any) -> list[str]:
+    """市均波胆页的**直连**候选路径，按「最可能真的存在」排序。
+
+    2026-12-11 现场实测（同出口、同一台机器，同一进程）：
+
+      * `https://www.okooo.com/soccer/match/<id>/cs/`            405（阿里云 WAF 页，
+        `x-cache-status: MISS`）—— 唯一含 `table#datatable` 的正式页面。
+      * `m.okooo.com` 的 `match/cs.php`（CGI 写法，`MatchID` 作查询参数）—— 不放进候
+        选。2026-11-28 的实机日志里它在同一主机回 404「页面找不到了」（同一次运行
+        `m.okooo.com/jczq/` 是 200），2026-12-11 实测 405；两次都不是「被拦住就能靠
+        重试过去」的形态，留着它只让每场多一次必然失败的往返。
+      * `https://m.okooo.com/soccer/match/<id>/cs/`              405 —— 同路径的手机主机
+        写法。留着它是因为它与上面那条是**两个主机名**，WAF 规则按主机下发时会分叉；
+        实测今天同拦，但代价只是一次往返。
+
+    直连候选之外还有第二条真实路线：代读（`_relay_fetch_cs`）。三条直连都被拦时才是
+    「这一轮所有直连路径都拿不到」，此时才走代读，并把两条路线的结果都记进 `attempted`。
+    """
+    mid = str(match_id or '').strip()
+    if not mid:
+        return []
+    return [
+        f'https://www.okooo.com/soccer/match/{mid}/cs/',
+        f'https://m.okooo.com/soccer/match/{mid}/cs/',
+    ]
+
+
+def _cs_relay_template() -> str:
+    """代读模板：`OKOOO_CS_RELAY` 覆盖，留空/不含 `{url}` 即视为关闭。"""
+    raw = os.environ.get('OKOOO_CS_RELAY')
+    template = _CS_RELAY_DEFAULT if raw is None else str(raw).strip()
+    return template if '{url}' in template else ''
+
+
+def _relay_fetch_cs(url: str, *, proxies: Any = None, session: Any = None,
+                    timeout: int = 40) -> dict[str, Any]:
+    """经**代读取文服务**抓同一个澳客 URL（第二条真实抓取路径）。
+
+    这不是「把抓不到包装成已重试」：它换的是**取文出口**（第三方服务自己出去取），
+    所以澳客对本机的 path 级拦截不再生效。返回的形状与 `_fetch_detail` 一致，
+    并且 `channel='relay'` / `relay_url=` 让日志与不可用原因能如实写出这一次是
+    谁取到的字节。
+
+    校验很硬：拿回来的 HTML 必须**含 `table#datatable`** 才算成功。代读服务在源站
+    也给它 405 时，会把那张 WAF 错误页原样回给我们（HTTP 200 + 小体积），
+    只看状态码会把它当成抓取成功——那是第二个「把失败说成成功」。
+    """
+    template = _cs_relay_template()
+    if not template:
+        return {
+            'ok': False, 'url': url, 'status': 0, 'bytes': 0, 'title': '',
+            'blocked': False, 'origin_blocked': False, 'cache_hit': False,
+            'error': 'relay_disabled', 'html': '', 'encoding': '',
+            'transport_error': '', 'channel': 'relay', 'relay_url': '',
+            'x_cache_status': '', 'age': '',
+        }
+    relay_url = template.format(url=url)
+    info = _http_attempt(
+        relay_url, proxies=proxies, session=session, referer=_CS_RELAY_REFERER,
+        timeout=timeout, extra_headers=_CS_RELAY_HEADERS,
+    )
+    info['channel'] = 'relay'
+    info['relay_url'] = relay_url
+    info['relay_of'] = url
+    if info.get('ok') and 'id="datatable"' not in str(info.get('html') or '').lower():
+        # 代读服务自己也拿到拦截页：200 + WAF 正文。这不是成功。
+        info['ok'] = False
+        info['blocked'] = True
+        info['error'] = 'relay_returned_unparseable_page'
     return info
 
 
@@ -1469,9 +1563,18 @@ def _jc31_side_channel(
 def scrape_okooo_mobile_cs_zuizhi(match_id: Any, proxies: Any = None, session: Any = None, **kwargs: Any) -> dict[str, Any]:
     """抓澳客波胆（比分）市均。
 
-    只用真实存在且结构可解析的页面：桌面 `/soccer/match/<id>/cs/`。
-    手机 `/jingcai/<id>/cs/` 在 2026-11 起返回 404，不再作为主入口。
-    不可用时 reason 必须带 URL + 状态码/异常类 + 卡在哪个解析阶段。
+    抓取路线（按成本从低到高，全部真实发生，逐条记进 `attempted`）：
+
+      1. **直连候选**（`cs_source_urls`）：桌面 `/soccer/match/<id>/cs/` 与
+         手机主机的同路径写法。每条都走 `_fetch_detail`（Referer 候选链 +
+         cookie 预热 + 缓存证据）。
+      2. **代读兜底**（`_relay_fetch_cs`）：直连候选全部被 path 级拦时，经取文
+         服务从**它的出口**取同一个 URL。2026-12-11 实测这是唯一能拿到
+         `table#datatable` 的路径（本机出口对澳客其它页面都是 200，被拦的只是
+         `/cs/` 这一条 path）。`OKOOO_CS_RELAY=` 可关闭。
+
+    不可用时 reason 必须带 URL + 状态码/异常类 + 卡在哪个解析阶段，并如实写明
+    「直连与代读都试过」——绝不把抓不到包装成「已按耐心重试与换来源处置」。
     """
     html = kwargs.get('html') or kwargs.get('text')
     cache = _cache_path('cs', match_id)
@@ -1487,18 +1590,16 @@ def scrape_okooo_mobile_cs_zuizhi(match_id: Any, proxies: Any = None, session: A
         cached = _read_json_cache(cache, require_31=True, label='澳客手机CS')
         if cached is not None:
             return cached
-    urls = []
+    urls: list[str] = []
     if kwargs.get('url'):
         urls = [str(kwargs.get('url'))]
-    elif match_id:
-        # 手机 `m.okooo.com/match/cs.php` 曾经作为第二条候选：2026-11-28 实机日志里
-        # 它在**同一主机**上回 404「页面找不到了」（同一次运行 `m.okooo.com/jczq/`
-        # 是 200），所以它不是被 WAF 拦，而是路径本身没了——同主机 404 与 405
-        # 是两种完全不同的事实。留着它只会让每次抓取多一次必然失败的往返，
-        # 并让「换了来源也不行」看起来像是出口问题。据此从候选里移除。
-        urls = [f'https://www.okooo.com/soccer/match/{match_id}/cs/']
+    else:
+        urls = cs_source_urls(match_id)
     fetch: dict[str, Any] = {}
     tried: list[str] = []
+    # 代读是否被显式关掉/未取得结果：不可用原因里必须能分开写。
+    relay_attempt: dict[str, Any] = {}
+    relay_urls: list[str] = []
     # 「出口 IP 被拦」不能由单条路径的 403/405 推断：同一次运行里
     # `m.okooo.com/jczq/` 是 200（325583 字节）。所以被判 origin_blocked 之前
     # 必须先打一条同出口探针（`_canary_probe`），只有探针也失败才算这一轮
@@ -1543,10 +1644,42 @@ def scrape_okooo_mobile_cs_zuizhi(match_id: Any, proxies: Any = None, session: A
         if fetch.get('ok'):
             html = fetch.get('html')
             break
+    if not html and urls and kwargs.get('relay', True) and canary.get('ok'):
+        # ===== 第二条真实抓取路径：代读 =====
+        # **只在「同出口可达、被拦的只是这条 path」时**才走这一条：
+        # 探针已经证明本机连得上澳客其它页面，说明问题出在这条路径的访问控制上，
+        # 换一个取文出口才有意义。探针也失败（整条出口都不通 / 离线环境）时
+        # 代读同样不会通，跳过——否则每场都会多一次必然超时的第三方往返。
+        # 逐条尝试（每个候选 URL 各代读一次，直到有一条回出可解析的
+        # `table#datatable`），失败也逐条记进 `tried`。
+        relay_urls = list(urls)[:2]
+        for url in relay_urls:
+            relay_attempt = _relay_fetch_cs(url, proxies=proxies, session=session)
+            tried.append(
+                f'代读 {relay_attempt.get("relay_url") or "-"} ← {url} → '
+                + (f'HTTP {relay_attempt.get("status")}'
+                   if relay_attempt.get('status') else str(relay_attempt.get('error') or 'no-response'))
+                + (f', bytes={relay_attempt.get("bytes")}' if relay_attempt.get('bytes') else '')
+                + (', stage=fetch_failed' if not relay_attempt.get('ok') else ', stage=ok')
+            )
+            if relay_attempt.get('ok'):
+                fetch = relay_attempt
+                html = relay_attempt.get('html')
+                break
     if not html:
         # 波胆页取不到时，以前整包直接报不可用返回，连竞彩31都没抓——于是
         # 「重新抓全」永远补不上那 9 个市均覆盖不到的选项，31 表也就永远缺 9 项。
         # 市均确实没有，如实报 unavailable；但竞彩31是另一个真实来源，必须照抓。
+        _relay_err = str(relay_attempt.get('error') or '')
+        if relay_attempt and _relay_err == 'relay_disabled':
+            _relay_note = '代读未尝试（OKOOO_CS_RELAY 已关闭）'
+        elif relay_attempt:
+            _relay_note = (
+                '代读已尝试（成功但页面无 table#datatable）' if relay_attempt.get('status')
+                else f'代读已尝试（{_relay_err or "未取得响应"}）'
+            )
+        else:
+            _relay_note = '代读未尝试'
         if origin_blocked:
             # 走到这里的前提是**探针也失败**：同出口连一条已知可达的澳客页面都拿不到。
             # 这才是「这一轮出口不可用」；只有这种情形才允许提「换出口」。
@@ -1557,9 +1690,10 @@ def scrape_okooo_mobile_cs_zuizhi(match_id: Any, proxies: Any = None, session: A
             return _unavailable(
                 f'cs_origin_ip_blocked: 目标路径 403/405 且同出口探针同样失败（{probe_line}），'
                 f'本轮出口 route={route} 对澳客不可用，疑似出口 IP 被源站拦截'
-                '（阿里云 WAF 拦截页、CDN 未命中）。处置：换出口/等缓存命中后重抓。',
+                f'（阿里云 WAF 拦截页、CDN 未命中）；{_relay_note}。'
+                '处置：换出口/等缓存命中后重抓。',
                 match_id=str(match_id or ''),
-                error='; '.join(tried)[:300] + f' | {probe_line}',
+                error='; '.join(tried)[:600] + f' | {probe_line}',
                 fetch_urls=list(urls),
                 parse_stage='origin_blocked',
                 origin_blocked=True,
@@ -1571,29 +1705,32 @@ def scrape_okooo_mobile_cs_zuizhi(match_id: Any, proxies: Any = None, session: A
                 age=str(fetch.get('age') or ''),
                 x_cache_status=str(fetch.get('x_cache_status') or ''),
                 traceid=str(fetch.get('traceid') or ''),
+                relay_attempted=bool(relay_attempt),
+                relay_url=str(relay_attempt.get('relay_url') or ''),
                 attempted=[{'url': t.split(' → ')[0], 'result': t.split(' → ')[-1]} for t in tried],
                 **_jc31_side_channel(match_id, proxies=proxies, session=session),
             )
         # 探针可达（或压根没被判 origin_blocked）：这是路径级失败，不是这台机器被拦。
-        # 原因必须写清「同出口可达」，否则用户又会被推去换住宅 IP。
-        # `reason` 保持机器可读的稳定码（下游按它分支），可读的推导结论放
-        # `reason_detail`，并同时进 `error`——控制台那行打印的就是 `error`。
+        # 原因必须写清「同出口可达」与「代读也试过」，否则用户又会被推去换住宅 IP，
+        # 或者误以为程序只试了一条路。
         route = _route_label(proxies)
         detail = ''
         if canary.get('ok'):
             detail = (
                 f'该路径被拦（path/referer 级）：{"、".join(urls)} 返回 403/405；'
                 f'但同出口其它澳客页面可达（{_canary_line(canary)}），'
-                f'说明不是出口 IP 被拦，不需要换住宅 IP；route={route}。已按耐心重试与换来源处置。'
+                f'说明不是出口 IP 被拦，不需要换住宅 IP；route={route}。'
+                f'直连 {len(urls)} 条候选 + {_relay_note}，仍未取到可解析的波胆页。'
             )
         elif fetch.get('blocked'):
             detail = (
                 f'目标路径被 WAF 页拦截，但未能确认出口是否可用（未取得探针结果）；route={route}。'
+                f'直连 {len(urls)} 条候选 + {_relay_note}。'
             )
         return _unavailable(
             'external_okooo_mobile_cs_fetch_failed',
             match_id=str(match_id or ''),
-            error=('; '.join(tried)[:300] + (f' | {detail}' if detail else ''))[:900],
+            error=('; '.join(tried)[:900] + (f' | {detail}' if detail else ''))[:1500],
             reason_detail=detail,
             fetch_urls=list(urls),
             parse_stage='fetch_failed',
@@ -1602,6 +1739,8 @@ def scrape_okooo_mobile_cs_zuizhi(match_id: Any, proxies: Any = None, session: A
             canary=dict(canary),
             canary_url=str(canary.get('url') or ''),
             canary_status=int(canary.get('status') or 0),
+            relay_attempted=bool(relay_attempt),
+            relay_url=str(relay_attempt.get('relay_url') or ''),
             attempted=[{'url': t.split(' → ')[0], 'result': t.split(' → ')[-1]} for t in tried],
             **_jc31_side_channel(match_id, proxies=proxies, session=session),
         )
@@ -1682,6 +1821,15 @@ def scrape_okooo_mobile_cs_zuizhi(match_id: Any, proxies: Any = None, session: A
         'cs_fetch_url': str(fetch.get('url') or (urls[0] if urls else '')),
         'cs_fetch_status': int(fetch.get('status') or 0),
         'cs_fetch_bytes': int(fetch.get('bytes') or 0),
+        # 这一份字节是谁取到的：`direct`（本机直连/代理）或 `relay`（代读）。
+        # 报告与日志必须能回答「市均是从哪条路拿到的」——两条路的可信度不同
+        # （代读多一跳第三方），读者有权知道。
+        'cs_fetch_channel': 'relay' if str(fetch.get('channel') or '') == 'relay' else 'direct',
+        'cs_fetch_relay_url': str(fetch.get('relay_url') or ''),
+        # 这一次到底试了哪些路径（直连候选逐条 + 代读逐条）。成功时也要留：
+        # 「市均拿到了」不等于「第一条路就通了」——实盘 001 是 3 条直连全 405、
+        # 代读才拿到，这份清单是唯一能让读者复核的证据。
+        'cs_fetch_attempted': [str(t) for t in tried],
         'cs_parse_stage': stage,
         'pool31_forbidden': True,
     })

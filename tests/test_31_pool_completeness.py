@@ -364,11 +364,15 @@ def test_emit_no_longer_skips_system_analysis(
 
     pack = saved['pipeline_report_bundle']['ds_payload']['theo_mkt_31_pack']
     assert pack['row_count'] == 31
-    for column in ('theory', 'market'):
-        assert all(row[column] is not None for row in pack['rows']), (
-            column, [row['score'] for row in pack['rows'] if row[column] is None],
-        )
-    # 三方同基准，各自 ≈100。
+    # theory 31 行全有（冻结 λ 在）；market 只有**市均报价过的 22 项**有值，
+    # 那 9 项是市均页结构性不报价的目录格（2026-12-11 缺陷 A：不再由竞彩补）。
+    assert all(row['theory'] is not None for row in pack['rows'])
+    no_market = sorted(row['score'] for row in pack['rows'] if row['market'] is None)
+    assert no_market == sorted(NINE_JC_ONLY), no_market
+    for row in pack['rows']:
+        if row['score'] in NINE_JC_ONLY:
+            assert not row.get('market_source'), (row['score'], row.get('market_source'))
+    # 三方同基准：market 与 theory 各归一到 100（在不同支持集上）。
     assert pack['market_sum'] == pytest.approx(100.0, abs=0.05)
     assert pack['theory_sum'] == pytest.approx(100.0, abs=0.05)
     assert pack['jc_pct_sum'] == pytest.approx(100.0, abs=0.05)
@@ -386,7 +390,8 @@ def test_emit_uses_lambda_home_when_only_that_key_exists(
     assert '跳过系统分析' not in joined, joined
     pack = saved['pipeline_report_bundle']['ds_payload']['theo_mkt_31_pack']
     assert all(row['theory'] is not None for row in pack['rows'])
-    assert all(row['market'] is not None for row in pack['rows'])
+    # 市均 22 项有值，9 项结构性不报价（2026-12-11 缺陷 A：不再由竞彩补）。
+    assert sorted(r['score'] for r in pack['rows'] if r['market'] is None) == sorted(NINE_JC_ONLY)
 
 
 def test_emit_self_heals_a_22_item_jc31_from_the_list_page(
@@ -426,7 +431,8 @@ def test_emit_self_heals_a_22_item_jc31_from_the_list_page(
     assert '跳过系统分析' not in joined, joined
     assert len(saved['jc_score_odds']) == 31
     pack = saved['pipeline_report_bundle']['ds_payload']['theo_mkt_31_pack']
-    assert all(row['market'] is not None for row in pack['rows'])
+    # 市均 22 项有值；9 项结构性不报价（2026-12-11 缺陷 A）。
+    assert sorted(r['score'] for r in pack['rows'] if r['market'] is None) == sorted(NINE_JC_ONLY)
     assert pack['market_sum'] == pytest.approx(100.0, abs=0.05)
 
 

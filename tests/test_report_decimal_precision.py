@@ -144,7 +144,8 @@ def test_counts_stay_integers_not_two_decimals() -> None:
         '这些计数被补成了小数：' + str(sorted(set(_COUNT_WITH_DECIMALS.findall(text)))[:8])
     )
     # 正向：这些计数确实以整数出现（不是「根本没有它们」的假绿）。
-    for token in ('共31项', '澳比=22', '竞比=9'):
+    # `竞比=9` 已随缺陷 A 取消（market 不再由竞彩补，见 2026-12-11）。
+    for token in ('共31项', '澳比=22'):
         assert token in text, (token, text[:600])
 
 
@@ -152,9 +153,28 @@ def test_pct_cells_are_padded_to_two_places_not_trimmed() -> None:
     """整数百分比也要补零：`9.00%` 存在，不是 `9%` 或 `9.0%`。
 
     反向：改成 `f'{v:g}%'`（去掉尾随 0）→ `9%` 出现、`9.00%` 消失 → 红。
+
+    2026-12-11（缺陷 A）之后只有 22 行市均有占比，`_pack()` 那份夹具里刚好没有
+    恰好整数的百分比。这里**追加一段确定会产生整数百分比的输入**（两项市均
+    各占 50.00%），不靠「恰好撞上一个 9.00%」——那种断言会随数据漂移而假红。
     """
+    pack = DSA.build_theo_mkt_31_pack(
+        [], jc_score_odds={'1-0': 9.0, '2-0': 9.0},
+        extra_market_odds={'1-0': 6.0, '2-0': 6.0},
+        market_provenance={'1-0': 'desktop_cs', '2-0': 'desktop_cs'},
+        lam_home=1.45, lam_away=1.10,
+    )
+    text = DSA.format_theo_mkt_31_tg_lines(pack)[0] if False else '\n'.join(
+        DSA.format_theo_mkt_31_tg_lines(pack))
+    assert '50.00%' in text, text[:600]
+    assert not re.search(r'(?<![\d.])\d+%', text), (
+        '出现了没有小数位的百分比：'
+        + str(sorted(set(re.findall(r'(?<![\d.])\d+%', text)))[:10])
+    )
+    # 原夹具那份报告同样不许出现「没有小数位」的百分比。
+    # （不再要求它必须含 `X.00%`：那份数据里恰好没有整数百分比，
+    #  把「有 9.00%」写成必过条件会让这条随数据漂移而假红。）
     text = _report_text(_pack())
-    assert re.search(r'\b\d+\.00%', text), f'没有任何「整数补零」的百分比：{text[:600]}'
     assert not re.search(r'(?<![\d.])\d+%', text), (
         '出现了没有小数位的百分比：'
         + str(sorted(set(re.findall(r'(?<![\d.])\d+%', text)))[:10])

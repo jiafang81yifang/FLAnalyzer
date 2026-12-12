@@ -277,5 +277,14 @@
     "sha256": "67a2715e6198e25e551d90658275b3a5c5af1850318c8d0b58eb9bab57b513d4",
     "note": "非抓取、非构造：这是用户 2026-12-11 实盘 TG 报告里第 3 页与第 4 页的**原文**（页面截图转录，逐字节照抄自 Project store 的 internal/2026-12-12-duplicate-pair.txt）。两条是同一个页面（⚽【0球~7+ 均赔/比分表】0球~2球（1/3））被发了两遍，唯一差异是第 4 条在「数据缺口…」行与表头之间多一个空行。`status: 200` 沿用本清单既有字段语义「取得成功」，**不代表发生过任何 HTTP 事务**——这份夹具不是从网上抓的。",
     "used_by": "test_tg_duplicate_page_pair.py（判据：strip() 抓不到这对重复、行级归一键抓得到；发送层只发一次且不静默上报）"
+  },
+  "okooo_cs_relay_1341289_20261211.html": {
+    "url": "https://r.jina.ai/https://www.okooo.com/soccer/match/1341289/cs/",
+    "status": 200,
+    "bytes": 186093,
+    "encoding": "utf-8",
+    "captured": "2026-12-11 20:27 UTC",
+    "used_by": "test_cs_fetch_integrity (relay path: 27 bookmakers, 25 page averages, table#datatable)",
+    "note": "经代读取文服务取到的真实澳客波胆页原文（请求头 x-respond-with: html）。同一服务在本日 23:58 UTC 复测时返回 2685 字节的 WAF 405 页——代读可用性不稳定，本文件只证明「该路径能拿到完整页面」，不保证随时可用。"
   }
 }

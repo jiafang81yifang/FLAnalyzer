@@ -653,10 +653,14 @@ def test_500_jc31_lands_in_the_jingcai_column_not_the_market_one(
     assert '📈【31项市均×竞彩对比表】' in text
     # 「竞彩」列必须真的有数：31 行里每行都有 jc_odds_raw。
     assert sum(1 for r in pack['rows'] if r.get('jc_odds_raw') is not None) == 31
-    # 来源列必须是「竞比」，绝不能是「澳比」——澳客这一场 0 项。
-    assert '竞比' in text
+    # 澳客这一场 0 项市均：来源列**一个来源名都没有**（既不写「澳比」也不写
+    # 「竞比」——2026-12-11 缺陷 A：`竞比` 会被读成「市均来自竞彩官方比分」）。
     assert '澳比' not in text
+    assert '竞比' not in text
+    assert '市均=—' in text
+    assert '共0项/31' in text
     # 「市均」列不能把竞彩赔率顶上（那会让「市均−竞彩」变成同源假信号）。
     row_10 = next(ln for ln in lines if ln.strip().startswith('01'))
-    assert '15.00' in row_10, row_10          # 竞彩赔率在
-    assert row_10.split()[2] == '-', row_10   # 市均赔率是「-」
+    assert '15.00' in row_10, row_10              # 竞彩赔率在
+    assert row_10.split()[2] == '—', row_10       # 市均赔率是「—」
+    assert row_10.split()[3] == '—', row_10       # 市均占比也是「—」

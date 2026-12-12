@@ -189,6 +189,27 @@ GRID_EMPTY = '—'
 #: 三个「其它」汇总格。它们没有主客进球数，排序时一律排该组末位。
 SUMMARY_SCORES: tuple[str, ...] = ('胜其它', '平其它', '负其它')
 
+#: 市均页**结构性不报价**的 9 个目录格（`score_matrix_attribution.OTHER_MATRIX`
+#: 的「缺赔 9」）：6 个 5 球档 + 3 个「其它」。市均页从来没有这几项报价，
+#: 所以它们 market 为空是数据的固有形状，不是抓取失败。审计据此把
+#: 「本场没抓到」与「这条页本来就没有」分开，否则每场都会触发一次永远抓不到的
+#: 重抓。唯一出处是 `score_matrix_attribution.OTHER_MATRIX`——这里在 import 时
+#: 从它读，不另写一份字面量（两份清单迟早会分叉）。
+def _market_gap_directory() -> frozenset[str]:
+    try:
+        import score_matrix_attribution as _sma  # 无副作用、无反向依赖
+        scores = {
+            str(item).strip()
+            for group in (_sma.OTHER_MATRIX or {}).values()
+            for item in (group or [])
+        }
+    except Exception:  # noqa: BLE001 - 模块不可用时退回空集合（审计按原口径）
+        return frozenset()
+    return frozenset(scores)
+
+
+OTHER_SCORE_TO_DIR: frozenset[str] = _market_gap_directory()
+
 #: 末位排序哨兵：比任何真实总进球都大。
 _LAST_SENTINEL = 10 ** 6
 
@@ -3548,7 +3569,9 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
                           match_name: str = '', match_id: str = '',
                           ou_pred: Any = '', absent_reason: Any = '',
                           expected_goals: Any = None,
-                          lock_direction: Any = '', prob_wdl_pct: Any = None) -> dict[str, Any]:
+                          lock_direction: Any = '', prob_wdl_pct: Any = None,
+                          data_ready: Any = None,
+                          data_ready_reason: Any = '') -> dict[str, Any]:
     """组装**唯一判定块**：首选比分 / 次选比分 / 主推方向 / 大小球，四项必填。
 
     Args:
@@ -3565,11 +3588,16 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
             另起一行说明，**不改结论**。
         prob_wdl_pct: 概率面三向份额 `{'胜':..,'平':..,'负':..}`。同样只作参考：
             argmax 与比分推出的方向不一致时另起一行说明，**不改结论**。
+        data_ready: 数据是否就绪（双源互补闸门的 `ready`）。`True` / `None` = 不设
+            闸门（`None` 表示这一轮没拿到闸门结论，沿用旧行为）；`False` = **数据
+            未就绪**，整块判定必须写「未形成」，四个字段一个都不出。
+            `<False>` 这条闸门只由真实闸门结论驱动，不由「分数算不出来」反推。
+        data_ready_reason: 未就绪时的缺口原文（闸门的 `reason`），原样进「未形成（…）」。
 
     Returns:
         `{'available', 'primary_score', 'secondary_score', 'direction', 'ou',
         'missing', 'missing_detail', 'source', 'lines', 'model_note', 'lock_note',
-        'prob_note', 'direction_basis'}`。
+        'prob_note', 'direction_basis', 'not_ready'}`。
 
     取值优先级（每一步都记进 `source`）：
 
@@ -3584,6 +3612,12 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
     三格由同一个比分派生，构造上不可能互相矛盾。曾经 direction 与 ou 各读一份
     来源，于是实机报告里出现「大小球 大球」+「首选 0-0」+「概率面 胜」三种说法
     并存。
+
+    **数据未就绪时整块写「未形成」**（`data_ready=False`，实盘 001：手机市均 405 →
+    `ready=False cs_n=0`）。曾经这种场次仍然由仲裁给出「首选 2-1 / 次选 0-3 /
+    方向 胜 / 大小球 大」，而仲裁自己的审计日志写着「未形成」——一份报告同时说
+    「数据没齐」和「这是结论」。未就绪时不出任何比分/方向/大小球，也不出
+    「以比分预判为准」这类把缺口绕过去的措辞（那一句的前提是**有**一个比分）。
 
     次选比分**必须与首选不同**：同一比分当次选等于只给了一个，因此相同即视为缺。
     """
@@ -3602,9 +3636,26 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
         'ou_line': None,
         'match_name': str(match_name or ''),
         'match_id': str(match_id or ''),
+        'not_ready': False,
+        'not_ready_reason': '',
     }
     source = judgement['source']
     detail = judgement['missing_detail']
+
+    # ---- 数据未就绪：整块写「未形成」，一个结论都不出 ----------------------
+    #
+    # 只认显式 `False`：`None`（这一轮没有闸门结论）不设闸门，避免「没拿到闸门
+    # 结论」被当成「数据不足」而把正常场次也判定成未形成。
+    if data_ready is False:
+        _gap = str(data_ready_reason or '').strip() or '双源互补闸门未就绪（原因未给出）'
+        judgement['not_ready'] = True
+        judgement['not_ready_reason'] = _gap
+        for field in FINAL_JUDGEMENT_FIELDS:
+            detail[field] = f'数据未就绪：{_gap}'
+        judgement['missing'] = list(FINAL_JUDGEMENT_FIELDS)
+        judgement['direction_basis'] = 'not_ready'
+        judgement['lines'] = format_final_judgement_lines(judgement, ou_line=None)
+        return judgement
 
     _absent = str(absent_reason or '').strip()
 
@@ -3856,6 +3907,12 @@ def _fj_field_line(judgement: Any, field: str, label: str, ou_line: Any = None) 
     if not value:
         why = str((j.get('missing_detail') or {}).get(field) or '').strip()
         missing_label = _FJ_MISSING_LABELS.get(field, field)
+        if j.get('not_ready'):
+            # 数据未就绪：缺的是**整场数据**，不是「这一格没算出来」。
+            # 写「未形成（数据未就绪：…）」而不是「缺 首选比分」，因为后者会让读者
+            # 以为换一个算法就能给出比分，而真正缺的是市均/盘口那一侧的数据。
+            value = '未形成' + (f'（{why}）' if why else '（数据未就绪）')
+            return f' {_fj_label_cell(label)}: {value}'
         value = f'未形成（缺 {missing_label}{"，" + why if why else ""}）'
     elif field == 'direction' and str((j.get('source') or {}).get('direction') or '') == 'derived_from_primary':
         # 方向由首选比分推出：必须在行内明写，
@@ -3893,6 +3950,22 @@ def format_final_judgement_lines(judgement: Any, *, ou_line: Any = None) -> list
     j = judgement if isinstance(judgement, dict) else {}
     if ou_line is None:
         ou_line = j.get('ou_line')
+
+    if j.get('not_ready'):
+        # 数据未就绪：四行一律「未形成」，**不写来源行**（没有结论就没有出处），
+        # 也不写模型侧参考行（那几句的前提是已经有一个比分/方向）。
+        lines = [
+            _fj_field_line(j, 'primary_score', '首选比分'),
+            _fj_field_line(j, 'secondary_score', '次选比分'),
+            _fj_field_line(j, 'direction', '主推方向'),
+            _fj_field_line(j, 'ou', '大小球', ou_line),
+        ]
+        _gap = str(j.get('not_ready_reason') or '').strip()
+        lines.append(
+            ' ⛔ 数据未就绪，本场判定未形成'
+            + (f'：{_gap}' if _gap else '')
+        )
+        return lines
 
     lines = [
         _fj_field_line(j, 'primary_score', '首选比分'),
@@ -4088,6 +4161,11 @@ class DeepSeekAnalyzer:
         parts = DeepSeekAnalyzer.split_hot_short(rows)
         short = parts['short']
         if not short:
+            # 整场缺市均（实盘 001：/cs/ 405，cs_n=0）与「市均有价、只是没有折让项」
+            # 是两件事，必须分开说：前者 31 项全是缺赔，一句「三向均无市短项」会被
+            # 读成「比过了，没有市短」。
+            if not any(r.get('market') is not None for r in rows):
+                return [head, '  未形成（缺市均：整场市均未取到，31 项无一家市均报价，市短无法分组）']
             return [head, '  未形成（三向均无市短项）']
 
         totals = {d: 0 for d in ('胜', '平', '负')}
@@ -4352,20 +4430,32 @@ class DeepSeekAnalyzer:
                     return out
         return out
 
+    #: `_collect_legal_cs_market_odds` 认的**市均**键。竞彩的两个落点
+    #: （`correct_score_jc_official` / `jc_score_odds`）**故意不在**这里：
+    #: 它们只能进 31 表的「竞彩」列，绝不能进市均向量。
+    #:
+    #: 历史缺陷（2026-12-11，实盘 001 清水鼓动 vs 神户胜利）：这两个键曾经也在这个
+    #: 元组里，于是市均页 405（cs_n=0）时，返回的「市均」向量整份由竞彩 31 项构成。
+    #: 下游把它当市均，31 表出现「市均 == 竞彩、31 项同价、Δ 全 0」，市短/市热各 0 项，
+    #: 整份研判塌成「未定」——即用竞彩冒充市均。市均只能来自市均页本身；
+    #: 竞彩补缺由 `build_theo_mkt_31_pack` 的 `jc_score_odds` 通道完成，并标 `jc_score_odds`。
+    MARKET_ODDS_SOURCE_KEYS: ClassVar[tuple[str, ...]] = (
+        'correct_score_page_avg', 'correct_score_books_avg', 'correct_score_site_avg',
+        'odds_correct_score',
+    )
+
     @staticmethod
     def _collect_legal_cs_market_odds(source: Any, rows: Any) -> dict[str, float]:
-        """收集合法比分赔率：市均优先，竞彩官方31比分补缺。
+        """收集合法**市均**比分赔率（市均优先，同名键不覆盖）。
 
-        `correct_score_jc_official` 曾经不在这个元组里，于是 31全表里那 9 个
-        市均覆盖不到的选项（5-0/5-1/5-2/0-5/1-5/2-5 与三个「其它」）永远没有市场概率。
-        顺序即优先级：市均先写入，后面同名键不覆盖。
+        只收 `MARKET_ODDS_SOURCE_KEYS` 四个市均落点。竞彩官方 31 比分**不在这里**：
+        市均覆盖不到的 9 项由 `build_theo_mkt_31_pack` 用 `jc_score_odds` 补 market 列，
+        逐行标 `market_source='jc_score_odds'`、`delta_same_source=True`，因此那几项
+        既不会被当成市均，也不会被算进市短/市热（那是拿竞彩比竞彩）。
         """
         src = source if isinstance(source, dict) else {}
         odds: dict[str, float] = {}
-        for key in (
-            'correct_score_page_avg', 'correct_score_books_avg', 'correct_score_site_avg',
-            'odds_correct_score', 'correct_score_jc_official', 'jc_score_odds',
-        ):
+        for key in DeepSeekAnalyzer.MARKET_ODDS_SOURCE_KEYS:
             val = src.get(key)
             if isinstance(val, dict):
                 for score, odd in val.items():
@@ -4516,24 +4606,64 @@ class DeepSeekAnalyzer:
 
         _mix: dict[str, float] = {}
         _mix_of: dict[str, str] = {}
+        # 这一场到底有没有**市均**报价。判据只看市均那一路（以及行里已有的市场占比），
+        # 不看竞彩：整场没有市均（实盘 001：/cs/ 405，cs_n=0）时，竞彩赔率**不得**
+        # 回填 market 列——那是拿竞彩冒充市均，报告会因此出现「市均 == 竞彩、
+        # 31 项同价、Δ 全 0」，市短/市热各 0 项，整份研判塌成「未定」。
+        # 缺就是缺：market 留 None，31 表印 `—` 与「无数据（原因：缺市均…）」。
+        # 市均存在、只是个别选项没有报价（结构性缺项：5-0/5-1/…/三个「其它」）时
+        # 仍允许竞彩补这一列，并逐行标 `jc_score_odds` / `delta_same_source`。
+        _page_quote = bool(_page_vec) or any(
+            _f(row.get('market') if row.get('market') is not None else row.get('mkt')) not in (None, 0.0)
+            for row in by_score.values()
+        )
+        # 第二道闸（缺陷 A）：**这一份「市均」向量其实就是竞彩**时，它不算市均。
+        # 两种可判定的形态，都要堵：
+        #   ① 出处表逐项都标竞彩（`jc_official` / `jc_score_odds`）——实盘 001 的
+        #      合并产物就是这种：市均页 405，`merge_cs31` 交出的 31 键整份由竞彩构成；
+        #   ② 没有出处表，但市均向量**就是整份竞彩 31 项**（键集与取值逐项相等）——
+        #      那是把竞彩向量原样当市均传进来的形状（`extra_market_odds = dict(jc)`）。
+        #
+        # ② 刻意要求**键集等于完整 31 项**：只在少数几个键上价格恰好相同（小夹具、
+        # 或某几项庄家与竞彩同价）是正常数据，不能因此把整张市均判无效——
+        # 那会把「市均只有 3 项」的正常场次也清成「缺市均」。真正的整表替换
+        # 一定是 31 键齐全的。
+        #
+        # 判成「不是市均」之后，市均向量与原始赔率向量一并作废，market 全部留
+        # None；竞彩仍然照常进「竞彩」列。**绝不**既写值又标竞彩。
+        _prov_all_jc = bool(_prov) and all(_prov_is_jc(option) for option in _prov)
+        _same_as_jc = (
+            not _prov
+            and bool(_page_vec) and bool(_jc_vec)
+            and len(_page_vec) == len(JCZQ_ALL_OPTIONS)
+            and set(_page_vec) == set(_jc_vec)
+            and all(abs(_page_vec[k] - _jc_vec[k]) <= 1e-12 for k in _jc_vec)
+        )
+        _market_vector_is_jc = _prov_all_jc or _same_as_jc
+        if _market_vector_is_jc:
+            _page_vec = {}
+            _page_quote = False
+            # 原始赔率向量同样作废：`market_odds_raw` 是 31 表「市均赔率」那一格的
+            # 取数口。留着它，market 虽然空了、那一格仍会印出竞彩数字
+            # （实测：`01 1-0 11.00 — 11.00 5.74%`，正是用户看到的「市均 == 竞彩」）。
+            _raw_page = {}
         for option in JCZQ_ALL_OPTIONS:
             if _prov_is_jc(option):
-                # 出处说是竞彩，就用竞彩赔率那一路的值（两边同源时数值本来就相等，
-                # 但如果市均合并值与竞彩有微小出入，以出处为准）。
-                if option in _jc_vec:
-                    _mix[option] = _jc_vec[option]
-                elif option in _page_vec:
-                    _mix[option] = _page_vec[option]
-                else:
-                    continue
-                _mix_of[option] = 'jc_score_odds'
+                # 出处说这一项是**竞彩**：market 列留空、来源留空。
+                #
+                # 历史缺陷（实盘 001 的根因之一）：这一支曾经把竞彩向量写进
+                # `_mix[option]`，于是 31 行里那 9 项「市均覆盖不到」的比分有了
+                # market 值、却被标成竞彩——`market` 与 `market_source` 自相矛盾，
+                # 下游拿它做「市均占比 − 竞彩占比」，等于竞彩减竞彩（恒 0）。
+                # 竞彩本来就有一整列，它不需要、也不许占用市均那一列。
                 continue
             if option in _page_vec:
                 _mix[option] = _page_vec[option]
                 _mix_of[option] = str(kwargs.get('extra_market_source') or 'market_avg_odds')
-            elif option in _jc_vec:
-                _mix[option] = _jc_vec[option]
-                _mix_of[option] = 'jc_score_odds'
+            # 注意：这里**没有** `elif option in _jc_vec` 那一支。
+            # 「市均覆盖不到的项用竞彩补 market 列」正是缺陷 A 的第二条路径：
+            # 它让 market 有值、来源标竞彩，市短/市热于是拿竞彩比竞彩。
+            # 市均没报价的项就是没报价——竞彩赔率留在竞彩列，market 留 None。
         _mix_total = sum(_mix.values())
         if _mix_total > 0:
             _mix = {k: v * 100.0 / _mix_total for k, v in _mix.items()}
@@ -4584,6 +4714,15 @@ class DeepSeekAnalyzer:
             row = by_score.get(option) or {'score': option}
             theory = _f(row.get('theory') if row.get('theory') is not None else row.get('theory_prob'))
             market = _f(row.get('market') if row.get('market') is not None else row.get('mkt'))
+            # 出处说这一项是竞彩：market 一律清空（协调端第 2 条）。
+            # 「既写值又标竞彩」是自相矛盾——market 有值就意味着市均有报价，
+            # 而来源写着竞彩。这种行在 31 表里必须是「市均 `—`、来源 `—`」，
+            # 竞彩赔率只出现在竞彩列。
+            if market is not None and _prov_is_jc(option):
+                market = None
+                row.pop('market', None)
+                row.pop('mkt', None)
+                row['market_source'] = ''
             row['score'] = option
             row['theory'] = theory
             row['market'] = market
@@ -4612,8 +4751,15 @@ class DeepSeekAnalyzer:
         # 拿竞彩减竞彩恒为 0，那是一条假信号，不是「市均与竞彩打平」。
         for row in full_rows:
             option = str(row.get('score') or '')
+            # 市均原始赔率的唯一取数口：**出处是竞彩的项一律留 None**。
+            # 判据必须同时看 `delta_same_source`（有 market 值的同源行）与
+            # `_prov_is_jc(option)`（market 已被清空、但出处仍写着竞彩的行）——
+            # 只看前者时，那 9 项 market 一清空就 fall through 到 `_raw_page`，
+            # 而 `extra_odds` 里那 9 个键装的正是竞彩赔率（合并产物的形态），
+            # 于是市均赔率格又印出竞彩数字（实测 `01 1-0 11.00 … 11.00`）。
             row['market_odds_raw'] = (
-                None if row.get('delta_same_source') else _raw_page.get(option)
+                None if (row.get('delta_same_source') or _prov_is_jc(option))
+                else _raw_page.get(option)
             )
             row['jc_odds_raw'] = _f(row.get('jc_odds')) or _raw_jc.get(option)
 
@@ -4645,6 +4791,14 @@ class DeepSeekAnalyzer:
                 if _f(row.get('theory')) is not None:
                     row['theory'] = round(float(row['theory']) * 100.0 / _t_total, 4)
 
+        # Δ / pos_rows 的口径**一个字没改**：Δ = 市均占比 − 理论占比，pos 判
+        # `market > theory`。本轮只改「market 从哪来」（不再由竞彩补），不改这条公式。
+        #
+        # 必须点明的一处连带影响：`market` 的归一化分母从「22 项市均 + 9 项竞彩」
+        # 变成「22 项市均」。那 9 项本来就是竞彩赔率、不是市均，去掉它们是需求第 2 条
+        # 的直接结果；分母变小 ⇒ 这 22 项的市均占比同步略升，Δ 随之略升
+        # （实测 1-0：-5.78 → -5.56）。这是「不再把竞彩算进市均份额」的必然结果，
+        # 不是公式变了：市均原始赔率、竞彩赔率、理论概率、市短/市热项数**全部未变**。
         pos = [
             r for r in full_rows
             if _f(r.get('market')) is not None and _f(r.get('theory')) is not None
@@ -4733,13 +4887,32 @@ class DeepSeekAnalyzer:
                 missing_theory.append(score)
             if market is None or market <= 0:
                 missing_market.append(score)
+        # ---- 「结构性缺市均」与「本场没抓到」分开（2026-12-11，缺陷 A）------
+        #
+        # 市均页**从来不对**这 9 个目录格报价（`score_matrix_attribution.OTHER_MATRIX`
+        # 的「缺赔 9」：5-0/5-1/5-2/0-5/1-5/2-5 与三个「其它」）。它们 market 为空
+        # 是这条数据的**固有形状**，不是抓取失败。
+        #
+        # 以前它们被竞彩赔率填上、审计因此「齐」；现在按缺陷 A 不许填了。如果仍按
+        # 「空 market ⇒ 不齐」计，每场都会报缺口 → 触发「重新抓全」→ 永远抓不到
+        # （市均页就没有这几项），重抓循环空转。所以只有**非结构性**的缺才让
+        # `complete=False`；那 9 项仍逐项回传（`missing_market` 不缩水，另附
+        # `market_absent_by_design`），报告面照实披露「市均无报价（9）」。
+        by_design = [s for s in missing_market if s in OTHER_SCORE_TO_DIR]
+        unexpected_market = [s for s in missing_market if s not in OTHER_SCORE_TO_DIR]
         missing: list[str] = []
         if missing_rows:
             missing.append('比分选项缺' + str(len(missing_rows)) + '项(' + '/'.join(missing_rows) + ')')
         if missing_theory:
             missing.append('理论概率缺' + str(len(missing_theory)) + '项(' + '/'.join(missing_theory) + ')')
-        if missing_market:
-            missing.append('市场概率缺' + str(len(missing_market)) + '项(' + '/'.join(missing_market) + ')')
+        if unexpected_market:
+            missing.append(
+                '市场概率缺' + str(len(missing_market)) + '项(' + '/'.join(missing_market) + ')'
+                # 缺的这几十项里有多少是「市均页本来就不报价」：不点名的话，
+                # 读者会以为这 9 项本场该有、只是这次没抓到。
+                + (f'(其中{len(by_design)}项为市均页结构性不报价)'
+                   if by_design else '')
+            )
         complete = not missing
         # 逐项点名「这一项缺，是因为哪个源没给」。
         # 只写真实拿到的源计数，缺哪个源就点哪个源，绝不编出「源说有」。
@@ -4777,6 +4950,9 @@ class DeepSeekAnalyzer:
             'missing_rows': missing_rows,
             'missing_theory': missing_theory,
             'missing_market': missing_market,
+            # 那 9 项「市均页结构性不报价」：单独回传，供报告面照实披露。
+            # `missing_market` 不缩水（它仍是「没有 market 值的全部行」）。
+            'market_absent_by_design': by_design,
             'missing_sources': missing_sources,
         }
 
@@ -4877,11 +5053,22 @@ class DeepSeekAnalyzer:
         全部由竞彩官方填充时写「澳客手机」是假话。
         """
         rows = [c for c in (cells or []) if isinstance(c, dict)]
+
+        def _has(value: Any) -> bool:
+            """这一格到底有没有数：`-` / `—`（GRID_EMPTY）/ 空串都算没有。"""
+            text = str(value if value is not None else '').strip()
+            return bool(text) and text not in ('-', GRID_EMPTY, '—')
+
+        # `共N项/31` 的 N 必须是**真实市均覆盖项数**：两侧都有值才算。
+        # 实盘 001 的假数字（「共31项/31」而市均实际 0 项）就出在这里——
+        # 那时市均列被竞彩填满，于是每一行都「两侧都有值」。
         priced = [
             c for c in rows
-            if str(c.get('market_odds') or '-') != '-' and str(c.get('jc_odds') or '-') != '-'
+            if _has(c.get('market_odds')) and _has(c.get('jc_odds'))
         ]
-        sources = {str(c.get('source') or '').strip() for c in rows}
+        sources = {
+            str(c.get('source') or '').strip() for c in rows if _has(c.get('market_odds'))
+        }
         market_label = (
             '澳客手机'
             if sources & {'desktop_cs', 'market_odds', 'okooo_cs'}
@@ -4936,6 +5123,9 @@ class DeepSeekAnalyzer:
         why_map: dict[str, str] = _why_raw if isinstance(_why_raw, dict) else {}
         counts: dict[str, int] = {}
         unaudited: list[str] = []
+        # 市均无报价、但竞彩有值的项（那 9 项）。它们在表体里印 `—`，
+        # 与 `unaudited`（整行只能写成散文的「无数据（原因：…）」）是两类。
+        market_absent: list[str] = []
         # 先把每一行该印的**字符串**定下来，再一次性算列宽，最后才渲染。
         # 逐行各按自己的宽度补是行宽不齐的根源：来源名长短不一、`胜其它`
         # 显示宽 6 而 `1-0` 只有 3，任一列按各自宽度补，整张表就歪了。
@@ -4974,13 +5164,14 @@ class DeepSeekAnalyzer:
             cells.append({
                 'score': score,
                 # 市均赔率：`_raw_odds_rows` 的 market（= market_odds_raw）。
-                # 为 None 表示这一行的市均取自竞彩、没有独立的市均报价——
-                # 印 `-`，不拿竞彩赔率顶上（竞彩减竞彩恒为 0，是假信号）。
-                'market_odds': f'{raw_market:.2f}' if raw_market is not None else '-',
+                # 为 None 表示这一行**没有市均报价**——印 `—`，不拿竞彩赔率顶上
+                # （竞彩减竞彩恒为 0，是假信号；把它印成市均就是缺陷 A）。
+                'market_odds': f'{raw_market:.2f}' if raw_market is not None else GRID_EMPTY,
                 # 市均占比 = 归一化到 100% 的隐含占比（`market`）。
                 # 旧版把同一个 `market` 当赔率又打印一遍（`8.34 8.3%`），
                 # 表头写「赔率 / 占比」时那就是假话：两列必须取两个字段。
-                'market_pct': f'{_f(row.get("market")):.2f}%' if _f(row.get('market')) is not None else '-',
+                'market_pct': (f'{_f(row.get("market")):.2f}%'
+                               if _f(row.get('market')) is not None else GRID_EMPTY),
                 # 竞彩赔率：`_raw_odds_rows` 的 jc（= jc_odds_raw，带回退）。
                 'jc_odds': f'{raw_jc:.2f}' if raw_jc is not None else '-',
                 # 竞彩占比用去水归一的 `jc_odds_pct`，不能是单家 1/odds：
@@ -4991,8 +5182,12 @@ class DeepSeekAnalyzer:
             })
             market = _f(row.get('market'))
             theory = _f(row.get('theory'))
-            if market is not None and theory is not None:
-                # Δ 的口径不变：市均占比 − 理论占比（带 `+` 号）。
+            # Δ = 市均占比 − 理论占比（带 `+` 号）。取值只认建表器算好的 `delta`，
+            # 渲染层不另算一份（同一信息一个出处）；老 pack 没有该字段时才现算。
+            stored = _f(row.get('delta'))
+            if stored is not None:
+                cells[-1]['delta'] = f'{stored:+.2f}'
+            elif market is not None and theory is not None:
                 cells[-1]['delta'] = f'{market - theory:+.2f}'
 
         # 表头两行：第一行是列组（市均 / 竞彩 / Δ / 来源），第二行才是
@@ -5070,6 +5265,24 @@ class DeepSeekAnalyzer:
             counts[cell['source']] = counts.get(cell['source'], 0) + 1
             market = _f(row.get('market'))
             theory = _f(row.get('theory'))
+            if market is None and cell.get('jc_odds') not in (None, '', '-'):
+                # 市均没有、竞彩有：**照进表体**，但市均两列与来源列一律写 `—`。
+                #
+                # 为什么不并进下面那条「无数据（原因：…）」的散文行：那样整张表就
+                # 只剩 0 行数据，31 项一个都看不见；而这里每一行的**竞彩赔率是
+                # 真有的**，读者有权逐项看到它，也要能一眼看出「市均这一列没有」。
+                # 关键是市均两列绝不能填竞彩的数字——那就是「市均 == 竞彩」的源头。
+                # 来源列同样留 `—`：这一格的值不是任何市均来源给的，写「竞比」
+                # 会被读成「市均来自竞彩官方比分」。
+                #
+                # 这一类**不进** `unaudited`：它已经是一行有内容的表体行（市均两列
+                # 写着 `—`），末尾再列一遍「上表逐行注明原因」就与事实不符。
+                market_absent.append(cell['score'])
+                lines.append(_render([
+                    f'{idx:02d}', cell['score'], GRID_EMPTY, GRID_EMPTY,
+                    cell['jc_odds'], cell['jc_pct'], GRID_EMPTY, GRID_EMPTY,
+                ]))
+                continue
             if market is None or theory is None:
                 # 有一列没数：绝不写「-」（那是「这一列没有」的歧义写法），
                 # 也绝不用 0 或估价顶上去。保留真有的那几列，把缺的那一列
@@ -5077,12 +5290,12 @@ class DeepSeekAnalyzer:
                 unaudited.append(cell['score'])
                 why = str(why_map.get(cell['score']) or '')
                 if not why:
-                    why = (
-                        '市均与竞彩31比分都没给这一项'
-                        if market is None and theory is None
-                        else ('理论概率未形成——冻结λ缺失' if theory is None
-                              else '市场赔率未取到——市均与竞彩31比分都没给')
-                    )
+                    if market is None and theory is None:
+                        why = '市均与竞彩31比分都没给这一项'
+                    elif theory is None:
+                        why = '理论概率未形成——冻结λ缺失'
+                    else:
+                        why = '市场赔率未取到——市均与竞彩31比分都没给'
                 # 缺项行不进表体：它是一整句中文说明，塞进等宽表会把行宽拉长。
                 # 保留真有的那几列的数字，读者仍能看出缺的是哪一列。
                 real = []
@@ -5118,6 +5331,14 @@ class DeepSeekAnalyzer:
             lines.append(
                 '  无数据项（' + str(len(unaudited)) + '）：' + '/'.join(unaudited)
                 + ' —— 上表逐行注明原因，未估算、未补占位值'
+            )
+        if market_absent:
+            # 这一类**不是**「没数据」：竞彩赔率那一列是有数的，缺的是市均。
+            # 措辞必须说清「市均两列与来源列写 —」，否则读者会以为整行没抓。
+            lines.append(
+                '  市均无报价（' + str(len(market_absent)) + '）：' + '/'.join(market_absent)
+                + ' —— 市均赔率/占比/差值/来源四列写 —，竞彩赔率仍在竞彩列；'
+                '未用竞彩赔率顶替市均'
             )
         extras = p.get('cs31_extras') if isinstance(p.get('cs31_extras'), dict) else {}
         if extras:
@@ -6896,17 +7117,33 @@ class DeepSeekAnalyzer:
 
         hot_share = _direction_share(hot_lead)
         short_share = _direction_share(short_lead)
-
+        # ---- 市均是否整个缺 ------------------------------------------------
+        #
+        # 「市短 0 项 / 市热 0 项」有两种完全不同的成因，报告里的措辞必须分开：
+        #   * **整场缺市均**（市均页被抓拦，实盘 001：/cs/ 405）→ 分组做不出来，
+        #     结论必须是「不可判定（缺市均）」并点名缺的字段。历史缺陷是这种场次
+        #     仍输出「同价 31 项」——那 31 项其实全部是「缺赔」，一句「同价」把
+        #     「没数据」说成「两家报价一样」，是伪造的同价结论。
+        #   * 市均有、只是两侧确实打平（31 项全边界）→ 那是真结论，照印同价。
+        #
+        # 判据只读本表自己的行：**一行市均原始赔率都没有** ⇒ 整场缺市均。
+        # 不猜、不看别的字段。（竞彩那一侧缺不缺是另一件事：那样 market 有值、
+        # jc 没有，会落进「市热市短分组为空」那条既有的缺项路径。）
+        _priced_rows = [r for r in rows if r.get('market') is not None]
+        market_missing = not _priced_rows
         # ---- 结论：三选一，四项一起判 -------------------------------------
         gaps: list[str] = []
-        if not short:
-            gaps.append('市短项')
-        if not hot:
-            gaps.append('市热项')
-        if not short_lead.get('direction'):
-            gaps.append('市短头向')
-        if not hot_lead.get('direction'):
-            gaps.append('市热头向')
+        if market_missing:
+            gaps.append('市均（整场市均未取到，市短/市热无法分组）')
+        else:
+            if not short:
+                gaps.append('市短项')
+            if not hot:
+                gaps.append('市热项')
+            if not short_lead.get('direction'):
+                gaps.append('市短头向')
+            if not hot_lead.get('direction'):
+                gaps.append('市热头向')
 
         verdict = ''
         short_head_n = int(short_lead.get('count') or 0)
@@ -6941,6 +7178,9 @@ class DeepSeekAnalyzer:
             ],
             'verdict': verdict,
             'verdict_gaps': gaps,
+            # 整场缺市均（市短/市热无法分组）——渲染层据此把「同价 N 项」换成
+            # 「不可判定（缺市均）」，见 `format_hot_short_research_tg_lines`。
+            'market_missing': market_missing,
         }
 
     @staticmethod
@@ -6993,14 +7233,25 @@ class DeepSeekAnalyzer:
             # （同一份 `split_hot_short` 结果、同一串比分、同一份报告）。这里再
             # 印一遍就是同一事实的第二种说法，所以只留**数量**：读者仍知道
             # 「②③④⑤ 的分母不包含某些项」，逐项核对去市短矩阵那一行。
+            _miss_label = '缺市均（整场市均未取到）' if research.get('market_missing') else '缺赔'
             lines.append(
-                f" 缺赔 {len(research['missing'])} 项（不计入任何一侧，逐项见市短比分矩阵）"
+                f" {_miss_label} {len(research['missing'])} 项（不计入任何一侧，逐项见市短比分矩阵）"
             )
         if research['edge_rows']:
             # 同价同理：市短比分矩阵的 `同价（差为0…）` 行已经列全，这里不重复比分。
             lines.append(
                 f" 同价 {len(research['edge_rows'])} 项（差为0，不计入任何一侧，逐项见市短比分矩阵）"
             )
+        if research.get('market_missing'):
+            # 整场缺市均：31 项全部是「缺赔」，一项都没有两家报价可比。
+            # 这时印「同价 31 项」是把「没数据」说成「两家报价一样」——伪造的同价
+            # 结论（实盘 001 的现场）。改成显式不可判定并点名缺的字段。
+            lines.append(
+                ' ⑥ 结论：不可判定（缺市均）——缺 市均（整场市均未取到，市短/市热无法分组）'
+                '/市短项/市热项'
+                '；本场不出市短项数、市热项数、边界项数与市短/市热头向，也不做三选一'
+            )
+            return lines
 
         if research['verdict']:
             verdict_line = f" ⑥ 结论：{research['verdict']}"
@@ -7026,6 +7277,8 @@ class DeepSeekAnalyzer:
         hot, short, edge = parts['hot'], parts['short'], parts['edge']
         head = '【市热·市短分布｜冷门窗口】'
         if not hot and not short:
+            if not any(r.get('market') is not None for r in rows):
+                return [head, '  未形成（缺市均：整场市均未取到，市热与市短都无法分组）']
             return [head, '  未形成（市热与市短均无项）']
         hot_lead = DeepSeekAnalyzer.leading_direction(hot)
         short_lead = DeepSeekAnalyzer.leading_direction(short)

@@ -116,37 +116,37 @@ def _body_start(lines: list[str]) -> int:
 EXPECTED: list[str] = [
     '  序   比分       市均           竞彩      对理论差  来源',
     '                赔率   占比    赔率  占比                ',
-    '  01  1-0      15.28  5.54%   17.00 4.03%     -5.78  澳比',
-    '  02  2-0      25.48  3.32%   25.00 2.74%     -4.89  澳比',
-    '  03  2-1      19.09  4.43%   12.00 5.71%     -4.59  澳比',
-    '  04  3-0      57.84  1.46%   50.00 1.37%     -2.50  澳比',
-    '  05  3-1      25.78  3.28%   30.00 2.28%     -1.08  澳比',
-    '  06  3-2      23.07  3.67%   25.00 2.74%     +1.27  澳比',
-    '  07  4-0     101.56  0.83%  150.00 0.46%     -0.60  澳比',
-    '  08  4-1      61.59  1.37%   80.00 0.86%     -0.21  澳比',
-    '  09  4-2      57.70  1.47%   70.00 0.98%     +0.60  澳比',
-    '  10  5-0          -  0.16%  400.00 0.17%     -0.26  竞比',
-    '  11  5-1          -  0.25%  250.00 0.27%     -0.21  竞比',
-    '  12  5-2          -  0.25%  250.00 0.27%     -0.00  竞比',
-    '  13  0-0      17.21  4.92%   23.00 2.98%     -2.89  澳比',
-    '  14  1-1       7.88 10.74%    8.00 8.56%     -1.71  澳比',
-    '  15  2-2      16.43  5.15%   11.00 6.23%     +0.19  澳比',
-    '  16  3-3      48.30  1.75%   37.00 1.85%     +0.87  澳比',
-    '  17  0-1       9.58  8.84%   10.00 6.85%     +0.25  澳比',
-    '  18  0-2       9.41  9.00%    9.50 7.21%     +4.27  澳比',
-    '  19  1-2      12.04  7.03%    7.00 9.79%     +0.18  澳比',
-    '  20  0-3      32.28  2.62%   12.00 5.71%     +0.89  澳比',
-    '  21  1-3      16.06  5.27%   11.00 6.23%     +2.76  澳比',
-    '  22  2-3      47.31  1.79%   16.00 4.28%     -0.03  澳比',
-    '  23  0-4      50.02  1.69%   21.00 3.26%     +1.22  澳比',
-    '  24  1-4      27.82  3.04%   19.00 3.61%     +2.35  澳比',
-    '  25  2-4      23.04  3.67%   30.00 2.28%     +3.17  澳比',
-    '  26  0-5          -  1.56%   40.00 1.71%     +1.45  竞比',
-    '  27  1-5          -  1.56%   40.00 1.71%     +1.41  竞比',
-    '  28  2-5          -  1.04%   60.00 1.14%     +0.93  竞比',
-    '  29  胜其它       -  0.89%   70.00 0.98%     +0.07  竞比',
-    '  30  平其它       -  0.42%  150.00 0.46%     +0.32  竞比',
-    '  31  负其它       -  2.97%   21.00 3.26%     +2.56  竞比',
+    '  01  1-0      15.28  6.09%   17.00 4.03%     -5.23  澳比',
+    '  02  2-0      25.48  3.65%   25.00 2.74%     -4.55  澳比',
+    '  03  2-1      19.09  4.88%   12.00 5.71%     -4.15  澳比',
+    '  04  3-0      57.84  1.61%   50.00 1.37%     -2.36  澳比',
+    '  05  3-1      25.78  3.61%   30.00 2.28%     -0.75  澳比',
+    '  06  3-2      23.07  4.04%   25.00 2.74%     +1.64  澳比',
+    '  07  4-0     101.56  0.92%  150.00 0.46%     -0.52  澳比',
+    '  08  4-1      61.59  1.51%   80.00 0.86%     -0.07  澳比',
+    '  09  4-2      57.70  1.61%   70.00 0.98%     +0.74  澳比',
+    '  10  5-0          —      —  400.00 0.17%         —  —   ',
+    '  11  5-1          —      —  250.00 0.27%         —  —   ',
+    '  12  5-2          —      —  250.00 0.27%         —  —   ',
+    '  13  0-0      17.21  5.41%   23.00 2.98%     -2.40  澳比',
+    '  14  1-1       7.88 11.82%    8.00 8.56%     -0.64  澳比',
+    '  15  2-2      16.43  5.67%   11.00 6.23%     +0.70  澳比',
+    '  16  3-3      48.30  1.93%   37.00 1.85%     +1.05  澳比',
+    '  17  0-1       9.58  9.72%   10.00 6.85%     +1.13  澳比',
+    '  18  0-2       9.41  9.90%    9.50 7.21%     +5.17  澳比',
+    '  19  1-2      12.04  7.73%    7.00 9.79%     +0.88  澳比',
+    '  20  0-3      32.28  2.88%   12.00 5.71%     +1.15  澳比',
+    '  21  1-3      16.06  5.80%   11.00 6.23%     +3.29  澳比',
+    '  22  2-3      47.31  1.97%   16.00 4.28%     +0.15  澳比',
+    '  23  0-4      50.02  1.86%   21.00 3.26%     +1.39  澳比',
+    '  24  1-4      27.82  3.35%   19.00 3.61%     +2.66  澳比',
+    '  25  2-4      23.04  4.04%   30.00 2.28%     +3.54  澳比',
+    '  26  0-5          —      —   40.00 1.71%         —  —   ',
+    '  27  1-5          —      —   40.00 1.71%         —  —   ',
+    '  28  2-5          —      —   60.00 1.14%         —  —   ',
+    '  29  胜其它       —      —   70.00 0.98%         —  —   ',
+    '  30  平其它       —      —  150.00 0.46%         —  —   ',
+    '  31  负其它       —      —   21.00 3.26%         —  —   ',
 ]
 
 
@@ -313,7 +313,11 @@ def test_delta_is_market_minus_theory_not_market_minus_jc() -> None:
 # 4. 来源列只有短名
 # --------------------------------------------------------------------------- #
 def test_source_column_prints_only_the_short_labels() -> None:
-    """来源列只有 `澳比` / `竞比`；长名与英文标识一个都不在表里。
+    """来源列只有 `澳比`；长名与英文标识一个都不在表里。
+
+    **2026-12-11（缺陷 A）**：市均取自竞彩的那 9 行现在来源列印 `—` 而不是
+    `竞比`——它们的市均值为空，写「竞比」会被读成「市均来自竞彩官方比分」，
+    那正是把竞彩冒充市均的措辞。所以来源列只剩 22 个「澳比」。
 
     反向：行里改回 `source_label(src)`（长名）→ 出现「澳客桌面比分均」→ 红。
     """
@@ -323,14 +327,14 @@ def test_source_column_prints_only_the_short_labels() -> None:
     assert '澳客桌面比分均' not in text, '来源长名又回到了表体里'
     assert '竞彩官方比分' not in text, '来源长名又回到了表体里'
     assert 'desktop_cs' not in text and 'jc_official' not in text, '英文标识进了表体'
-    assert '澳比' in text and '竞比' in text
+    assert '澳比' in text
+    assert '竞比' not in text, '市均缺失的行不许在来源列写「竞比」'
     # 出现次数与汇总里的计数一致。
     summary = next(ln for ln in lines if '汇总' in ln)
     desktop = int(re.search(r'澳比=(\d+)', summary).group(1))
-    jc = int(re.search(r'竞比=(\d+)', summary).group(1))
     assert sum(ln.count('澳比') for ln in body) == desktop, summary
-    assert sum(ln.count('竞比') for ln in body) == jc, summary
-    assert desktop == 22 and jc == 9, summary
+    assert desktop == 22, summary
+    assert '竞比' not in summary, summary
 
 
 def test_short_label_map_is_a_second_layer_not_a_replacement() -> None:
@@ -371,9 +375,14 @@ def test_short_label_map_is_defined_exactly_once() -> None:
 
 
 def test_summary_drops_the_english_token_but_keeps_the_long_name_layer() -> None:
-    """汇总行印短名，正文不夹带英文；长名与令牌的对应关系留在常量里。"""
+    """汇总行印短名，正文不夹带英文；长名与令牌的对应关系留在常量里。
+
+    市均取自竞彩的那 9 行不进汇总：它们的市均值为空，来源列与汇总里都不该
+    出现「竞比」（2026-12-11 缺陷 A）。所以汇总行只剩 `澳比=22` 一项。
+    """
     summary = next(ln for ln in _lines() if '汇总' in ln)
-    assert '澳比=22' in summary and '竞比=9' in summary, summary
+    assert '澳比=22' in summary, summary
+    assert '竞比' not in summary, summary
     assert 'desktop_cs' not in summary and 'jc_official' not in summary, summary
     assert pipe.source_label_mapping('desktop_cs') == '澳客桌面比分均（desktop_cs）'
 
@@ -409,28 +418,35 @@ def test_market_odds_and_market_pct_are_two_different_fields() -> None:
 
 @pytest.mark.parametrize('score', JC_ONLY)
 def test_jc_sourced_rows_print_a_dash_for_the_market_odds(score: str) -> None:
-    """市均取自竞彩的行没有独立市均报价：赔率位印 `-`，绝不拿竞彩赔率顶上。
+    """市均没有报价的行：market 为 None、来源为空，市均两列与来源列都印 `—`。
 
-    竞彩减竞彩恒为 0，那是假信号；拿占比反推一个假赔率同样不行。
+    **2026-12-11（缺陷 A）改了这条的契约**：它原来要求「market 取自竞彩、
+    赔率位印 `-`、来源印竞比」。那正是「既写值又标竞彩」——`market` 有值就说明
+    市均有报价，而来源写着竞彩，两个字段自相矛盾。现在这类行的 `market` 就是
+    None（市均确实没有），来源为空，三格一律 `—`；竞彩赔率仍在竞彩列。
 
-    反向：赔率位写成 `f'{jc:.2f}'`（拿竞彩顶）→ 这一格变成数字 → 红。
+    反向：`market` 从竞彩补回来 → 市均赔率格变成数字 → 红。
     """
     pack = _pack()
     row = next(r for r in pack['rows'] if r['score'] == score)
-    assert row['delta_same_source'] is True, (score, row['market_source'])
+    assert row['market'] is None, (score, row['market'])
+    assert not row.get('market_source'), (score, row.get('market_source'))
     assert row['market_odds_raw'] is None, (score, row['market_odds_raw'])
     line = next(
         ln for ln in DSA.format_theo_mkt_31_tg_lines(pack)
         if ln[2:4].isdigit() and re.match(r'^  \d{2}  ' + re.escape(score), ln)
     )
-    odds_cell = re.search(re.escape(score) + r'\s+(\S+)', line).group(1)
-    assert odds_cell == '-', line
-    # 来源正是「竞比」。
-    assert line.rstrip().endswith('竞比'), line
+    cells = line.split()
+    assert cells[2] == '—' and cells[3] == '—', line   # 市均赔率 / 市均占比
+    assert cells[6] == '—' and cells[7] == '—', line   # Δ / 来源
+    assert float(cells[4]) > 1.0, line                  # 竞彩赔率仍是真数
 
 
 def test_jc_odds_and_jc_pct_are_not_mixed() -> None:
     """竞彩赔率位取 `jc_odds`，竞彩占比位取去水归一的 `jc_odds_pct`。
+
+    只对**市均已报价**的行取竞彩占比：市均缺失的行印 `—`（2026-12-11 缺陷 A），
+    那里没有可比的列。
 
     反向：占比位改成 `100 / jc_odds`（单家口径）→ 31 项加起来 ~146%，红。
     """
@@ -439,7 +455,11 @@ def test_jc_odds_and_jc_pct_are_not_mixed() -> None:
     for line in DSA.format_theo_mkt_31_tg_lines(pack):
         if not re.match(r'^  \d{2}  ', line):
             continue
-        jc_col.append(float(re.search(r'\s(\d+\.\d\d)%\s+[+-]', line).group(1)))
+        # 竞彩占比列在 31 行里**都有值**（市均缺失的行也印），只是 Δ 列变成 `—`；
+        # 所以这里按「比分之后第 4 格」定位，不依赖 Δ 的符号。
+        cells = line.split()
+        assert cells[5].endswith('%'), line
+        jc_col.append(float(cells[5].rstrip('%')))
     assert len(jc_col) == 31, len(jc_col)
     assert abs(sum(jc_col) - 100.0) < 0.6, sum(jc_col)
     row = next(r for r in pack['rows'] if r['score'] == '1-0')
@@ -448,11 +468,17 @@ def test_jc_odds_and_jc_pct_are_not_mixed() -> None:
 
 
 def test_delta_caliber_is_unchanged() -> None:
-    """Δ 仍是「市均占比 − 理论占比」，带 `+` 号；这次只改版式。"""
+    """Δ 仍是「市均占比 − 理论占比」，带 `+` 号；这次只改版式。
+
+    市均缺失的行 Δ 印 `—`（没有减数），不参与这条口径校验。
+    """
     pack = _pack()
     for row in pack['rows']:
         line = next(ln for ln in DSA.format_theo_mkt_31_tg_lines(pack)
                     if re.match(r'^  \d{2}  ' + re.escape(row['score']) + r'\s', ln))
+        if row['market'] is None:
+            assert line.split()[6] == '—', line
+            continue
         cell = re.search(r'([+-]\d+\.\d\d)\s+\S+\s*$', line).group(1)
         assert float(cell) == pytest.approx(round(row['market'] - row['theory'], 1), abs=0.051), (
             row['score'], cell, row['market'], row['theory'])
@@ -472,13 +498,14 @@ def test_score_column_is_sized_by_display_width_not_len() -> None:
     lines = _lines()
     short = next(ln for ln in lines if re.match(r'^  01 ', ln))
     wide = next(ln for ln in lines if re.match(r'^  29 ', ln))
-    # 数字列右对齐：两行市均赔率格的**右边缘**必须落在同一个显示列上。
-    # 按 `len` 补时 `1-0` 比 `胜其它` 少 3 列，右边缘差 3 列，这条立刻红。
-    short_end = _w(short[:short.index('15.28') + len('15.28')])
-    dash = wide.index('-', 10)
-    wide_end = _w(wide[:dash + 1])
+    # 判据落在**竞彩赔率**那一格：两行都有真数（`17.00` / `70.00`），右边缘必须
+    # 落在同一个显示列上。按 `len` 补比分列时 `1-0`(3) 与 `胜其它`(6) 差 3 列，
+    # 整行右移 3 列，这条立刻红。改前这里比对的是市均赔率格，而市均缺失的那一行
+    # 现在印 `—`（2026-12-11），格子长度与数字不同，锚点跟着换到竞彩那一列。
+    short_end = _w(short[:short.index('17.00') + len('17.00')])
+    wide_end = _w(wide[:wide.index('70.00') + len('70.00')])
     assert short_end == wide_end, (
-        f'比分列没有按整表最宽比分补齐：市均赔率右边缘 {short_end} vs {wide_end}'
+        f'比分列没有按整表最宽比分补齐：竞彩赔率右边缘 {short_end} vs {wide_end}'
     )
 
 
@@ -591,13 +618,9 @@ def test_cs31_odds_columns_match_the_market_vs_jingcai_table_exactly(
 
     **对比表自己的一种取舍**：`市-竞差` 算不出来时（这一项没有市均原始报价）
     它把两格都印 `—`、差写「不适用」——一张「市均 vs 竞彩」的表在没有市均
-    报价时没有可比项。31 表不是这么取舍的：那 9 行的市均赔率位印 `-`
-    （没有独立市均报价），竞彩赔率位照印真实赔率（这一列本身是有数的）。
-    所以逐字符比对只对「对比表印了数字」的行做，另外 9 行另有一条判据——
-    31 表的市均赔率位必须是 `-`，与对比表的 `—` 表达同一件事：这一项没有
-    独立市均报价。31 项全部相等由下面的
-    `test_cs31_odds_columns_cover_all_31_scores_from_the_shared_source`
-    直接对 `_raw_odds_rows` 逐项钉住。
+    报价时没有可比项。31 表现在与它**完全同口径**（2026-12-11 缺陷 A）：那 9 行的
+    市均两列与来源列同样印 `—`，竞彩赔率位照印真实赔率（这一列本身是有数的）。
+    所以逐字符比对覆盖全部 31 项，不再需要「另外 9 行另有一条判据」。
     """
     pack = _fork_pack() if case_name == 'fork' else _pack()
     cs31 = _cs31_row_cells(pack)
@@ -623,18 +646,18 @@ def test_cs31_odds_columns_match_the_market_vs_jingcai_table_exactly(
                     for s, a, b in diffs)
     )
 
-    # 剩下 9 项：对比表印 `—`（没有可比项），31 表的市均赔率位必须是 `-`。
+    # 剩下 9 项：对比表印 `—`（没有可比项），31 表的市均赔率位也必须是 `—`。
     # 不许是数字——那意味着拿竞彩赔率或占比顶出了一个假市均。
     for score in sorted(set(cs31) - priced):
         assert versus[score] == (pipe.GRID_EMPTY, pipe.GRID_EMPTY), (score, versus[score])
-        assert cs31[score][0] == '-', (score, cs31[score])
+        assert cs31[score][0] == pipe.GRID_EMPTY, (score, cs31[score])
 
 
 def test_cs31_odds_columns_cover_all_31_scores_from_the_shared_source() -> None:
     """把「31 项全部相等」也钉住：对比表里印 `—` 的行，31 表对应格必须是那 31 项自身。
 
     对比表只对 22 项市均有报价，另外 9 项它印 `—`/`不适用`；那些行的 31 表格子
-    由 `_raw_odds_rows` 同样给出 `-`（市均取自竞彩）与真实竞彩赔率。
+    由 `_raw_odds_rows` 同样给出 `—`（市均无报价）与真实竞彩赔率。
     这里对 31 项逐项断言：31 表的格子 == `_raw_odds_rows` 该项格式化后的字符串。
     """
     pack = _fork_pack()
@@ -643,7 +666,9 @@ def test_cs31_odds_columns_cover_all_31_scores_from_the_shared_source() -> None:
     assert len(cs31) == 31 and len(raw) == 31
 
     for score, item in raw.items():
-        want_market = f'{item["market"]:.2f}' if item['market'] is not None else '-'
+        want_market = (
+            f'{item["market"]:.2f}' if item['market'] is not None else pipe.GRID_EMPTY
+        )
         want_jc = f'{item["jc"]:.2f}' if item['jc'] is not None else '-'
         assert cs31[score] == (want_market, want_jc), (
             f'{score}: 31表 {cs31[score]} vs 共享取数 {(want_market, want_jc)}'
@@ -661,10 +686,14 @@ def test_fork_fixture_really_exposes_the_fallback() -> None:
     assert row['jc_odds'] == 0.0, row['jc_odds']
     assert row['jc_odds_raw'] == 17.0, row['jc_odds_raw']
     assert row['jc_odds_raw'] != row['jc_odds']
-    # 同源行（5-0）确实没有独立市均报价。
+    # 出处标竞彩的行（5-0）：market 被清空、来源为空，市均原始报价也是 None。
+    # 这是缺陷 A 的修法——「同源」不再以 `delta_same_source=True` 表达
+    # （那需要 market 仍有值），而是 market 本身为 None。
     jc_row = next(r for r in pack['rows'] if r['score'] == '5-0')
-    assert jc_row['delta_same_source'] is True
+    assert jc_row['market'] is None, jc_row['market']
+    assert not jc_row.get('market_source'), jc_row.get('market_source')
     assert jc_row['market_odds_raw'] is None
+    assert jc_row['jc_odds_raw'] == pytest.approx(400.0)
 
 
 def test_column_width_and_rendering_use_the_same_source_label() -> None:

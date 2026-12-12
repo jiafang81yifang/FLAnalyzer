@@ -311,6 +311,43 @@ def _local_water_gaps(rec: Any) -> list[str]:
     return [key for key in ('asian_handicap', 'ou_line', 'odds_1x2') if not _line_present(rec.get(key))]
 
 
+def _ready_reason_cn(cs_books_n: int, mobile_channel: str, cs_block: str,
+                     water_gaps: list[str]) -> str:
+    """闸门未就绪原因的**报告面中文版**（不含 `cs_n=` / `channel=` 这类机器标识）。
+
+    日志要机器可读（`reason` 保留原样），报告要中文（用户硬要求：除队名外全中文）。
+    这一份只把「缺什么」翻成中文并带上真实数字，不改变任何判据。
+    抓取失败码也翻成中文：原码里有 `okooo` / `fetch_failed` 这类整段英文，
+    印进正文就是新的英文泄漏（这一条正是用户点过的第 D 类缺陷）。
+    """
+    _cn_block = {
+        'external_okooo_mobile_cs_fetch_failed': '市均页被拦或抓取失败',
+        'okooo_mobile_cs_parse_empty': '市均页抓到了但解析不出公司行',
+        'empty_payload': '抓取端没有返回市均',
+        'invalid_record': '记录无效',
+    }
+    _cn_slot = {
+        'asian_handicap': '亚盘',
+        'ou_line': '大小球盘口',
+        'odds_1x2': '胜平负',
+        'ah_line': '亚盘',
+    }
+    bits: list[str] = []
+    bits.append(
+        '手机市均未进入整合包（市均 0 家）' if not cs_books_n
+        else f'手机市均未进入整合包（市均 {cs_books_n} 家）'
+    )
+    if cs_block:
+        code = str(cs_block)
+        head = code.split(':', 1)[0].strip()
+        bits.append(_cn_block.get(head) or _cn_block.get(code) or '市均抓取失败（原因见日志）')
+    if water_gaps:
+        bits.append(
+            '水位缺 ' + '/'.join(_cn_slot.get(str(g), str(g)) for g in water_gaps)
+        )
+    return '；'.join(bits) or '数据不足且未给出原因'
+
+
 def ensure_dual_source_before_judgment(rec: dict[str, Any], extra_sources: Any = None) -> dict[str, Any]:
     """把手机市均与 500 兜底合成一个可审计的整合包。
 
@@ -411,6 +448,15 @@ def ensure_dual_source_before_judgment(rec: dict[str, Any], extra_sources: Any =
         reasons.append('水位缺' + '/'.join(str(g) for g in water_gaps))
     ready = bool(mobile_entered) and not water_gaps
     facts['judgment_ready'] = ready
+    # 未就绪原因同时落在整合包里：判定块要把它原文写进「未形成（…）」。
+    # 只在没就绪时写，就绪时留空串（不是 "None"）。
+    facts['judgment_ready_reason'] = '' if ready else ('；'.join(reasons) or '数据不足且未给出原因')
+    # 给人读（报告面）的中文原因：`reason` 里带着 `cs_n=0` / `channel=-` / `cs_block=…`
+    # 这些机器标识，直接印进 TG 正文就是英文泄漏（用户硬要求：除队名外全中文）。
+    # 两者并存：`reason` 给日志与分支用，`judgment_ready_reason_cn` 给报告用。
+    facts['judgment_ready_reason_cn'] = (
+        '' if ready else _ready_reason_cn(cs_books_n, mobile_channel, cs_block, water_gaps)
+    )
     facts['correct_score'] = {
         'mobile_entered': mobile_entered,
         'books_n': cs_books_n,
