@@ -115,7 +115,14 @@ try {
 # 9c2ddd4 = r22 hotfix：模块级 _score_wdl 挂到 DeepSeekAnalyzer 类面
 #           （staticmethod，不复制判据）；修实盘每场「分析受阻」——
 #           analyze_match 比分落盘处 AttributeError，方向锁 DTI 后校验从未执行
-$PinCommit = '9c2ddd4d7e4ce22c23b596b89b97985bc4607bac'
+# 81622be = PR #143 的合并提交：修澳客比分三条缺陷
+#           + A（数据造假级）市均缺失时竞彩赔率不得填进「市均」列——
+#             市均两列与来源列写 —，覆盖数按真实市均算；
+#             市短/市热写「不可判定（缺市均）」，不再输出「同价 31 项」
+#           + B 405（path 级拦截）补真实替代路径：两条直连候选 + 代读写出口
+#             （返回体必须含 table#datatable 才算成功），失败逐条列出试过什么
+#           + C ready=False 时最终判定整块「未形成」，不出首选/次选/方向/大小球
+$PinCommit = '81622be440d71cd7ab04e8ef0d92281ac631dd62'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
