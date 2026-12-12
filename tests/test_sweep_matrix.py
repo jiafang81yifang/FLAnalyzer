@@ -366,19 +366,30 @@ def _check_case(pool_size, water, channel, source, stub_shape, gap_state) -> lis
     _src = {}
     for _r in _rows31:
         _src[_r['market_source']] = _src.get(_r['market_source'], 0) + 1
-    if _src.get('market_odds') != 22 or _src.get('jc_score_odds') != 9:
+    # 2026-12-11（缺陷 A）：市均 22 项有 market 值；另 9 项**竞彩不补 market**
+    # （`market_source=''`、`market=None`）。旧期望 22 + 9 是「用竞彩冒充市均」的
+    # 形状——它让 31 表出现「市均 == 竞彩、Δ 全 0」。
+    if _src.get('market_odds') != 22 or _src.get('jc_score_odds'):
         fails.append(f'(xii) provenance split wrong: {_src}')
+    if _src.get('', 0) != 9:
+        fails.append(f'(xii) the 9 no-market rows must carry an empty source: {_src}')
     for _other in ('胜其它', '平其它', '负其它'):
         _row = next((r for r in _rows31 if r['score'] == _other), None)
-        if not _row or _row['market_source'] != 'jc_score_odds':
-            fails.append(f'(xii) {_other} must come from jc only, not the page fold')
+        if not _row or _row['market_source'] or _row['market'] is not None:
+            fails.append(f'(xii) {_other} must have no market value and no source')
     if abs(sum((r['market'] or 0) for r in _rows31) - 100.0) > 0.05:
         fails.append('(xii) merged market does not sum to 100')
     _au31 = pipe.DeepSeekAnalyzer.audit_theo_mkt_31_rows(_rows31)
     if _au31['complete'] is not True:
         fails.append(f'(xii) merged 31 audit incomplete: {_au31["missing"]}')
-    # a 200.00 longshot must not round to 0 and flip the audit
-    _long = app.build_pool31_option_rows([], jc_score_odds={'5-0': 200.0}, lam_home=1.4, lam_away=1.1)
+    if sorted(_au31.get('market_absent_by_design') or []) != sorted(
+            ['5-0', '5-1', '5-2', '0-5', '1-5', '2-5', '胜其它', '平其它', '负其它']):
+        fails.append(f'(xii) structural no-market set wrong: {_au31.get("market_absent_by_design")}')
+    # a 200.00 longshot **市均**价格 must not round to 0 and flip the audit.
+    # （用市均喂它：竞彩已不再补 market 列，用竞彩喂测不到这条。）
+    _long = app.build_pool31_option_rows(
+        [], odds_correct_score={'5-0': 200.0}, lam_home=1.4, lam_away=1.1,
+    )
     _r50 = next((r for r in _long if r['score'] == '5-0'), None)
     if not _r50 or not _r50['market'] or _r50['market'] <= 0:
         fails.append('(xii) 200.00 odd rounded to zero')
@@ -421,8 +432,17 @@ def _check_case(pool_size, water, channel, source, stub_shape, gap_state) -> lis
         fails.append('(xiv) 25-key cache not rejected')
 
     # ---- (xv) the 31 pack's three bases must each be ~100 and consistent ----
+    # **2026-12-11（缺陷 A）**：这一处原来只给 `jc_score_odds`、不给市均，却要求
+    # `market_sum ≈ 100`。那正是「用竞彩冒充市均」的建表路径：市均整场缺失时，
+    # 旧实现把 31 项竞彩赔率逐项填进 market 列，于是 market 列恒等于竞彩列
+    # （实盘 001 的「市均 == 竞彩 / 31 项同价 / Δ 全 0」）。
+    # 现在市均缺失时 market 列一律为空（market_sum=0 才是真话），所以这条口径
+    # 自洽性检查必须**同时给市均与竞彩**，否则它测的是一个已经不存在的形状。
+    _market15 = {option: float(12 + i) for i, option in enumerate(_jc31)}
     _pk15 = pipe.DeepSeekAnalyzer.build_theo_mkt_31_pack(
         [], lam_home=1.45, lam_away=1.10, jc_score_odds=_jc31,
+        extra_market_odds=_market15,
+        market_provenance={option: 'desktop_cs' for option in _market15},
     )
     for _k15 in ('market_sum', 'theory_sum', 'jc_pct_sum'):
         _v15 = _pk15.get(_k15)

@@ -155,19 +155,24 @@ def test_case_a_waters_absent_does_not_claim_a_layer_is_ready() -> None:
 # B. 澳客 25 项市均 + 竞彩 31 项进包：澳比/竞比不许为 0
 # --------------------------------------------------------------------------- #
 def test_case_b_counts_read_the_real_bag_not_a_missing_key() -> None:
-    """用例 B：真实抓包里澳客 22 项 + 竞彩 9 项进了 31 表，两数都不许是 0。"""
+    """用例 B：真实抓包里澳客 22 项进了 31 表，那 9 项竞彩**不进市均来源**。
+
+    2026-12-11（缺陷 A）之后：`竞比` 不再出现在来源计数里——它曾经表示
+    「这一行的 market 取自竞彩」，而那正是「既写值又标竞彩」，已取消。
+    市均覆盖 22 项，另 9 项在 31 表里市均两列是 `—`。
+    """
     rec = _okooo_only_record()
     counts = app._cs31_report_counts(rec)
     assert counts['desktop_cs'] == 22, counts
-    assert counts['jc_official'] == 9, counts
+    assert counts['jc_official'] == 0, counts
     assert counts['api_football'] == 0, counts
-    assert sum(counts.values()) == 31, counts
+    assert sum(counts.values()) == 22, counts
 
     line = app._market_source_line(rec)
     assert '澳比 22 项' in line, line
-    assert '竞比 9 项' in line, line
     assert '澳比 0 项' not in line, line
-    assert '竞比 0 项' not in line, line
+    # 零项来源不再印：`竞比 0 项` 会被读成「竞彩一项都没抓到」。
+    assert '竞比' not in line, line
 
 
 def test_case_b_missing_counts_key_does_not_become_zero_items() -> None:
@@ -175,7 +180,7 @@ def test_case_b_missing_counts_key_does_not_become_zero_items() -> None:
     rec = _okooo_only_record()
     rec.pop('cs31_counts')
     line = app._market_source_line(rec)
-    assert '澳比 22 项' in line and '竞比 9 项' in line, line
+    assert '澳比 22 项' in line, line
 
 
 def test_case_b_no_provenance_says_unrecorded_instead_of_zero() -> None:
@@ -206,10 +211,18 @@ def test_case_b_matches_the_rendered_31_table_summary() -> None:
     )
     summary = next(ln for ln in DA.format_theo_mkt_31_tg_lines(pack) if '汇总' in ln)
     line = app._market_source_line(rec)
-    for label, key in (('外比', 'api_football'), ('澳比', 'desktop_cs'), ('竞比', 'jc_official')):
-        assert f'{label} {pack["cs31_counts"].get(key, 0)} 项' in line, (line, summary)
-        if pack['cs31_counts'].get(key):
-            assert f'{label}={pack["cs31_counts"][key]}' in summary, summary
+    # 两处同源：**真有**的来源，日志那一行写「外比 N 项」，31 表汇总写「外比=N」。
+    # 2026-12-11（缺陷 A）之后 `竞比` 不再出现在这两个面（market 不再由竞彩补），
+    # 所以这里只比真实存在的来源，不要求印「某比 0 项」。
+    for label, key in (('外比', 'api_football'), ('澳比', 'desktop_cs')):
+        count = pack['cs31_counts'].get(key, 0)
+        if count:
+            assert f'{label} {count} 项' in line, (line, summary)
+            assert f'{label}={count}' in summary, summary
+        else:
+            assert f'{label} 0 项' not in line, (line, summary)
+    assert '竞比' not in line, line
+    assert '竞比' not in summary, summary
 
 
 # --------------------------------------------------------------------------- #
@@ -271,11 +284,13 @@ def test_case_d_report_counts_labels_follow_that_order() -> None:
     rec = _okooo_only_record()
     counts = app._cs31_report_counts(rec)
 
-    # 25 键市均里竞彩补位的那 9 项归 `jc_official`，其余归 `desktop_cs`；
-    # 两者和必须等于 31 表里真有市场值的行数（=31）。
+    # 2026-12-11（缺陷 A）：market 不再由竞彩补，所以报告来源计数只数**市均
+    # 真有报价**的 22 项；那 9 项在 31 表里市均两列是 `—`，不属任何来源。
+    # （`merged['counts']` 仍是抓取层的合并事实 22+9，两者故意不同：一个是
+    # 「抓取时谁给了这几项」，一个是「报告里 market 列真有值的有几项」。）
     assert counts['desktop_cs'] == merged['counts']['desktop_cs'] == 22, counts
-    assert counts['jc_official'] == merged['counts']['jc_official'] == 9, counts
-    assert sum(counts.values()) == 31, counts
+    assert counts['jc_official'] == 0, counts
+    assert sum(counts.values()) == 22, counts
 
     # 逐项判出处：竞彩补位的 9 项就是市均向量里没有的那 9 项，两者互补、不重叠。
     jc_src = {o for o, src in merged['provenance'].items() if src == 'jc_official'}

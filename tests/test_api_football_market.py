@@ -389,11 +389,14 @@ def test_api_football_source_renders_as_its_own_short_label() -> None:
     # 2) 长名这一层没被删（只是不上表）。
     assert pipe.SOURCE_LABELS['api_football'] == '接口足球源'
     assert pipe.SOURCE_SHORT_LABELS['api_football'] == '外比'
-    # 3) 来源计数总数正确：三个来源加起来仍是 31 项。
+    # 3) 来源计数：25 项有市均报价（20 澳比 + 5 外比）。**竞彩不参与**——剩下那
+    #    6 项市均没报价，来源列印 `—`、不计进任何来源（2026-12-11 缺陷 A：
+    #    market 不再由竞彩补，否则就是「既写值又标竞彩」）。
     import re as _re
     counts = [int(n) for n in _re.findall(r'[澳竞外]比=(\d+)', text)]
-    assert len(counts) == 3, counts
-    assert sum(counts) == 31, counts
+    assert len(counts) == 2, counts
+    assert sum(counts) == 25, counts
+    assert '竞比' not in text, text[-400:]
     # 31 行仍逐行等宽（缩写 2 字与「澳比/竞比」同宽，没把表撑开）。
     widths = {pipe._display_width(ln) for ln in lines if ln.strip()[:2].isdigit()}
     assert len(widths) == 1, sorted(widths)

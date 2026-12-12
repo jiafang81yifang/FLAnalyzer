@@ -83,15 +83,26 @@ def test_row_width_does_not_follow_the_digits(margin: float) -> None:
 
 
 def test_removing_one_rows_padding_turns_the_guard_red() -> None:
-    """反证：把 `审计日志` 那一行的补位删掉 → 守卫必须红。"""
-    source = textwrap.dedent(inspect.getsource(app.format_arbitration_box))
-    anchor = "pad = inner - 1 - _display_width(text)"
+    """反证：把 `审计日志` 那一行的补位删掉 → 守卫必须红。
+
+    补位本体在 `_arbitration_box_lines`（`format_arbitration_box` 只负责决定
+    **打印哪些行**，两条分支共用同一个渲框实现）。反证锚点因此跟着搬到那个函数：
+    锚点一旦搬家还留在原处，这条守卫就永远绿——它测的是「补位真的在起作用」，
+    不是「某个字符串还在某个函数里」。
+    """
+    source = textwrap.dedent(inspect.getsource(app._arbitration_box_lines))
+    anchor = "pad = inner - 1 - display_width(text)"
     assert source.count(anchor) == 1, '反证锚点不存在或不唯一（测试已过期）'
     broken = source.replace(
-        anchor, "pad = 0 if text.startswith('审计日志') else inner - 1 - _display_width(text)")
+        anchor, "pad = 0 if text.startswith('审计日志') else inner - 1 - display_width(text)")
     namespace = dict(vars(app))
     exec(compile(broken, app.__file__, 'exec'), namespace)  # noqa: S102  # nosec B102
-    bad = namespace['format_arbitration_box'](_result(), 8, 50.0, '3-1', '0-2')
+    original = app._arbitration_box_lines
+    try:
+        app._arbitration_box_lines = namespace['_arbitration_box_lines']
+        bad = app.format_arbitration_box(_result(), 8, 50.0, '3-1', '0-2')
+    finally:
+        app._arbitration_box_lines = original
     with pytest.raises(AssertionError, match='审计日志'):
         _assert_box_closed(bad)
     _assert_box_closed(_box(_result()))

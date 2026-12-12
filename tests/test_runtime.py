@@ -1008,19 +1008,91 @@ def test_jczq_oddsdata_maps_orderid_not_match_id() -> None:
 
 
 def test_jczq_odds_feed_the_31_pool_pack() -> None:
-    """theory from frozen λ + market from JC odds ⇒ all 31 formed."""
+    """市均在、竞彩补齐结构性缺项：31 项全成表，那 9 项标 `jc_score_odds`。
+
+    **2026-12-11 修缺陷 A 时改过这条用例的入口**：它原来只传 `jc_score_odds`、
+    不传市均，断言「31 项全部 formed」。那正是「用竞彩冒充市均」的形状——市均页
+    整场没抓到（实盘 001：/cs/ 405、cs_n=0）时，旧的建表器拿竞彩 31 项逐项填
+    market 列，于是报告出现「市均 == 竞彩 / 31 项同价 / Δ 全 0 / 市短市热各 0 项」。
+    现在这种输入必须一行 market 都不出（见下方
+    `test_no_market_page_leaves_the_market_column_empty`）。
+
+    本用例保留的原意——「竞彩 31 能补齐市均覆盖不到的 9 项」——改用**同时给市均
+    与竞彩**的真实形状：22 项市均（`okooo_desktop_cs_1347776.html`）+ 31 项竞彩。
+    """
+    html = okooo.decode_okooo_html((FIXTURES / 'okooo_jczq_oddsdata.html').read_bytes())
+    jc = okooo.parse_jczq_score_odds(html, '1347780')['odds']
+    with (FIXTURES / 'okooo_desktop_cs_1347776.html').open('rb') as fh:
+        page = okooo._parse_cs_datatable(okooo.decode_okooo_html(fh.read()))
+    pack = pipe_mod.DeepSeekAnalyzer.build_theo_mkt_31_pack(
+        [], lam_home=1.4, lam_away=1.2, jc_score_odds=jc,
+        extra_market_odds=page['page_avg'],
+        market_provenance={k: 'desktop_cs' for k in page['page_avg']},
+    )
+    audit = pipe_mod.DeepSeekAnalyzer.audit_theo_mkt_31_rows(pack['rows'])
+    # 市均只覆盖 22 项：formed=22，但那 9 项是**市均页结构性不报价**的目录格，
+    # 不算「本场没抓到」——所以审计 complete=True，并单独回传那 9 项
+    # （`market_absent_by_design`），由报告面照实披露「市均无报价（9）」。
+    # 若把结构性缺项也算不齐，每场都会触发一次永远抓不到的「重新抓全」。
+    assert pack['formed_count'] == 22
+    assert audit['complete'] is True, audit['missing']
+    assert sorted(audit['market_absent_by_design']) == sorted(
+        ['5-0', '5-1', '5-2', '0-5', '1-5', '2-5', '胜其它', '平其它', '负其它'])
+    assert len(audit['missing_market']) == 9, audit['missing_market']
+    # 那 9 项市均不可覆盖：market 为空、来源为空，竞彩列照常有值。
+    by_score = {r['score']: r for r in pack['rows']}
+    for option in ('5-0', '胜其它'):
+        assert by_score[option]['market'] is None, (option, by_score[option]['market'])
+        assert not by_score[option].get('market_source'), option
+        assert by_score[option]['jc_odds'] is not None, option
+
+
+def test_no_market_page_leaves_the_market_column_empty() -> None:
+    """**缺陷 A 的回归守卫**：整场没有市均时，竞彩赔率一项都不许进 market 列。
+
+    实盘 001（清水鼓动 vs 神户胜利，okooo 1341289）的现场：市均页 /cs/ 405，
+    `cs_n=0`、`ready=False`，但报告里 31 项「市均 == 竞彩」、Δ 全 0、市短/市热
+    各 0 项。根因是建表器在市均向量为空时走 `elif option in _jc_vec` 把竞彩填进
+    market。本用例钉住：那种输入下 market 全部为空、来源列为空、市短/市热都分组
+    不出来，且**不允许**出现「同价 31 项」这种伪造的同价结论。
+    """
     html = okooo.decode_okooo_html((FIXTURES / 'okooo_jczq_oddsdata.html').read_bytes())
     jc = okooo.parse_jczq_score_odds(html, '1347780')['odds']
     pack = pipe_mod.DeepSeekAnalyzer.build_theo_mkt_31_pack(
         [], lam_home=1.4, lam_away=1.2, jc_score_odds=jc,
     )
-    audit = pipe_mod.DeepSeekAnalyzer.audit_theo_mkt_31_rows(pack['rows'])
-    assert pack['formed_count'] == 31
-    assert audit['complete'] is True, audit['missing']
-    # 市均不可覆盖的 9 项，其 market 必须来自竞彩比分赔率
-    by_score = {r['score']: r for r in pack['rows']}
-    for option in ('5-0', '胜其它'):
-        assert by_score[option]['market_source'] == 'jc_score_odds'
+    assert len(pack['rows']) == 31
+    # 一格 market 都没有；竞彩列照常有值（它本来就该有）。
+    assert all(r['market'] is None for r in pack['rows']), [
+        (r['score'], r['market']) for r in pack['rows'] if r['market'] is not None
+    ]
+    assert all(not r.get('market_source') for r in pack['rows'])
+    assert all(r.get('jc_odds') for r in pack['rows'])
+    assert pack['cs31_counts'] == {}
+    # 31 项表：市均赔率位一律 `-`，来源一律「竞比」，一行都不是「市均」。
+    lines = pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack, home='甲', away='乙')
+    text = '\n'.join(lines)
+    assert '市均=—' in text, text[:300]
+    assert '澳比' not in text, '市均缺失时来源列不许出现「澳比」'
+    # 市短/市热：分组不出来，且不许印「同价 N 项」。
+    research = pipe_mod.DeepSeekAnalyzer.build_hot_short_research(pack)
+    assert research['market_missing'] is True
+    assert research['short_rows'] == [] and research['hot_rows'] == []
+    research_text = '\n'.join(
+        pipe_mod.DeepSeekAnalyzer.format_hot_short_research_tg_lines(pack, home='甲', away='乙'))
+    assert '同价' not in research_text, research_text
+    assert '不可判定（缺市均）' in research_text, research_text
+
+    # 反证：同一份竞彩、加上市均 → 那 22 项 market 立刻重新成形（修的不是「不给竞彩」）。
+    with (FIXTURES / 'okooo_desktop_cs_1347776.html').open('rb') as fh:
+        page = okooo._parse_cs_datatable(okooo.decode_okooo_html(fh.read()))
+    with_market = pipe_mod.DeepSeekAnalyzer.build_theo_mkt_31_pack(
+        [], lam_home=1.4, lam_away=1.2, jc_score_odds=jc,
+        extra_market_odds=page['page_avg'],
+        market_provenance={k: 'desktop_cs' for k in page['page_avg']},
+    )
+    assert with_market['formed_count'] == 22
+    assert pipe_mod.DeepSeekAnalyzer.build_hot_short_research(with_market)['market_missing'] is False
 
 
 def test_theo_pack_keeps_theory_empty_without_lambda() -> None:
@@ -1133,19 +1205,35 @@ def test_pool31_views_are_exactly_the_jc_options() -> None:
         assert bucket in scores
 
 
-def test_pool31_views_audit_complete_with_jc_odds() -> None:
-    """Item 4: with real JC odds the view-backed audit is complete and the
-    log line must take the full branch, claiming exactly pool_size."""
+def test_pool31_views_audit_complete_with_market_and_jc_odds() -> None:
+    """Item 4: with real 市均 + JC odds the view-backed audit is complete and the
+    log line must take the full branch, claiming exactly pool_size.
+
+    **2026-12-11（缺陷 A）**：这条原来只传 `jc_score_odds`，断言「审计 complete」。
+    那是「用竞彩填 market 列」的形态——市均整场缺失时 31 行 market 全部由竞彩
+    构成，审计「齐」了，报告却是假的。现在市均有报价才算 market 有值，所以这里
+    必须同时给市均（22 项）与竞彩（31 项），那 9 项市均无报价的行仍是「缺」。
+    """
     jc = okooo.parse_jczq_score_odds(
         okooo.decode_okooo_html((FIXTURES / 'okooo_jczq_oddsdata.html').read_bytes()), '1347780',
     )['odds']
-    views = app.build_score_pool31_views([], lam_home=1.45, lam_away=1.1, jc_score_odds=jc)
+    with (FIXTURES / 'okooo_desktop_cs_1347776.html').open('rb') as _fh:
+        page = okooo._parse_cs_datatable(okooo.decode_okooo_html(_fh.read()))
+    views = app.build_score_pool31_views(
+        [], lam_home=1.45, lam_away=1.1, jc_score_odds=jc,
+        odds_correct_score=page['page_avg'],
+    )
     audit = pipe_mod.DeepSeekAnalyzer.audit_theo_mkt_31_rows(views['rows'])
+    # 31 行都在（行骨架不丢）；market 只覆盖 22 项，那 9 项是**市均页结构性
+    # 不报价**的目录格（见 `OTHER_SCORE_TO_DIR`），不算本场没抓到，审计仍 complete。
+    assert audit['rows'] == 31, audit
     assert audit['complete'] is True, audit['missing']
+    assert len(audit['market_absent_by_design']) == 9, audit['market_absent_by_design']
     line = (
         f"市场/理论/双序对齐={views['pool_size']}项（未齐故不作满额结论）"
         if not audit['complete'] else f"市场/理论/双序对齐={views['pool_size']}项"
     )
+    # 22 项市均 + 9 项结构性不报价（不算缺）：审计 complete，走满额那一支。
     assert '未齐' not in line
     assert '=31项' in line
 
@@ -1656,11 +1744,17 @@ def test_jczq20_ground_truth_all_four_matches() -> None:
         assert parsed['odds']['胜其它'] == soth, mid
 
 
-def test_pool31_union_is_per_key_22_plus_9() -> None:
-    """D1/D2/D8 acceptance: 22 keys from 市均 + 9 from jc_official, audit complete.
+def test_pool31_union_is_per_key_22_market_plus_9_without_market() -> None:
+    """D1/D2/D8 acceptance, 按 2026-12-11 缺陷 A 的口径改过。
 
-    This is the exact arithmetic the operator derived: the desktop page covers 22
-    of the 31 options, and the 9 it cannot cover come from 竞彩 official odds.
+    **契约变了**：原来这里断言 22 项 market 来自市均、9 项 market 来自竞彩
+    （`market_source='jc_score_odds'`），审计 complete。那 9 项「竞彩补 market」
+    正是缺陷 A 的第二条路径——market 有值、来源标竞彩，市短/市热于是拿竞彩
+    比竞彩。现在：那 9 项 market 为 None、来源为空，**只有 22 项市均报价**，
+    审计如实报缺 9 项（`missing_market`），竞彩那 31 项仍在竞彩列。
+
+    Revert tested: 把 `elif option in jc_vec` 放回 `build_pool31_option_rows` ->
+    9 项重新有 market 值 → 这条红。
     """
     jc = _jczq20()['odds']
     with (FIXTURES / 'okooo_desktop_cs_1347776.html').open('rb') as _fh:
@@ -1674,37 +1768,58 @@ def test_pool31_union_is_per_key_22_plus_9() -> None:
     for row in rows:
         by_src.setdefault(row['market_source'], []).append(row['score'])
     assert len(by_src['market_odds']) == 22, by_src['market_odds']
-    assert len(by_src['jc_score_odds']) == 9, by_src['jc_score_odds']
-    assert sorted(by_src['jc_score_odds']) == sorted([
+    # 9 项市均没有报价：market 为 None、来源为空，**不再**标 jc_score_odds。
+    assert 'jc_score_odds' not in by_src, by_src
+    no_market = [r['score'] for r in rows if r['market'] is None]
+    assert sorted(no_market) == sorted([
         '5-0', '5-1', '5-2', '0-5', '1-5', '2-5', '胜其它', '平其它', '负其它',
-    ])
+    ]), no_market
+    for row in rows:
+        if row['score'] in no_market:
+            assert not row.get('market_source'), (row['score'], row.get('market_source'))
     audit = pipe_mod.DeepSeekAnalyzer.audit_theo_mkt_31_rows(rows)
+    # 9 项是市均页结构性不报价，不算本场没抓到：complete 仍为 True。
     assert audit['complete'] is True, audit['missing']
+    assert sorted(audit['market_absent_by_design']) == sorted([
+        '5-0', '5-1', '5-2', '0-5', '1-5', '2-5', '胜其它', '平其它', '负其它',
+    ]), audit['market_absent_by_design']
 
 
 def test_pool31_union_never_mixes_other_buckets_from_the_page_fold() -> None:
-    """The 其它 rows must each come from one source only, never page-fold + jc."""
+    """The 其它 rows must each come from one source only, never page-fold + jc.
+
+    **2026-12-11（缺陷 A）**：市均只对显式给出的键报价，4-3/3-4/4-4 是折叠产物、
+    不是市均对「其它」的报价；而竞彩赔率也**不再补进 market 列**。所以三个「其它」
+    桶的 market 一律为 None、来源为空，竞彩赔率仍在竞彩列。市均占比合计 =
+    22 项市均有报价的项各自归一到 100。
+    """
     jc = _jczq20()['odds']
     with (FIXTURES / 'okooo_desktop_cs_1347776.html').open('rb') as _fh:
         page = okooo._parse_cs_datatable(okooo.decode_okooo_html(_fh.read()))
     rows = app.build_pool31_option_rows([], odds_correct_score=page['page_avg'], jc_score_odds=jc)
     others = {r['score']: r for r in rows if '其它' in r['score']}
     assert set(others) == {'胜其它', '平其它', '负其它'}
-    # 市均 only ever quotes explicit keys; 4-3/3-4/4-4 are folded, not quotes,
-    # so all three 其它 buckets must be labelled jc_official.
     for name, row in others.items():
-        assert row['market_source'] == 'jc_score_odds', (name, row['market_source'])
-        assert row['delta_same_source'] is True
-    assert abs(sum(r['market'] or 0 for r in rows) - 100.0) < 0.01
+        assert row['market'] is None, (name, row['market'])
+        assert not row.get('market_source'), (name, row.get('market_source'))
+    # 有报价的 22 项归一到 100%；缺报价的 9 项不贡献份额。
+    priced = [r['market'] for r in rows if r['market'] is not None]
+    assert len(priced) == 22, len(priced)
+    assert abs(sum(priced) - 100.0) < 0.01, sum(priced)
 
 
 def test_pool31_market_never_rounds_a_longshot_to_zero() -> None:
-    """Audit treats market<=0 as missing; a 200.00 odd must not round to 0."""
+    """Audit treats market<=0 as missing; a 200.00 市均赔率 must not round to 0.
+
+    用**市均**给这个 200.00 的冷门（不是竞彩）：竞彩不再补 market 列
+    （2026-12-11 缺陷 A），所以这条守卫喂市均报价，测的仍是「别把真实报价
+    四舍五入成 0」这件事。
+    """
     rows = app.build_pool31_option_rows(
-        [], jc_score_odds={'5-0': 200.0}, lam_home=1.4, lam_away=1.1,
+        [], odds_correct_score={'5-0': 200.0}, lam_home=1.4, lam_away=1.1,
     )
     row = next(r for r in rows if r['score'] == '5-0')
-    assert row['market'] is not None and row['market'] > 0
+    assert row['market'] is not None and row['market'] > 0, row['market']
 
 
 def test_tg_payload_contains_all_31_options_and_two_matrices() -> None:
@@ -2056,8 +2171,9 @@ def test_production_shaped_tg_has_every_option_exactly_once() -> None:
             assert header in text, (mid, header)
         # 市热矩阵已整段关闭（用户 2026-12-06）：报告里不得出现这一段。
         assert '市热矩阵' not in text, mid
-        # isolate the 31-row table (everything before 汇总) for the uniqueness check
-        cut = t31.index('  汇总') if '  汇总' in t31 else len(t31)
+        # 31 表本体（到汇总行为止）里每个比分只出现一次；汇总之后的附注
+        # （市均无报价清单）会再点一次名，那是「缺项披露」，不算重复行。
+        cut = next((i for i, ln in enumerate(t31) if ln.startswith('  汇总')), len(t31))
         table = '\n'.join(t31[:cut])
         assert len([ln for ln in table.splitlines() if re.match(r'^  \d{2} ', ln)]) == 31
         for option in (
@@ -2102,6 +2218,12 @@ def test_pack_path_and_app_path_agree_row_for_row() -> None:
         assert direct['pos_count'] == app_pos, (mid, direct['pos_count'], app_pos)
         for mine, theirs in zip(direct['rows'], app_rows):
             assert mine['score'] == theirs['score'], (mid, mine['score'])
+            # 市均没有报价的项：两边都必须是 None（2026-12-11 缺陷 A ——
+            # 不许一边有值、一边没有，更不许把竞彩赔率当成市均）。
+            if mine['market'] is None or theirs['market'] is None:
+                assert mine['market'] is None and theirs['market'] is None, (
+                    mid, mine['score'], mine['market'], theirs['market'])
+                continue
             assert abs(float(mine['market']) - float(theirs['market'])) < 0.01, (
                 mid, mine['score'], mine['market'], theirs['market'])
         # and a round-trip through the pack must not change the answer either
@@ -2116,20 +2238,26 @@ def test_rendered_jc_column_is_devigged_not_single_house() -> None:
     A column that sums to 146 next to one that sums to 100 is not comparable, and
     it is the same defect the pack-level sums fixed — the renderer was missed.
 
+    只取**市均有报价**的行（22 行）：市均缺失的行在表体里市均两列印 `—`
+    （2026-12-11 缺陷 A），那一行的 Δ 没有减数，正则匹配不到，也不该被算进
+    「市均占比 vs 竞彩占比」这条口径比较里。竞彩占比列本身仍是 31 行都印。
+
     Revert tested: putting `100.0 / jc` back in format_theo_mkt_31_tg_lines ->
     the parsed 竞彩隐含% column sums to ~146 and this test fails.
     """
     pack = _pack_with_market('1347778')
     lines = pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack)
     jc_col: list[float] = []
-    # 表头分组后行里不再有「竞彩」二字，竞彩占比是行内第 5 个字段。
-    row_re = re.compile(r'^  \d{2}  \S+\s+\S+\s+[\d.]+%\s+\S+\s+([\d.]+)%')
+    # 表头分组后行里不再有「竞彩」二字：格子顺序是
+    # 序 / 比分 / 市均赔率 / 市均占比 / 竞彩赔率 / 竞彩占比 / Δ / 来源。
     for line in lines:
         if not re.match(r'^  \d{2} ', line):
             continue
-        found = row_re.match(line)
-        if found:
-            jc_col.append(float(found.group(1)))
+        cells = line.split()
+        assert cells[5].endswith('%'), line
+        jc_col.append(float(cells[5].rstrip('%')))
+    # 竞彩占比列 31 行都印（市均缺失的行也印），且合计 100%：
+    # 这是去水归一的口径，不是单家 `100/odds`（那样会到 146%）。
     assert len(jc_col) == 31, len(jc_col)
     assert abs(sum(jc_col) - 100.0) < 0.5, sum(jc_col)
 
@@ -2183,22 +2311,29 @@ def _pack_from_record(mid: str = '1347776', record: Any = None) -> Any:
     )
 
 
-def test_pack_from_merged_record_keeps_the_22_9_split() -> None:
-    """D13a: on the merged record every row was labelled 市均 (31+0).
+def test_pack_from_merged_record_keeps_only_real_market_rows() -> None:
+    """D13a 按 2026-12-11 缺陷 A 的口径改过。
 
-    Revert tested: dropping `market_provenance=` from the pack call -> counts
-    become {market_avg_odds: 31} and this assertion fails.
+    原断言：合并记录上 31 行全标市均（31+0）是 bug，修成 22 市均 + 9 竞彩。
+    **现在再进一步**：那 9 项竞彩项的 market 一律清空（不许既写值又标竞彩），
+    所以 pack 的 `cs31_counts` 只剩 `desktop_cs: 22`。出处表本身仍然是完整的
+    22+9（它是抓取层的合并事实，留在 `cs31_provenance` 里），只是 pack 的
+    「有 market 值的行」只剩 22 行。
+
+    Revert tested: 把 `elif option in jc_vec` 放回建表器 → 计数回到 31 行。
     """
     for mid in ('1347776', '1347778', '1347775', '1347780'):
         pack = _pack_from_record(mid)
         counts = pack['cs31_counts']
         assert counts.get('desktop_cs') == 22, (mid, counts)
-        assert counts.get('jc_official') == 9, (mid, counts)
+        assert counts.get('jc_official') is None, (mid, counts)
         labels = {r['score']: r['market_source'] for r in pack['rows']}
         for option in JC31_NINE:
-            assert labels[option] == 'jc_official', (mid, option, labels[option])
+            # 那 9 项：market 为空、来源为空，竞彩赔率仍在竞彩列。
             row = next(r for r in pack['rows'] if r['score'] == option)
-            assert row['delta_same_source'] is True, (mid, option)
+            assert row['market'] is None, (mid, option, row['market'])
+            assert not labels.get(option), (mid, option, labels.get(option))
+            assert row['jc_odds'] is not None, (mid, option)
 
 
 def test_cs31_provenance_survives_the_merge_into_the_record(
@@ -2224,18 +2359,21 @@ def test_cs31_provenance_survives_the_merge_into_the_record(
     assert rec['cs31_counts'] == {'desktop_cs': 22, 'jc_official': 9}
 
 
-def test_merged_record_table_renders_22_9_and_keeps_the_extras() -> None:
-    """The user-visible deliverable: 汇总 reads 澳比=22 竞比=9.
+def test_merged_record_table_renders_dash_for_the_nine_and_keeps_the_extras() -> None:
+    """The user-visible deliverable, 2026-12-11 缺陷 A 之后的形状。
 
-    Revert tested: without provenance the 31 rows all render as 澳比 and the
-    汇总 line reads 澳比=31. 汇总 用短名（正文不许夹带英文标识）；长名与
-    `desktop_cs` 仍留在 `SOURCE_LABELS` 与 `source_label_mapping` 里。
+    原先汇总读「澳比=22 竞比=9」——那 9 项 market 由竞彩填、来源写「竞比」，
+    正是「既写值又标竞彩」。现在那 9 项市均没有报价：汇总只剩 `澳比=22`，
+    市均两列与来源列印 `—`，末尾单列一行「市均无报价（9）」。
+
+    汇总仍用短名（正文不许夹带英文标识）；长名与 `desktop_cs` 留在
+    `SOURCE_LABELS` / `source_label_mapping` 里。
     """
     pack = _pack_from_record('1347776')
     lines = pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack)
     summary = next(ln for ln in lines if '汇总' in ln)
     assert '澳比=22' in summary, summary
-    assert '竞比=9' in summary, summary
+    assert '竞比' not in summary, summary
     # 正文不夹带英文标识：汇总行里没有裸的 `desktop_cs` / `jc_official`。
     assert 'desktop_cs' not in summary, summary
     assert 'jc_official' not in summary, summary
@@ -2244,6 +2382,11 @@ def test_merged_record_table_renders_22_9_and_keeps_the_extras() -> None:
     assert pipe_mod.SOURCE_LABELS['jc_official'] == '竞彩官方比分'
     assert pipe_mod.source_short_label('desktop_cs') == '澳比'
     assert pipe_mod.source_short_label('jc_official') == '竞比'
+    # 9 项市均无报价：表体里市均两列是 `—`，末尾一行点名。
+    absent = next((ln for ln in lines if '市均无报价' in ln), '')
+    assert absent, lines[-4:]
+    for option in JC31_NINE:
+        assert option in absent, (option, absent)
     note = next((ln for ln in lines if '附注' in ln), '')
     for extra in ('4-3', '3-4', '4-4'):
         assert extra in note, (extra, note)
@@ -2307,21 +2450,23 @@ def test_old_record_table_labels_nine_and_says_it_inferred_them() -> None:
     for mid in ('1347776', '1347778', '1347775', '1347780'):
         old = {k: v for k, v in _record_shape(mid).items() if not k.startswith('cs31_')}
         pack = _pack_from_record(mid, record=old)
-        assert pack['cs31_counts'] == {'desktop_cs': 22, 'jc_official': 9}, (mid, pack['cs31_counts'])
+        # 2026-12-11 缺陷 A：有 market 值的行只剩 22 项市均；那 9 项来源为空。
+        assert pack['cs31_counts'] == {'desktop_cs': 22}, (mid, pack['cs31_counts'])
         assert pack['cs31_provenance_source'] == 'derived', mid
-        nine = [
-            r for r in pack['rows'] if r['score'] in JC31_NINE
-        ]
+        nine = [r for r in pack['rows'] if r['score'] in JC31_NINE]
         assert len(nine) == 9
         for row in nine:
-            assert row['market_source'] == 'jc_official', (mid, row['score'], row['market_source'])
-            assert row['delta_same_source'] is True, (mid, row['score'])
+            assert row['market'] is None, (mid, row['score'], row['market'])
+            assert not row.get('market_source'), (mid, row['score'], row.get('market_source'))
 
         lines = pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack)
         summary = next(ln for ln in lines if '汇总' in ln)
         assert '澳比=22' in summary, summary
-        assert '竞比=9' in summary, summary
+        assert '竞比' not in summary, summary
         assert '出处：反推' in summary, summary
+        absent = next((ln for ln in lines if '市均无报价' in ln), '')
+        for option in JC31_NINE:
+            assert option in absent, (option, absent)
         note = next((ln for ln in lines if '附注' in ln), '')
         for extra in ('4-3', '3-4', '4-4'):
             assert extra in note, (extra, note)
@@ -2351,20 +2496,15 @@ def test_no_provenance_and_no_books_invents_nothing() -> None:
 
 
 def test_recorded_and_derived_counts_agree_for_any_jc_subset() -> None:
-    """D13e: the two paths disagreed on 汇总 counts when jc was incomplete.
+    """D13e 的契约在 2026-12-11 缺陷 A 之后进一步收紧：**market 与竞彩无关**。
 
-    The derived map labels all 31 options by coverage, so rows with NO odds at
-    all were still counted as jc_official; the recorded map only contains what
-    merge_cs31 actually produced. Same capture, two count lines (7 vs 9 on
-    1347776 minus 5-2/胜其它), even though every row was individually correct.
+    原来这条比的是「记录的出处表 vs 反推的出处表」两种路径下 `jc_official` 计数
+    是否一致（7 vs 9 那个 bug）。现在那 9 项 market 一律为空、不再标竞彩，于是
+    更强的性质成立：**无论竞彩给了哪几项，`cs31_counts` 恒为 `{'desktop_cs': 22}`**，
+    两种出处路径逐字相同，汇总行也不会再出现「竞比」。
 
-    The paired assertion compares the recorded run against the derived run for
-    the same capture — deliberately NOT against a hardcoded number, so it cannot
-    be satisfied by both sides being wrong the same way. The hardcoded
-    expectations after it pin the real values so the pair cannot drift together.
-
-    Revert tested: dropping the `if market is None` guard -> minus_one,
-    minus_two, minus_home_block, minus_draw_block and empty all disagree.
+    Revert tested: 把 `elif option in jc_vec` 放回建表器 → 计数开始随竞彩子集变化，
+    这条立刻红。
     """
     text = okooo.decode_okooo_html((FIXTURES / 'okooo_jczq_oddsdata_20slots.html').read_bytes())
     with (FIXTURES / 'okooo_desktop_cs_1347776.html').open('rb') as fh:
@@ -2379,11 +2519,6 @@ def test_recorded_and_derived_counts_agree_for_any_jc_subset() -> None:
             k: v for k, v in full.items() if k not in ('5-0', '5-1', '5-2', '胜其它')},
         'minus_draw_block': {k: v for k, v in full.items() if k not in ('3-3', '平其它')},
         'empty': {},
-    }
-    # independent expectations, so a paired pass cannot hide both sides failing
-    expected_jc = {
-        'full31': 9, 'minus_one': 8, 'minus_two': 7,
-        'minus_home_block': 5, 'minus_draw_block': 8, 'empty': 0,
     }
 
     for name, jc in subsets.items():
@@ -2404,20 +2539,20 @@ def test_recorded_and_derived_counts_agree_for_any_jc_subset() -> None:
         recorded = _pack_from_record('1347776', record=recorded_rec)
         derived = _pack_from_record('1347776', record=base)
 
+        # 市均覆盖 22 项，与竞彩给了几项无关。
+        assert recorded['cs31_counts'] == {'desktop_cs': 22}, (name, recorded['cs31_counts'])
         assert recorded['cs31_counts'] == derived['cs31_counts'], (
             name, recorded['cs31_counts'], derived['cs31_counts'])
-        assert recorded['cs31_counts'].get('jc_official', 0) == expected_jc[name], (
-            name, recorded['cs31_counts'], expected_jc[name])
 
-        # and the rendered line must read the same in both shapes
+        # 两种出处路径渲染出的汇总行逐字相同（只差「出处：反推」那个诚实标记）。
         rec_line = next(
             ln for ln in pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(recorded)
             if '汇总' in ln)
         der_line = next(
             ln for ln in pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(derived)
             if '汇总' in ln)
-        assert (f'竞比={expected_jc[name]}' in rec_line
-                or expected_jc[name] == 0), rec_line
+        assert '澳比=22' in rec_line, rec_line
+        assert '竞比' not in rec_line, rec_line
         marker = '｜出处：反推（老记录无逐项来源记录）'
         assert rec_line.replace(marker, '') == der_line.replace(marker, ''), (
             name, rec_line, der_line)
