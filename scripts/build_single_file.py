@@ -47,6 +47,8 @@ MODULES = [
     # 31 项归因规则层（方向/平局/候选定序的规则来源）。统一收敛仲裁
     # `UnifiedConvergenceArbitrator.arbitrate` 每场 import 它定序仲裁候选；不内嵌时
     # 单文件版这一路 import 直接 ModuleNotFoundError（历史上漏打包过，且被静默吞掉）。
+    # 2026-12-13 核心风控。仲裁每场 import judge_rows；不内嵌则单文件版这条链路导入失败。
+    'risk_control',
     'score_attribution_rules',
     # 核心判别逻辑 v3 的判别本体（方向 / 平局保护 / 分流）。渲染层按契约
     # `import score_direction_v3` 取它；不内嵌则单文件版这一段永远「未定」。
