@@ -421,6 +421,39 @@ def _pipeline_analyzer() -> Any:
     return DeepSeekAnalyzer
 
 
+def _score_outside_catalog(score: Any) -> bool:
+    token = str(score or '').replace(':', '-').strip()
+    if not token:
+        return False
+    from blade_deepseek_pipeline import JCZQ_ODDS_ORDER
+
+    return token not in set(JCZQ_ODDS_ORDER)
+
+
+def _user_missing_label(code: str) -> str:
+    """用户可见的缺源说法。目录外赛果另走「不在三十一项」，不写缺赔。"""
+    return {
+        MISSING_NO_PACK: '无三十一项全表',
+        MISSING_BOUNDARY_ODDS: '该比分没有市均报价',
+        MISSING_JINGCAI: '该比分没有竞彩报价',
+        MISSING_EMPTY_POOLS: '市热与市短两组全空',
+        MISSING_NO_SCORE: '无可用赛果',
+    }.get(code, '缺源')
+
+
+def _visible_group(pool: str, diff: Any) -> str:
+    """分组标签与价差对不上时只写矛盾，不并列两个相反结论。"""
+    if pool not in (POOL_HOT, POOL_SHORT):
+        return pool
+    if not isinstance(diff, (int, float)) or isinstance(diff, bool):
+        return pool
+    from blade_deepseek_pipeline import _spread_matches_group
+
+    if _spread_matches_group(pool, float(diff)):
+        return pool
+    return f'矛盾（分组标{pool}）'
+
+
 def ratio_text(hit: Any, denominator: Any) -> str:
     """`(分子/分母=百分比)` 的唯一渲染口。分母为 0 印 `0/0=—`，**不印 0.00%**。"""
     try:
@@ -507,6 +540,8 @@ def classify_score_pool(score: Any, *, pool: Any = None, pack: Any = None) -> di
     out['verdict'] = verdict
     out['pool'] = side
     out['missing_source'] = missing
+    out['outside_31'] = bool(att.get('outside_31') or att.get('reason') == 'score_not_in_31')
+    out['structural_dash'] = att.get('reason') == 'structural_dash'
     out['basis'] = 'split_hot_short'
     out['boundary'] = verdict == 'boundary'
     out['rank'] = att.get('hot_rank') if side == POOL_HOT else (
@@ -582,9 +617,18 @@ def _candidate_steps(
         return {'step_no': step_no, 'step_name': step_name, 'action': '未形成',
                 'reason': '本场没有落盘该候选'}
     if pool.get('missing_source'):
+        if pool.get('outside_31'):
+            reason = '不在三十一项，不进市热/市短分母'
+            action = '不在三十一项'
+        elif pool.get('structural_dash'):
+            reason = '—'
+            action = '缺源不计入'
+        else:
+            reason = _user_missing_label(str(pool.get('missing_source') or ''))
+            action = '缺源不计入'
         return {
-            'step_no': step_no, 'step_name': step_name, 'action': '缺源不计入',
-            'reason': f"{pool['missing_source']}（{MISSING_REASON_TEXT.get(pool['missing_source'], '')}）",
+            'step_no': step_no, 'step_name': step_name, 'action': action,
+            'reason': reason,
         }
     if actual and score == actual:
         return {'step_no': step_no, 'step_name': step_name, 'action': '采纳',
@@ -626,6 +670,23 @@ def _column_verdict(actual: str, pack: dict[str, Any]) -> dict[str, Any]:
             'rank': out.get('rank'), 'diff': out.get('diff')}
 
 
+def _priced_catalog_cells(pack: dict[str, Any]) -> list[str]:
+    """有双边报价的三十一项目录格。结构性没有市均的 9 格不进项数兑现分母。"""
+    from blade_deepseek_pipeline import JCZQ_ODDS_ORDER, STRUCTURAL_NO_MARKET_CELLS
+
+    analyzer = _pipeline_analyzer()
+    catalog = set(JCZQ_ODDS_ORDER)
+    cells: list[str] = []
+    for row in analyzer._raw_odds_rows(pack if isinstance(pack, dict) else {}):
+        score = str(row.get('score') or '')
+        if score not in catalog or score in STRUCTURAL_NO_MARKET_CELLS:
+            continue
+        if row.get('missing') or analyzer._row_diff(row) is None:
+            continue
+        cells.append(score)
+    return cells
+
+
 def build_learning_judgement(matches: Any) -> dict[str, Any]:
     """5 场（或任意场）→ 三条铁律的读数。纯函数，不改落盘、不改预测。
 
@@ -642,6 +703,7 @@ def build_learning_judgement(matches: Any) -> dict[str, Any]:
     items = list(matches or []) if not isinstance(matches, dict) else list(matches.values())
     column_hit = column_n = 0
     hot_hit = hot_n = short_hit = short_n = 0
+    item_hit = item_n = 0
     boundary_or_missing = out_of_pool = 0
     missing_counts: dict[str, int] = {}
     rows: list[dict[str, Any]] = []
@@ -669,6 +731,13 @@ def build_learning_judgement(matches: Any) -> dict[str, Any]:
         if column.get('eligible'):
             column_n += 1
             column_hit += 1 if column.get('hit') else 0
+
+        # 项数兑现单独分母：有报价的目录格。赛果不在三十一项的场次整场不进。
+        if not actual_rec.get('outside_31'):
+            cells = _priced_catalog_cells(pack)
+            item_n += len(cells)
+            if actual in cells:
+                item_hit += 1
 
         hit = bool(actual) and actual in {first, second}
         pool = actual_rec.get('pool')
@@ -700,10 +769,14 @@ def build_learning_judgement(matches: Any) -> dict[str, Any]:
             # #5–#7 那种「预测比分落在市短、但不在市热全列」的场次，两者取值本就不同，
             # 合并成一个字段会把「未落在市热全列」误读成「预测未覆盖」。
             'in_hot_column': bool(column.get('hit')) if column.get('eligible') else None,
+            'outside_31': bool(actual_rec.get('outside_31')),
+            'structural_dash': bool(actual_rec.get('structural_dash')),
             'pick': [
                 {'pool': first_rec['pool'], 'score': first,
+                 'diff': first_rec.get('diff'),
                  'missing_source': first_rec.get('missing_source') or ''},
                 {'pool': second_rec['pool'], 'score': second,
+                 'diff': second_rec.get('diff'),
                  'missing_source': second_rec.get('missing_source') or ''},
             ],
             'steps': [
@@ -726,6 +799,8 @@ def build_learning_judgement(matches: Any) -> dict[str, Any]:
     column_text = ratio_text(column_hit, column_n)
     hot_text = ratio_text(hot_hit, hot_n)
     short_text = ratio_text(short_hit, short_n)
+    item_text = ratio_text(item_hit, item_n)
+    item_pct = (item_hit / item_n * 100.0) if item_n else None
 
     # ---- 五个独立字段之「市热组内位次」与「差值」--------------------------
     # 这两项**只统计实际比分落在市热的场次**，各自独立成字段；不参与任何命中率
@@ -751,28 +826,38 @@ def build_learning_judgement(matches: Any) -> dict[str, Any]:
 
     lines = [
         (
-            f'市热全列命中率（market_heat_column_hit）: {column_text}'
-            '（全列口径：赛果是否落在该场市热组·市均去水概率高于竞彩；无31全表或该比分缺赔的场次不计入）'
+            f'全列命中：{column_text}'
+            '（赛果是否落在该场市热组；不在三十一项与无报价的场次不计入）'
         ),
         (
-            f'比分归因命中率（score_attribution_hit）: 市热 {hot_text}｜市短 {short_text}'
-            '（比分归因口径：市热、市短各一对分子/分母；边界与缺赔场次不计入）'
+            f'比分归因：市热 {hot_text}｜市短 {short_text}'
+            '（市热、市短各一对分子与分母；不在三十一项与边界不计入）'
         ),
         (
-            '市热组内位次（market_heat_rank）: '
+            f'项数兑现：{item_text}'
+            '（有双边报价的三十一项目录格；不与全列命中、比分归因共用分母）'
+        ),
+        (
+            '市热组内位次: '
             + (f'均值 {rank_avg} 位 / {len(hot_rank_rows)} 场' if hot_rank_rows else '0/0（无可用场次）')
-            + '｜差值（market_heat_diff）: '
+            + '｜差值: '
             + (f'均值 {diff_avg:+.2f} / {len(hot_diff_rows)} 场' if hot_diff_rows else '0/0（无可用场次）')
-            + '（两项独立成字段，不进上面两个命中率的分母）'
+            + '（两项独立成字段，不进上面三个分母）'
         ),
         f'缺源不计入: {boundary_or_missing} 场｜不在池: {out_of_pool} 场',
     ]
-    if missing_counts:
-        detail = '；'.join(
-            f'{code} {missing_counts[code]} 场（{MISSING_REASON_TEXT.get(code, code)}）'
-            for code in sorted(missing_counts)
-        )
-        lines.append(f'缺源原因码（missing_source）: {detail}')
+    user_missing: dict[str, int] = {}
+    for row in rows:
+        if row.get('outside_31'):
+            user_missing['不在三十一项'] = user_missing.get('不在三十一项', 0) + 1
+            continue
+        code = str(row.get('missing_source') or '')
+        if code:
+            label = _user_missing_label(code)
+            user_missing[label] = user_missing.get(label, 0) + 1
+    if user_missing:
+        detail = '；'.join(f'{label} {user_missing[label]} 场' for label in sorted(user_missing))
+        lines.append(f'缺源场次: {detail}')
 
     return {
         'total': len(rows),
@@ -783,6 +868,10 @@ def build_learning_judgement(matches: Any) -> dict[str, Any]:
         'score_attribution_hit': {
             'hot': {'hit': hot_hit, 'denominator': hot_n, 'pct': hot_pct, 'text': hot_text},
             'short': {'hit': short_hit, 'denominator': short_n, 'pct': short_pct, 'text': short_text},
+        },
+        'item_fulfillment': {
+            'hit': item_hit, 'denominator': item_n, 'pct': item_pct, 'text': item_text,
+            'label': '项数兑现',
         },
         # 五个独立字段之三/四：市热组内位次与差值（各自成字段，不进命中率分母）。
         'market_heat_rank': {
@@ -819,10 +908,11 @@ def dual_caliber_line(matches: Any) -> str:
     report = build_learning_judgement(matches)
     column = report['market_heat_column_hit']
     score = report['score_attribution_hit']
+    item = report['item_fulfillment']
     return (
-        f'市热全列命中率（market_heat_column_hit）: {column["text"]}｜'
-        f'比分归因命中率（score_attribution_hit）: '
-        f'市热 {score["hot"]["text"]}｜市短 {score["short"]["text"]}'
+        f'全列命中：{column["text"]}｜'
+        f'比分归因：市热 {score["hot"]["text"]}｜市短 {score["short"]["text"]}｜'
+        f'项数兑现：{item["text"]}'
     )
 
 
@@ -830,14 +920,16 @@ def pick_pool_line(match: Any, indent: str = '  ') -> str:
     """一场比赛的 `pick[0].pool` / `pick[1].pool` 分写一行（两个独立字段）。"""
     report = build_learning_judgement([match])
     if not report['rows']:
-        return f'{indent}pick[0].pool=缺源｜pick[1].pool=缺源（无完场比分）'
+        return f'{indent}第一候选归属=缺源｜第二候选归属=缺源（无完场比分）'
     row = report['rows'][0]
     first = row['pick'][0]
     second = row['pick'][1]
+    actual_tag = '不在三十一项' if row.get('outside_31') else (
+        '—' if row.get('structural_dash') else row['bucket'])
     return (
-        f"{indent}{row['match'] or '未命名'}｜实际 {row['actual']} → {row['bucket']}｜"
-        f"pick[0].pool={first['pool']}（{first['score'] or '未形成'}）｜"
-        f"pick[1].pool={second['pool']}（{second['score'] or '未形成'}）"
+        f"{indent}{row['match'] or '未命名'}｜实际 {row['actual']} → {actual_tag}｜"
+        f"第一候选归属={_visible_group(first['pool'], first.get('diff'))}（{first['score'] or '未形成'}）｜"
+        f"第二候选归属={_visible_group(second['pool'], second.get('diff'))}（{second['score'] or '未形成'}）"
     )
 
 
@@ -852,22 +944,28 @@ def format_learning_judgement_lines(matches: Any, indent: str = '  ') -> list[st
         out.append(f'{indent}{line}')
     if not report['rows']:
         out.append(
-            f'{indent}逐场归属（第一候选／第二候选分列，字段 pick[0].pool／pick[1].pool）: '
+            f'{indent}逐场归属（第一候选归属／第二候选归属分列）: '
             '无可归因场次（无完场比分）')
         return out
-    out.append(f'{indent}逐场归属（第一候选／第二候选分列，字段 pick[0].pool／pick[1].pool）:')
+    out.append(f'{indent}逐场归属（第一候选归属／第二候选归属分列）:')
     for row in report['rows']:
         first = row['pick'][0]
         second = row['pick'][1]
+        if row.get('outside_31'):
+            actual_tag = '不在三十一项'
+        elif row.get('structural_dash'):
+            actual_tag = '—'
+        else:
+            actual_tag = row['bucket']
         bits = [
-            f"{row['match'] or '未命名'}｜实际 {row['actual']} → {row['bucket']}",
-            f"第一候选 {first['score'] or '未形成'} 属{first['pool']}（pick[0].pool）",
-            f"第二候选 {second['score'] or '未形成'} 属{second['pool']}（pick[1].pool）",
+            f"{row['match'] or '未命名'}｜实际 {row['actual']} → {actual_tag}",
+            f"第一候选 {first['score'] or '未形成'} 归属{_visible_group(first['pool'], first.get('diff'))}（第一候选归属）",
+            f"第二候选 {second['score'] or '未形成'} 归属{_visible_group(second['pool'], second.get('diff'))}（第二候选归属）",
         ]
-        if row.get('missing_source'):
-            # 铁律 2：缺源场次只记原因码，不出名次/差值/命中结论。
-            bits.append(
-                f"缺源不计入（{row['missing_source']} {MISSING_REASON_TEXT.get(row['missing_source'], '')}）")
+        if row.get('outside_31'):
+            bits.append('不在三十一项，不进市热/市短分母')
+        elif row.get('missing_source'):
+            bits.append(f"缺源不计入（{_user_missing_label(str(row['missing_source']))}）")
         else:
             bits.append('命中实际比分' if row['hit'] else '未中实际比分')
         out.append(f'{indent}  ' + '｜'.join(bits))
@@ -1023,8 +1121,11 @@ def build_learning_diagnosis(matches: Any) -> dict[str, Any]:
         first = picks[0] if picks else {}
         second = picks[1] if len(picks) > 1 else {}
         if actual and not detail['quote']:
-            reason = detail['missing_source'] or MISSING_NO_PACK
-            detail['quote'] = f'实际 {actual} 缺源（{reason}）：不给组内位次与差值'
+            if _score_outside_catalog(actual):
+                detail['quote'] = f'实际 {actual} 不在三十一项：不给组内位次与差值'
+            else:
+                reason = _user_missing_label(str(detail['missing_source'] or MISSING_NO_PACK))
+                detail['quote'] = f'实际 {actual} 缺源（{reason}）：不给组内位次与差值'
         critical.append({
             'match': str(row.get('match') or ''),
             'actual': actual,
@@ -1035,8 +1136,10 @@ def build_learning_diagnosis(matches: Any) -> dict[str, Any]:
             'rank_quote': detail['quote'],
             'first_score': str(first.get('score') or ''),
             'first_pool': str(first.get('pool') or ''),
+            'first_diff': first.get('diff'),
             'second_score': str(second.get('score') or ''),
             'second_pool': str(second.get('pool') or ''),
+            'second_diff': second.get('diff'),
             'hit': bool(row.get('hit')),
         })
 
@@ -1129,14 +1232,21 @@ def build_learning_diagnosis(matches: Any) -> dict[str, Any]:
         elif judge_ok and not ml_ok:
             judge_closer += 1
 
-    if not bundle:
-        train_text = f'未训练（{bundle_missing}）；样本 0 条；特征 0 个'
+    # 没有落盘机器学习首选（对照 0 场）不得写训练成功。
+    # 样本过少的例子：20 条、4 个特征、对照 0 场，不更新方向。
+    too_small = compared == 0 or (sample_count <= 20 and feature_count <= 4 and compared == 0)
+    updates_direction = compared > 0 and not too_small
+    if compared == 0:
+        if not bundle:
+            train_text = '未形成（没有训练包）；样本 0 条；特征 0 个；对照 0 场'
+        else:
+            train_text = (
+                f'未形成；样本 {sample_count} 条；特征 {feature_count} 个；对照 0 场'
+            )
+    elif trained:
+        train_text = f'训练成功；样本 {sample_count} 条；特征 {feature_count} 个；对照 {compared} 场'
     else:
-        train_text = (
-            f'训练成功；样本 {sample_count} 条；特征 {feature_count} 个'
-            if trained else
-            f'训练未成功；样本 {sample_count} 条；特征 {feature_count} 个'
-        )
+        train_text = f'训练未成功；样本 {sample_count} 条；特征 {feature_count} 个；对照 {compared} 场'
 
     if compared == 0:
         conclusion = (
@@ -1160,6 +1270,7 @@ def build_learning_diagnosis(matches: Any) -> dict[str, Any]:
         'feature_count': feature_count,
         'bundle_missing_reason': bundle_missing,
         'train_text': train_text,
+        'updates_direction': updates_direction,
         'compared_matches': compared,
         'ml_hit': ml_hit,
         'judgement_hit': judge_hit,
@@ -1172,9 +1283,18 @@ def build_learning_diagnosis(matches: Any) -> dict[str, Any]:
     # ---- 【4】下周操作建议：由缺源计数与分母规模导出（2–4 条）-------------
     next_actions: list[str] = []
     if missing_counts:
-        codes = '、'.join(f'{code} {n} 场' for code, n in sorted(missing_counts.items()))
+        named = []
+        for code, n in sorted(missing_counts.items()):
+            if code == MISSING_BOUNDARY_ODDS and any(
+                _score_outside_catalog(entry.get('actual')) for entry in critical
+                if entry.get('missing_source') == code
+            ):
+                named.append(f'不在三十一项 {n} 场')
+            else:
+                named.append(f'{_user_missing_label(code)} {n} 场')
+        codes = '、'.join(named)
         next_actions.append(
-            f'先补齐 31 项赔率差与组内排序源：本批缺源为 {codes}；'
+            f'先补齐三十一项赔率差与组内排序源：本批缺源为 {codes}；'
             '补齐之前这些场次只记「缺源不计入」，不并入命中率。'
         )
     else:
@@ -1192,8 +1312,8 @@ def build_learning_diagnosis(matches: Any) -> dict[str, Any]:
     )
     if compared == 0:
         next_actions.append(
-            '机器学习对照需先让赛前流程落盘 ml_prediction.preferred_score；'
-            '未落盘前对照恒为 0 场，不拿研判比分顶替。'
+            '机器学习对照需先在赛前落盘机器学习首选；'
+            '未落盘前对照恒为 0 场，不拿研判比分顶替，也不记成已训完。'
         )
     next_actions = next_actions[:LEARNING_NEXT_ACTIONS_MAX]
     # 用户 2026-12-11：不许为了凑条数补一句与场次无关的固定话术。原来这里的
@@ -1221,18 +1341,27 @@ def build_learning_diagnosis(matches: Any) -> dict[str, Any]:
             '缺的是 31 项赔率差与组内排序源。'
         )
     elif MISSING_NO_PACK in missing_codes and len(missing_codes) > 1:
-        # 混合场景：有的场次整表没取到、有的只是该比分缺价。分开说，不合并。
+        # 混合场景：有的场次整表没取到、有的只是该比分不在目录或没有报价。分开说。
+        others = []
+        for entry in critical:
+            code = str(entry.get('missing_source') or '')
+            if not code or code == MISSING_NO_PACK:
+                continue
+            if _score_outside_catalog(entry.get('actual')):
+                others.append('不在三十一项')
+            else:
+                others.append(_user_missing_label(code))
         lines.append(
-            f'部分场次缺 31 全表（{MISSING_NO_PACK}），另一些场次的比分缺赔'
-            f'（{"、".join(sorted(c for c in missing_codes if c and c != MISSING_NO_PACK))}）；'
-            '两类都不给组内位次与差值，且互不替代。'
+            '部分场次无三十一项全表，另一些场次'
+            + '、'.join(sorted(set(others)) or ['没有报价'])
+            + '；两类都不给组内位次与差值，且互不替代。'
         )
     for entry in critical:
         hit_text = '命中' if entry.get('hit') else '未命中'
         lines.append(
             f"{entry.get('match') or '未命名'}｜{entry.get('rank_quote') or entry.get('bucket')}｜"
-            f"第一候选 {entry.get('first_score') or '未形成'} 属{entry.get('first_pool')}"
-            f"｜第二候选 {entry.get('second_score') or '未形成'} 属{entry.get('second_pool')}"
+            f"第一候选 {entry.get('first_score') or '未形成'} 归属{_visible_group(str(entry.get('first_pool') or ''), entry.get('first_diff'))}"
+            f"｜第二候选 {entry.get('second_score') or '未形成'} 归属{_visible_group(str(entry.get('second_pool') or ''), entry.get('second_diff'))}"
             f'｜{hit_text}'
         )
     lines.append('【2】机器学习与研判对照')

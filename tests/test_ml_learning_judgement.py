@@ -153,13 +153,12 @@ def test_boundary_or_missing_is_exactly_one(report) -> None:
 def test_both_calibers_appear_in_the_rendered_lines(report) -> None:
     """两条口径在同一段正文里**同时**出现，各带自己的 (分子/分母=百分比)。"""
     text = '\n'.join(report['lines'])
-    assert '市热全列命中率（market_heat_column_hit）: 3/4=75.00%' in text, text
-    assert '比分归因命中率（score_attribution_hit）: 市热 1/3=33.33%｜市短 0/1=0.00%' in text, text
-    # 一行版同样同时带两条口径（供日志/推文复用）。
-    assert ml.dual_caliber_line(golden_matches()) == (
-        '市热全列命中率（market_heat_column_hit）: 3/4=75.00%｜'
-        '比分归因命中率（score_attribution_hit）: 市热 1/3=33.33%｜市短 0/1=0.00%'
-    )
+    assert '全列命中：3/4=75.00%' in text, text
+    assert '比分归因：市热 1/3=33.33%｜市短 0/1=0.00%' in text, text
+    assert '项数兑现：' in text, text
+    # 一行版同样同时带各栏（供日志/推文复用），分母不写成同一个命中率。
+    one_line = ml.dual_caliber_line(golden_matches())
+    assert one_line.startswith('全列命中：3/4=75.00%｜比分归因：市热 1/3=33.33%｜市短 0/1=0.00%｜项数兑现：'), one_line
 
 
 def test_column_and_score_fields_are_distinct_names(report) -> None:
@@ -287,7 +286,8 @@ def test_missing_match_is_excluded_and_never_written_as_a_miss(report) -> None:
     assert missing['hit'] is False
     text = '\n'.join(ml.format_learning_judgement_lines(golden_matches()))
     line = next(ln for ln in text.splitlines() if '周一004' in ln)
-    assert '缺源不计入' in line, line
+    assert '不在三十一项' in line, line
+    assert '缺赔' not in line and '抓取失败' not in line, line
     assert '未中实际比分' not in line, line
     # 缺源场次不印组内第几位、不印差值、不印命中结论。
     assert '组内第' not in line and '市热第' not in line and '市短第' not in line, line

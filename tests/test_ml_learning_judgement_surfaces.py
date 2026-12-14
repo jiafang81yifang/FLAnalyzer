@@ -114,26 +114,30 @@ def _review_body(history: dict) -> str:
 def test_battle_review_carries_both_calibers_at_once() -> None:
     body = _review_body(_golden_history())
     assert '【学习研判·双口径】' in body, body[-4000:]
-    assert '市热全列命中率（market_heat_column_hit）: 3/4=75.00%' in body, body[-4000:]
-    assert '比分归因命中率（score_attribution_hit）: 市热 1/3=33.33%｜市短 0/1=0.00%' in body, body[-4000:]
+    assert '全列命中：3/4=75.00%' in body, body[-4000:]
+    assert '比分归因：市热 1/3=33.33%｜市短 0/1=0.00%' in body, body[-4000:]
+    assert '项数兑现：' in body, body[-4000:]
 
 
 def test_battle_review_writes_each_pick_separately() -> None:
     body = _review_body(_golden_history())
-    assert '第一候选 0-0 属市热（pick[0].pool）' in body, body[-4000:]
-    assert '第二候选 0-1 属市热（pick[1].pool）' in body, body[-4000:]
-    # 003 的首选在市短、次选在市热：两个方向必须同时出现，不许只留一个。
+    assert '第一候选 0-0 归属市短（第一候选归属）' in body, body[-4000:]
+    assert '第二候选 0-1 归属矛盾（分组标市热）（第二候选归属）' in body, body[-4000:]
+    # 003 的首选在市短、次选在市热：两个分组必须同时出现，不许只留一个。
+    # 价差为负时市短与定义一致，写归属市短；市热与定义冲突，只标矛盾。
     line = next(ln for ln in body.splitlines()
-                if '周一003' in ln and 'pick[0].pool' in ln)
-    assert '属市短' in line and '属市热' in line, line
+                if '周一003' in ln and '第一候选归属' in ln)
+    assert '归属市短' in line and '分组标市热' in line, line
+    assert '市均高于竞彩' not in line, line
 
 
 def test_battle_review_names_the_missing_source_without_calling_it_a_miss() -> None:
     body = _review_body(_golden_history())
     line = next(ln for ln in body.splitlines()
-                if '周一004' in ln and 'pick[0].pool' in ln)
-    assert '缺源不计入' in line, line
-    assert 'missing_boundary_odds' in line, line
+                if '周一004' in ln and '第一候选归属' in ln)
+    assert '不在三十一项' in line, line
+    assert 'missing_boundary_odds' not in line, line
+    assert '缺赔' not in line and '抓取失败' not in line, line
     assert '未中实际比分' not in line, line
 
 
@@ -154,9 +158,10 @@ def test_daily_learning_report_carries_the_two_calibers() -> None:
         fake_os.path.exists.return_value = True
         text = app.daily_result_learning_report()
     assert '【学习研判·双口径】' in text, text[-4000:]
-    assert '市热全列命中率（market_heat_column_hit）: 3/4=75.00%' in text, text[-4000:]
-    assert 'score_attribution_hit）: 市热 1/3=33.33%｜市短 0/1=0.00%' in text, text[-4000:]
-    assert 'pick[0].pool' in text and 'pick[1].pool' in text, text[-4000:]
+    assert '全列命中：3/4=75.00%' in text, text[-4000:]
+    assert '比分归因：市热 1/3=33.33%｜市短 0/1=0.00%' in text, text[-4000:]
+    assert '第一候选归属' in text and '第二候选归属' in text, text[-4000:]
+    assert 'pick[0].pool' not in text and 'gradient_boosting' not in text, text[-4000:]
 
 
 # --------------------------------------------------------------------------- #
@@ -165,10 +170,10 @@ def test_daily_learning_report_carries_the_two_calibers() -> None:
 def test_review_match_facts_carries_both_picks_and_both_calibers() -> None:
     rec = _golden_history()['m3']
     facts = app._review_match_facts(rec)
-    assert 'pick[0].pool=市短' in facts, facts
-    assert 'pick[1].pool=市热' in facts, facts
-    assert 'market_heat_column_hit' in facts, facts
-    assert 'score_attribution_hit' in facts, facts
+    assert '第一候选归属=市短（0-0）' in facts, facts
+    assert '第二候选归属=矛盾（分组标市热）（0-1）' in facts, facts
+    assert '全列命中：' in facts, facts
+    assert '比分归因：' in facts, facts
 
 
 # --------------------------------------------------------------------------- #
@@ -185,12 +190,12 @@ def test_per_match_learning_body_carries_the_learning_judgement(monkeypatch, tmp
         app.learn_completed_match('fx-m2', rec, notify=True)
     body = '\n'.join(sent)
     assert '【本场机器学习】' in body, body
-    assert 'market_heat_column_hit' in body, body
-    assert 'score_attribution_hit' in body, body
-    assert 'pick[0].pool' in body and 'pick[1].pool' in body, body
-    # 单场里第一候选在市热、第二候选在市短——两个归属都在。
-    assert '属市热（pick[0].pool）' in body, body
-    assert '属市短（pick[1].pool）' in body, body
+    assert '全列命中：' in body, body
+    assert '比分归因：' in body, body
+    assert '第一候选归属' in body and '第二候选归属' in body, body
+    assert '分组标市热' in body, body
+    assert '第二候选归属=市短' in body, body
+    assert 'pick[0].pool' not in body, body
 
 
 def test_learning_judgement_keeps_direction_lock_untouched() -> None:

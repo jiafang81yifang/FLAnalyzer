@@ -75,12 +75,12 @@ def _expect_red(replacements: list[tuple[str, str]], test_name: str, name: str) 
 # --------------------------------------------------------------------------- #
 def test_writing_short_hit_as_a_miss_turns_the_guard_red() -> None:
     old = (
-        "f'实际比分 {actual} 出自市短（市均 {float(market):.2f} 低于竞彩 {float(jc):.2f}，'\n"
-        "                f'差 {diff:+.2f}，市短第 {out[\"short_rank\"] or 0} 位）'"
+        "f'实际比分 {actual} 出自市短（{phrase}，'\n"
+        "                    f'差 {diff:+.2f}，市短第 {out[\"short_rank\"] or 0} 位）'"
     )
     new = (
-        "f'实际比分 {actual} 未命中（市均 {float(market):.2f} 低于竞彩 {float(jc):.2f}，'\n"
-        "                f'差 {diff:+.2f}，市短第 {out[\"short_rank\"] or 0} 位）'"
+        "f'实际比分 {actual} 未命中（{phrase}，'\n"
+        "                    f'差 {diff:+.2f}，市短第 {out[\"short_rank\"] or 0} 位）'"
     )
     _expect_red(
         [(old, new)],
