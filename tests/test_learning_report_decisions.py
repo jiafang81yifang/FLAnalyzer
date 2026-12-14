@@ -96,7 +96,7 @@ def test_structural_cell_without_market_stays_a_dash() -> None:
 
 
 def test_unformed_face_does_not_print_a_lock_first() -> None:
-    """份额或降幅未落盘：学习状态和方向锁都是未形成，不先写锁定=胜/平/负。"""
+    """没有同一次识别结果时，方向锁写未形成，不先写锁定=胜/平/负。"""
     info = {
         'direction_lock': {'locked': True, 'direction': '平'},
         'predicted_score': '2-2',
@@ -125,6 +125,73 @@ def test_unformed_face_does_not_print_a_lock_first() -> None:
         'drop_curve': None,
     }])
     assert '台账01' in gate['blocked_records'], gate
+
+
+def test_share_present_and_empty_drop_is_not_an_unformed_batch() -> None:
+    """份额在、降幅空：不得整批未形成，也不因缺降幅阻断，不新造降幅。"""
+    share = {'胜': 40.0, '平': 30.0, '负': 30.0}
+    rows = []
+    for index, direction, score, side in (
+        (1, 'W', '1-0', '胜'),
+        (2, 'D', '1-1', '平'),
+    ):
+        info = {
+            'score_prob_matrix': {'wdl_pct': dict(share)},
+            'recognition': {'direction': direction, 'primary_score': score},
+        }
+        snap = pipe.learning_direction_snapshot(info)
+        assert snap['learning_status'] == '已形成', snap
+        assert snap['direction_lock'] == snap['matrix_direction'] == snap['primary_direction'] == side
+        assert snap['allow_weight_learning'] is True, snap
+        assert snap['prob_drop'] is None, snap
+        assert snap['prob_share'] == share, snap
+        assert snap['filled_zero'] is False
+        assert 'max_drop_wdl_matrix' not in info
+        rows.append({
+            'record_id': f'台账{index:02d}',
+            'lock_side': side,
+            'lambda_home': 1.2,
+            'lambda_away': 0.9,
+            'learning_status': snap['learning_status'],
+            'allow_weight_learning': snap['allow_weight_learning'],
+            'prob_share': snap['prob_share'],
+            'drop_curve': None,
+        })
+    gate = pipe.batch_ledger_integrity_gate(rows)
+    assert gate['blocked_records'] == [], gate
+    assert gate['usable_records'] == ['台账01', '台账02'], gate
+    assert all('drop_curve' not in fields for fields in gate['missing_fields'].values())
+
+
+def test_uncomputable_share_is_unformed_without_zero_fill() -> None:
+    """份额算不出才未形成。不补 0，不进权重学习。缺降幅不是这条的原因。"""
+    info = {
+        'recognition': {'direction': 'L', 'primary_score': '0-1'},
+        'theo_mkt_31_pack': {},
+    }
+    assert pipe.persist_computable_probability_share(info) is None
+    snap = pipe.learning_direction_snapshot(info)
+    assert snap['learning_status'] == '未形成', snap
+    assert snap['direction_lock'] == snap['matrix_direction'] == snap['primary_direction'] == '未形成'
+    assert snap['allow_weight_learning'] is False
+    assert snap['prob_share'] is None
+    assert snap['prob_drop'] is None
+    assert snap['filled_zero'] is False
+    assert 'max_drop_wdl_matrix' not in info
+    gate = pipe.batch_ledger_integrity_gate([{
+        'record_id': '台账01',
+        'lock_side': '负',
+        'lambda_home': 1.1,
+        'lambda_away': 1.4,
+        'learning_status': snap['learning_status'],
+        'allow_weight_learning': False,
+        'prob_share': None,
+        'drop_curve': None,
+    }])
+    assert gate['blocked_records'] == ['台账01'], gate
+    missing = gate['missing_fields']['台账01']
+    assert 'drop_curve' not in missing, missing
+    assert 'prob_share' in missing and 'probability_face' in missing, missing
 
 
 def test_one_recognition_result_feeds_all_three_directions() -> None:

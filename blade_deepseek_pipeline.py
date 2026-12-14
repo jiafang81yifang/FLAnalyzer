@@ -2857,8 +2857,9 @@ def _blob_direction_pair(blob: dict[str, Any]) -> tuple[str, str]:
 def learning_direction_snapshot(info: Any) -> dict[str, Any]:
     """方向锁、矩阵方向、首选方向只来自同一次已落盘识别结果。
 
-    概率面份额或降幅未落盘时，学习状态和这三处都写「未形成」。
-    禁止先写锁定=胜/平/负，再写未形成。未形成不进权重学习，不补 0。
+    只有本场矩阵算不出概率面份额时，学习状态和这三处才因概率面写「未形成」。
+    降幅没有算法，缺降幅单独不阻断，也不在这里编一个数。
+    未形成不进权重学习，不补 0。禁止先写锁定=胜/平/负，再写未形成。
     """
     holder = info if isinstance(info, dict) else {}
     payload = _payload_of(holder)
@@ -2869,7 +2870,6 @@ def learning_direction_snapshot(info: Any) -> dict[str, Any]:
         drop = holder.get('max_drop_wdl_matrix')
     share_ok = _share_is_persisted(share)
     drop_ok = _drop_is_persisted(drop)
-    face_ready = share_ok and drop_ok
 
     blobs = _iter_recognition_blobs(holder)
     pairs = [_blob_direction_pair(blob) for blob in blobs]
@@ -2880,7 +2880,7 @@ def learning_direction_snapshot(info: Any) -> dict[str, Any]:
     direction, primary = agreed if agreed else ('', '')
     primary_dir = _primary_direction(primary)
     same = bool(direction) and (not primary or primary_dir == direction)
-    formed = bool(face_ready and agreed and same and direction)
+    formed = bool(share_ok and agreed and same and direction)
     status = '已形成' if formed else '未形成'
     shown = direction if formed else '未形成'
     return {
@@ -3026,13 +3026,11 @@ def batch_ledger_integrity_gate(*args: Any, **kwargs: Any) -> dict[str, Any]:
     for index, row in enumerate(rows, 1):
         rid = str(row.get('record_id') or f'台账{index:02d}')
         missing = [name for name in required if row.get(name) in (None, '')]
-        # 概率面未形成不进权重学习，也不把缺失补成 0。
+        # 只有概率面份额算不出才阻断。降幅没有算法，缺降幅不单独阻断，也不补 0。
         if row.get('learning_status') == '未形成' or row.get('allow_weight_learning') is False:
             missing.append('probability_face')
         if 'prob_share' in row and row.get('prob_share') in (None, '', {}, 0, 0.0):
             missing.append('prob_share')
-        if 'drop_curve' in row and not row.get('drop_curve'):
-            missing.append('drop_curve')
         if missing:
             blocked.append(rid)
             missing_by_record[rid] = missing
