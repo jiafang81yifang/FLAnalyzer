@@ -155,10 +155,10 @@ def test_impersonation_also_breaks_the_distinct_denominator_guard() -> None:
 def test_column_line_dropping_its_own_ratio_turns_the_render_guard_red() -> None:
     """让全列那一行不印自己的 (分子/分母=百分比) → 「两条口径同时出现」必须红。"""
     anchor = (
-        "        f'市热全列命中率（market_heat_column_hit）: {column_text}'"
+        "            f'全列命中：{column_text}'"
     )
     replacement = (
-        "        '市热全列命中率（market_heat_column_hit）: 见比分归因'"
+        "            '全列命中：见比分归因'"
     )
     _expect_red([(anchor, replacement)],
                 'test_both_calibers_appear_in_the_rendered_lines',
@@ -173,8 +173,10 @@ def test_merging_the_two_picks_into_one_direction_turns_the_golden_red() -> None
     anchor = (
         "            'pick': [\n"
         "                {'pool': first_rec['pool'], 'score': first,\n"
+        "                 'diff': first_rec.get('diff'),\n"
         "                 'missing_source': first_rec.get('missing_source') or ''},\n"
         "                {'pool': second_rec['pool'], 'score': second,\n"
+        "                 'diff': second_rec.get('diff'),\n"
         "                 'missing_source': second_rec.get('missing_source') or ''},\n"
         "            ],\n"
     )
@@ -196,8 +198,10 @@ def test_replacing_the_pair_with_a_single_direction_field_turns_the_guard_red() 
     anchor = (
         "            'pick': [\n"
         "                {'pool': first_rec['pool'], 'score': first,\n"
+        "                 'diff': first_rec.get('diff'),\n"
         "                 'missing_source': first_rec.get('missing_source') or ''},\n"
         "                {'pool': second_rec['pool'], 'score': second,\n"
+        "                 'diff': second_rec.get('diff'),\n"
         "                 'missing_source': second_rec.get('missing_source') or ''},\n"
         "            ],\n"
     )
@@ -215,8 +219,10 @@ def test_single_direction_field_also_breaks_the_no_merged_value_guard() -> None:
     anchor = (
         "            'pick': [\n"
         "                {'pool': first_rec['pool'], 'score': first,\n"
+        "                 'diff': first_rec.get('diff'),\n"
         "                 'missing_source': first_rec.get('missing_source') or ''},\n"
         "                {'pool': second_rec['pool'], 'score': second,\n"
+        "                 'diff': second_rec.get('diff'),\n"
         "                 'missing_source': second_rec.get('missing_source') or ''},\n"
         "            ],\n"
     )

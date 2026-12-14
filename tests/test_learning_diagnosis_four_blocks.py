@@ -188,7 +188,8 @@ def test_boundary_odds_alone_does_not_claim_the_whole_table_is_missing() -> None
     assert entry['missing_source'] == ml.MISSING_BOUNDARY_ODDS, entry
     text = '\n'.join(out['lines'])
     assert '底稿无可用 31 项赔率差' not in text, text
-    assert 'missing_boundary_odds' in text, text
+    assert '不在三十一项' in text, text
+    assert 'missing_boundary_odds' not in text, text
 
 
 def test_mixed_missing_reasons_are_named_separately() -> None:
@@ -206,7 +207,7 @@ def test_mixed_missing_reasons_are_named_separately() -> None:
     text = '\n'.join(out['lines'])
     # 混合场景不许用「底稿无可用 31 项赔率差」把两类混成一句（那是 no_31_pack 专有）。
     assert '底稿无可用 31 项赔率差' not in text, text
-    assert ml.MISSING_NO_PACK in text and ml.MISSING_BOUNDARY_ODDS in text, text
+    assert '无三十一项全表' in text and '不在三十一项' in text, text
 
 
 def test_boundary_score_is_named_as_missing_not_ranked() -> None:
@@ -234,7 +235,9 @@ def test_no_bundle_reports_zero_samples(monkeypatch) -> None:
     assert comp['feature_count'] == 0, comp
     assert comp['bundle_missing_reason'] == 'no_bundle', comp
     text = '\n'.join(out['lines'])
-    assert '未训练（no_bundle）' in text, text
+    assert '没有训练包' in text, text
+    assert '对照 0 场' in text, text
+    assert '训练成功' not in text, text
     assert '样本 0 条' in text and '特征 0 个' in text, text
 
 
@@ -291,14 +294,15 @@ def test_next_actions_count_is_within_range() -> None:
 
 
 def test_next_actions_derived_from_missing_counts() -> None:
-    """有缺源码时，建议里必须点名该码与该场数。"""
+    """有缺源时，建议点名中文原因与场数；英文码只留在计数字段。"""
     out = _diagnosis()
     counts = ml.build_learning_judgement(_golden())['missing_source_counts']
     assert counts, '金标应当有缺源码（004 的边界）'
     code, n = min(counts.items())
+    assert code == ml.MISSING_BOUNDARY_ODDS, counts
     joined = '\n'.join(out['next_actions'])
-    assert code in joined, joined
-    assert f'{code} {n} 场' in joined, joined
+    assert code not in joined, joined
+    assert f'不在三十一项 {n} 场' in joined, joined
 
 
 def test_next_actions_mention_small_denominators() -> None:

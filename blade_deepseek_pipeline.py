@@ -85,6 +85,12 @@ JCZQ_ODDS_ORDER: list[str] = (
     + ['0-1', '0-2', '0-3', '0-4', '0-5', '1-2', '1-3', '1-4', '1-5', '2-3', '2-4', '2-5', '负其它']
 )
 
+# 结构性没有独立市均报价的 9 个目录格（与 score_matrix_attribution.OTHER_MATRIX 同一批）。
+# 没有市均时学习报告写「—」，不写缺赔、不写抓取失败。
+STRUCTURAL_NO_MARKET_CELLS: frozenset[str] = frozenset({
+    '5-0', '5-1', '5-2', '胜其它', '平其它', '0-5', '1-5', '2-5', '负其它',
+})
+
 # --------------------------------------------------------------------------- #
 # 31 项市均×竞彩对比表的识别层（用户 2026-12-06 逐字给定的算法）
 #
@@ -2683,6 +2689,321 @@ def apply_game_surface_policy(payload: Any, *args: Any, **kwargs: Any) -> dict[s
     return data
 
 
+def _odds_relation_phrase(market: Any, jc: Any, diff: float) -> str:
+    """价差 = 市均 − 竞彩。差为负时禁止写出「市均高于竞彩」。"""
+    if diff < 0:
+        word = '低于'
+    elif diff > 0:
+        word = '高于'
+    else:
+        word = '等于'
+    return f'市均 {float(market):.2f} {word}竞彩 {float(jc):.2f}'
+
+
+def _spread_matches_group(label: str, diff: float) -> bool:
+    """文案口径：正价差（市均高于竞彩，竞彩更低）才与「市热」一致，负价差才与「市短」一致。
+
+    只决定写给人看的句子，不改 `split_hot_short` 的分组。对不上就标矛盾。
+    """
+    if label == '市热':
+        return diff > 0
+    if label == '市短':
+        return diff < 0
+    return True
+
+
+def _score_outside_31(score: Any) -> bool:
+    token = _norm_score(score) if score else ''
+    return bool(token) and token not in set(JCZQ_ODDS_ORDER)
+
+
+_CN_DIRECTION = {
+    'W': '胜', 'D': '平', 'L': '负',
+    '胜': '胜', '平': '平', '负': '负',
+    '主胜': '胜', '平局': '平', '客胜': '负',
+    'home': '胜', 'draw': '平', 'away': '负',
+}
+
+
+def _cn_direction(value: Any) -> str:
+    return _CN_DIRECTION.get(str(value or '').strip(), '')
+
+
+def _primary_direction(score: Any) -> str:
+    token = _norm_score(score) if score else ''
+    if not token:
+        return ''
+    return _cn_direction(_score_wdl(token))
+
+
+def _share_is_persisted(share: Any) -> bool:
+    """份额落盘：三向里至少有一个真实数。空表、0、缺键都不是落盘。"""
+    if not isinstance(share, dict) or not share:
+        return False
+    if share in (0, 0.0):
+        return False
+    seen = False
+    for key in ('胜', '平', '负'):
+        value = share.get(key)
+        if value in (None, ''):
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if number == 0 and set(share) <= {'胜', '平', '负'} and all(
+            share.get(lab) in (0, 0.0, None, '') for lab in ('胜', '平', '负')
+        ):
+            return False
+        seen = True
+    return seen
+
+
+def _drop_is_persisted(drop: Any) -> bool:
+    """降幅落盘：有方向块才算。空表与 0 都不算，禁止用 0 顶替未落盘。"""
+    if not isinstance(drop, dict) or not drop:
+        return False
+    directions = drop.get('directions')
+    if isinstance(directions, dict) and directions:
+        return True
+    return any(drop.get(lab) not in (None, '', {}, []) for lab in ('胜', '平', '负'))
+
+
+def _payload_of(info: dict[str, Any]) -> dict[str, Any]:
+    bundle = info.get('pipeline_report_bundle')
+    if isinstance(bundle, dict) and isinstance(bundle.get('ds_payload'), dict):
+        return bundle['ds_payload']
+    nested = info.get('ds_payload')
+    if isinstance(nested, dict):
+        return nested
+    return info
+
+
+def persist_computable_probability_share(info: Any) -> dict[str, Any] | None:
+    """本场矩阵能算出的概率面份额写入记录。算不出就保持空，不补 0。
+
+    教训：缺字段阻断如果连概率面都不落盘，学习器可用样本永远是 0。
+    降幅没有生产者时不在这里编一个数。
+    """
+    holder = info if isinstance(info, dict) else None
+    if holder is None:
+        return None
+    payload = _payload_of(holder)
+    matrix = payload.get('score_prob_matrix')
+    if isinstance(matrix, dict) and _share_is_persisted(matrix.get('wdl_pct')):
+        return dict(matrix['wdl_pct'])
+    pack = payload.get('theo_mkt_31_pack')
+    if not isinstance(pack, dict):
+        pack = holder.get('theo_mkt_31_pack')
+    if not isinstance(pack, dict):
+        pack = payload.get('pack') if isinstance(payload.get('pack'), dict) else {}
+    built = build_wdl_pct_from_pack(pack if isinstance(pack, dict) else {})
+    if not built.get('available'):
+        return None
+    share = dict(built.get('wdl_pct') or {})
+    if not _share_is_persisted(share):
+        return None
+    targets = [payload]
+    if holder is not payload:
+        targets.append(holder)
+    for target in targets:
+        block = target.get('score_prob_matrix')
+        if not isinstance(block, dict):
+            block = {}
+            target['score_prob_matrix'] = block
+        if _share_is_persisted(block.get('wdl_pct')):
+            continue
+        block['wdl_pct'] = dict(share)
+        block['source'] = built.get('source') or ''
+        block.pop('_unavailable', None)
+    return share
+
+
+def _iter_recognition_blobs(info: dict[str, Any]) -> list[dict[str, Any]]:
+    """只读已经落盘的识别结果，不重新跑识别器。"""
+    found: list[dict[str, Any]] = []
+
+    def _add(blob: Any) -> None:
+        if isinstance(blob, dict) and blob and blob not in found:
+            found.append(blob)
+
+    _add(info.get('recognition'))
+    risk = info.get('risk_control')
+    if isinstance(risk, dict):
+        _add(risk.get('recognition'))
+        _add(risk)
+    rules = info.get('attribution_rules')
+    if isinstance(rules, dict):
+        nested = rules.get('risk_control')
+        if isinstance(nested, dict):
+            _add(nested.get('recognition'))
+            _add(nested)
+    payload = _payload_of(info)
+    if payload is not info:
+        _add(payload.get('recognition'))
+        risk = payload.get('risk_control')
+        if isinstance(risk, dict):
+            _add(risk.get('recognition'))
+            _add(risk)
+    return found
+
+
+def _blob_direction_pair(blob: dict[str, Any]) -> tuple[str, str]:
+    direction = _cn_direction(blob.get('direction_cn') or blob.get('direction') or blob.get('lock_side'))
+    primary = str(blob.get('primary_score') or '').strip()
+    return direction, primary
+
+
+def learning_direction_snapshot(info: Any) -> dict[str, Any]:
+    """方向锁、矩阵方向、首选方向只来自同一次已落盘识别结果。
+
+    概率面份额或降幅未落盘时，学习状态和这三处都写「未形成」。
+    禁止先写锁定=胜/平/负，再写未形成。未形成不进权重学习，不补 0。
+    """
+    holder = info if isinstance(info, dict) else {}
+    payload = _payload_of(holder)
+    matrix = payload.get('score_prob_matrix') if isinstance(payload.get('score_prob_matrix'), dict) else {}
+    share = matrix.get('wdl_pct') if isinstance(matrix, dict) else None
+    drop = payload.get('max_drop_wdl_matrix')
+    if not isinstance(drop, dict):
+        drop = holder.get('max_drop_wdl_matrix')
+    share_ok = _share_is_persisted(share)
+    drop_ok = _drop_is_persisted(drop)
+    face_ready = share_ok and drop_ok
+
+    blobs = _iter_recognition_blobs(holder)
+    pairs = [_blob_direction_pair(blob) for blob in blobs]
+    pairs = [pair for pair in pairs if pair[0] or pair[1]]
+    agreed: tuple[str, str] | None = None
+    if pairs and len(set(pairs)) == 1:
+        agreed = pairs[0]
+    direction, primary = agreed if agreed else ('', '')
+    primary_dir = _primary_direction(primary)
+    same = bool(direction) and (not primary or primary_dir == direction)
+    formed = bool(face_ready and agreed and same and direction)
+    status = '已形成' if formed else '未形成'
+    shown = direction if formed else '未形成'
+    return {
+        'learning_status': status,
+        'direction_lock': shown,
+        'matrix_direction': shown,
+        'primary_direction': shown,
+        'primary_score': primary if formed else '',
+        'prob_share': dict(share) if share_ok and isinstance(share, dict) else None,
+        'prob_drop': drop if drop_ok else None,
+        'allow_weight_learning': formed,
+        'filled_zero': False,
+    }
+
+
+_LEARNING_PAGE_BOUNDARY = re.compile(r'^(?:⚽\s|比赛:|台账\d{2}(?:\b|[\|｜]))')
+
+
+def paginate_learning_report(text: Any, max_len: int = 3800) -> str:
+    """按比赛/台账边界分页，页间用换页符。续页只续同一场，不把下一场台账接进来。"""
+    raw = str(text or '')
+    if not raw.strip():
+        return raw
+    lines = raw.split('\n')
+    blocks: list[list[str]] = []
+    current: list[str] = []
+    for line in lines:
+        if _LEARNING_PAGE_BOUNDARY.match(line.strip()) and current:
+            blocks.append(current)
+            current = [line]
+        else:
+            current.append(line)
+    if current:
+        blocks.append(current)
+    pages: list[str] = []
+    buf: list[str] = []
+
+    def _flush() -> None:
+        if buf:
+            pages.append('\n'.join(buf))
+            buf.clear()
+
+    def _ledger_key(chunk: list[str]) -> str:
+        for line in chunk:
+            stripped = line.strip()
+            named = re.match(r'^(台账\d{2})', stripped)
+            if named:
+                return named.group(1)
+            if stripped.startswith('⚽') or stripped.startswith('比赛:'):
+                return stripped
+        return ''
+
+    for block in blocks:
+        key = _ledger_key(block)
+        held = _ledger_key(buf)
+        if buf and key and held and key != held:
+            _flush()
+        blob = '\n'.join(block)
+        if len(blob) <= max_len:
+            trial = '\n'.join(buf + block) if buf else blob
+            if buf and len(trial) > max_len:
+                _flush()
+            buf.extend(block)
+            continue
+        _flush()
+        header = block[0].strip()
+        token = '本场'
+        named = re.search(r'台账\d{2}', header)
+        if named:
+            token = named.group(0)
+        elif header.startswith('⚽'):
+            token = header
+        part: list[str] = []
+        part_len = 0
+        for line in block:
+            extra = len(line) + 1
+            if part and part_len + extra > max_len:
+                pages.append('\n'.join(part))
+                part = [f'（续 {token}）', line]
+                part_len = len(part[0]) + 1 + extra
+            else:
+                part.append(line)
+                part_len += extra
+        if part:
+            pages.append('\n'.join(part))
+    _flush()
+    return '\x0c'.join(pages)
+
+
+_LEARNING_ENGLISH = (
+    ('gradient_boosting', '梯度提升'),
+    ('local_poisson', '本地泊松'),
+    ('poisson_mean', '泊松均值'),
+    ('missing_boundary_odds', '不在三十一项'),
+    ('pick[0].pool', '第一候选归属'),
+    ('pick[1].pool', '第二候选归属'),
+    ('Haven加权', '保护加权'),
+    ('no_bundle', '没有训练包'),
+)
+
+
+def sanitize_learning_visible_text(text: Any) -> str:
+    """学习报告和电报正文里的英文术语换成中文。队名与抬头里的 vs 保留。
+
+    不接入 directional_weight_hint、probability_share_gap_guard、AdaptiveWeightLearner。
+    """
+    out = str(text or '')
+    out = re.sub(
+        r'(?ms)^.*(?:🧠【模型自适应权重学习器】|模型自适应权重学习器).*(?=^🔬|^🔧|^🆕|^【|\Z)',
+        '',
+        out,
+    )
+    for token in ('directional_weight_hint', 'probability_share_gap_guard', 'AdaptiveWeightLearner'):
+        out = out.replace(token, '')
+    for old, new in _LEARNING_ENGLISH:
+        out = out.replace(old, new)
+    out = re.sub(r'\bDTI\b', '偏差趋势指数', out)
+    out = re.sub(r'\bIBI\b', '庄家防备指数', out)
+    out = re.sub(r'\bHaven\b', '保护', out)
+    out = re.sub(r'\n{3,}', '\n\n', out)
+    return out
+
+
 def batch_ledger_integrity_gate(*args: Any, **kwargs: Any) -> dict[str, Any]:
     """台账完整性闸门：逐条记录判「可进权重学习 / 缺口阻断」。
 
@@ -2705,6 +3026,13 @@ def batch_ledger_integrity_gate(*args: Any, **kwargs: Any) -> dict[str, Any]:
     for index, row in enumerate(rows, 1):
         rid = str(row.get('record_id') or f'台账{index:02d}')
         missing = [name for name in required if row.get(name) in (None, '')]
+        # 概率面未形成不进权重学习，也不把缺失补成 0。
+        if row.get('learning_status') == '未形成' or row.get('allow_weight_learning') is False:
+            missing.append('probability_face')
+        if 'prob_share' in row and row.get('prob_share') in (None, '', {}, 0, 0.0):
+            missing.append('prob_share')
+        if 'drop_curve' in row and not row.get('drop_curve'):
+            missing.append('drop_curve')
         if missing:
             blocked.append(rid)
             missing_by_record[rid] = missing
@@ -10220,13 +10548,19 @@ class DeepSeekAnalyzer:
         if not actual or row is None:
             out['missing_odds'] = True
             out['verdict'] = 'no_odds'
-            out['reason'] = 'no_actual_score' if not actual else 'score_not_in_31'
             if not actual:
+                out['reason'] = 'no_actual_score'
                 out['verdict_text'] = '实际比分未形成，无法归因（缺赛果）'
+            elif _score_outside_31(actual):
+                out['reason'] = 'score_not_in_31'
+                out['outside_31'] = True
+                out['verdict_text'] = f'实际比分 {actual} 不在三十一项'
+            elif actual in STRUCTURAL_NO_MARKET_CELLS:
+                out['reason'] = 'structural_dash'
+                out['verdict_text'] = f'实际比分 {actual} —'
             else:
-                out['verdict_text'] = (
-                    f'实际比分 {actual} 不在竞彩 31 项里，没有该比分的竞彩报价，无法归因（缺 31 项报价）'
-                )
+                out['reason'] = 'score_not_in_pack'
+                out['verdict_text'] = f'实际比分 {actual} 无法归因（该比分没有报价）'
             return out
 
         out['market_odds'] = row.get('market')
@@ -10250,10 +10584,14 @@ class DeepSeekAnalyzer:
                 missing_sides.append('市均')
             if row.get('jc') is None:
                 missing_sides.append('竞彩')
-            out['verdict_text'] = (
-                f'实际比分 {actual} 缺{"与".join(missing_sides) or "单边"}赔率，无法归因'
-                f'（缺 {"与".join(missing_sides) or "赔率"}）'
-            )
+            if actual in STRUCTURAL_NO_MARKET_CELLS and row.get('market') is None:
+                out['reason'] = 'structural_dash'
+                out['verdict_text'] = f'实际比分 {actual} —'
+            else:
+                out['verdict_text'] = (
+                    f'实际比分 {actual} 缺{"与".join(missing_sides) or "单边"}赔率，无法归因'
+                    f'（缺 {"与".join(missing_sides) or "赔率"}）'
+                )
             out['in_hot'] = False
             out['in_short'] = False
             out['hot_rank'] = None
@@ -10273,16 +10611,32 @@ class DeepSeekAnalyzer:
             )
         elif out['in_hot']:
             out['verdict'] = 'hot_only'
-            out['verdict_text'] = (
-                f'实际比分 {actual} 出自市热（市均 {float(market):.2f} 高于竞彩 {float(jc):.2f}，'
-                f'差 {diff:+.2f}，市热第 {out["hot_rank"] or 0} 位）'
-            )
+            phrase = _odds_relation_phrase(market, jc, diff)
+            if _spread_matches_group('市热', diff):
+                out['spread_conflict'] = False
+                out['verdict_text'] = (
+                    f'实际比分 {actual} 出自市热（{phrase}，'
+                    f'差 {diff:+.2f}，市热第 {out["hot_rank"] or 0} 位）'
+                )
+            else:
+                out['spread_conflict'] = True
+                out['verdict_text'] = (
+                    f'实际比分 {actual} 口径矛盾（分组标市热，价差 {diff:+.2f}，{phrase}）。不并列相反结论。'
+                )
         elif out['in_short']:
             out['verdict'] = 'short_only'
-            out['verdict_text'] = (
-                f'实际比分 {actual} 出自市短（市均 {float(market):.2f} 低于竞彩 {float(jc):.2f}，'
-                f'差 {diff:+.2f}，市短第 {out["short_rank"] or 0} 位）'
-            )
+            phrase = _odds_relation_phrase(market, jc, diff)
+            if _spread_matches_group('市短', diff):
+                out['spread_conflict'] = False
+                out['verdict_text'] = (
+                    f'实际比分 {actual} 出自市短（{phrase}，'
+                    f'差 {diff:+.2f}，市短第 {out["short_rank"] or 0} 位）'
+                )
+            else:
+                out['spread_conflict'] = True
+                out['verdict_text'] = (
+                    f'实际比分 {actual} 口径矛盾（分组标市短，价差 {diff:+.2f}，{phrase}）。不并列相反结论。'
+                )
         elif out['on_boundary']:
             out['verdict'] = 'boundary'
             out['verdict_text'] = (
@@ -10300,6 +10654,13 @@ class DeepSeekAnalyzer:
     def _attribution_side_label(att: Any) -> str:
         """单个比分的归属侧，供「首选/次选各自归属」使用。"""
         data = att if isinstance(att, dict) else {}
+        if data.get('outside_31') or data.get('reason') == 'score_not_in_31':
+            return '不在三十一项'
+        if data.get('reason') == 'structural_dash':
+            return '—'
+        if data.get('spread_conflict'):
+            group = {'hot_only': '市热', 'short_only': '市短'}.get(str(data.get('verdict') or ''), '')
+            return f'矛盾（分组标{group}）' if group else '矛盾'
         return {
             'hot_only': '市热', 'short_only': '市短', 'boundary': '边界',
             'neither': '两者皆非', 'both': '市热与市短冲突',
@@ -10334,6 +10695,20 @@ class DeepSeekAnalyzer:
         second = second_score or '未形成'
         actual_wdl = _score_wdl(actual) if actual else ''
 
+        if att.get('outside_31') or att.get('reason') == 'score_not_in_31':
+            return [
+                (f'1) 提前可见却没用的信号：实际比分 {actual} 不在三十一项，'
+                 '这一条不进市热与市短的分母。'),
+                (f'2) 被误当成证据的信号：首选 {first}（{first_side}）与次选 {second}（{second_side}）'
+                 '只说明候选归属，不改写赛果所在目录。'),
+                '3) 判断错在哪一步：赛果不在三十一项，不进市热/市短命中率的分母。',
+            ]
+        if att.get('reason') == 'structural_dash':
+            return [
+                f'1) 提前可见却没用的信号：实际比分 {actual} 落在没有独立市均的目录格，正文写 —。',
+                f'2) 被误当成证据的信号：首选 {first}（{first_side}）与次选 {second}（{second_side}）维持 —，不另给结论。',
+                '3) 判断错在哪一步：结构性没有市均的目录格维持 —，不进市热/市短分母。',
+            ]
         if verdict in ('no_pack', 'no_odds'):
             missing = '31 全表' if verdict == 'no_pack' else '该比分的市均或竞彩赔率'
             return [
@@ -10514,7 +10889,10 @@ class DeepSeekAnalyzer:
         second_side = DeepSeekAnalyzer._attribution_side_label(second_att) if second else '未形成'
 
         out = [f'{indent}比分归因：{att["verdict_text"]}']
-        if hot8.get('available') and hot8.get('in_hot8') is False and att.get('verdict') == 'short_only':
+        if (
+            hot8.get('available') and hot8.get('in_hot8') is False
+            and att.get('verdict') == 'short_only' and not att.get('spread_conflict')
+        ):
             out[-1] += '｜市热全列未含此比分（实际比分落在市短，不计为失败）'
 
         if actual and first and actual == first:
@@ -10584,10 +10962,23 @@ class DeepSeekAnalyzer:
                 neither += 1
             else:
                 edge_or_missing += 1
+            if att.get('outside_31') or att.get('reason') == 'score_not_in_31':
+                result_tag = '不在三十一项'
+            elif att.get('reason') == 'structural_dash':
+                result_tag = '—'
+            elif att.get('spread_conflict'):
+                result_tag = DeepSeekAnalyzer._attribution_side_label(att)
+            else:
+                result_tag = {
+                    'short_only': '市短', 'hot_only': '市热', 'boundary': '边界',
+                    'neither': '两者皆非', 'both': '口径冲突',
+                    'no_odds': '缺赔', 'no_pack': '无 31 全表',
+                }.get(verdict, '无法归因')
             detail.append({
                 'match': str(row.get('match') or ''),
                 'actual': actual,
                 'verdict': verdict,
+                'result_tag': result_tag,
                 'verdict_text': str(att.get('verdict_text') or ''),
                 'first_score': first,
                 'first_side': DeepSeekAnalyzer._attribution_side_label(
@@ -10643,7 +11034,7 @@ class DeepSeekAnalyzer:
             return out
         out.append(f'{indent}逐场归属:')
         for row in summary['rows']:
-            tag = {
+            tag = str(row.get('result_tag') or '') or {
                 'short_only': '市短', 'hot_only': '市热', 'boundary': '边界',
                 'neither': '两者皆非', 'both': '口径冲突',
                 'no_odds': '缺赔', 'no_pack': '无 31 全表',

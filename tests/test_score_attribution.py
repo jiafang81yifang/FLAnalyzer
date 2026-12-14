@@ -256,18 +256,22 @@ def test_short_hit_body_says_short_and_never_a_standalone_miss() -> None:
     独立成句的「未中」把读者带向「失败」。
     """
     pack = _build(HOT, SHORT)
+    # 1-1 的原始价差为负。把它放进市短组后，价差与「市短」一致，正文才写「出自市短」。
+    pack = dict(pack)
+    pack['hot_scores'] = [score for score in HOT if score != '1-1']
+    pack['short_scores'] = list(SHORT) + ['1-1']
     info = {
         'match': '甲队 vs 乙队',
-        'actual_score': '0-0',
+        'actual_score': '1-1',
         'predicted_score': '1-2',
         'second_score': '0-1',
         'theo_mkt_31_pack': pack,
         'hot_top8_result': {'available': True, 'in_hot8': False, 'rank': 0},
     }
-    body = _learning_body(info, '0-0')
+    body = _learning_body(info, '1-1')
     assert '比分归因' in body
     assert '市短' in body, body
-    assert '实际比分 0-0 出自市短' in body, body
+    assert '实际比分 1-1 出自市短' in body, body
     # 市热一侧的措辞是「未含此比分」，不是「未中」。
     assert '市热全列未含此比分' in body, body
     assert '市热全列未中' not in body, body
@@ -300,8 +304,8 @@ def test_first_and_second_get_their_own_attribution() -> None:
         'theo_mkt_31_pack': pack,
     }
     text = '\n'.join(DSA.format_actual_score_attribution_lines(pack, '0-0', info=info))
-    assert '首选 1-2 属市热' in text, text
-    assert '次选 0-1 属市短' in text, text
+    assert '首选 1-2 属矛盾（分组标市热）' in text, text
+    assert '次选 0-1 属矛盾（分组标市短）' in text, text
 
 
 # --------------------------------------------------------------------------- #
@@ -460,7 +464,7 @@ def test_summary_lists_every_match_with_its_side() -> None:
     assert rows['M1']['verdict'] == 'no_odds'
     assert rows['N1']['verdict'] == 'neither'
     lines = '\n'.join(DSA.format_attribution_review_lines(_five_matches()))
-    assert 'S1｜实际 0-0 → 市短' in lines, lines
+    assert 'S1｜实际 0-0 → 矛盾（分组标市短）' in lines, lines
     assert 'M1｜实际 3-3 → 缺赔' in lines, lines
     assert 'N1｜实际 2-2 → 两者皆非' in lines, lines
 
@@ -474,7 +478,7 @@ def test_review_renderer_uses_candidate_labels_not_direction_wording() -> None:
     lines = '\n'.join(DSA.format_attribution_review_lines(_five_matches()))
     assert '首选' not in lines, lines
     assert '次选' not in lines, lines
-    assert '预测一 1-2 属市热' in lines, lines
+    assert '预测一 1-2 属矛盾（分组标市热）' in lines, lines
 
 
 def test_empty_summary_does_not_divide_by_zero() -> None:
