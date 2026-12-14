@@ -132,7 +132,11 @@ try {
 #           + 每场方向、首选、次选走 recognize()
 #           + 概率面可以覆盖方向锁，并记录冲突；连续四式只作归因对照
 #           + 缺字段隔离，不补零；缺市均仍写 —
-$PinCommit = '5eee53e7ff2d13f3037fa225f32b35ac223dd17c'
+# dd2e944 = PR #150 的合并提交：赛果学习报告 + 缺降幅不再整批未形成
+#           + 含 PR #149（44d5d33）：价差口径、三分母、不在三十一项、
+#             同一次识别、没有机器学习首选不写训练成功
+#           + 只有算不出概率面份额才写未形成；缺降幅不单独阻断，不新造降幅
+$PinCommit = 'dd2e94473e42740b5c32e6017bff486eabeafb98'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
