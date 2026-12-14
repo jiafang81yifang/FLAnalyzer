@@ -354,9 +354,16 @@ def test_v3_direction_comes_from_three_way_scores_not_from_the_short_head() -> N
     # 侧别反推是下游读数（C-4）：负向市短组 0 项、市热组 5 项，侧别必须是市热，
     # 绝不把空组当侧别。
     assert v3s['likely_matrix'] == '市热', v3s['likely_matrix']
-    # 仲裁结论落在负向，L-1 组序市短在前：0-1（静态市短）先于 1-2（静态市热）。
-    assert arb['final_direction'] == '负', arb['final_direction']
-    assert (arb['final_first_score'], arb['final_second_score']) == ('0-1', '1-2'), arb
+    # 连续四式的建议仍是负向，L-1 组序市短在前：0-1 先于 1-2。
+    # 终裁不采用这组比分：方向和首选次选只跟系统识别。
+    assert (rules['final_first'], rules['final_second']) == ('0-1', '1-2'), rules
+    assert arb['final_direction'] == '胜', arb['final_direction']
+    assert arb['recognition']['direction'] == 'W'
+    assert (arb['final_first_score'], arb['final_second_score']) == (
+        arb['recognition'].get('primary_score') or '',
+        arb['recognition'].get('secondary_score') or '',
+    )
+    assert '不覆盖系统识别' in _report(arb)
     assert rules['applied'] is True, rules
     assert (rules['engine_first'], rules['engine_second']) == ('1-0', '2-0'), rules
 
@@ -375,8 +382,10 @@ def test_hot_heavy_counts_still_decide_by_three_way_scores() -> None:
     assert v3s['draw_protection']['s_draw_prot'] == pytest.approx(
         _independent_draw_protection(v3s), abs=5e-4)
     assert rules['effective_direction'] == '负' and rules['direction_rule'] == 'L-1', rules
-    assert arb['final_direction'] == '负', arb['final_direction']
-    assert pipe._score_wdl(arb['final_first_score']) == '负', arb['final_first_score']
+    assert pipe._score_wdl(rules['final_first']) == '负', rules['final_first']
+    assert arb['final_direction'] == '胜', arb['final_direction']
+    assert arb['recognition']['direction'] == 'W'
+    assert '不覆盖系统识别' in _report(arb)
 
 
 # --------------------------------------------------------------------------- #
@@ -399,9 +408,11 @@ def test_even_counts_still_decide_by_three_way_scores_under_v3() -> None:
     assert v3s['draw_protection']['s_draw_prot'] is None, v3s['draw_protection']
     assert rules['effective_direction'] == '负', rules
     assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, rules
-    assert arb['final_direction'] == '负', arb['final_direction']
     assert all(pipe._score_wdl(s_) == '负' for s_ in
-               (arb['final_first_score'], arb['final_second_score']) if s_), arb
+               (rules['final_first'], rules['final_second']) if s_), rules
+    assert arb['final_direction'] == '胜', arb['final_direction']
+    assert arb['recognition']['direction'] == 'W'
+    assert '不覆盖系统识别' in _report(arb)
 
 
 def test_even_counts_report_prints_the_v3_scores() -> None:
@@ -422,7 +433,10 @@ def test_even_counts_report_prints_the_v3_scores() -> None:
 # 4. 缺源 → 不猜方向
 # --------------------------------------------------------------------------- #
 def test_missing_source_does_not_guess_a_direction() -> None:
-    """31 表没有竞彩报价：v3 缺源、头向留空，规则层只能 WL-2，仲裁比分原样保留。"""
+    """31 表没有竞彩报价：v3 缺源、头向留空，规则层只能 WL-2。
+
+    识别器也不拿缺掉的竞彩补一个首选：没有竞彩报价时首选次选留空。
+    """
     arb = _arbitrate(_pack([], [], priced=False))
     rules = _rules(arb)
     assert rules['v3']['available'] is False, rules['v3']
@@ -430,8 +444,8 @@ def test_missing_source_does_not_guess_a_direction() -> None:
     assert rules['direction_rule'] == 'WL-2', rules
     assert rules['source'] == DSA.DIRECTION_SOURCE_FALLBACK, rules
     assert rules['applied'] is False, rules
-    assert (arb['final_first_score'], arb['final_second_score']) == (
-        rules['engine_first'], rules['engine_second']), arb
+    assert arb['recognition']['primary_score'] is None
+    assert (arb['final_first_score'], arb['final_second_score']) == ('', '')
     text = _report(arb)
     assert '缺源' in text and '不猜方向' in text, text
     assert '未改写：WL-2' in text, text
@@ -493,7 +507,9 @@ def test_both_distributions_empty_under_v3_decides_by_deviation_not_by_counts() 
     assert any('侧别不可判' in str(m) for m in v3s['missing']), v3s['missing']
     assert rules['effective_direction'] == '负', rules
     assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, rules
-    assert arb['final_direction'] == '负', arb['final_direction']
+    assert arb['final_direction'] == '胜', arb['final_direction']
+    assert arb['recognition']['direction'] == 'W'
+    assert '不覆盖系统识别' in _report(arb)
 
 
 # --------------------------------------------------------------------------- #
@@ -522,7 +538,10 @@ def test_operator_lock_overrides_attribution_and_is_labelled() -> None:
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize('source', [None, 'payload', 'market', 'seeded', ''])
 def test_a_non_operator_lock_never_overrides_the_direction(source: Any) -> None:
-    """非 operator 锁方向「胜」、v3 判「负」→ 最终方向必须是「负」，且留下压过痕迹。"""
+    """非 operator 锁方向「胜」不进识别器。对照层仍判负并记下锁被压过。
+
+    终裁跟博弈面的主胜，不跟这把锁，也不改成连续四式的负。
+    """
     inner: dict[str, Any] = {'locked': True, 'direction': '胜', 'scores': ['1-0', '2-0']}
     if source is not None:
         inner['source'] = source
@@ -532,7 +551,9 @@ def test_a_non_operator_lock_never_overrides_the_direction(source: Any) -> None:
     assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, rules
     assert rules['lock']['operator'] is False, rules['lock']
     assert rules['lock']['downgraded'] == '胜→负', rules['lock']
-    assert arb['final_direction'] == '负', arb['final_direction']
+    assert arb['final_direction'] == '胜', arb['final_direction']
+    assert arb['recognition']['direction'] == 'W'
+    assert not any(str(item).startswith('final_vs_lock') for item in arb['recognition']['conflicts'])
     assert rules['decide_trace'][0]['rule'] == 'O-2', rules['decide_trace']
     assert '低于归因方向，未采用' in _report(arb)
 
