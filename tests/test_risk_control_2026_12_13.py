@@ -108,14 +108,14 @@ def test_false_draw_block_and_home_fuse():
 
 
 def test_dominant_probability_blocks_static_reversal():
-    """主胜超过 50% 且是唯一最大时，已生效的静态方向负不得覆盖它。"""
+    """主胜概率达到 70% 时覆盖方向锁负，并记下与锁的冲突。静态方向不再另写一套。"""
     judged = risk.judge_rows(
         [
             {'score': '1-0', 'market_avg': 6.0, 'lottery_odds': 5.0, 'pool': '市短'},
             {'score': '2-0', 'market_avg': 8.0, 'lottery_odds': 7.0, 'pool': '市短'},
             {'score': '0-1', 'market_avg': 7.0, 'lottery_odds': 4.0, 'pool': '市短'},
         ],
-        raw_direction='负',
+        lock_dir='负',
         static_direction='负',
         model_probs={'W': 0.72, 'D': 0.14, 'L': 0.14},
         goal_avg_odds={'0球': 9.0, '2球': 4.2, '3球': 5.0},
@@ -124,8 +124,10 @@ def test_dominant_probability_blocks_static_reversal():
     assert judged['blocked_static'] is True
     assert judged['direction_cn'] == '胜'
     assert judged['primary_score'] in ('1-0', '2-0')
-    assert any('未逆向覆盖' in note for note in judged['notes'])
-    assert any('四维共振' in line for line in judged['log_lines'])
+    assert judged['recognition']['direction'] == 'W'
+    assert 'final_vs_lock(W!=L)' in judged['conflicts']
+    assert any('概率面保护' in note for note in judged['notes'])
+    assert any('系统识别' in line for line in judged['log_lines'])
     assert any('—' in line for line in judged['log_lines'])
 
 

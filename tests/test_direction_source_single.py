@@ -383,19 +383,19 @@ def test_case_002_is_called_a_draw_by_the_protected_draw_score() -> None:
     assert rules['effective_direction'] == '平' and rules['direction_rule'] == 'D-1', rules
     assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, rules
     assert rules['draw_group'] == ['2-2', '3-3'], rules['draw_group']
-    # 2026-12-13：0-0 与 1-1 竞彩都高于市均（抬赔放任），虚假平局反超被拦住。
-    # v3 受保护得分仍算出平，终裁方向与两个比分改走风控，不再停在 2-2/3-3。
-    assert arb['final_direction'] == '胜', arb.get('arbitration_log')
-    assert (arb['final_first_score'], arb['final_second_score']) == ('2-0', '1-0'), arb
+    # 连续四式仍算出平，只留在对照里。终裁跟识别器的博弈面，不停在 2-2/3-3。
+    assert arb['recognition']['direction'] == 'L'
+    assert arb['final_direction'] == '负', arb.get('arbitration_log')
+    assert (arb['final_first_score'], arb['final_second_score']) == ('0-2', '0-1'), arb
     text = str(arb.get('arbitration_log') or '')
-    assert '防误触' in text, text
+    assert '不覆盖系统识别' in text, text
     assert '平局组 2-2／3-3 整组并列' in text, text
     assert '平局平衡提示' not in text, text
 
 
 @pytest.mark.parametrize('source', ['seeded', 'payload', None, 'market', ''])
 def test_case_002_ignores_a_non_operator_lock(source) -> None:
-    """台账锁写「胜」：非 operator 不改归因。归因仍是平，终裁改胜是因为 0-0/1-1 抬赔。"""
+    """台账锁写「胜」：非 operator 不进识别器。归因对照仍是平，终裁不改成这把锁。"""
     inner = {'locked': True, 'direction': '胜', 'scores': ['1-0', '2-0']}
     if source is not None:
         inner['source'] = source
@@ -404,8 +404,9 @@ def test_case_002_ignores_a_non_operator_lock(source) -> None:
     assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, (source, rules)
     assert rules['lock']['operator'] is False, (source, rules['lock'])
     assert rules['lock']['downgraded'] == '胜→平', (source, rules['lock'])
-    assert arb['final_direction'] == '胜', (source, arb.get('arbitration_log'))
-    assert '防误触' in str(arb.get('arbitration_log') or '')
+    assert arb['final_direction'] == '负', (source, arb.get('arbitration_log'))
+    assert arb['final_direction'] != '胜'
+    assert '不覆盖系统识别' in str(arb.get('arbitration_log') or '')
 
 
 def test_case_002_operator_lock_still_overrides() -> None:

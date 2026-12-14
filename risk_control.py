@@ -1,15 +1,14 @@
-"""2026-12-13 核心风控：去噪、闷平防线、虚假平局拦截、主胜防冷、四项研判。
+"""终裁入口。每场方向、首选、次选只走 `SystemRecognizer.recognize()`。
 
-行为合同是 `SixMatchAuditUpgrader`。仲裁每场都调用 `judge_rows`，
-方向、首选、次选、防冷从这里写回，不另留一条没人调用的演示。
-
-用户这次指定的固定阈值与布尔防线覆盖旧口径：
-平局门控不再只许分布现算，也不再只许连续四式，布尔防线按本文件执行。
+连续四式若仍在归因层计算，只能作对照，不能从这里覆盖识别结果。
+缺字段不补零。缺市均保持为空，日志写「—」，不用竞彩报价填市均。
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
+
+from system_recognizer import MatchPacket, ScoreEntry, SystemRecognizer
 
 #: 报告缺值。判据比较不用这个符号。
 MISSING = "—"
@@ -492,75 +491,171 @@ def judge_rows(
     *,
     raw_direction: Any = "",
     static_direction: Any = "",
+    lock_dir: Any = None,
+    game_dir: Any = None,
+    match_id: Any = "",
     model_probs: Any = None,
     goal_avg_odds: Any = None,
     short_head_side: Any = None,
     lam_home: Any = None,
     lam_away: Any = None,
     ah_line: Any = None,
+    required_fields_present: bool = True,
+    missing_fields: Any = None,
 ) -> Dict[str, Any]:
-    """仲裁调用的唯一入口。每场都跑；只有防线或概率面守方向时才改写比分。"""
+    """仲裁每场都调用这里，这里每场都调用 `recognize()`。
+
+    `raw_direction` 与 `static_direction` 不再决定方向。连续四式的建议留在
+    调用方的对照日志里。方向锁只从 `lock_dir` 进识别器，概率面可以覆盖它。
+    """
+    del raw_direction, static_direction, lam_home, lam_away
     scores = scores_from_rows(rows)
-    payload = MatchAuditInput(
-        scores=scores,
-        model_probs=_prob_map(model_probs),
-        goal_avg_odds=_goal_map(goal_avg_odds),
-        short_head_side=normalize_side(short_head_side),
+    missing = [str(item) for item in (missing_fields or []) if str(item or "").strip()]
+    present = bool(required_fields_present) and not missing
+    head = normalize_side(short_head_side)
+    if head is None and present:
+        head = _infer_short_head(scores)
+    packet = MatchPacket(
+        match_id=str(match_id or ""),
+        entries=[
+            ScoreEntry(
+                score=item.score,
+                market_odds=item.market_odds,
+                jc_odds=item.jc_odds,
+                in_short=item.in_short,
+                in_hot=item.in_hot,
+            )
+            for item in scores
+        ],
+        lock_dir=normalize_side(lock_dir),
+        game_dir=normalize_side(game_dir),
+        model_probs=_prob_map(model_probs) if present else {},
+        goal_avg_odds=_goal_map(goal_avg_odds) if present else {},
+        short_head_side=head,
+        required_fields_present=present,
+        missing_fields=list(missing),
     )
-    if payload.short_head_side is None:
-        payload.short_head_side = _infer_short_head(scores)
-    engine = SixMatchAuditUpgrader(payload)
-    ran = engine.run(
-        normalize_side(raw_direction) or "W",
-        static_direction=normalize_side(static_direction),
-        lam_home=lam_home,
-        lam_away=lam_away,
-    )
-    audited = ran["audit"]
-    notes = list(audited.get("notes") or [])
-    zero_goal = any("0球低均赔" in note for note in notes)
-    false_draw = any("防误触" in note for note in notes)
-    fuse = any("防冷熔断" in note for note in notes)
-    blocked = bool(ran.get("blocked_static"))
-    direction_cn = SIDE_TO_CN.get(str(audited.get("direction") or ""), "")
-    primary = audited.get("primary_score") or ""
-    secondary = audited.get("secondary_score") or ""
-    override_direction = bool(zero_goal or false_draw or blocked)
-    override_scores = bool(override_direction or fuse)
-    log_lines = _chinese_log(
-        ran,
+    recognized = SystemRecognizer(packet).recognize()
+    direction = recognized.get("direction")
+    direction_cn = SIDE_TO_CN.get(str(direction or ""), "")
+    primary = recognized.get("primary_score") or ""
+    secondary = recognized.get("secondary_score") or ""
+    rules = [str(item) for item in (recognized.get("applied_rules") or [])]
+    conflicts = [str(item) for item in (recognized.get("conflicts") or [])]
+    notes = _chinese_rule_notes(rules, conflicts)
+    removed = _removed_scores(scores)
+    explosive = [str(item) for item in (recognized.get("explosive_scores") or [])]
+    status = str(recognized.get("status") or "")
+    blocked_lock = any(item.startswith("final_vs_lock") for item in conflicts)
+    log_lines = _recognition_log(
+        scores,
+        removed=removed,
+        explosive=explosive,
+        notes=notes,
         ah_line=ah_line,
         direction_cn=direction_cn,
         primary=str(primary or ""),
         secondary=str(secondary or ""),
+        status=status,
     )
     return {
-        "available": bool(scores),
-        "override_direction": override_direction and bool(direction_cn),
-        "override_scores": override_scores and bool(primary),
-        "override_secondary": bool(fuse or override_direction) and bool(secondary or override_direction),
+        "available": bool(scores) or status == "blocked_missing_fields",
+        "override_direction": bool(direction_cn) or status == "blocked_missing_fields",
+        "override_scores": status in ("ok", "blocked_missing_fields"),
+        "override_secondary": status in ("ok", "blocked_missing_fields"),
         "direction_cn": direction_cn,
         "primary_score": str(primary or ""),
         "secondary_score": str(secondary or ""),
-        "cold_cover": list(ran.get("cold_cover") or []),
+        "cold_cover": list(explosive),
         "notes": notes,
         "log_lines": log_lines,
-        "trimmed_stats": audited.get("trimmed_stats") or {},
-        "removed_count": int(audited.get("removed_count") or 0),
-        "removed_scores": list(ran.get("removed_scores") or []),
-        "steps": list(ran.get("steps") or []),
-        "blocked_static": blocked,
-        "research": {
-            "group": ran.get("group") or {},
-            "ladder": list(ran.get("ladder") or []),
-            "lines": ran.get("lines") or {},
-            "resonance": ran.get("resonance") or {},
-        },
+        "trimmed_stats": {},
+        "removed_count": len(removed),
+        "removed_scores": removed,
+        "steps": list(log_lines),
+        "blocked_static": blocked_lock,
+        "status": status,
+        "allow_weight_learning": bool(recognized.get("allow_weight_learning")),
+        "applied_rules": rules,
+        "conflicts": conflicts,
+        "recognition": recognized,
+        "research": {},
     }
 
 
+def _removed_scores(scores: List[MatchScore]) -> List[str]:
+    """与识别器同一条去噪条件，只用于中文日志里的剔除名单。"""
+    removed: List[str] = []
+    for item in scores:
+        odds_vals = [value for value in (item.market_odds, item.jc_odds) if value is not None]
+        max_odds = max(odds_vals, default=0.0)
+        if item.total_goals >= 7 or max_odds >= 50.0:
+            removed.append(item.score)
+    return removed
+
+
+def _chinese_rule_notes(rules: List[str], conflicts: List[str]) -> List[str]:
+    """用户可见的说明。内部规则名留在 `applied_rules`，不写进这句话。"""
+    notes: List[str] = []
+    for rule in rules:
+        if rule == "quarantine_missing_fields":
+            notes.append("缺字段隔离，不补零，方向保持锁，首选与次选留空")
+        elif rule == "zero_goal_low_avg_alert":
+            notes.append("0球低均赔预警：0球均赔全场最低且 0-0 竞彩不高于市均")
+        elif rule.startswith("prob_surface_protection"):
+            notes.append("概率面保护覆盖了初始方向")
+        elif rule == "block_false_draw_upset":
+            notes.append("平局防误触：0-0 与 1-1 竞彩都高于市均，回退到胜负较高的一侧")
+        elif rule == "home_win_cold_fuse":
+            notes.append("主胜防冷：次选拆出平局位")
+    if any(item.startswith("final_vs_lock") for item in conflicts):
+        notes.append("终裁方向与方向锁不一致，已记下冲突")
+    return notes
+
+
+def _recognition_log(
+    scores: List[MatchScore],
+    *,
+    removed: List[str],
+    explosive: List[str],
+    notes: List[str],
+    ah_line: Any,
+    direction_cn: str,
+    primary: str,
+    secondary: str,
+    status: str,
+) -> List[str]:
+    tag = "[系统识别]"
+    dropped = "、".join(removed) or "无"
+    kept = "、".join(explosive) or "无"
+    gaps = []
+    for item in scores:
+        if item.market_odds is None:
+            gaps.append(f"{item.score} 市均 {MISSING} 竞彩 {_fmt_num(item.jc_odds)}")
+    gap_text = "、".join(gaps) if gaps else "无"
+    extra = "；".join(notes) if notes else "方向按识别结果写出"
+    if status == "blocked_missing_fields":
+        extra = "缺字段隔离，不补零，不进权重学习"
+    ah = _num(ah_line)
+    lines = [
+        f"{tag} 第一步 去噪：剔除 {dropped}；有效爆点 {kept}",
+        f"{tag} 第二步 主方向 {direction_cn or MISSING}；{extra}",
+        f"{tag} 第三步 交叉：缺市均 {gap_text}；亚盘 {_fmt_num(ah) if ah is not None else MISSING}",
+        (
+            f"{tag} 第四步 输出：方向 {direction_cn or MISSING}；"
+            f"首选 {primary or MISSING}；次选 {secondary or MISSING}；"
+            f"防冷 {kept}"
+        ),
+    ]
+    return lines
+
+
 def scores_from_rows(rows: Any) -> List[MatchScore]:
-    """仲裁行 → 合同里的比分。认市均/竞彩两套键名，缺一侧就是缺。"""
+    """仲裁行 → 合同里的比分。认市均/竞彩两套键名，缺一侧就是缺。
+
+    市均缺失时保持空，不用竞彩填进去。0 与不超过 1 的数当作缺报价，
+    不把补出来的 0 当成真实赔率继续比较。
+    """
     if hasattr(rows, "to_dict"):
         rows = rows.to_dict(orient="records")
     out: List[MatchScore] = []
@@ -570,8 +665,8 @@ def scores_from_rows(rows: Any) -> List[MatchScore]:
         score = _norm_score(row.get("score"))
         if not score:
             continue
-        market = _num(row.get("market_odds", row.get("market_avg", row.get("market"))))
-        jc = _num(row.get("jc_odds", row.get("lottery_odds", row.get("jc"))))
+        market = _quote(row.get("market_odds", row.get("market_avg", row.get("market"))))
+        jc = _quote(row.get("jc_odds", row.get("lottery_odds", row.get("jc"))))
         pool = str(row.get("pool") or row.get("matrix") or "")
         in_short = bool(row.get("in_short")) or pool in ("市短", "short")
         in_hot = bool(row.get("in_hot")) or pool in ("市热", "hot")
@@ -735,6 +830,14 @@ def _finite_sum(home: Any, away: Any) -> Optional[float]:
     if total < 0:
         return None
     return total
+
+
+def _quote(value: Any) -> Optional[float]:
+    """赔率。缺值、非数、以及不超过 1 的填充值都视为没有报价。"""
+    number = _num(value)
+    if number is None or number <= 1.0:
+        return None
+    return number
 
 
 def _num(value: Any) -> Optional[float]:
