@@ -13367,18 +13367,29 @@ def _ur_divergence_stats(info: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _ur_no_divergence_text(info: dict[str, Any] | None = None) -> str:
+def _ur_no_divergence_text(
+    info: dict[str, Any] | None = None,
+    *,
+    stats: dict[str, Any] | None = None,
+) -> str:
     """「分歧点为空」的**填值**说法（用户 2026-12-11：删掉固定句）。
 
     原来这里印的是一句写死的「无分歧」——不管哪场都同一句话。
     现在由本场读数拼：比了几个方向、最大差多少个百分点、记录门槛多少。
     一项可比都没有时如实说「无可比项」，而不是说「无明显分歧」。
+
+    分析页渲染手里只有已经建好的报告，没有原始比赛记录。分歧段上的
+    `stats` 就是建报告时从这场比赛算好的可比项数和最大差，直接传入，
+    不再去读一个不存在的 `info`。
     """
-    stats = _ur_divergence_stats(info if isinstance(info, dict) else {})
-    if stats['compared'] <= 0:
+    if not isinstance(stats, dict):
+        stats = _ur_divergence_stats(info if isinstance(info, dict) else {})
+    compared = int(stats.get('compared') or 0)
+    max_gap = float(stats.get('max_gap_pp') or 0.0)
+    if compared <= 0:
         return '本场无可比项（模型与市场都没有可对照的读数）'
     return (
-        f"本场可比 {stats['compared']} 项，最大差 {stats['max_gap_pp']:.2f} 个百分点"
+        f"本场可比 {compared} 项，最大差 {max_gap:.2f} 个百分点"
         f"（记录门槛 {UR_DIVERGENCE_MIN_GAP_PP:.2f}）"
     )
 
@@ -13602,7 +13613,12 @@ def render_unified_report_streamlit(report: dict[str, Any]) -> None:
             width='stretch',
         )
     else:
-        st.caption(_ur_no_divergence_text(info))
+        # 这里没有比赛记录。可比项数已经在分歧段的 stats 里，用它，
+        # 不用竞彩赔率去填市均，也不再读一个未定义的 info。
+        _div_stats = divergence.get('stats')
+        st.caption(_ur_no_divergence_text(
+            stats=_div_stats if isinstance(_div_stats, dict) else {},
+        ))
 
     st.markdown('#### ⚠️ 风险与陷阱')
     for item in _ur_section(report, 'risk').get('items') or []:
