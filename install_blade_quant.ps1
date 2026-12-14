@@ -136,7 +136,7 @@ try {
 #           + 含 PR #149（44d5d33）：价差口径、三分母、不在三十一项、
 #             同一次识别、没有机器学习首选不写训练成功
 #           + 只有算不出概率面份额才写未形成；缺降幅不单独阻断，不新造降幅
-$PinCommit = 'dd2e94473e42740b5c32e6017bff486eabeafb98'
+$PinCommit = '4c323136eb359a6f161032b430b5a0bc4704d1c1'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
