@@ -128,7 +128,11 @@ try {
 #           + 0-0 与 1-1 均被抬赔则阻止虚假平局反超
 #           + 主胜概率 50%～60% 且市短多于市热、市短头向平或负则次选拆平局
 #           + 概率面单一方向明显占优时，静态比分仲裁不得逆向覆盖主方向
-$PinCommit = '0b16057f3f5cdd9a420e21293c383ab0e9581c9b'
+# 5eee53e = PR #147 的合并提交：系统识别器接入终裁
+#           + 每场方向、首选、次选走 recognize()
+#           + 概率面可以覆盖方向锁，并记录冲突；连续四式只作归因对照
+#           + 缺字段隔离，不补零；缺市均仍写 —
+$PinCommit = '5eee53e7ff2d13f3037fa225f32b35ac223dd17c'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
