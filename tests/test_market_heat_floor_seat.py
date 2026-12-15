@@ -340,10 +340,12 @@ def test_column_and_attribution_are_printed_side_by_side() -> None:
     text = '\n'.join(report['lines'])
     assert '4/8=50.00%' in text, text
     assert '0/4=0.00%' in text, text
-    # 五个字段名都要能被读者认出来
+    # 字段仍在报告对象上。读者看到的是中文行，不再把英文键印进正文。
     for field in ('market_heat_column_hit', 'score_attribution_hit',
                   'market_heat_rank', 'market_heat_diff'):
-        assert field in text, f'缺字段 {field}'
+        assert field in report, f'缺字段 {field}'
+    for label in ('全列命中', '比分归因', '市热组内位次', '差值'):
+        assert label in text, f'缺行 {label}'
 
 
 def test_in_hot_column_is_a_separate_boolean_from_attribution() -> None:

@@ -107,9 +107,10 @@ def test_degrading_missing_odds_to_neither_turns_the_guard_red() -> None:
 def test_merging_the_two_denominators_turns_the_summary_guard_red() -> None:
     """市短与市热共用一个分母（`short_n + hot_n`）→ 两个分母的断言必须红。"""
     _expect_red(
-        [("            'short': {'hit': short_hit, 'denominator': short_n, 'rate_pct': short_rate},",
-          "            'short': {'hit': short_hit, 'denominator': short_n + hot_n,"
-          + " 'rate_pct': short_rate},")],
+        [("        summary = dict(review['stats_summary'])",
+          "        summary = dict(review['stats_summary'])\n"
+          "        summary['short_count'] = int(summary.get('short_count') or 0)"
+          " + int(summary.get('hot_count') or 0)")],
         'test_summary_uses_two_independent_denominators',
         'merged_denominators',
     )

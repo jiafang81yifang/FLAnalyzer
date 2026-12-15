@@ -328,9 +328,9 @@ def test_catalog_ownership_is_not_the_odds_diff_caliber() -> None:
     不同分组，且要求盘口差那一半与判据逐项一致。
     """
     ranked_scores = ['1-0', '2-0', '2-1', '3-0', '3-2', '2-2', '3-3', '1-2']
-    # 判据市热选「固定目录前 8 之外」的 8 项：两个口径因此不仅项数不同、
-    # **成员也完全不同**，这正是本用例要钉的「两把尺子」。
-    criterion_hot = ['0-5', '1-5', '2-5', '5-0', '5-1', '5-2', '胜其它', '负其它']
+    # 判据市热选「固定目录前 8 之外」的 8 项，而且必须是分类器肯收入的比分。
+    # 总进球达到 7、以及「其它」汇总格会被剔除，写进市热名单在数学上到不了。
+    criterion_hot = ['0-0', '1-1', '0-1', '0-2', '1-3', '2-3', '3-1', '4-1']
     rest = [s for s in sm.THIRTY_ONE_SCORES if s not in set(criterion_hot)]
     market = {s: round(6.0 + 0.37 * i, 4) for i, s in enumerate(sm.THIRTY_ONE_SCORES)}
     import devig_fixtures
@@ -341,8 +341,9 @@ def test_catalog_ownership_is_not_the_odds_diff_caliber() -> None:
     )
     parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
     assert len(parts['hot']) == 8
-    assert len(parts['short']) == 23
     assert {str(r['score']) for r in parts['hot']} == set(criterion_hot)
+    # 其余能入池的项是市短；被剔除的汇总格和封顶项不在任何一侧。
+    assert set(criterion_hot).isdisjoint({str(r['score']) for r in parts['short']})
     # 两个口径的成员完全不重叠 —— 这就是「必须分名」的证据。
     assert not ({str(r['score']) for r in parts['hot']} & set(ranked_scores))
 
@@ -353,7 +354,9 @@ def test_catalog_ownership_is_not_the_odds_diff_caliber() -> None:
     # 前 8 全是市热矩阵成员（1-0/2-0/2-1/3-0/3-2/2-2/3-3/1-2），目录归属写市热。
     assert dual['top8_dominant'] == '市热8项'
     # 两个口径分名写，且盘口差那一半与判据逐项一致。
-    assert '盘口差归属=本场市短23项/市热8项' in dual['short_vs_hot']
+    assert (
+        f'盘口差归属=本场市短{len(parts["short"])}项/市热8项' in dual['short_vs_hot']
+    )
     assert '固定矩阵归属=前8市短0项/市热8项/缺赔0项' in dual['short_vs_hot']
 
 

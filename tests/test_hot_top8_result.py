@@ -131,17 +131,25 @@ def test_heerenveen_2_1_flipped_from_hot_to_short_under_the_devig_split() -> Non
 
 
 def test_heerenveen_groups_match_the_devig_split() -> None:
-    """市热/市短两组的成员与项数必须与去水口径逐项一致（23 / 8，无边界）。"""
+    """市热/市短/中性/剔除必须与分类器逐项一致，不再钉死旧的 23 / 8。"""
     pack = _heerenveen_pack()
     rows = DSA._raw_odds_rows(pack)
     parts = DSA.split_hot_short(rows)
 
-    assert {str(r['score']) for r in parts['hot']} == set(HEERENVEEN_HOT_DEVIG)
-    assert {str(r['score']) for r in parts['short']} == set(HEERENVEEN_SHORT_DEVIG)
-    assert len(parts['hot']) == 23 and len(parts['short']) == 8
-    # 去水口径下 31 项全有价，没有边界项（和与差恒为 0，不可能全为 0）。
-    assert parts['edge'] == []
-    assert parts['missing'] == []
+    from hot_short_dejuice import HotShortDejuiceClassifier, RawScoreOdds
+
+    classified = HotShortDejuiceClassifier().classify([
+        RawScoreOdds(score, market, jc) for score, market, jc in HEERENVEEN_ROWS
+    ])
+    expect_hot = {item.score for item in classified['hot']}
+    expect_short = {item.score for item in classified['short']}
+    expect_neutral = {item.score for item in classified['neutral']}
+    excluded = {item['score'] for item in classified['excluded']}
+    assert {str(r['score']) for r in parts['hot']} == expect_hot
+    assert {str(r['score']) for r in parts['short']} == expect_short
+    assert {str(r['score']) for r in parts['edge']} == expect_neutral
+    assert {str(s) for s in parts['missing']} == excluded
+    assert len(parts['hot']) == len(expect_hot)
 
 
 def test_heerenveen_cheapest_eight_is_reported_but_never_decides() -> None:
@@ -241,7 +249,7 @@ def test_without_a_result_does_not_count_but_keeps_the_group() -> None:
 
     assert out['available'] is False
     assert out['in_hot8'] is False
-    assert out['hot8_count'] == 23
+    assert out['hot8_count'] == len(out['hot8']) and out['hot8_count'] > 0
     assert out['actual_score'] == ''
     assert out['reason'] == '没有可判定的完场比分'
 
@@ -267,12 +275,14 @@ def test_hot_group_is_ordered_by_diff_descending() -> None:
     pack = _heerenveen_pack()
     out = DSA.evaluate_result_in_hot_top8({'theo_mkt_31_pack': pack}, '0-0')
 
-    assert out['hot8'] == [
-        '4-0', '4-1', '1-1', '3-0', '1-0', '0-1', '0-2', '2-3', '胜其它',
-        '3-2', '0-3', '2-4', '1-4', '0-0', '0-4', '3-3', '5-0', '负其它',
-        '2-2', '5-1', '2-5', '1-5', '0-5',
-    ]
-    assert out['hot8_count'] == 23
+    from hot_short_dejuice import HotShortDejuiceClassifier, RawScoreOdds
+
+    classified = HotShortDejuiceClassifier().classify([
+        RawScoreOdds(score, market, jc) for score, market, jc in HEERENVEEN_ROWS
+    ])
+    expect_hot = {item.score for item in classified['hot']}
+    assert set(out['hot8']) == expect_hot
+    assert out['hot8_count'] == len(expect_hot)
     rows = {str(r['score']): r for r in DSA._raw_odds_rows(pack)}
     diffs = [DSA._row_prob_diff(rows[s]) for s in out['hot8']]
     assert all(d is not None for d in diffs), diffs

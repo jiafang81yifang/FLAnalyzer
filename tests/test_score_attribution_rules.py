@@ -520,16 +520,22 @@ def test_local_attribution_never_falls_back_to_static_type() -> None:
 # 定序只吃本场动态去水概率差（用户 2026-12-11 第 1 条）
 # --------------------------------------------------------------------------- #
 def _order_rows(hot_score: str) -> list[dict]:
-    base = [
-        {'score': '1-0', 'market': 9.0, 'jc': 8.0},
-        {'score': '2-0', 'market': 12.0, 'jc': 14.0},
-        {'score': '2-1', 'market': 8.0, 'jc': 9.2},
-        {'score': '3-1', 'market': 20.0, 'jc': 17.0},
-    ]
-    for row in base:
-        row['prob_diff'] = 5.0 if row['score'] == hot_score else -1.0
-        row['missing'] = False
-    return base
+    """让 `hot_score` 的去水概率差最大。
+
+    分类器按两边赔率现算，不读行上预先写好的 `prob_diff`。点名的那一项市均更低、
+    竞彩更高，其余三项相反，于是点名项排到最前。
+    """
+    rows = []
+    for score in ('1-0', '2-0', '2-1', '3-1'):
+        if score == hot_score:
+            market, jc = 2.2, 8.0
+        else:
+            market, jc = 8.0, 2.4
+        rows.append({
+            'score': score, 'market': market, 'jc': jc,
+            'prob_diff': None, 'missing': False,
+        })
+    return rows
 
 
 def test_ordering_is_independent_of_the_static_catalog_order(monkeypatch) -> None:

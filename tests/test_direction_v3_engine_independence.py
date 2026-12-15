@@ -336,17 +336,22 @@ _STANDALONE_SCRIPT = textwrap.dedent(
 def test_module_runs_in_a_directory_without_the_engine(tmp_path: Path) -> None:
     """临时目录只放 v3 + 它真的会 import 的模块，子进程跑一次完整判别。
 
-    放进去的三个文件是**穷举**出来的（不是「试试看缺什么就补」）：
+    放进去的四个文件是**穷举**出来的（不是「试试看缺什么就补」）：
 
     * `score_direction_v3.py` —— 被测模块；
     * `blade_deepseek_pipeline.py` —— 唯一的白名单依赖；
     * `blade_ml_engine.py` —— pipeline 在类体里就要 `_market_pool_labels()`
-      （`POOL_*` 字面量的唯一出处），缺它 pipeline 连 import 都过不去。
+      （`POOL_*` 字面量的唯一出处），缺它 pipeline 连 import 都过不去；
+    * `hot_short_dejuice.py` —— `split_hot_short` 在分组时才导入分类器，
+      缺它 `per_match_matrices` 跑到一半才炸。
 
     刻意**不放**引擎模块、`app_v84_hermes.py`、`score_matrix_attribution.py`：
     少了引擎还要能跑，才是「独立」的定义。
     """
-    for name in ('score_direction_v3.py', 'blade_deepseek_pipeline.py', 'blade_ml_engine.py'):
+    for name in (
+        'score_direction_v3.py', 'blade_deepseek_pipeline.py',
+        'blade_ml_engine.py', 'hot_short_dejuice.py',
+    ):
         src = ROOT / name
         assert src.is_file(), f'缺少前置文件 {src}'
         shutil.copy(src, tmp_path / name)

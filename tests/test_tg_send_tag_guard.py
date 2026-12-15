@@ -228,7 +228,10 @@ def _unmark(parts: list[str]) -> list[str]:
     return out
 
 
-_EDGE_CLOSE = re.compile(r'</([a-z]+)>$')
+# `\Z` 只认字符串绝对末尾。`$` 还会配上末尾换行，于是原文里本来就接在一起的
+# `</pre>\n<pre>`（切点刚好落在两段等宽块之间）会被当成切分器补的空标签剥掉。
+# 切分器补的闭合标签是追加在切点之后的，落在块的绝对末尾，没有尾随换行。
+_EDGE_CLOSE = re.compile(r'</([a-z]+)>\Z')
 
 
 def _rejoin(parts: list[str]) -> str:

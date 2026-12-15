@@ -74,8 +74,10 @@ SHORT = ['1-0', '2-0', '2-1', '3-0', '3-1', '4-0', '4-1', '4-2', '胜其它',
 #: 逼着改动者显式承认「这一段变长了」。
 MAX_LINES = {
     '市均***竞彩对比表': 40,        # 标题+队名+口径+列头+31行+市短清单
-    '市短比分矩阵': 10,              # 标题+队名+列头+3行+缺赔/同价+解读
-    '市热·胜平负比分矩阵': 8,        # 标题+队名+计数+列头+3行+口径
+    # 11 行：原 10 行再加一行口径（千分之一点五 / 中性 / 缺赔）。这行是判据，不能删。
+    '市短比分矩阵': 11,
+    # 9 行：原 8 行再加一行口径。市热 = 去水概率差大于千分之一点五，必须单独可见。
+    '市热·胜平负比分矩阵': 9,
     '市均前15·进球赔率矩阵': 30,     # 两页各 10 行网格 + 汇总/口径
     # 10 行：标题+队名抬头+市热行+市热比分+市短行+市短比分+热而非短+短而非热+候选+解读。
     # 比「最简」多三行，两行是**刻意豁免**（见 CONCISE_EXEMPT_LINES），
@@ -232,8 +234,9 @@ def test_exempt_lines_really_exist_and_are_really_the_difference_sets() -> None:
     short = {str(r['score']) for r in parts['short']}
     only_hot = next(ln for ln in present if ln.startswith('热而非短：')).split('：', 1)[1]
     only_short = next(ln for ln in present if ln.startswith('短而非热：')).split('：', 1)[1]
-    assert set(only_hot.split('/')) == hot - short
-    assert set(only_short.split('/')) == short - hot
+    # 比分名单只在两张矩阵里各出现一份。这里留的是项数，删掉或改回比分串都会红。
+    assert only_hot == f'{len(hot - short)}项', only_hot
+    assert only_short == f'{len(short - hot)}项', only_short
 
 
 # --------------------------------------------------------------------------- #

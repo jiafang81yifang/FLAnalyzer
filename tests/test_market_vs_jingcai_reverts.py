@@ -111,8 +111,8 @@ def test_wrong_star_section_name_turns_the_guard_red() -> None:
 def test_truncated_short_list_turns_the_count_guard_red() -> None:
     """`市短共N项` 只列前 12 项 → 项数三方不一致，必须红。"""
     module = _mutated_module(
-        [("' / '.join(short_items))",
-          "' / '.join(short_items[:12]))")],
+        [("f' 市短共{len(short_items)}项（名单只在市短比分矩阵，此处不重复）'",
+          "f' 市短共12项（名单只在市短比分矩阵，此处不重复）'")],
         'mut_truncate',
     )
     with pytest.raises(AssertionError):
@@ -128,8 +128,8 @@ def test_flipped_short_predicate_turns_the_guards_red() -> None:
         # 判据已收口到 `_diff_bucket`（`split_hot_short` 不再自己写 `diff < 0`），
         # 所以反证改成「把 short 分桶换成 hot 分桶」——坏法与原来等价：市短项
         # 被塞进市热，计数与样本锚必须红。
-        [("            elif bucket == 'short':\n                short.append(row)",
-          "            elif bucket == 'short':\n                hot.append(row)")],
+        [("            elif label == '市短':\n                short.append(row)",
+          "            elif label == '市短':\n                hot.append(row)")],
         'mut_short_pred',
     )
     # 判据反过来后市短变空、市热变两组，结论与首选出处都会跟着翻。
@@ -145,8 +145,8 @@ def test_flipped_hot_predicate_turns_the_guards_red() -> None:
     这里改的是**分桶的落点**（hot → short），与判据本身无关，所以坏法不变。
     """
     module = _mutated_module(
-        [("            elif bucket == 'hot':\n                hot.append(row)",
-          "            elif bucket == 'hot':\n                short.append(row)")],
+        [("            if label == '市热':\n                hot.append(row)",
+          "            if label == '市热':\n                short.append(row)")],
         'mut_hot_pred',
     )
     with pytest.raises(AssertionError):
