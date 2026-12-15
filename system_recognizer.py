@@ -67,6 +67,7 @@ class MatchPacket:
     model_probs: Dict[str, float] = field(default_factory=dict)
     goal_avg_odds: Dict[str, float] = field(default_factory=dict)
     short_head_side: Optional[str] = None
+    ah_line: Optional[float] = None          # 让球：负数为主队让球，正数为客队让球
     required_fields_present: bool = True
     missing_fields: List[str] = field(default_factory=list)
 
@@ -89,6 +90,111 @@ class SystemRecognizer:
         if prob_dir and final_dir != prob_dir:
             conflicts.append(f"final_vs_prob({final_dir}!={prob_dir})")
         return conflicts
+
+    def _prob_side(self) -> Optional[str]:
+        probs = self.packet.model_probs or {}
+        if not probs:
+            return None
+        best = max(probs.values())
+        leaders = [side for side, prob in probs.items() if abs(prob - best) < 1e-12]
+        if len(leaders) != 1:
+            return None
+        return leaders[0]
+
+    def _handicap_side(self) -> Optional[str]:
+        """让球盘口指向的一侧。负数为主队让球（胜），正数为客队让球（负），零为平。"""
+        number = self.packet.ah_line
+        if number is None or isinstance(number, bool):
+            return None
+        if isinstance(number, str):
+            text = number.strip()
+            if not text or text == "—":
+                return None
+            try:
+                number = float(text)
+            except ValueError:
+                return None
+        else:
+            try:
+                number = float(number)
+            except (TypeError, ValueError):
+                return None
+        if number != number or number in (float("inf"), float("-inf")):
+            return None
+        if number < 0:
+            return "W"
+        if number > 0:
+            return "L"
+        return "D"
+
+    def _press_side(self, clean_entries: List[ScoreEntry]) -> Optional[str]:
+        """去噪后各方向价差均值。价差 = 市均 − 竞彩，更大的一侧是压赔方向。"""
+        buckets: Dict[str, List[float]] = {"W": [], "D": [], "L": []}
+        for entry in clean_entries:
+            if entry.spread is None or entry.side not in buckets:
+                continue
+            buckets[entry.side].append(float(entry.spread))
+        ranked: List[tuple] = []
+        for side, values in buckets.items():
+            if not values:
+                continue
+            ranked.append((sum(values) / len(values), side))
+        if not ranked:
+            return None
+        ranked.sort(key=lambda item: item[0], reverse=True)
+        if len(ranked) > 1 and abs(ranked[0][0] - ranked[1][0]) < 1e-9:
+            return None
+        return ranked[0][1]
+
+    def _direction_checks(self, clean_entries: List[ScoreEntry], base_dir: str) -> Dict[str, Any]:
+        """选比分之前核对概率面、让球、去噪压差。不改方向，也不新造降幅。"""
+        prob_side = self._prob_side()
+        handicap_side = self._handicap_side()
+        press_side = self._press_side(clean_entries)
+        reads = [side for side in (prob_side, handicap_side, press_side) if side]
+        opposed = [side for side in reads if side != base_dir]
+        return {
+            "prob_side": prob_side,
+            "handicap_side": handicap_side,
+            "press_side": press_side,
+            "upset_risk": base_dir in ("W", "L") and len(opposed) >= 2,
+        }
+
+    def _attributions(self) -> List[Dict[str, Any]]:
+        """每个比分只有一个本场归属，取识别器用的市热/市短标记。"""
+        rows: List[Dict[str, Any]] = []
+        seen = set()
+        for entry in self.packet.entries:
+            if entry.score in seen:
+                continue
+            seen.add(entry.score)
+            if entry.in_hot and not entry.in_short:
+                pool = "市热"
+            elif entry.in_short and not entry.in_hot:
+                pool = "市短"
+            else:
+                pool = ""
+            rows.append({
+                "score": entry.score,
+                "local_pool": pool,
+                "local_pool_label": f"本场归属（识别）：{pool or '缺源'}",
+            })
+        return rows
+
+    def _hedge_score(self, clean_entries: List[ScoreEntry], base_dir: str) -> Optional[str]:
+        others = [
+            entry for entry in clean_entries
+            if entry.side in ("W", "D", "L")
+            and entry.side != base_dir
+            and entry.jc_odds is not None
+        ]
+        others.sort(
+            key=lambda entry: (
+                -(entry.spread if entry.spread is not None else 0.0),
+                entry.jc_odds if entry.jc_odds is not None else 999.0,
+            )
+        )
+        return others[0].score if others else None
 
     def recognize(self) -> Dict[str, Any]:
         applied_rules: List[str] = []
@@ -143,6 +249,7 @@ class SystemRecognizer:
                 "primary_score": "0-0",
                 "secondary_score": "1-1" if s11 else None,
                 "explosive_scores": explosive_scores,
+                "attributions": self._attributions(),
                 "conflicts": self._detect_conflicts(final_dir),
                 "allow_weight_learning": True,
                 "applied_rules": applied_rules,
@@ -174,6 +281,11 @@ class SystemRecognizer:
                 )
                 applied_rules.append("block_false_draw_upset")
 
+        # 方向已经定完。生成首选、次选之前核对概率面、让球、去噪压差。
+        # 核对只记冷门风险，不改方向，也不改 0.70 / 0.50。
+        checks = self._direction_checks(clean_entries, base_dir)
+        applied_rules.append("pre_candidate_checks")
+
         # 5. 按方向筛选核心比分（兼顾零封/对攻互补与主胜防冷熔断）
         candidates = [e for e in clean_entries if e.side == base_dir and e.jc_odds is not None]
         candidates.sort(
@@ -192,6 +304,12 @@ class SystemRecognizer:
                 candidates[1],
             )
             secondary = comp.score
+
+        if checks["upset_risk"] and primary and secondary:
+            secondary_entry = next((entry for entry in clean_entries if entry.score == secondary), None)
+            if secondary_entry is not None and secondary_entry.side == base_dir:
+                secondary = self._hedge_score(clean_entries, base_dir)
+                applied_rules.append("upset_risk_split")
 
         # 主胜防冷熔断：W 概率在 50%~60% 且市短 > 市热且市短头向为 D/L 时，次选拆出平局位
         win_prob = probs.get("W", 0.0)
@@ -213,6 +331,8 @@ class SystemRecognizer:
             "primary_score": primary,
             "secondary_score": secondary,
             "explosive_scores": explosive_scores,
+            "direction_checks": checks,
+            "attributions": self._attributions(),
             "conflicts": self._detect_conflicts(base_dir),
             "allow_weight_learning": True,
             "applied_rules": applied_rules,

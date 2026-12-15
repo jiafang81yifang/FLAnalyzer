@@ -98,7 +98,8 @@ def test_review_facts_carry_both_sides_and_the_pair_attribution() -> None:
     facts = app._review_match_facts(info)
     assert '比分归因：实际比分 0-0 出自市短' in facts, facts
     assert '市均高于竞彩' not in facts, facts
-    assert '首选 1-2 属矛盾（分组标市热）' in facts, facts
+    assert '首选 1-2 属市热' in facts, facts
+    assert '口径矛盾' not in facts and '分组标' not in facts, facts
     assert '次选 0-1 属市短' in facts, facts
     # 市热一侧写「未含此比分」，不写「未中」。
     assert '市热全列: 未含此比分' in facts, facts
@@ -162,14 +163,15 @@ def test_battle_review_summary_has_two_denominators() -> None:
 def test_battle_review_lists_every_match_with_its_side() -> None:
     body = _review_body(_five_matches())
     assert 'S1｜实际 0-0 → 市短' in body, body
-    assert 'H1｜实际 1-1 → 矛盾（分组标市热）' in body, body
+    assert 'H1｜实际 1-1 → 市热' in body, body
     assert 'M1｜实际 3-3 → 缺赔' in body, body
     assert 'N1｜实际 2-2 → 两者皆非' in body, body
     # 每场都要给出两个候选各自的归属。复盘出口用 `预测一/预测二`：
     # `scripts/scan_report_surfaces.py` 的 BANNED 含「首选/次选」，而
     # `候选一…候选二` / `①…②` 两个扫描模式要求同向，不能拿来标跨方向的记录。
-    # 1-2 分组标市热但价差为负，只标矛盾；0-0 分组标市短且价差为负，写市短。
-    assert '预测一 1-2 属矛盾（分组标市热）' in body, body
+    # 1-2 的本场归属是市热，0-0 是市短。同一个比分不再另写一套矛盾标签。
+    assert '预测一 1-2 属市热' in body, body
+    assert '口径矛盾' not in body and '分组标' not in body, body
     assert '预测二 0-0 属市短' in body, body
 
 

@@ -532,17 +532,19 @@ def judge_rows(
         model_probs=_prob_map(model_probs) if present else {},
         goal_avg_odds=_goal_map(goal_avg_odds) if present else {},
         short_head_side=head,
+        ah_line=_num(ah_line),
         required_fields_present=present,
         missing_fields=list(missing),
     )
     recognized = SystemRecognizer(packet).recognize()
+    _stamp_static_layers(recognized)
     direction = recognized.get("direction")
     direction_cn = SIDE_TO_CN.get(str(direction or ""), "")
     primary = recognized.get("primary_score") or ""
     secondary = recognized.get("secondary_score") or ""
     rules = [str(item) for item in (recognized.get("applied_rules") or [])]
     conflicts = [str(item) for item in (recognized.get("conflicts") or [])]
-    notes = _chinese_rule_notes(rules, conflicts)
+    notes = _chinese_rule_notes(rules, conflicts, recognized.get("direction_checks"))
     removed = _removed_scores(scores)
     explosive = [str(item) for item in (recognized.get("explosive_scores") or [])]
     status = str(recognized.get("status") or "")
@@ -594,7 +596,11 @@ def _removed_scores(scores: List[MatchScore]) -> List[str]:
     return removed
 
 
-def _chinese_rule_notes(rules: List[str], conflicts: List[str]) -> List[str]:
+def _side_cn(side: Any) -> str:
+    return SIDE_TO_CN.get(str(side or ""), MISSING)
+
+
+def _chinese_rule_notes(rules: List[str], conflicts: List[str], checks: Any = None) -> List[str]:
     """用户可见的说明。内部规则名留在 `applied_rules`，不写进这句话。"""
     notes: List[str] = []
     for rule in rules:
@@ -608,9 +614,36 @@ def _chinese_rule_notes(rules: List[str], conflicts: List[str]) -> List[str]:
             notes.append("平局防误触：0-0 与 1-1 竞彩都高于市均，回退到胜负较高的一侧")
         elif rule == "home_win_cold_fuse":
             notes.append("主胜防冷：次选拆出平局位")
+        elif rule == "upset_risk_split":
+            notes.append("方向有冷门风险，次选不与首选同押该极端方向")
+    if isinstance(checks, dict):
+        notes.append(
+            "选比分前核对："
+            f"概率面 {_side_cn(checks.get('prob_side'))}，"
+            f"让球 {_side_cn(checks.get('handicap_side'))}，"
+            f"去噪压差 {_side_cn(checks.get('press_side'))}"
+        )
     if any(item.startswith("final_vs_lock") for item in conflicts):
         notes.append("终裁方向与方向锁不一致，已记下冲突")
     return notes
+
+
+def _stamp_static_layers(recognized: Dict[str, Any]) -> None:
+    """静态目录并列保留，并标层名。不把静态类型写进本场归属。"""
+    rows = recognized.get("attributions")
+    if not isinstance(rows, list):
+        return
+    try:
+        import score_matrix_attribution as catalog
+    except Exception:  # noqa: BLE001 - 目录模块缺失时只留识别归属
+        return
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        tag = catalog.identify_score(str(row.get("score") or ""))
+        static = str(tag.matrix_type or "未知")
+        row["static_matrix_type"] = static
+        row["static_pool_label"] = f"静态基线（31项目录）：{static}"
 
 
 def _recognition_log(

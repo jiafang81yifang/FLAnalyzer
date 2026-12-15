@@ -304,8 +304,9 @@ def test_first_and_second_get_their_own_attribution() -> None:
         'theo_mkt_31_pack': pack,
     }
     text = '\n'.join(DSA.format_actual_score_attribution_lines(pack, '0-0', info=info))
-    assert '首选 1-2 属矛盾（分组标市热）' in text, text
-    assert '次选 0-1 属矛盾（分组标市短）' in text, text
+    assert '首选 1-2 属市热' in text, text
+    assert '次选 0-1 属市短' in text, text
+    assert '矛盾' not in text, text
 
 
 # --------------------------------------------------------------------------- #
@@ -464,7 +465,8 @@ def test_summary_lists_every_match_with_its_side() -> None:
     assert rows['M1']['verdict'] == 'no_odds'
     assert rows['N1']['verdict'] == 'neither'
     lines = '\n'.join(DSA.format_attribution_review_lines(_five_matches()))
-    assert 'S1｜实际 0-0 → 矛盾（分组标市短）' in lines, lines
+    assert 'S1｜实际 0-0 → 市短' in lines, lines
+    assert '矛盾' not in lines, lines
     assert 'M1｜实际 3-3 → 缺赔' in lines, lines
     assert 'N1｜实际 2-2 → 两者皆非' in lines, lines
 
@@ -478,7 +480,7 @@ def test_review_renderer_uses_candidate_labels_not_direction_wording() -> None:
     lines = '\n'.join(DSA.format_attribution_review_lines(_five_matches()))
     assert '首选' not in lines, lines
     assert '次选' not in lines, lines
-    assert '预测一 1-2 属矛盾（分组标市热）' in lines, lines
+    assert '预测一 1-2 属市热' in lines, lines
 
 
 def test_empty_summary_does_not_divide_by_zero() -> None:

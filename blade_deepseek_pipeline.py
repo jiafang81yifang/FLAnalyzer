@@ -2700,18 +2700,6 @@ def _odds_relation_phrase(market: Any, jc: Any, diff: float) -> str:
     return f'市均 {float(market):.2f} {word}竞彩 {float(jc):.2f}'
 
 
-def _spread_matches_group(label: str, diff: float) -> bool:
-    """文案口径：正价差（市均高于竞彩，竞彩更低）才与「市热」一致，负价差才与「市短」一致。
-
-    只决定写给人看的句子，不改 `split_hot_short` 的分组。对不上就标矛盾。
-    """
-    if label == '市热':
-        return diff > 0
-    if label == '市短':
-        return diff < 0
-    return True
-
-
 def _score_outside_31(score: Any) -> bool:
     token = _norm_score(score) if score else ''
     return bool(token) and token not in set(JCZQ_ODDS_ORDER)
@@ -10610,31 +10598,19 @@ class DeepSeekAnalyzer:
         elif out['in_hot']:
             out['verdict'] = 'hot_only'
             phrase = _odds_relation_phrase(market, jc, diff)
-            if _spread_matches_group('市热', diff):
-                out['spread_conflict'] = False
-                out['verdict_text'] = (
-                    f'实际比分 {actual} 出自市热（{phrase}，'
-                    f'差 {diff:+.2f}，市热第 {out["hot_rank"] or 0} 位）'
-                )
-            else:
-                out['spread_conflict'] = True
-                out['verdict_text'] = (
-                    f'实际比分 {actual} 口径矛盾（分组标市热，价差 {diff:+.2f}，{phrase}）。不并列相反结论。'
-                )
+            out['spread_conflict'] = False
+            out['verdict_text'] = (
+                f'实际比分 {actual} 出自市热（{phrase}，'
+                f'差 {diff:+.2f}，市热第 {out["hot_rank"] or 0} 位）'
+            )
         elif out['in_short']:
             out['verdict'] = 'short_only'
             phrase = _odds_relation_phrase(market, jc, diff)
-            if _spread_matches_group('市短', diff):
-                out['spread_conflict'] = False
-                out['verdict_text'] = (
-                    f'实际比分 {actual} 出自市短（{phrase}，'
-                    f'差 {diff:+.2f}，市短第 {out["short_rank"] or 0} 位）'
-                )
-            else:
-                out['spread_conflict'] = True
-                out['verdict_text'] = (
-                    f'实际比分 {actual} 口径矛盾（分组标市短，价差 {diff:+.2f}，{phrase}）。不并列相反结论。'
-                )
+            out['spread_conflict'] = False
+            out['verdict_text'] = (
+                f'实际比分 {actual} 出自市短（{phrase}，'
+                f'差 {diff:+.2f}，市短第 {out["short_rank"] or 0} 位）'
+            )
         elif out['on_boundary']:
             out['verdict'] = 'boundary'
             out['verdict_text'] = (
@@ -10656,9 +10632,6 @@ class DeepSeekAnalyzer:
             return '不在三十一项'
         if data.get('reason') == 'structural_dash':
             return '—'
-        if data.get('spread_conflict'):
-            group = {'hot_only': '市热', 'short_only': '市短'}.get(str(data.get('verdict') or ''), '')
-            return f'矛盾（分组标{group}）' if group else '矛盾'
         return {
             'hot_only': '市热', 'short_only': '市短', 'boundary': '边界',
             'neither': '两者皆非', 'both': '市热与市短冲突',
@@ -10889,7 +10862,7 @@ class DeepSeekAnalyzer:
         out = [f'{indent}比分归因：{att["verdict_text"]}']
         if (
             hot8.get('available') and hot8.get('in_hot8') is False
-            and att.get('verdict') == 'short_only' and not att.get('spread_conflict')
+            and att.get('verdict') == 'short_only'
         ):
             out[-1] += '｜市热全列未含此比分（实际比分落在市短，不计为失败）'
 
@@ -10964,8 +10937,6 @@ class DeepSeekAnalyzer:
                 result_tag = '不在三十一项'
             elif att.get('reason') == 'structural_dash':
                 result_tag = '—'
-            elif att.get('spread_conflict'):
-                result_tag = DeepSeekAnalyzer._attribution_side_label(att)
             else:
                 result_tag = {
                     'short_only': '市短', 'hot_only': '市热', 'boundary': '边界',

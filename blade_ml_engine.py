@@ -442,16 +442,9 @@ def _user_missing_label(code: str) -> str:
 
 
 def _visible_group(pool: str, diff: Any) -> str:
-    """分组标签与价差对不上时只写矛盾，不并列两个相反结论。"""
-    if pool not in (POOL_HOT, POOL_SHORT):
-        return pool
-    if not isinstance(diff, (int, float)) or isinstance(diff, bool):
-        return pool
-    from blade_deepseek_pipeline import _spread_matches_group
-
-    if _spread_matches_group(pool, float(diff)):
-        return pool
-    return f'矛盾（分组标{pool}）'
+    """本场归属只留分组给出的一个标签。价差不另写一套市热或市短。"""
+    del diff
+    return pool
 
 
 def ratio_text(hit: Any, denominator: Any) -> str:
