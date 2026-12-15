@@ -122,12 +122,13 @@ def test_battle_review_carries_both_calibers_at_once() -> None:
 def test_battle_review_writes_each_pick_separately() -> None:
     body = _review_body(_golden_history())
     assert '第一候选 0-0 归属市短（第一候选归属）' in body, body[-4000:]
-    assert '第二候选 0-1 归属矛盾（分组标市热）（第二候选归属）' in body, body[-4000:]
-    # 003 的首选在市短、次选在市热：两个分组必须同时出现，不许只留一个。
-    # 价差为负时市短与定义一致，写归属市短；市热与定义冲突，只标矛盾。
+    assert '第二候选 0-1 归属市热（第二候选归属）' in body, body[-4000:]
+    # 003 的首选在市短、次选在市热：两个分组必须同时出现，不许只留一个，
+    # 也不许把其中一格改写成矛盾。
     line = next(ln for ln in body.splitlines()
                 if '周一003' in ln and '第一候选归属' in ln)
-    assert '归属市短' in line and '分组标市热' in line, line
+    assert '归属市短' in line and '归属市热' in line, line
+    assert '矛盾' not in line and '分组标' not in line, line
     assert '市均高于竞彩' not in line, line
 
 
@@ -171,7 +172,8 @@ def test_review_match_facts_carries_both_picks_and_both_calibers() -> None:
     rec = _golden_history()['m3']
     facts = app._review_match_facts(rec)
     assert '第一候选归属=市短（0-0）' in facts, facts
-    assert '第二候选归属=矛盾（分组标市热）（0-1）' in facts, facts
+    assert '第二候选归属=市热（0-1）' in facts, facts
+    assert '口径矛盾' not in facts and '分组标' not in facts, facts
     assert '全列命中：' in facts, facts
     assert '比分归因：' in facts, facts
 
@@ -193,7 +195,7 @@ def test_per_match_learning_body_carries_the_learning_judgement(monkeypatch, tmp
     assert '全列命中：' in body, body
     assert '比分归因：' in body, body
     assert '第一候选归属' in body and '第二候选归属' in body, body
-    assert '分组标市热' in body, body
+    assert '口径矛盾' not in body and '分组标' not in body, body
     assert '第二候选归属=市短' in body, body
     assert 'pick[0].pool' not in body, body
 

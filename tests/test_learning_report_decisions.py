@@ -29,19 +29,20 @@ def _pack() -> dict:
 
 
 def test_negative_spread_never_says_market_is_higher() -> None:
-    """价差 = 市均 − 竞彩。差为负时不写「市均高于竞彩」，对不上就标矛盾。"""
+    """价差 = 市均 − 竞彩。差为负时不写「市均高于竞彩」。本场归属只留分组的一个标签。"""
     pack = _pack()
     hot = DSA.attribute_actual_score(pack, '1-1')
     assert hot['diff'] < 0, hot
     assert '市均高于竞彩' not in hot['verdict_text'], hot['verdict_text']
     assert '低于' in hot['verdict_text'], hot['verdict_text']
-    assert '口径矛盾' in hot['verdict_text'], hot['verdict_text']
-    assert '出自市热' not in hot['verdict_text'], hot['verdict_text']
-    assert '不并列相反结论' in hot['verdict_text'], hot['verdict_text']
+    assert '出自市热' in hot['verdict_text'], hot['verdict_text']
+    assert '口径矛盾' not in hot['verdict_text'], hot['verdict_text']
+    assert '矛盾' not in hot['verdict_text'], hot['verdict_text']
     short = DSA.attribute_actual_score(pack, '0-0')
     assert short['diff'] > 0, short
-    assert '口径矛盾' in short['verdict_text'], short['verdict_text']
-    assert '出自市短' not in short['verdict_text'], short['verdict_text']
+    assert '出自市短' in short['verdict_text'], short['verdict_text']
+    assert '口径矛盾' not in short['verdict_text'], short['verdict_text']
+    assert '矛盾' not in short['verdict_text'], short['verdict_text']
 
 
 def test_three_denominators_stay_separate() -> None:
