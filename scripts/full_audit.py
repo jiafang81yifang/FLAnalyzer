@@ -1169,23 +1169,25 @@ def _audit_learning_judgement(audit: Audit, engine: Any, root: Path) -> None:
     column = report['market_heat_column_hit']
     hot = report['score_attribution_hit']['hot']
     short = report['score_attribution_hit']['short']
-    audit.check('ml:learning-column-3-of-4', lambda: (column['hit'], column['denominator']),
-                lambda v: tuple(v) == (3, 4))
-    audit.check('ml:learning-hot-1-of-3', lambda: (hot['hit'], hot['denominator']),
-                lambda v: tuple(v) == (1, 3))
-    audit.check('ml:learning-short-0-of-1', lambda: (short['hit'], short['denominator']),
+    # 金标场次的归属改由去水分类器现算。旧的 3/4、1/3、0/1 是原始赔率差分组，
+    # 与现在的市热/市短/中性/剔除不是同一把尺子，不能再拿来当期望。
+    audit.check('ml:learning-column-1-of-4', lambda: (column['hit'], column['denominator']),
+                lambda v: tuple(v) == (1, 4))
+    audit.check('ml:learning-hot-0-of-1', lambda: (hot['hit'], hot['denominator']),
                 lambda v: tuple(v) == (0, 1))
+    audit.check('ml:learning-short-0-of-0', lambda: (short['hit'], short['denominator']),
+                lambda v: tuple(v) == (0, 0))
     audit.check('ml:learning-boundary-count', lambda: report['boundary_or_missing'],
                 lambda v: v == 1)
     audit.check('ml:learning-pools', lambda: [
         (row['pick'][0]['pool'], row['pick'][1]['pool']) for row in report['rows']],
-        lambda v: v == [('市热', '市热'), ('市热', '市短'), ('市短', '市热'),
-                        ('市热', '市短'), ('市短', '市短')])
+        lambda v: v == [('不在池', '不在池'), ('市热', '市短'), ('市短', '不在池'),
+                        ('不在池', '市短'), ('市短', '市短')])
     # 铁律 1：两条口径同时出现、各自带自己的 (分子/分母=百分比)。
     text = '\n'.join(report['lines'])
-    audit.record('ml:learning-column-ratio', '3/4=75.00%' in text, text[:160])
+    audit.record('ml:learning-column-ratio', '1/4=25.00%' in text, text[:160])
     audit.record('ml:learning-score-ratio',
-                 '市热 1/3=33.33%' in text and '市短 0/1=0.00%' in text)
+                 '市热 0/1=0.00%' in text and '市短 0/0=—' in text)
     # 分母为 0 印 `0/0=—`，不许印 `0.00%`。
     empty = engine.build_learning_judgement([])
     audit.record('ml:learning-zero-denominator',

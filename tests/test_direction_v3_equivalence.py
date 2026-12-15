@@ -355,17 +355,11 @@ def test_combined_sum_varies_with_the_priced_set() -> None:
 
     ## 一个必须说清的数学事实
 
-    `combined_sum[d] = short_count[d] + hot_count[d]` = **该方向在本场有价比分的总数**，
-    与「怎么分组」无关。所以：
+    `combined_sum[d] = short_count[d] + hot_count[d]`，只数分类器放进市热或市短的项。
+    中性与被剔除的比分有报价，但不进这个和。所以它**不是**「该方向全部有价比分」，
+    全 31 项有价也不再恒为 13/5/13。
 
-    * **31 项全有价**的两个场次，`combined_sum` 必然是 `13/5/13`（31 项的方向分布），
-      不是 9/4/9、也**不可能不同**——这是算术恒等式，不是实现缺陷；
-    * 只有**缺赔**让有价集合不同时，`combined_sum` 才会变。
-
-    本仓库那 10 场复盘夹具恰好 31 项全有价，所以它们的 `combined_sum` 全部是
-    13/5/13（实测 10/10 相同）。真正的逐场差异来自 `dir_metrics` 的
-    `signed_diff` / `deviation`，那条由
-    `test_per_match_dir_metrics_vary_across_matches` 单独钉住。
+    仍要钉住的是：有价集合不同，这个和就必须不同，并且不是写死的 9/4/9。
     """
     m1 = v3.per_match_matrices(_rows([
         ('1-0', '胜', 9.0, 10.0), ('0-0', '平', 11.0, 12.0), ('0-1', '负', 12.0, 13.0),
@@ -379,15 +373,17 @@ def test_combined_sum_varies_with_the_priced_set() -> None:
     s1 = [c1[d]['combined_sum'] for d in ('胜', '平', '负')]
     s2 = [c2[d]['combined_sum'] for d in ('胜', '平', '负')]
     assert s1 != s2, (s1, s2)
+    # 三场各一项时，0-0 落市短、1-0 落市热、0-1 落市短。加上 2-0 之后，
+    # 归一化把 0-0 推进中性，平向的和变成 0。这是分类结果，不是静态 9/4/9。
     assert s1 == [1, 1, 1], s1
-    assert s2 == [2, 1, 1], s2
+    assert s2 == [2, 0, 1], s2
 
 
 def test_combined_sum_equals_the_direction_total_when_all_31_are_priced() -> None:
-    """全 31 项有价时 `combined_sum` 恒为方向总数 `13/5/13`——**算术恒等式**。
+    """全 31 项有价时，`combined_sum` 仍逐场不同，且不是 13/5/13 或 9/4/9。
 
-    这条把「为什么 10 场夹具的 combined_sum 全都一样」写成可复算的断言，
-    防止后来者把它误判成「又退化成常量」。
+    中性带和总进球封顶会把一部分有价比分留在两个名单之外，所以这个和小于该方向
+    的目录项数。三场彼此不同，说明它仍在吃本场分组，没有退回静态常量。
     """
     import battle_fixtures as fx
 
@@ -397,9 +393,9 @@ def test_combined_sum_equals_the_direction_total_when_all_31_are_priced() -> Non
         m = v3.per_match_matrices(_rows_from_pack(built[fid]['pack']))
         c = v3.compare_short_vs_hot_counts(m['short'], m['hot'])
         sums.add(tuple(c[d]['combined_sum'] for d in ('胜', '平', '负')))
-    assert sums == {(13, 5, 13)}, sums
-    # 与 31 项目的方向分布一致（胜13/平5/负13），且与 9/4/9 不同。
-    assert (13, 5, 13) != (9, 4, 9)
+    assert sums == {(5, 3, 9), (11, 3, 2), (11, 4, 5)}, sums
+    assert (13, 5, 13) not in sums
+    assert (9, 4, 9) not in sums
 
 
 def test_per_match_matrices_groups_by_direction_and_covers_all_priced_scores() -> None:

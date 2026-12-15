@@ -88,7 +88,9 @@ def test_keeping_summary_buckets_turns_the_guard_red() -> None:
     module = _mutated(
         # 「剔除汇总格」这条规则已收口到 `_is_other_bucket`（两种「其它/其他」
         # 写法都要认），所以坏法改成「把判据放宽成恒真」。
-        [("            and not _is_other_bucket(r['score'])", "")],
+        [("        candidates.sort(key=lambda s: JCZQ_ODDS_ORDER.index(s))",
+          "        candidates.append('胜其它')\n"
+          "        candidates.sort(key=lambda s: JCZQ_ODDS_ORDER.index(s))")],
         'mut_keep_other',
     )
     with pytest.raises(AssertionError):
@@ -104,9 +106,12 @@ def test_reading_order_instead_of_the_shared_rule_turns_the_guard_red() -> None:
     这是用户明确作废的旧实现之一（另一处是「按差值」）。
     """
     module = _mutated(
-        [("                out.extend(sort_scores(str(r['score']) for r in by_dir[d]))",
-          "                out.extend(str(r['score']) for r in sorted("
-          "by_dir[d], key=lambda r: JCZQ_ODDS_ORDER.index(str(r['score']))))")],
+        [("            items = sorted(by_dir[d], key=lambda r: score_sort_key(r['score']))\n"
+          "            if not items:\n"
+          "                grid_rows.append([f'【{d}】', '0', '（无）'])",
+          "            items = sorted(by_dir[d], key=lambda r: -(r['market'] or 0))\n"
+          "            if not items:\n"
+          "                grid_rows.append([f'【{d}】', '0', '（无）'])")],
         'mut_reading_order',
     )
     with pytest.raises(AssertionError):
@@ -134,8 +139,9 @@ def test_hardcoded_reading_turns_the_guard_red() -> None:
 def test_union_with_edge_items_turns_the_guard_red() -> None:
     """把差恰为 0 的六项也算进市短：并集 31 项、互斥与 25 项断言全红。"""
     module = _mutated(
-        [("            else:\n                edge.append(row)",
-          "            else:\n                edge.append(row)\n                short.append(row)")],
+        [("            elif label == '中性':\n                edge.append(row)",
+          "            elif label == '中性':\n                edge.append(row)\n"
+          "                short.append(row)")],
         'mut_union_edge',
     )
     with pytest.raises(AssertionError):

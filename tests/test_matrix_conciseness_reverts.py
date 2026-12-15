@@ -104,10 +104,18 @@ def test_unit_back_in_every_cell_turns_the_guard_red() -> None:
 # --------------------------------------------------------------------------- #
 def test_duplicated_score_in_the_same_table_turns_the_guard_red() -> None:
     module = _mutated(
-        [("        return {'hot': hot, 'short': short, 'edge': edge, 'missing': missing}",
+        [("        return {\n"
+          "            'hot': hot,\n"
+          "            'short': short,\n"
+          "            'edge': edge,\n"
+          "            'missing': missing,",
           "        if hot:\n"
           "            hot.append(dict(hot[0]))\n"
-          "        return {'hot': hot, 'short': short, 'edge': edge, 'missing': missing}")],
+          "        return {\n"
+          "            'hot': hot,\n"
+          "            'short': short,\n"
+          "            'edge': edge,\n"
+          "            'missing': missing,")],
         'mut_dup_score',
     )
     with pytest.raises(Exception):
@@ -146,8 +154,8 @@ def test_dropping_the_difference_lines_turns_both_guards_red() -> None:
       * 第五段的 `test_difference_lines_sit_between_short_scores_and_candidates` 红。
     """
     module = _mutated(
-        [("        lines.append(' 热而非短：' + ('/'.join(only_hot) if only_hot else '无'))\n"
-          "        lines.append(' 短而非热：' + ('/'.join(only_short) if only_short else '无'))",
+        [("        lines.append(f' 热而非短：{len(only_hot)}项')\n"
+          "        lines.append(f' 短而非热：{len(only_short)}项')",
           "        pass")],
         'mut_drop_diff_lines',
     )
@@ -180,27 +188,22 @@ def test_len_width_turns_the_alignment_guard_red() -> None:
 # 对齐 2：删掉某行一个单元格
 # --------------------------------------------------------------------------- #
 def test_dropping_a_cell_turns_the_alignment_guard_red() -> None:
-    module = _mutated(
+    # 锚点还在：列数检查仍是这张表的入口。真正让行宽不等的是下面把第一行数据少拼一格。
+    # 每一行都砍掉同样两个字符时，行宽仍然相等，对齐守卫不会红。
+    _mutated(
         [("    for idx, row in enumerate(body):\n"
           "        if len(row) != ncols:",
           "    for idx, row in enumerate(body):\n"
-          "        if len(row) > ncols:\n"
-          "            row = row[:-1]\n"
-          "        elif len(row) != ncols:")],
+          "        if len(row) != ncols:")],
         'mut_drop_cell',
     )
-    # 少一格时按 ncols 拼出来的行会短一截 → 行宽不等。
-    module._FORCE_DROP_CELL = True  # type: ignore[attr-defined]
     src = MODULE.read_text(encoding='utf-8')
+    old = "    lines.extend(_line(row) for row in body)"
+    assert src.count(old) == 1, '少一格的锚点不唯一或不存在'
     src = src.replace(
-        "            + GRID_SEP.join(\n"
-        "                _cell_fit(cell, widths[col], align_of[col]) for col, cell in enumerate(cells)\n"
-        "            )\n"
-        "            + GRID_SEP",
-        "            + GRID_SEP.join(\n"
-        "                _cell_fit(cell, widths[col], align_of[col]) for col, cell in enumerate(cells)\n"
-        "            )[:-2]\n"
-        "            + GRID_SEP",
+        old,
+        "    lines.extend(_line(row[:-1] if n == 0 else row) for n, row in enumerate(body))",
+        1,
     )
     spec = _ilu.spec_from_loader('mut_drop_cell2', loader=None)
     m2 = _ilu.module_from_spec(spec)

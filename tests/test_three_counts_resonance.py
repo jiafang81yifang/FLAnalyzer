@@ -73,6 +73,9 @@ def _pack(hot: list[str], short: list[str], edge: list[str] | None = None,
     import devig_fixtures
 
     market = dict(market or MARKET)
+    # 市均达到 50 的比分会被分类器整项剔除。夹具若还用 54、80 这类原表，
+    # 点名的市热/市短到不了名单里，位次测试测的就不是位次。
+    market = {score: value if 1.5 < value < 40 else 12.0 for score, value in market.items()}
     if edge is None:
         edge = [s for s in market if s not in set(hot) | set(short)]
     assert set(hot) | set(short) | set(edge) == set(market), '夹具必须覆盖全部 31 项'
@@ -260,7 +263,24 @@ def test_lambda_ratio_is_away_over_home_so_the_threshold_can_fire() -> None:
 # --------------------------------------------------------------------------- #
 def test_warm_heat_rank_2_to_8_uses_the_delta_descending_series() -> None:
     """市热第 2~8 位 = 按 **Δ 降序** 的 `series[1:8]`。"""
-    pack = _sample_pack()
+    # 样本表反解出的竞彩赔率会越过 50，热组被剔到只剩 4 项。
+    # 这里直接给 9 个主胜格「市均 5、竞彩 14 以上」、3 个短项反过来，
+    # 其余 60/60 留在封顶外，热组才够第 2~8 位。
+    hot_scores = ['1-0', '2-0', '2-1', '3-0', '3-1', '3-2', '4-0', '4-1', '4-2']
+    short_scores = ['0-0', '0-1', '1-1']
+    market = {score: 60.0 for score in ALL31}
+    jc = {score: 60.0 for score in ALL31}
+    for index, score in enumerate(hot_scores):
+        market[score] = 5.0
+        jc[score] = 14.0 + index * 0.15
+    for score in short_scores:
+        market[score] = 15.0
+        jc[score] = 5.0
+    pack = DSA.build_theo_mkt_31_pack(
+        [], jc_score_odds=jc, extra_market_odds=market,
+        lam_home=1.45, lam_away=1.10,
+        market_provenance={score: 'desktop_cs' for score in ALL31},
+    )
     rows = {r['score']: r for r in DSA._raw_odds_rows(pack)}
     hot = DSA.split_hot_short(DSA._raw_odds_rows(pack))['hot']
     want_series = [r['score'] for r in sorted(hot, key=lambda r: r['diff'], reverse=True)]
@@ -282,7 +302,8 @@ def test_warm_heat_rank_2_to_8_uses_the_delta_descending_series() -> None:
 def test_short_rank_ge_10_uses_the_delta_ascending_series() -> None:
     """市短位次 >= 10 = 按 **Δ 升序**（压得最狠在前）的 `series[9:]`，且只取平局。"""
     # 造 12 项市短，才够「第 10 位及以后」。
-    short12 = ['0-0', '0-1', '1-1', '平其它', '胜其它', '0-2', '0-3', '1-2',
+    # 「其它」汇总格进球数按 99 计，进不了市短。12 项都换成能入池的比分，第 10 位才存在。
+    short12 = ['0-0', '0-1', '1-1', '2-2', '3-3', '0-2', '0-3', '1-2',
                '1-3', '0-4', '1-4', '2-3']
     heat19 = [s for s in ALL31 if s not in set(short12)]
     pack = _pack(heat19, short12, edge=[])
