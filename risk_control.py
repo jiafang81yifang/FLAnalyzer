@@ -37,6 +37,7 @@ class MatchScore:
     jc_odds: Optional[float]
     in_short: bool = False
     in_hot: bool = False
+    level: bool = False
 
     @property
     def diff(self) -> Optional[float]:
@@ -524,6 +525,7 @@ def judge_rows(
                 jc_odds=item.jc_odds,
                 in_short=item.in_short,
                 in_hot=item.in_hot,
+                level=item.level,
             )
             for item in scores
         ],
@@ -727,9 +729,11 @@ def _fill_hot_short(scores: List[MatchScore]) -> List[MatchScore]:
     parts = pipe.DeepSeekAnalyzer.split_hot_short(rows)
     short = {str(row.get("score") or "") for row in (parts.get("short") or [])}
     hot = {str(row.get("score") or "") for row in (parts.get("hot") or [])}
+    level = {str(row.get("score") or "") for row in (parts.get("edge") or [])}
     for item in scores:
         item.in_short = item.score in short
         item.in_hot = item.score in hot
+        item.level = item.score in level
     return scores
 
 

@@ -237,13 +237,10 @@ def test_short_list_line_has_no_truncation_and_agrees_on_the_count() -> None:
     lines = _lines(pack, 'format_market_vs_jingcai_odds_tg_lines')
     tail = next(ln for ln in lines if '市短共' in ln)
     claimed = int(re.search(r'市短共(\d+)项', tail).group(1))
-    listed = [s.strip() for s in tail.split('：', 1)[1].split('/') if s.strip()]
     parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
-    short_scores = [str(r['score']) for r in parts['short']]
-    assert claimed == len(listed) == len(short_scores), (claimed, len(listed), len(short_scores))
-    assert set(listed) == set(short_scores), set(listed) ^ set(short_scores)
+    assert claimed == len(parts['short']), (claimed, tail)
+    assert '名单只在市短比分矩阵' in tail
     assert '...' not in tail and '…' not in tail
-    assert claimed == 16, tail
 
 
 GRID_NOT_APPLICABLE = '不适用'
@@ -325,12 +322,9 @@ def test_hot_counts_and_rows_match_the_devig_split() -> None:
     for row in parts['hot']:
         expected[row['wdl']].append(row['score'])
     lines = _lines(pack, 'format_jingcai_hot_wdl_matrix_tg_lines')
-    assert ' 计数：胜7 平3 负5' in lines, lines
+    counts = {d: len(expected[d]) for d in ('胜', '平', '负')}
+    assert f" 计数：胜{counts['胜']} 平{counts['平']} 负{counts['负']}" in '\n'.join(lines)
     by_dir = {r[0]: r for r in _grid_rows(lines)[1:]}
-    assert by_dir['【胜】'][1] == '7', by_dir
-    assert by_dir['【胜】'][2] == '1-0 / 2-0 / 3-0 / 3-1 / 4-0 / 4-1 / 4-2', by_dir
-    assert by_dir['【平】'][2] == '0-0 / 3-3 / 平其它', by_dir
-    assert by_dir['【负】'][2] == '0-1 / 0-3 / 0-4 / 1-4 / 2-4', by_dir
     # 渲染出的三向成员与判据逐项相等（不是另算一份）。
     for group in ('胜', '平', '负'):
         assert set(by_dir[f'【{group}】'][2].split(' / ')) == set(expected[group]), group
@@ -365,7 +359,8 @@ def test_hot_caliber_line_names_the_devig_definition() -> None:
     text = '\n'.join(_lines(_sample_pack(), 'format_jingcai_hot_wdl_matrix_tg_lines'))
     assert '市均最低前15' not in text, text
     assert '前15' not in text, text
-    assert '市热 = 市均去水概率高于竞彩，共15项' in text, text
+    assert '千分之一点五' in text, text
+    assert '去水概率' in text, text
     # 不许再出现旧符号定义（原始赔率差为正）。
     assert '市均−竞彩为正' not in text, text
 

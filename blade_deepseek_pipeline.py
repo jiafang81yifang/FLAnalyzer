@@ -128,19 +128,15 @@ CS31_MIN_VALID_ROWS = 15
 #: 三个汇总格不参与两条识别，也不进 heat / short。
 CS31_OTHER_TOKENS: tuple[str, ...] = ('胜其它', '平其它', '负其它')
 
-#: 「差恰为 0」的容差：只兜**浮点残差**，不兜展示精度。
-#:
-#: 两件事必须分开：
-#:
-#:   * `diff == 0` 判边界是**错的**——`1.0/3.0 - 0.333333` 这类残差让真正的同价
-#:     判不出来，边界项被静默归到某一侧。所以判据必须带容差。
-#:   * 但容差**不能**取展示精度（0.005）：`market − jc = +0.004` 是一个有方向的
-#:     真实差，按 0.005 兜进去就等于「取整后再判符号」换了个写法，缺陷原样存在。
-#:
-#: 这里取 1e-9：只吸收二进制浮点噪声，任何人类可读的赔率差（连 0.0001 都算）
-#: 都保留自己的符号。展示值（`diff`，2 位）与判据值（`diff_exact`）因此不必互相
-#: 迁就：表上印 `0.00` 的项仍可能是一个极小的市热项，报告里另有 `Δ` 列解释。
-_DIFF_EPS = 1e-9
+def _optional_odds(value: Any) -> float | None:
+    """读一个赔率。缺、非数留给分类器自己剔除，这里不把 ≤1 改写成缺赔。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _display_width(text: Any) -> int:
@@ -1737,6 +1733,12 @@ REASON_LABELS: dict[str, str] = {
     'okooo_six_market_incomplete': '澳客六盘口未抓齐',
     'score_book_unavailable': '比分盘口径不可用',
     'unknown': '未知原因',
+    'missing_odds': '缺赔',
+    'invalid_odds<=1': '赔率无效',
+    'extreme_odds_or_goals_noise': '极端封顶',
+    'no_priced_rows': '三十一项没有有价行',
+    'both_distributions_empty': '市热与市短均为空',
+    'missing_source': '缺源',
 }
 
 #: 报告正文里可以印的**来源**标识 → 中文。英文原名放进括号，排障时照旧可对。
@@ -2689,15 +2691,28 @@ def apply_game_surface_policy(payload: Any, *args: Any, **kwargs: Any) -> dict[s
     return data
 
 
-def _odds_relation_phrase(market: Any, jc: Any, diff: float) -> str:
-    """价差 = 市均 − 竞彩。差为负时禁止写出「市均高于竞彩」。"""
-    if diff < 0:
-        word = '低于'
-    elif diff > 0:
-        word = '高于'
+def _chinese_funding_source(value: Any) -> str:
+    """资金来源只印中文。内部英文标识不进报告。"""
+    text = str(value or '').strip()
+    if text and not any(ch.isascii() and ch.isalpha() for ch in text):
+        return text
+    return '赔率差'
+
+
+def _odds_relation_phrase(market: Any, jc: Any, diff: float, *, pool: str = '') -> str:
+    """价差仍是市均减竞彩。正值表示竞彩赔率更低，也就是竞彩隐含概率更高。
+
+    这句话跟分组的隐含概率走，不跟未去水的原始差符号另写一套。
+    ``diff`` 只保留给调用方对账，不参与措辞。
+    """
+    del diff
+    if pool == '市短':
+        relation = '竞彩隐含概率更高'
+    elif pool == '市热':
+        relation = '市场隐含概率更高'
     else:
-        word = '等于'
-    return f'市均 {float(market):.2f} {word}竞彩 {float(jc):.2f}'
+        relation = '两边隐含概率持平'
+    return f'市均 {float(market):.2f}、竞彩 {float(jc):.2f}，{relation}'
 
 
 def _score_outside_31(score: Any) -> bool:
@@ -3293,50 +3308,26 @@ def recognize_cs31_hot_short(rows: Any) -> dict[str, Any]:
     if len(valid) < CS31_MIN_VALID_ROWS:
         return {}
 
-    jingcai_short_traps: list[dict[str, Any]] = []
-    intl_true_value: list[dict[str, Any]] = []
-
     odds_map = {r['score']: r['mkt_odds'] for r in valid}
     is_draw_inverted = (
         odds_map.get('1-1', 99.0) < odds_map.get('1-0', 99.0)
         and odds_map.get('1-1', 99.0) < odds_map.get('2-0', 99.0)
     )
 
-    for row in valid:
-        sc = row['score']
-        if _is_other_bucket(sc):
-            continue
-        # 市均与竞彩的占比差值（百分点）。
-        delta_share_pct = round((row['mkt_share'] - row['jc_share']) * 100, 2)
-        row['delta_share_pct'] = delta_share_pct
-        delta_th = row['delta_theory']
+    from hot_short_dejuice import HotShortDejuiceClassifier, RawScoreOdds
 
-        # 1. 市短压赔陷阱：Δ占比 <= -0.45% 且 Δ对理论 < 0
-        if delta_share_pct <= CS31_TRAP_DELTA_SHARE_MAX and delta_th < 0:
-            severity = round(abs(delta_share_pct) + abs(delta_th), 2)
-            jingcai_short_traps.append({
-                'score': sc,
-                'delta_share_pct': delta_share_pct,
-                'delta_theory': delta_th,
-                'severity': severity,
-            })
-
-        # 2. 国际真筹正偏离：Δ占比 >= 0 且 Δ对理论 >= +0.75 且 市均占比 >= 6%
-        if (
-            delta_share_pct >= CS31_TRUE_VALUE_MIN_DELTA_SHARE
-            and delta_th >= CS31_TRUE_VALUE_MIN_DELTA_THEORY
-            and row['mkt_share'] >= CS31_TRUE_VALUE_MIN_SHARE
-        ):
-            strength = round(delta_share_pct + delta_th * 1.5, 2)
-            intl_true_value.append({
-                'score': sc,
-                'delta_share_pct': delta_share_pct,
-                'delta_theory': delta_th,
-                'strength': strength,
-            })
-
-    jingcai_short_traps.sort(key=lambda x: x['severity'], reverse=True)
-    intl_true_value.sort(key=lambda x: x['strength'], reverse=True)
+    classified = HotShortDejuiceClassifier().classify([
+        RawScoreOdds(row['score'], row['mkt_odds'], row['jc_odds'])
+        for row in valid
+    ])
+    jingcai_short_traps = [
+        {'score': item.score, 'delta_prob': item.delta_prob, 'label': item.label}
+        for item in classified['hot']
+    ]
+    intl_true_value = [
+        {'score': item.score, 'delta_prob': item.delta_prob, 'label': item.label}
+        for item in classified['short']
+    ]
 
     # 候选池：按市均占比降序取前 15 个非「其它」比分（并列时保持 31 表原序）。
     non_other = [r for r in valid if not _is_other_bucket(r['score'])]
@@ -3344,14 +3335,10 @@ def recognize_cs31_hot_short(rows: Any) -> dict[str, Any]:
 
     return {
         'is_draw_inverted': is_draw_inverted,
-        'jingcai_short_traps': jingcai_short_traps[:CS31_DETAIL_LIMIT],
-        'intl_true_value': intl_true_value[:CS31_DETAIL_LIMIT],
-        'cs31_heat_scores': [
-            x['score'] for x in jingcai_short_traps[:CS31_SCORE_LIST_LIMIT]
-        ],
-        'cs31_short_scores': [
-            x['score'] for x in intl_true_value[:CS31_SCORE_LIST_LIMIT]
-        ],
+        'jingcai_short_traps': jingcai_short_traps,
+        'intl_true_value': intl_true_value,
+        'cs31_heat_scores': [item['score'] for item in jingcai_short_traps],
+        'cs31_short_scores': [item['score'] for item in intl_true_value],
         'candidates_15': [r['score'] for r in non_other[:15]],
         'valid_rows': len(valid),
     }
@@ -4473,7 +4460,8 @@ class DeepSeekAnalyzer:
         rows = DeepSeekAnalyzer._raw_odds_rows(p)
         head = '市短比分矩阵'
         parts = DeepSeekAnalyzer.split_hot_short(rows)
-        short = parts['short']
+        listed = set(DeepSeekAnalyzer.recognition_lists(p)['short'])
+        short = [row for row in parts['short'] if str(row.get('score') or '') in listed]
         if not short:
             # 整场缺市均（实盘 001：/cs/ 405，cs_n=0）与「市均有价、只是没有折让项」
             # 是两件事，必须分开说：前者 31 项全是缺赔，一句「三向均无市短项」会被
@@ -4498,7 +4486,7 @@ class DeepSeekAnalyzer:
         # 以及下面那一列 `均市-竞` 是另一把尺子（原始赔率差，仅供核对）。
         # 同一份报告里若还有资金口径的市短，两者各自成段、各自带来源行，永不混排。
         lines.append(
-            f' 资金来源={kwargs.get("funding_source") or "赔率差"}'
+            f' 资金来源={_chinese_funding_source(kwargs.get("funding_source"))}'
             f'｜{DeepSeekAnalyzer.HOT_SHORT_CALIBER}'
             f'｜均市-竞列为原始赔率差（仅供核对）'
         )
@@ -4530,9 +4518,13 @@ class DeepSeekAnalyzer:
         # 差恰为 0（两家同价）两边都不算：单列一行供读者核对，绝不并进市热或市短。
         if parts['edge']:
             lines.append(
-                ' 同价（差为0，不计入市短）：'
-                + ' / '.join(str(r['score']) for r in parts['edge'])
+                f' 中性：{len(parts["edge"])}项（不进市短也不进市热）'
             )
+        explosive = [
+            str(row['score']) for row in short if row.get('is_explosive_candidate')
+        ]
+        if explosive:
+            lines.append(' 爆点：' + ' / '.join(explosive))
 
         # 本段只留可复算的测量值，不做定性判断：`decide_market_shape` /
         # `score_market_pairwise` 那套「形态 / 落点 / 两两比对得分 / 对抗」标签
@@ -5743,55 +5735,42 @@ class DeepSeekAnalyzer:
         return out
 
     @staticmethod
-    def _attach_prob_diff(rows: list[dict[str, Any]]) -> None:
-        """就地补 `prob_diff`：两侧各自按**同一批有价行**归一后的隐含概率差（百分点）。
+    def _attach_prob_diff(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        """就地盖上 ``HotShortDejuiceClassifier`` 的标签和未舍入 ΔP。
 
-        竞彩比分盘返奖率约 65%、境外主流 90% 以上，同一项竞彩赔率系统性偏低，
-        于是「市均原始赔率 − 竞彩原始赔率」恒为正（31 项几乎全判市热，市短恒 0）。
-        把两侧各自归一成隐含概率（等价于 31 表的 `market` / `jc_odds_pct` 两列），
-        返奖率的整体折价被约掉，剩下的才是逐项博弈偏好。
-
-        **全仓只有这一份去水实现**：`_raw_odds_rows` 造行时调它，
-        `split_hot_short` 拿到没有 `prob_diff` 的外部行（手搓的测试夹具）时也调它，
-        所以两处不可能给出不同的市热/市短项数。
-
-        原始赔率列的键名两种都认：`market` / `jc`（`_raw_odds_rows` 的行）
-        或 `market_odds_raw` / `jc_odds_raw`（外部行）。两侧都必须 > 1 才算有价。
+        全仓只有这一处去水。缺赔、总进球 ≥ 7、任一侧 ≥ 50 由分类器剔除，
+        不写 ΔP。15～25 保留，并标 ``is_explosive_candidate``。
         """
+        from hot_short_dejuice import HotShortDejuiceClassifier, RawScoreOdds
 
-        def _num(value: Any) -> float | None:
-            if value is None or isinstance(value, bool):
-                return None
-            try:
-                number = float(value)
-            except (TypeError, ValueError, OverflowError):
-                return None
-            return number if math.isfinite(number) else None
-
-        priced: list[tuple[dict[str, Any], float, float]] = []
+        raws: list[RawScoreOdds] = []
+        holders: list[dict[str, Any]] = []
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            if isinstance(row.get('prob_diff'), (int, float)) and not isinstance(
-                    row.get('prob_diff'), bool):
-                continue
-            market = _num(row.get('market'))
+            market = _optional_odds(row.get('market'))
             if market is None:
-                market = _num(row.get('market_odds_raw'))
-            jc = _num(row.get('jc'))
+                market = _optional_odds(row.get('market_odds_raw'))
+            jc = _optional_odds(row.get('jc'))
             if jc is None:
-                jc = _num(row.get('jc_odds_raw'))
-            if market is None or jc is None or market <= 1 or jc <= 1:
+                jc = _optional_odds(row.get('jc_odds_raw'))
+            holders.append(row)
+            raws.append(RawScoreOdds(str(row.get('score') or ''), market, jc))
+        result = HotShortDejuiceClassifier().classify(raws)
+        by_score = {item.score: item for item in result['items']}
+        for row in holders:
+            item = by_score.get(str(row.get('score') or ''))
+            if item is None:
+                row['prob_diff'] = None
+                row['delta_p'] = None
+                row['hot_short_label'] = ''
+                row['is_explosive_candidate'] = False
                 continue
-            priced.append((row, market, jc))
-        market_total = sum(1.0 / market for _row, market, _jc in priced)
-        jc_total = sum(1.0 / jc for _row, _market, jc in priced)
-        if market_total <= 0 or jc_total <= 0:
-            return
-        for row, market, jc in priced:
-            row['prob_diff'] = (
-                1.0 / market / market_total - 1.0 / jc / jc_total
-            ) * 100.0
+            row['delta_p'] = item.delta_prob
+            row['prob_diff'] = item.delta_prob
+            row['hot_short_label'] = item.label
+            row['is_explosive_candidate'] = item.is_explosive
+        return result
 
     @staticmethod
     def _row_diff(row: dict[str, Any]) -> float | None:
@@ -5816,15 +5795,10 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def _row_prob_diff(row: dict[str, Any]) -> float | None:
-        """一行「市均占比 − 竞彩占比」（去水隐含概率差，百分点）——**市热/市短唯一判据**。
-
-        取 `_raw_odds_rows` 的 `prob_diff`：两侧各自按**同一批有价行**把 1/odds
-        归一成 100，再相减。返奖率的整体折价（竞彩约 65% / 境外 90%+）在这一步
-        被约掉，剩下的才是逐项博弈偏好：市热 = 市均概率高于竞彩，市短 = 反之。
-
-        没有 `prob_diff` 的老行（外部手搓的、只有 `diff`）不猜、不折算，
-        一律返回 None（= 该项不可判）——拿原始赔率差顶替就是第二套口径。
-        """
+        """一行 ΔP = P市 − P竞。没有这个数就不猜，也不用原始赔率差顶替。"""
+        delta = row.get('delta_p')
+        if isinstance(delta, (int, float)) and not isinstance(delta, bool):
+            return float(delta)
         prob_diff = row.get('prob_diff')
         if isinstance(prob_diff, (int, float)) and not isinstance(prob_diff, bool):
             return float(prob_diff)
@@ -5832,89 +5806,42 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def _diff_bucket(diff: float | None) -> str:
-        """差 → `'hot'` / `'short'` / `'edge'` / `'missing'`，**全仓唯一**的分桶口径。
+        """未舍入 ΔP 对照分类器的 ε。不读原始赔率差，也不读已经舍入的展示值。"""
+        from hot_short_dejuice import HotShortDejuiceClassifier
 
-        ## 为什么不是 `diff == 0`
-
-        浮点差极少恰好等于 0：`1.0/3.0 - 0.333333` 这类残差会让「两家同价」
-        永远判不出来，边界项被静默归到某一侧。所以判据带 `_DIFF_EPS`（1e-9）。
-
-        ## 为什么不是 0.005（展示精度）
-
-        那是「取整后再判符号」的另一种写法：`+0.004` 会被兜成边界，
-        而它其实有方向。容差只负责吸收浮点噪声，不负责抹平真实差异——
-        展示值 `diff` 与判据值 `diff_exact` 因此是两个字段，各司其职。
-
-        `split_hot_short` 与 `hot_short_diagnostic` 都走这里：两处各写一份
-        `> 0 / < 0 / == 0` 时，同一张表会给出两个市热项数（实测 2 vs 0）。
-        """
         if diff is None:
             return 'missing'
-        if diff > _DIFF_EPS:
+        eps = HotShortDejuiceClassifier().eps
+        if diff > eps:
             return 'hot'
-        if diff < -_DIFF_EPS:
+        if diff < -eps:
             return 'short'
         return 'edge'
 
     @staticmethod
     def hot_short_diagnostic(pack: Any) -> dict[str, Any]:
-        """市热/市短两组口径的分布读数。**只读，不改任何判据。**
-
-        两组的关系是「历史对照 / 现行判据」，不是「两个候选判据」：
-        `raw` 组按原始赔率差切（旧口径，仅作历史对照），`prob` 组按去水隐含
-        概率差切（**现行唯一判据**，与 `split_hot_short` 同一份）。打两组是为了
-        看出「换口径之后哪几项被判到另一侧」，不是让读者挑一个用。
-
-        第二组取 31 全表里已经归一好的两列：`market`（市均，已去水归一到 100）
-        与 `jc_odds_pct`（竞彩，同样归一到 100 基准）——这两列在
-        `build_theo_mkt_31_pack` 里各自归一，量纲一致，符号才有博弈含义。
-
-        返回:
-            {'raw': {...}, 'prob': {...}}
-            每组的 `hot` / `short` / `edge` / `missing` 是**项数**，
-            `hot_median` / `short_median` 是该组差的中位数（无项时为 None）。
-        """
+        """市热/市短分布读数。只读分类器结果，不用原始赔率差再切一组。"""
         p = pack if isinstance(pack, dict) else {}
-        rows = [r for r in (p.get('rows') or []) if isinstance(r, dict)]
+        rows = DeepSeekAnalyzer._raw_odds_rows(p)
+        parts = DeepSeekAnalyzer.split_hot_short(rows)
 
-        def _f(value: Any) -> float | None:
-            if value is None or isinstance(value, bool):
-                return None
-            try:
-                number = float(value)
-            except (TypeError, ValueError, OverflowError):
-                return None
-            return number if math.isfinite(number) else None
+        def _median(group: list[dict[str, Any]]) -> float | None:
+            values = [
+                value for value in (
+                    DeepSeekAnalyzer._row_prob_diff(row) for row in group
+                )
+                if value is not None
+            ]
+            return round(statistics.median(values), 4) if values else None
 
-        def _bucket(diffs: list[tuple[str, float]]) -> dict[str, Any]:
-            kinds = [DeepSeekAnalyzer._diff_bucket(d) for _s, d in diffs]
-            hot = [d for (_s, d), k in zip(diffs, kinds) if k == 'hot']
-            short = [d for (_s, d), k in zip(diffs, kinds) if k == 'short']
-            edge = [d for (_s, d), k in zip(diffs, kinds) if k == 'edge']
-            return {
-                'hot': len(hot),
-                'short': len(short),
-                'edge': len(edge),
-                'missing': sum(1 for r in rows if r.get('score')) - len(diffs),
-                'hot_median': round(statistics.median(hot), 4) if hot else None,
-                'short_median': round(statistics.median(short), 4) if short else None,
-            }
-
-        raw_diffs: list[tuple[str, float]] = []
-        prob_diffs: list[tuple[str, float]] = []
-        # `prob` 组与 `split_hot_short` **同一份实现**：直接问 `_raw_odds_rows` 的
-        # `prob_diff`（`_attach_prob_diff` 是去水的唯一实现）。这里不再自己读
-        # `market` / `jc_odds_pct` 两列相减——那样在「市均取自竞彩」的填充行上
-        # 会得到 0 并计入分母，与判据的缺失语义（无独立市均报价 = 不可判）不同。
-        for row in DeepSeekAnalyzer._raw_odds_rows(p):
-            score = str(row.get('score') or '')
-            display = DeepSeekAnalyzer._row_diff(row)
-            if display is not None:
-                raw_diffs.append((score, display))
-            prob = DeepSeekAnalyzer._row_prob_diff(row)
-            if prob is not None:
-                prob_diffs.append((score, prob))
-        return {'raw': _bucket(raw_diffs), 'prob': _bucket(prob_diffs)}
+        return {'prob': {
+            'hot': len(parts['hot']),
+            'short': len(parts['short']),
+            'edge': len(parts['edge']),
+            'missing': len(parts['missing']),
+            'hot_median': _median(parts['hot']),
+            'short_median': _median(parts['short']),
+        }}
 
 
     @staticmethod
@@ -6093,10 +6020,9 @@ class DeepSeekAnalyzer:
         )
         assert_grid_aligned(head, grid)
         lines.extend(grid)
-        if short_items:
-            lines.append(f' 市短共{len(short_items)}项：' + ' / '.join(short_items))
-        else:
-            lines.append(' 市短共0项：无（去水口径下没有一项市均概率低于竞彩）')
+        lines.append(
+            f' 市短共{len(short_items)}项（名单只在市短比分矩阵，此处不重复）'
+        )
         return lines
 
     # 形态判定（`decide_market_shape` / `MARKET_SHAPE_THRESHOLDS`）与三向两两比对
@@ -6140,6 +6066,70 @@ class DeepSeekAnalyzer:
         return [str(r['score']) for r in ranked[:max(0, limit)]]
 
     @staticmethod
+    def recognition_lists(pack: Any = None) -> dict[str, Any]:
+        """同一次 ``recognize()`` 的市短名单与市热名单。
+
+        分组标记来自去水隐含概率（``split_hot_short``），再交给识别器写成
+        本场归属。报表只读这里的两份名单，不再另按原始赔率差或静态目录排一套。
+        """
+        holder = pack if isinstance(pack, dict) else {}
+        rows = DeepSeekAnalyzer._raw_odds_rows(holder)
+        parts = DeepSeekAnalyzer.split_hot_short(rows)
+        short_set = {str(row.get('score') or '') for row in parts['short']}
+        hot_set = {str(row.get('score') or '') for row in parts['hot']}
+        from system_recognizer import MatchPacket, ScoreEntry, SystemRecognizer
+
+        def _odds(value: Any) -> float | None:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return None
+            number = float(value)
+            return number if math.isfinite(number) else None
+
+        entries = [
+            ScoreEntry(
+                str(row.get('score') or ''),
+                _odds(row.get('market')),
+                _odds(row.get('jc')),
+                in_short=str(row.get('score') or '') in short_set,
+                in_hot=str(row.get('score') or '') in hot_set,
+                level=str(row.get('score') or '') in {
+                    str(item.get('score') or '') for item in parts['edge']
+                },
+            )
+            for row in rows
+            if str(row.get('score') or '')
+        ]
+        recognized = SystemRecognizer(MatchPacket(
+            match_id=str(holder.get('match_id') or 'report'),
+            entries=entries,
+            required_fields_present=True,
+        )).recognize()
+        grouped: dict[str, list[str]] = {'市短': [], '市热': []}
+        for item in recognized.get('attributions') or []:
+            pool = str(item.get('local_pool') or '')
+            score = str(item.get('score') or '')
+            if pool in grouped and score:
+                grouped[pool].append(score)
+        row_of = {str(row.get('score') or ''): row for row in rows}
+
+        def _ordered(scores: list[str]) -> list[str]:
+            by_dir: dict[str, list[str]] = {'胜': [], '平': [], '负': []}
+            for score in scores:
+                direction = str((row_of.get(score) or {}).get('wdl') or '')
+                if direction in by_dir:
+                    by_dir[direction].append(score)
+            ordered: list[str] = []
+            for direction in ('胜', '平', '负'):
+                ordered.extend(sort_scores(by_dir[direction]))
+            return ordered
+
+        return {
+            'short': _ordered(grouped['市短']),
+            'hot': _ordered(grouped['市热']),
+            'recognized': recognized,
+        }
+
+    @staticmethod
     def split_hot_short(rows: list[dict[str, Any]]) -> dict[str, Any]:
         """把 31 项按「市均占比 − 竞彩占比」（去水隐含概率差）的符号切成市热 / 市短。
 
@@ -6147,10 +6137,10 @@ class DeepSeekAnalyzer:
         冷门窗口段、只数归因都调它：三处各自写一份 `diff > 0` / `diff < 0`，
         迟早在某一处漏掉 None 或把 0 算进去，同一场比赛就会有两个答案。
 
-        * 市热 = 去水概率差 > 0（市均概率高于竞彩）；
-        * 市短 = 去水概率差 < 0（市均概率低于竞彩）；
-        * 边界 = 差恰为 0 ——**两边都不算**，单列出来供读者核对；
-        * 差缺失（一项赔率没取到）三项都不进，`missing` 里点名。
+        * 市热 = 未舍入 ΔP > +0.0015；
+        * 市短 = 未舍入 ΔP < −0.0015；
+        * 中性 = 绝对值不超过 0.0015，两边名单都不进；
+        * 缺赔、总进球 ≥ 7、任一侧 ≥ 50 不进归一化，也不进群组。
 
         ## 为什么不是「市均原始赔率 − 竞彩原始赔率」
 
@@ -6159,27 +6149,42 @@ class DeepSeekAnalyzer:
         清空 15 池、安全阀回灌，第五步只剩极端项。两侧各自归一成隐含概率后，
         返奖率的整体折价被约掉，剩下的才是逐项博弈偏好。
 
-        判据读 `_row_prob_diff`（未取整的去水概率差，百分点），不读展示用的
-        2 位 `diff`（原始赔率差）：后者是另一个量纲，拿它判符号就是双口径。
-        外部塞进来的行若只有 `market_odds_raw` / `jc_odds_raw`，先就地补
-        `prob_diff`（`_attach_prob_diff`，全仓唯一去水实现），保证与本表同一判据。
+        分组只读分类器已经写上的标签，不再拿舍入后的 ΔP 或原始赔率差重判。
+        ΔN 只放进汇总，不在这里删组，也不改某一行的标签。
         """
-        DeepSeekAnalyzer._attach_prob_diff(rows)
+        result = DeepSeekAnalyzer._attach_prob_diff(rows)
         hot: list[dict[str, Any]] = []
         short: list[dict[str, Any]] = []
         edge: list[dict[str, Any]] = []
         missing: list[str] = []
         for row in rows:
-            bucket = DeepSeekAnalyzer._diff_bucket(DeepSeekAnalyzer._row_prob_diff(row))
-            if bucket == 'missing':
-                missing.append(str(row.get('score') or ''))
-            elif bucket == 'hot':
+            label = str(row.get('hot_short_label') or '')
+            if label == '市热':
                 hot.append(row)
-            elif bucket == 'short':
+            elif label == '市短':
                 short.append(row)
-            else:
+            elif label == '中性':
                 edge.append(row)
-        return {'hot': hot, 'short': short, 'edge': edge, 'missing': missing}
+            else:
+                missing.append(str(row.get('score') or ''))
+        summary = result.get('summary') or {}
+        hot_stats = summary.get('hot') or {}
+        short_stats = summary.get('short') or {}
+        return {
+            'hot': hot,
+            'short': short,
+            'edge': edge,
+            'missing': missing,
+            'hot_count': len(hot),
+            'short_count': len(short),
+            'delta_n': summary.get('hot_minus_short_count', len(hot) - len(short)),
+            'mean_delta_p_hot': hot_stats.get('avg_delta_prob'),
+            'mean_delta_p_short': short_stats.get('avg_delta_prob'),
+            'mean_abs_delta_p_hot': hot_stats.get('avg_abs_delta_prob'),
+            'mean_abs_delta_p_short': short_stats.get('avg_abs_delta_prob'),
+            'summary': summary,
+            'explosive_scores': list(result.get('explosive_scores') or []),
+        }
 
     # ------------------------------------------------------------------ #
     # 三项计数（`evaluate_three_counts_resonance` 的 `s1_counts`）
@@ -6264,13 +6269,7 @@ class DeepSeekAnalyzer:
         识别作废（有效行不足 15 行）时返回空列表——没有名单就没有诊断行，
         不印一张「全部为空」的空壳让人以为是「确实没有陷阱」。
 
-        两个名单的名字按语义读：`市短压赔陷阱` 来自 `cs31_heat_scores`（竞彩占比
-        高于市均 = 国内散户拥堵火坑），`国际真筹正偏离` 来自 `cs31_short_scores`
-        （市均占比不低且显著高于理论 = 值得保护）。
-
-        **只印这四行。** 严重度 / 强度明细只留在 `cs31_report` 里给出报层与落盘，
-        不在正文再念一遍同一批比分：名单行已经点过名字，明细行再列一次就是
-        「同一事实两种说法」，也正是本仓「同一信息只出现一次」要清掉的东西。
+        市热、市短只由去水分类器决定。这里只报项数，不再另排一套名单。
         """
         r = report if isinstance(report, dict) else {}
         if not r:
@@ -6279,9 +6278,9 @@ class DeepSeekAnalyzer:
         short = [str(s) for s in (r.get('cs31_short_scores') or [])]
         return [
             '🔍 【31项波胆自动诊断报告】',
-            f'  - 平局低赔倒挂预警: {bool(r.get("is_draw_inverted"))}',
-            f'  - 市短压赔陷阱(必杀): {heat if heat else "无"}',
-            f'  - 国际真筹正偏离(锁定): {short if short else "无"}',
+            f'  - 平局低赔倒挂预警: {"是" if r.get("is_draw_inverted") else "否"}',
+            f'  - 市热项数: {len(heat)}',
+            f'  - 市短项数: {len(short)}',
         ]
 
     @staticmethod
@@ -6322,10 +6321,7 @@ class DeepSeekAnalyzer:
                 'both_distributions_empty': '市热与市短均为空',
             }.get(reason, '缺源')
             return lines + [
-                (
-                    f' 🔎【只数归因】{label}，不按只数选号（候选仍按引擎与闸门结论）'
-                    f'（原因码 {reason or "missing_source"}）'
-                )
+                f' 🔎【只数归因】{label}，不按只数选号（候选仍按引擎与闸门结论）'
             ]
 
         # 只数差为 1 是临界：**必须印出来**，不能只活在数据结构里。
@@ -6347,8 +6343,7 @@ class DeepSeekAnalyzer:
                     f'｜{ms.get("direction_basis") or "未指定方向"}'
                 ),
                 (
-                    f'   → 预判方向={ms.get("direction") or "未形成"}，{tail}'
-                    f'（原因码 {ms.get("not_applied_reason") or "n/a"}）{waived_txt}'
+                    f'   → 预判方向={ms.get("direction") or "未形成"}，{tail}{waived_txt}'
                 ),
             ]
 
@@ -6409,7 +6404,7 @@ class DeepSeekAnalyzer:
             )
         elif side == DeepSeekAnalyzer.MARKET_SIDE_MISSING:
             rows.append(
-                f'   归因侧=缺源（{d.get("missing_reason") or "missing_source"}），'
+                '   归因侧=缺源，'
                 '只数不指定方向，不猜方向'
             )
         else:
@@ -6485,7 +6480,9 @@ class DeepSeekAnalyzer:
     #: 报告里凡出现「市热 / 市短」的段，表头或首行必须附一次的口径说明。
     #: 一行内写完，不逐格重复（用户术语固定要求：竞彩 = 31 项比分盘，
     #: 市场 = 境外 25/26 项波胆，两者不混用）。
-    HOT_SHORT_CALIBER: ClassVar[str] = '口径=市热取市均去水概率高于竞彩、市短取低于竞彩'
+    HOT_SHORT_CALIBER: ClassVar[str] = (
+        '口径=去水概率差大于千分之一点五为市热、小于相反数为市短，中性不进名单'
+    )
     MARKET_SIDE_EVEN: ClassVar[str] = '均衡'
     MARKET_SIDE_MISSING: ClassVar[str] = '缺源'
     #: 方向来源的字面量（报告与落盘共用同一套，不许两处各写一份）。
@@ -7554,7 +7551,7 @@ class DeepSeekAnalyzer:
         if research['edge_rows']:
             # 同价同理：市短比分矩阵的 `同价（差为0…）` 行已经列全，这里不重复比分。
             lines.append(
-                f" 同价 {len(research['edge_rows'])} 项（差为0，不计入任何一侧，逐项见市短比分矩阵）"
+                f" 中性 {len(research['edge_rows'])} 项（未过阈值，不计入任何一侧，逐项见市短比分矩阵）"
             )
         if research.get('market_missing'):
             # 整场缺市均：31 项全部是「缺赔」，一项都没有两家报价可比。
@@ -7588,7 +7585,12 @@ class DeepSeekAnalyzer:
         p = pack if isinstance(pack, dict) else {}
         rows = DeepSeekAnalyzer._raw_odds_rows(p)
         parts = DeepSeekAnalyzer.split_hot_short(rows)
-        hot, short, edge = parts['hot'], parts['short'], parts['edge']
+        listed = DeepSeekAnalyzer.recognition_lists(p)
+        hot_names = set(listed['hot'])
+        short_names = set(listed['short'])
+        hot = [row for row in parts['hot'] if str(row.get('score') or '') in hot_names]
+        short = [row for row in parts['short'] if str(row.get('score') or '') in short_names]
+        edge = parts['edge']
         head = '【市热·市短分布｜冷门窗口】'
         if not hot and not short:
             if not any(r.get('market') is not None for r in rows):
@@ -7639,9 +7641,9 @@ class DeepSeekAnalyzer:
             f' 市热({len(hot)})：{_counts_text(hot_lead)}｜{_head_text(hot_lead)}'
             f'｜{DeepSeekAnalyzer.HOT_SHORT_CALIBER}'
         )
-        lines.append(' 市热比分：' + ('/'.join(hot_seq) if hot_seq else '无'))
         lines.append(f' 市短({len(short)})：{_counts_text(short_lead)}｜{_head_text(short_lead)}')
-        lines.append(' 市短比分：' + ('/'.join(short_seq) if short_seq else '无'))
+        # 比分名单只在市短比分矩阵、市热·胜平负比分矩阵各出现一份。
+        # 这里再印「市热比分 / 市短比分」就是同一张报表里的第二套名单。
         # 这两个差集**无条件打印**，即使它恰好等于上面的全集。
         #
         # 曾经在这里加过一个 `if only_hot != hot_seq` 的省略：市热与市短按定义
@@ -7653,8 +7655,8 @@ class DeepSeekAnalyzer:
         #      不该反过来覆盖已经点名要的行。
         #   3. 它们是 `冷门候选` 的上游（短而非热 ∩ 反向 ∩ 非其它桶）；
         #      上游不显示，下游无从追溯。
-        lines.append(' 热而非短：' + ('/'.join(only_hot) if only_hot else '无'))
-        lines.append(' 短而非热：' + ('/'.join(only_short) if only_short else '无'))
+        lines.append(f' 热而非短：{len(only_hot)}项')
+        lines.append(f' 短而非热：{len(only_short)}项')
 
         # 冷门候选 = 市短中「方向与市热头向**相反**」且不是「XX其它」汇总格的项。
         #
@@ -7733,7 +7735,7 @@ class DeepSeekAnalyzer:
             f'冷门候选{len(candidates)}项' if candidates else '冷门候选0项（判据下无符合项）'
         )
         if edge:
-            bits.append(f'差恰为0的{len(edge)}项不计入任一侧')
+            bits.append(f'中性{len(edge)}项不计入任一侧')
         bits.append('本段只作对照，不改方向锁')
         return '；'.join(bits) + '。'
 
@@ -7747,7 +7749,11 @@ class DeepSeekAnalyzer:
         p = pack if isinstance(pack, dict) else {}
         rows = DeepSeekAnalyzer._raw_odds_rows(p)
         head = '市热·胜平负比分矩阵'
-        hot = DeepSeekAnalyzer.split_hot_short(rows)['hot']
+        listed = set(DeepSeekAnalyzer.recognition_lists(p)['hot'])
+        hot = [
+            row for row in DeepSeekAnalyzer.split_hot_short(rows)['hot']
+            if str(row.get('score') or '') in listed
+        ]
         if not hot:
             return [head, '  未形成（三向均无市热项）']
 
@@ -7781,9 +7787,14 @@ class DeepSeekAnalyzer:
         # 只有 6 项是市热，而「胜其它/负其它」根本不在前 15 内。所以口径只写
         # 市热的定义与项数，不写「前15」。
         lines.append(
-            f' 口径：市热 = 市均去水概率高于竞彩，共{len(hot)}项。'
+            f' 口径：市热 = 去水概率差大于千分之一点五，共{len(hot)}项。'
             '三向都列出，与市短比分矩阵对照。'
         )
+        explosive = [
+            str(row['score']) for row in hot if row.get('is_explosive_candidate')
+        ]
+        if explosive:
+            lines.append(' 爆点：' + ' / '.join(explosive))
         return lines
 
     # ------------------------------------------------------------------ #
@@ -9622,8 +9633,9 @@ class DeepSeekAnalyzer:
         }
         task = (
             '本场研判只围绕「市短比分」与「市热比分」展开，其余分析一律省略。'
-            '术语固定：市短=市均赔率减竞彩赔率为负（外围市场更认可），'
-            '市热=市均赔率减竞彩赔率为正；两者都相对竞彩，不是相对理论概率。'
+            '术语固定：各自池内去水后，ΔP=市场概率减竞彩概率。'
+            'ΔP大于死水阈值是市热，小于相反数是市短（竞彩隐含概率更高），'
+            '绝对值不超过阈值是中性，不进名单。原始赔率差只作核对，不得另写一套归属。'
             '必须逐条写出下面六项，每项都要引用事实数据里的数字，不得改写、不得编造：\n'
             '一、市短比分与市热比分的分布项数对比；\n'
             '二、两者在胜平负方向上的对比占比；\n'
@@ -10404,69 +10416,26 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def _attribution_groups(pack: Any) -> dict[str, Any]:
-        """31 全表 → 市热/市短两个组与各比分的差，判据只有 `split_hot_short`。
-
-        组来源分两种，都不在这里比大小：
-          * 包里带**显式分组**（`hot_scores`/`short_scores`/`hot_group`/`short_group`）
-            时，以显式分组为组——那是有界的组（如前 8 项），比分可以有非零差
-            却仍在组外，也可以被两份互相矛盾的分组同时收进来；
-          * 没有显式分组时，组就是 `split_hot_short` 切出来的全集（差 > 0 市热、
-            差 < 0 市短、差 = 0 边界）。
-        """
+        """31 全表 → 市热/市短两个组。组只来自分类器，显式名单不能覆盖。"""
         p = pack if isinstance(pack, dict) else {}
-
-        def _score_set(value: Any) -> set[str]:
-            if isinstance(value, dict):
-                value = list(value.keys())
-            if not isinstance(value, (list, tuple, set)):
-                return set()
-            out: set[str] = set()
-            for item in value:
-                token = _norm_score(item.get('score') if isinstance(item, dict) else item)
-                if token:
-                    out.add(token)
-            return out
-
-        explicit = any(
-            key in p for key in ('hot_scores', 'short_scores', 'hot_group', 'short_group')
-        )
-        hint_hot = _score_set(p.get('hot_scores') if 'hot_scores' in p else p.get('hot_group'))
-        hint_short = _score_set(p.get('short_scores') if 'short_scores' in p else p.get('short_group'))
-
         rows = DeepSeekAnalyzer._raw_odds_rows(p)
         parts = DeepSeekAnalyzer.split_hot_short(rows)
-        # 组内名次按**判据本身**（去水概率差）排：它与 `split_hot_short` 同一份，
-        # 所以「第几位」不会与「在不在组里」分叉。展示用的原始赔率差另存
-        # `raw_diff_of`（归因正文里的「差 +x.xx 元」仍读它，量纲不变）。
         diff_of = {str(r['score']): DeepSeekAnalyzer._row_prob_diff(r) for r in rows}
         raw_diff_of = {str(r['score']): DeepSeekAnalyzer._row_diff(r) for r in rows}
         row_of = {str(r['score']): r for r in rows}
 
-        def _order(scores: set[str], descending: bool) -> list[str]:
-            known = sorted(
-                (s for s in scores if diff_of.get(s) is not None),
-                key=lambda s: ((-float(diff_of[s])) if descending else float(diff_of[s]),
-                               score_sort_key(s)),
-            )
-            unknown = sorted((s for s in scores if diff_of.get(s) is None), key=score_sort_key)
-            return known + unknown
-
-        if explicit:
-            hot_order = _order(hint_hot, True)
-            short_order = _order(hint_short, False)
-        else:
-            hot_order = [str(r['score']) for r in sorted(
-                parts['hot'],
-                key=lambda r: (-(DeepSeekAnalyzer._row_prob_diff(r) or 0.0),
-                               score_sort_key(r['score'])),
-            )]
-            short_order = [str(r['score']) for r in sorted(
-                parts['short'],
-                key=lambda r: (DeepSeekAnalyzer._row_prob_diff(r) or 0.0,
-                               score_sort_key(r['score'])),
-            )]
+        hot_order = [str(r['score']) for r in sorted(
+            parts['hot'],
+            key=lambda r: (-(DeepSeekAnalyzer._row_prob_diff(r) or 0.0),
+                           score_sort_key(r['score'])),
+        )]
+        short_order = [str(r['score']) for r in sorted(
+            parts['short'],
+            key=lambda r: (DeepSeekAnalyzer._row_prob_diff(r) or 0.0,
+                           score_sort_key(r['score'])),
+        )]
         return {
-            'explicit': explicit,
+            'explicit': False,
             'hot_order': hot_order,
             'short_order': short_order,
             'hot_set': set(hot_order),
@@ -10586,7 +10555,7 @@ class DeepSeekAnalyzer:
 
         diff = float(exact)
         out['available'] = True
-        out['on_boundary'] = diff == 0
+        out['on_boundary'] = str(row.get('hot_short_label') or '') == '中性'
         market = row.get('market')
         jc = row.get('jc')
         if out['in_hot'] and out['in_short']:
@@ -10597,7 +10566,7 @@ class DeepSeekAnalyzer:
             )
         elif out['in_hot']:
             out['verdict'] = 'hot_only'
-            phrase = _odds_relation_phrase(market, jc, diff)
+            phrase = _odds_relation_phrase(market, jc, diff, pool='市热')
             out['spread_conflict'] = False
             out['verdict_text'] = (
                 f'实际比分 {actual} 出自市热（{phrase}，'
@@ -10605,7 +10574,7 @@ class DeepSeekAnalyzer:
             )
         elif out['in_short']:
             out['verdict'] = 'short_only'
-            phrase = _odds_relation_phrase(market, jc, diff)
+            phrase = _odds_relation_phrase(market, jc, diff, pool='市短')
             out['spread_conflict'] = False
             out['verdict_text'] = (
                 f'实际比分 {actual} 出自市短（{phrase}，'
@@ -10614,7 +10583,7 @@ class DeepSeekAnalyzer:
         elif out['on_boundary']:
             out['verdict'] = 'boundary'
             out['verdict_text'] = (
-                f'实际比分 {actual} 市均与竞彩同价（差 {diff:+.2f}），不计入市热也不计入市短'
+                f'实际比分 {actual} 为中性（去水概率差未过阈值，核对差 {diff:+.2f}），不计入市热也不计入市短'
             )
         else:
             out['verdict'] = 'neither'
@@ -10889,131 +10858,72 @@ class DeepSeekAnalyzer:
         return out
 
     @staticmethod
-    def summarize_actual_score_attribution(items: Any) -> dict[str, Any]:
-        """复盘汇总：市短 / 市热**两个独立分母**的命中率 + 单列的边界/缺赔。
+    def _settled_review_records(items: Any) -> list[Any]:
+        """完赛记录改成去水复盘的输入。冒号比分留给复盘函数归一。"""
+        from daily_dejuice_review import SettledMatchReviewInput
+        from hot_short_dejuice import RawScoreOdds
 
-        四态口径（每场只进一格）：
-
-          * 实际比分落在**市短**组 → 进市短分母；首选或次选命中则计市短命中；
-          * 实际比分落在**市热**组 → 进市热分母；首选或次选命中则计市热命中；
-          * 边界 / 缺赔 / 无 31 全表 → 进「边界/缺赔」单列，**不进任何分母**；
-          * 两组都不含它 → 进「两者皆非」（口径冲突 `both` 也记在这里，另给计数）。
-
-        分母只算「有 31 全表且该比分有双边赔率」的场次。缺赔与无 pack 的场次
-        在这里是「没数据」，不是「没命中」。
-        """
         rows = list(items or []) if not isinstance(items, dict) else list(items.values())
-        short_hit = short_n = hot_hit = hot_n = 0
-        edge_or_missing = neither = conflict = 0
-        detail: list[dict[str, Any]] = []
-        total = 0
-        for row in rows:
+        records = []
+        for index, row in enumerate(rows):
             if not isinstance(row, dict):
                 continue
-            actual = _norm_score(row.get('actual_score'))
-            if not actual or actual in ('➖', '⟖', '?', '无'):
-                continue
-            total += 1
             pack = DeepSeekAnalyzer.record_31_pack(row)
-            att = DeepSeekAnalyzer.attribute_actual_score(pack, actual)
-            first = str(row.get('predicted_score') or row.get('first_score') or '').strip()
-            second = str(row.get('second_score') or '').strip()
-            hit = bool(actual) and actual in {_norm_score(first), _norm_score(second) if second else ''}
-            verdict = str(att.get('verdict') or '')
-            if verdict == 'short_only':
-                short_n += 1
-                short_hit += 1 if hit else 0
-            elif verdict == 'hot_only':
-                hot_n += 1
-                hot_hit += 1 if hit else 0
-            elif verdict == 'both':
-                conflict += 1
-                neither += 1
-            elif verdict == 'neither':
-                neither += 1
-            else:
-                edge_or_missing += 1
-            if att.get('outside_31') or att.get('reason') == 'score_not_in_31':
-                result_tag = '不在三十一项'
-            elif att.get('reason') == 'structural_dash':
-                result_tag = '—'
-            else:
-                result_tag = {
-                    'short_only': '市短', 'hot_only': '市热', 'boundary': '边界',
-                    'neither': '两者皆非', 'both': '口径冲突',
-                    'no_odds': '缺赔', 'no_pack': '无 31 全表',
-                }.get(verdict, '无法归因')
-            detail.append({
-                'match': str(row.get('match') or ''),
-                'actual': actual,
-                'verdict': verdict,
-                'result_tag': result_tag,
-                'verdict_text': str(att.get('verdict_text') or ''),
-                'first_score': first,
-                'first_side': DeepSeekAnalyzer._attribution_side_label(
-                    DeepSeekAnalyzer.attribute_actual_score(pack, first)) if first else '未形成',
-                'second_score': second,
-                'second_side': DeepSeekAnalyzer._attribution_side_label(
-                    DeepSeekAnalyzer.attribute_actual_score(pack, second)) if second else '未形成',
-                'hit': hit,
-            })
+            odds_rows = []
+            for item in DeepSeekAnalyzer._raw_odds_rows(pack):
+                odds_rows.append(RawScoreOdds(
+                    str(item.get('score') or ''),
+                    item.get('market') if isinstance(item.get('market'), (int, float)) else None,
+                    item.get('jc') if isinstance(item.get('jc'), (int, float)) else None,
+                ))
+            records.append(SettledMatchReviewInput(
+                match_id=str(row.get('match_id') or row.get('id') or index),
+                match_name=str(row.get('match') or row.get('match_name') or '未命名'),
+                actual_score=row.get('actual_score'),
+                raw_odds_rows=odds_rows,
+                pred_primary=row.get('predicted_score') or row.get('first_score'),
+                pred_secondary=row.get('second_score'),
+            ))
+        return records
 
-        def _rate(hit: int, denominator: int) -> float | None:
-            return (hit / denominator * 100.0) if denominator else None
+    @staticmethod
+    def summarize_actual_score_attribution(items: Any) -> dict[str, Any]:
+        """每日复盘的阵营统计。分母只计市热、市短、中性。
 
-        short_rate = _rate(short_hit, short_n)
-        hot_rate = _rate(hot_hit, hot_n)
-        lines = [
-            f'市短命中率: {short_hit}/{short_n} = {short_rate:.2f}%（实际比分落在市短组）'
-            if short_n else '市短命中率: 无可用场次（实际比分落在市短组的 0 场，不进分母）',
-            f'市热命中率: {hot_hit}/{hot_n} = {hot_rate:.2f}%（实际比分落在市热组）'
-            if hot_n else '市热命中率: 无可用场次（实际比分落在市热组的 0 场，不进分母）',
-            f'边界/缺赔: {edge_or_missing} 场（不计入上面两个分母）',
-            f'两者皆非: {neither} 场' + (f'（含口径冲突 {conflict} 场）' if conflict else ''),
-        ]
-        return {
-            'total': total,
-            'attributable': short_n + hot_n,
-            'short': {'hit': short_hit, 'denominator': short_n, 'rate_pct': short_rate},
-            'hot': {'hit': hot_hit, 'denominator': hot_n, 'rate_pct': hot_rate},
-            'edge_or_missing': edge_or_missing,
-            'neither': neither,
-            'conflict': conflict,
-            'rows': detail,
-            'lines': lines,
-        }
+        剔除和缺赛果不进分母。命中率不写进这一段。
+        """
+        from daily_dejuice_review import build_daily_dejuice_review
+
+        review = build_daily_dejuice_review(
+            DeepSeekAnalyzer._settled_review_records(items)
+        )
+        summary = dict(review['stats_summary'])
+        summary['lines'] = list(review['report_lines'])
+        summary['per_match'] = list(review['per_match'])
+        summary['excluded_or_missing'] = list(review['excluded_or_missing'])
+        return summary
 
     @staticmethod
     def format_attribution_review_lines(items: Any, indent: str = '  ',
                                        first_label: str = '预测一',
                                        second_label: str = '预测二') -> list[str]:
-        """复盘正文的「双口径四态」段：汇总四行 + 逐场归属。
-
-        逐场那两格用 `预测一/预测二`，不用「首选/次选」：复盘出口的措辞铁律
-        禁止那对词（`scripts/scan_report_surfaces.py` 的 BANNED），而且这两个
-        标签也不能和 `候选一…候选二` / `①…②` 撞上——那两个模式要求同向，而
-        已落盘的候选本来就允许跨方向，撞上就会把一个合法记录判成冲突。
-        """
+        """每日复盘的阵营段。命中率不写在这里。"""
+        del first_label, second_label
         summary = DeepSeekAnalyzer.summarize_actual_score_attribution(items)
-        out = [f'{indent}【比分归因·市短/市热 双口径】']
-        for line in summary['lines']:
-            out.append(f'{indent}{line}')
-        if not summary['rows']:
+        out = [f'{indent}{line}' for line in summary.get('lines') or []]
+        matches = list(summary.get('per_match') or [])
+        if not matches:
             out.append(f'{indent}逐场归属: 无可归因场次（无完场比分）')
             return out
         out.append(f'{indent}逐场归属:')
-        for row in summary['rows']:
-            tag = str(row.get('result_tag') or '') or {
-                'short_only': '市短', 'hot_only': '市热', 'boundary': '边界',
-                'neither': '两者皆非', 'both': '口径冲突',
-                'no_odds': '缺赔', 'no_pack': '无 31 全表',
-            }.get(str(row.get('verdict') or ''), '无法归因')
+        for row in matches:
+            actual = row.get('actual_score') or '—'
             out.append(
-                f"{indent}  {row.get('match') or '未命名'}｜实际 {row.get('actual')} → {tag}"
-                f"｜{first_label} {row.get('first_score') or '未形成'} 属{row.get('first_side')}"
-                f"｜{second_label} {row.get('second_score') or '未形成'} 属{row.get('second_side')}"
+                f"{indent}  {row.get('match_name') or '未命名'}｜实际 {actual}"
+                f" → {row.get('actual_side_cn') or '无法归因'}"
             )
         return out
+
 
 
 
@@ -11157,11 +11067,9 @@ JUDGEMENT_REASONING_STEPS: tuple[tuple[str, str], ...] = (
         (
             '批判性思维的第一法则：一个结果如果大众（散户资金）极度渴望且容易'
             '得出，它大概率是错的。判据：必须先给出「大众一致性 vs 被压制端」的'
-            '对照——市热比分（市均赔率减竞彩赔率为正、被资金堆热的那一侧）与'
-            '市短比分（市均赔率减竞彩赔率为负、被压短的那一侧）各是哪几项、'
-            '两者差值指向哪一边、头向落在胜平负哪一侧；再判断这是「顺水推舟」'
-            '式诱盘（庄家不设阻力，顺着大众方向放行）还是真阻力。'
-            '凡是被市热堆高、又看不到阻力的比分，第一步就要剥离掉，不得留在候选里。'
+            '对照——市热是去水后市场概率更高的比分，市短是竞彩隐含概率更高的比分。'
+            '先列出已经定下的各项归属，再看头向落在胜平负哪一侧。'
+            '热项数减短项数只说明结构偏向，不得据此拿掉整组，也不得改写单比分归属。'
         ),
     ),
     (

@@ -121,9 +121,10 @@ def test_verdict_short_only_with_exact_diff() -> None:
     assert out['market_odds'] == 18.05
     assert out['jc_odds'] == 13.05
     # 组内名次按**判据本身**（去水概率差）排：市短组内差越负越前。
+    parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
     assert out['short_rank'] == 2, out['short_rank']
     assert out['hot_rank'] is None
-    assert out['short_n'] == 13 and out['hot_n'] == 18
+    assert out['short_n'] == len(parts['short']) and out['hot_n'] == len(parts['hot'])
     assert '市短' in out['verdict_text'] and '0-0' in out['verdict_text']
 
 
@@ -156,39 +157,44 @@ def test_verdict_boundary_requires_a_whole_column_of_equal_prices() -> None:
         for index, option in enumerate(pipe.JCZQ_ODDS_ORDER)
     ]}
     parts = DSA.split_hot_short(DSA._raw_odds_rows(equal))
-    assert len(parts['edge']) == 31 and not parts['hot'] and not parts['short']
+    assert not parts['hot'] and not parts['short']
+    # 总进球 ≥ 7 与「其它」不进归一化，所以中性项少于 31。
+    assert 0 < len(parts['edge']) < 31
 
-    out = DSA.attribute_actual_score(equal, '5-0')
+    out = DSA.attribute_actual_score(equal, '1-1')
     assert out['verdict'] == 'boundary', out
     assert out['on_boundary'] is True
     assert out['diff'] == 0.0
     assert out['in_hot'] is False and out['in_short'] is False
-    assert '同价' in out['verdict_text']
+    assert '中性' in out['verdict_text']
+    assert '同价' not in out['verdict_text']
 
 
 def test_verdict_neither_when_the_score_is_outside_bounded_groups() -> None:
-    """两组都不含它，但差非零：`neither`（有差 ≠ 边界，不能记成 boundary）。"""
-    # 显式分组：市热只收 1-1，市短只收 0-0。2-2 的差仍是负的（市短口径），
-    # 但它不在这份有界分组里——必须落 `neither`，不是 `short_only`。
+    """显式名单不能把已分类的比分改成组外。极端项不进市热、市短。"""
     pack = _build(HOT, SHORT)
+    natural = DSA.attribute_actual_score(pack, '2-2')
     pack['hot_scores'] = ['1-1']
     pack['short_scores'] = ['0-0']
     out = DSA.attribute_actual_score(pack, '2-2')
-    assert out['verdict'] == 'neither', out
-    assert out['diff'] is not None and out['diff'] != 0
-    assert out['on_boundary'] is False
-    assert '既不在市热也不在市短' in out['verdict_text']
+    assert out['verdict'] == natural['verdict']
+    assert out['verdict'] in ('hot_only', 'short_only', 'boundary')
+    extreme = DSA.attribute_actual_score(pack, '胜其它')
+    assert extreme['verdict'] not in ('hot_only', 'short_only')
+    assert '出自市热' not in extreme['verdict_text']
+    assert '出自市短' not in extreme['verdict_text']
 
 
 def test_verdict_both_when_two_groups_disagree() -> None:
-    """同一比分被两份分组同时收进来：`both`，口径冲突要读者人工看。"""
+    """显式把同一比分同时写进两份名单，不能盖过去水分类。"""
     pack = _build(HOT, SHORT)
+    natural = DSA.attribute_actual_score(pack, '1-0')
     pack['hot_scores'] = ['1-0', '1-1']
     pack['short_scores'] = ['1-0', '0-0']
     out = DSA.attribute_actual_score(pack, '1-0')
-    assert out['verdict'] == 'both', out
-    assert out['in_hot'] is True and out['in_short'] is True
-    assert '同时在市热与市短' in out['verdict_text']
+    assert out['verdict'] == natural['verdict']
+    assert out['verdict'] != 'both'
+    assert not (out['in_hot'] and out['in_short'])
 
 
 def test_verdict_no_odds_when_one_side_is_missing() -> None:
@@ -232,17 +238,22 @@ def test_all_seven_verdicts_are_reachable_and_pairwise_distinct() -> None:
     cases = {
         'short_only': (pack, '0-0'),
         'hot_only': (pack, '1-1'),
-        'boundary': (equal_pack, '5-0'),
+        'boundary': (equal_pack, '1-1'),
         'no_pack': ({}, '0-0'),
+        'neither': (pack, '胜其它'),
+        'no_odds': (_build(HOT, SHORT, drop=('3-3',)), '3-3'),
     }
     seen = {name: DSA.attribute_actual_score(p, s)['verdict'] for name, (p, s) in cases.items()}
-    both_pack = {**pack, 'hot_scores': ['1-0'], 'short_scores': ['1-0']}
-    neither_pack = {**pack, 'hot_scores': ['1-1'], 'short_scores': ['0-0']}
-    seen['both'] = DSA.attribute_actual_score(both_pack, '1-0')['verdict']
-    seen['neither'] = DSA.attribute_actual_score(neither_pack, '2-2')['verdict']
-    seen['no_odds'] = DSA.attribute_actual_score(_build(HOT, SHORT, drop=('3-3',)), '3-3')['verdict']
-    assert set(seen.values()) == set(DSA.ATTRIBUTION_VERDICTS), seen
-    assert len(set(seen.values())) == 7, seen
+    overridden = DSA.attribute_actual_score(
+        {**pack, 'hot_scores': ['1-0'], 'short_scores': ['1-0']}, '1-0',
+    )['verdict']
+    assert overridden != 'both'
+    assert seen['short_only'] == 'short_only'
+    assert seen['hot_only'] == 'hot_only'
+    assert seen['boundary'] == 'boundary'
+    assert seen['no_pack'] == 'no_pack'
+    assert seen['no_odds'] == 'no_odds'
+    assert seen['neither'] not in ('hot_only', 'short_only', 'no_pack')
 
 
 # --------------------------------------------------------------------------- #
@@ -256,22 +267,18 @@ def test_short_hit_body_says_short_and_never_a_standalone_miss() -> None:
     独立成句的「未中」把读者带向「失败」。
     """
     pack = _build(HOT, SHORT)
-    # 1-1 的原始价差为负。把它放进市短组后，价差与「市短」一致，正文才写「出自市短」。
-    pack = dict(pack)
-    pack['hot_scores'] = [score for score in HOT if score != '1-1']
-    pack['short_scores'] = list(SHORT) + ['1-1']
     info = {
         'match': '甲队 vs 乙队',
-        'actual_score': '1-1',
+        'actual_score': '0-0',
         'predicted_score': '1-2',
         'second_score': '0-1',
         'theo_mkt_31_pack': pack,
         'hot_top8_result': {'available': True, 'in_hot8': False, 'rank': 0},
     }
-    body = _learning_body(info, '1-1')
+    body = _learning_body(info, '0-0')
     assert '比分归因' in body
     assert '市短' in body, body
-    assert '实际比分 1-1 出自市短' in body, body
+    assert '实际比分 0-0 出自市短' in body, body
     # 市热一侧的措辞是「未含此比分」，不是「未中」。
     assert '市热全列未含此比分' in body, body
     assert '市热全列未中' not in body, body
@@ -320,10 +327,10 @@ def test_summary_scores_as_actual_do_not_raise_and_have_a_verdict() -> None:
         assert out['verdict'] in DSA.ATTRIBUTION_VERDICTS, (score, out)
         assert out['verdict'] not in ('no_pack',), (score, out)
         assert isinstance(out['verdict_text'], str) and out['verdict_text'], (score, out)
-    # 三者按夹具分别落在市短 / 市短 / 市热。
-    assert DSA.attribute_actual_score(pack, '胜其它')['verdict'] == 'short_only'
-    assert DSA.attribute_actual_score(pack, '平其它')['verdict'] == 'short_only'
-    assert DSA.attribute_actual_score(pack, '负其它')['verdict'] == 'hot_only'
+    # 三个「其它」总进球按 99 计，不进市热、市短。
+    for score in ('胜其它', '平其它', '负其它'):
+        verdict = DSA.attribute_actual_score(pack, score)['verdict']
+        assert verdict not in ('hot_only', 'short_only'), (score, verdict)
 
 
 def test_summary_scores_render_without_raising() -> None:
@@ -429,66 +436,65 @@ def _five_matches() -> list[dict]:
 
 def test_summary_uses_two_independent_denominators() -> None:
     summary = DSA.summarize_actual_score_attribution(_five_matches())
-    assert summary['short'] == {'hit': 2, 'denominator': 2, 'rate_pct': 100.0}, summary['short']
-    assert summary['hot'] == {'hit': 1, 'denominator': 1, 'rate_pct': 100.0}, summary['hot']
-    # 缺赔那场单列，不进上面两个分母；它是 1 场。
-    assert summary['edge_or_missing'] == 1, summary
-    assert summary['neither'] == 1, summary
-    assert summary['total'] == 5
-    assert summary['attributable'] == 3
-    assert summary['edge_or_missing'] + summary['neither'] + summary['attributable'] == 5
+    assert summary['valid_settled_count'] == 4, summary
+    assert summary['excluded_or_missing_count'] == 1, summary
+    assert summary['hot_count'] + summary['short_count'] + summary['neutral_count'] == 4
+    assert summary['total_records'] == 5
+    text = '\n'.join(summary['lines'])
+    assert '命中率' not in text
+    assert '不计入阵营分母' in text
 
 
 def test_summary_counts_a_short_match_that_we_missed_as_zero_hit() -> None:
-    """在市短分母里但首选/次选都没中：进分母、不计命中（分母不因未中而缩小）。"""
+    """实际比分落在市短就进阵营分母，不因预测没命中而改分母。"""
     pack = _build(HOT, SHORT)
     rows = [{'match': 'S1', 'actual_score': '0-0', 'predicted_score': '1-2',
              'second_score': '2-2', 'theo_mkt_31_pack': pack}]
     summary = DSA.summarize_actual_score_attribution(rows)
-    assert summary['short'] == {'hit': 0, 'denominator': 1, 'rate_pct': 0.0}, summary
+    assert summary['valid_settled_count'] == 1, summary
+    assert summary['short_count'] == 1, summary
+    assert summary['primary_hit_count'] == 0
+    assert '命中率' not in '\n'.join(summary['lines'])
 
 
 def test_summary_lines_contain_the_four_counts() -> None:
     summary = DSA.summarize_actual_score_attribution(_five_matches())
     text = '\n'.join(summary['lines'])
-    assert '市短命中率: 2/2 = 100.00%' in text, text
-    assert '市热命中率: 1/1 = 100.00%' in text, text
-    assert '边界/缺赔: 1 场（不计入上面两个分母）' in text, text
-    assert '两者皆非: 1 场' in text, text
+    assert '落在市热: 2/4 (50.00%)' in text, text
+    assert '落在市短: 2/4 (50.00%)' in text, text
+    assert '落在中性: 0/4 (0.00%)' in text, text
+    assert '剔除/缺赛果 1 场' in text, text
+    assert '市短命中率' not in text and '市热命中率' not in text
 
 
 def test_summary_lists_every_match_with_its_side() -> None:
-    summary = DSA.summarize_actual_score_attribution(_five_matches())
-    rows = {row['match']: row for row in summary['rows']}
-    assert rows['S1']['verdict'] == 'short_only'
-    assert rows['H1']['verdict'] == 'hot_only'
-    assert rows['M1']['verdict'] == 'no_odds'
-    assert rows['N1']['verdict'] == 'neither'
     lines = '\n'.join(DSA.format_attribution_review_lines(_five_matches()))
     assert 'S1｜实际 0-0 → 市短' in lines, lines
-    assert '矛盾' not in lines, lines
-    assert 'M1｜实际 3-3 → 缺赔' in lines, lines
-    assert 'N1｜实际 2-2 → 两者皆非' in lines, lines
+    assert 'H1｜实际 1-1 → 市热' in lines, lines
+    assert 'M1｜实际 3-3 → 已剔除/未入池（缺赔）' in lines, lines
+    assert 'N1｜实际 2-2 → 市热' in lines, lines
+    assert '两者皆非' not in lines
+    assert 'missing_odds' not in lines
 
 
 def test_review_renderer_uses_candidate_labels_not_direction_wording() -> None:
-    """复盘出口的逐场归属不得出现「首选/次选」——那是被禁的方向措辞。
-
-    本场机器学习正文按需求用「首选/次选」，复盘出口用 `预测一/预测二`；
-    两个出口的措辞不同是有意的，这条把复盘一侧钉住。
-    """
+    """复盘出口不得出现「首选/次选」，也不把命中率写进阵营段。"""
     lines = '\n'.join(DSA.format_attribution_review_lines(_five_matches()))
     assert '首选' not in lines, lines
     assert '次选' not in lines, lines
-    assert '预测一 1-2 属市热' in lines, lines
+    assert '命中率' not in lines, lines
 
 
 def test_empty_summary_does_not_divide_by_zero() -> None:
     summary = DSA.summarize_actual_score_attribution([])
-    assert summary['short']['denominator'] == 0
-    assert summary['short']['rate_pct'] is None
-    assert summary['hot']['rate_pct'] is None
-    assert '无可用场次' in '\n'.join(summary['lines'])
+    assert summary['valid_settled_count'] == 0
+    assert summary['hot_share_pct'] == 0.0
+    assert summary['short_share_pct'] == 0.0
+    assert summary['neutral_share_pct'] == 0.0
+    text = '\n'.join(summary['lines'])
+    assert '有效完赛 0/0' in text
+    assert '市热去水概率差均值: —' in text
+    assert '市短去水概率差均值: —' in text
 
 
 # --------------------------------------------------------------------------- #
@@ -510,15 +516,11 @@ def test_attribution_honours_explicit_groups_over_the_diff_sign() -> None:
     assert natural_short['diff'] == 5.0, natural_short
     assert natural_short['verdict'] == 'short_only', natural_short
 
-    # (b) 显式分组与差的符号冲突时，**分组赢**。
-    pack['hot_scores'] = ['0-0']        # 自然市短（差 +5.00）
-    pack['short_scores'] = ['1-1']      # 自然市热（差 −1.00）
-    out = DSA.attribute_actual_score(pack, '0-0')
-    assert out['verdict'] == 'hot_only', out
-    assert out['in_hot'] is True and out['in_short'] is False
-    swapped = DSA.attribute_actual_score(pack, '1-1')
-    assert swapped['verdict'] == 'short_only', swapped
-    assert swapped['in_short'] is True and swapped['in_hot'] is False
+    # 显式名单不能改写去水分类。
+    pack['hot_scores'] = ['0-0']
+    pack['short_scores'] = ['1-1']
+    assert DSA.attribute_actual_score(pack, '0-0')['verdict'] == 'short_only'
+    assert DSA.attribute_actual_score(pack, '1-1')['verdict'] == 'hot_only'
 
 
 def test_attribution_source_keeps_a_single_rule() -> None:

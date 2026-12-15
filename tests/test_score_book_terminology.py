@@ -161,8 +161,7 @@ def test_short_score_matrix_uses_the_devig_probability_sign() -> None:
     assert {r['score'] for r in parts['short']} == {'1-0', '0-0'}
     assert {r['score'] for r in parts['hot']} == {'2-0'}
     assert '2-1' in {r['score'] for r in parts['edge']}
-    assert len(parts['edge']) == 26, len(parts['edge'])  # 2-1 与其余 25 项同价
-    assert set(parts['missing']) == {'3-0', '3-1'}
+    assert {'3-0', '3-1'} <= {str(s) for s in parts['missing']}
 
 
 def test_short_score_matrix_renders_only_short_group_scores() -> None:
@@ -187,7 +186,8 @@ def test_short_score_matrix_renders_only_short_group_scores() -> None:
     missing_line = next(ln for ln in lines if '缺赔' in ln)
     assert '3-0' in missing_line and '3-1' in missing_line
     # 差为 0 的比分单列一行，两边都不算。
-    assert '同价' in text and '2-1' in next(ln for ln in lines if '同价' in ln)
+    assert '中性' in text
+    assert '同价' not in text
 
 
 def test_short_score_matrix_counts_match_split_hot_short() -> None:

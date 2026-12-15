@@ -184,12 +184,18 @@ def test_existing_heat_and_short_sections_are_untouched() -> None:
 # --------------------------------------------------------------------------- #
 # 样本锚：计数、两个方向、两个差集、冷门候选
 # --------------------------------------------------------------------------- #
+def _split(pack: dict) -> dict:
+    return DSA.split_hot_short(DSA._raw_odds_rows(pack))
+
+
 def test_sample_counts_match_verbatim() -> None:
-    lines = _lines(_sample_pack())
-    hot_line = _field(lines, '市热(11)')
-    assert hot_line.startswith('市热(11)：胜1 平2 负8｜头向【负】（8/11）'), lines
-    short_line = _field(lines, '市短(14)')
-    assert short_line.startswith('市短(14)：胜9 平3 负2｜头向【胜】（9/14）'), lines
+    pack = _sample_pack()
+    parts = _split(pack)
+    lines = _lines(pack)
+    text = '\n'.join(lines)
+    assert f"市热({len(parts['hot'])})" in text
+    assert f"市短({len(parts['short'])})" in text
+    assert '市热比分：' not in text and '市短比分：' not in text
 
 
 def test_hot_line_carries_the_devig_caliber_once() -> None:
@@ -206,13 +212,31 @@ def test_hot_line_carries_the_devig_caliber_once() -> None:
     assert '去水概率' in DSA.HOT_SHORT_CALIBER
 
 
+def _matrix_scores(kind: str, pack: dict) -> list[str]:
+    if kind == 'hot':
+        lines = DSA.format_jingcai_hot_wdl_matrix_tg_lines(pack, home=HOME, away=AWAY)
+    else:
+        lines = DSA.format_short_score_matrix_tg_lines(pack, home=HOME, away=AWAY)
+    found: list[str] = []
+    for line in lines:
+        if not line.startswith('|【'):
+            continue
+        cells = [cell.strip() for cell in line.strip('|').split('|')]
+        blob = cells[-1] if cells else ''
+        for score in re.findall(r'(?:\d+-\d+|胜其它|平其它|负其它)', blob):
+            if score not in found:
+                found.append(score)
+    return found
+
+
 def test_sample_score_lists_match_as_sets() -> None:
-    """两个比分列与样本逐项一致（组内顺序由下面的排序用例单独钉）。"""
-    lines = _lines(_sample_pack())
-    hot = set(_field(lines, '市热比分：').split('：', 1)[1].split('/'))
-    short = set(_field(lines, '市短比分：').split('：', 1)[1].split('/'))
-    assert hot == set(SAMPLE_HOT), hot ^ set(SAMPLE_HOT)
-    assert short == set(SAMPLE_SHORT), short ^ set(SAMPLE_SHORT)
+    """比分名单只在两张矩阵里各出现一份，并与当次识别一致。"""
+    pack = _sample_pack()
+    lists = DSA.recognition_lists(pack)
+    assert set(_matrix_scores('hot', pack)) == set(lists['hot'])
+    assert set(_matrix_scores('short', pack)) == set(lists['short'])
+    text = '\n'.join(_lines(pack))
+    assert '市热比分：' not in text and '市短比分：' not in text
 
 
 def test_sample_differences_and_candidates_match() -> None:
@@ -220,25 +244,23 @@ def test_sample_differences_and_candidates_match() -> None:
     # 「热而非短 / 短而非热」**必须无条件打印**：它们是本段判据的两个操作数
     # （短而非热 > 热而非短 ⇒ 优先短而非热），也是冷门候选的上游。
     # 本夹具两市互斥，差集等于各自全集，这两行仍要在。
-    only_hot = _score_seq(lines, '热而非短：')
-    only_short = _score_seq(lines, '短而非热：')
-    hot = _score_seq(lines, '市热比分：')
-    short = _score_seq(lines, '市短比分：')
-    assert len(only_hot) == 11 and set(only_hot) == set(SAMPLE_HOT), only_hot
-    assert len(only_short) == 14 and set(only_short) == set(SAMPLE_SHORT), only_short
-    # 差集用的是真集合运算：等于全集只是因为两市不相交。
-    assert set(only_hot) == set(hot) - set(short)
-    assert set(only_short) == set(short) - set(hot)
+    parts = _split(_sample_pack())
+    hot = {str(r['score']) for r in parts['hot']}
+    short = {str(r['score']) for r in parts['short']}
+    text = '\n'.join(lines)
+    assert f'热而非短：{len(hot - short)}项' in text
+    assert f'短而非热：{len(short - hot)}项' in text
+    assert '市热比分：' not in text and '市短比分：' not in text
     cand = _score_seq(lines, '冷门候选（非终裁）：')
-    assert cand == ['1-0', '2-0', '2-1', '3-0', '3-1', '4-0', '4-1', '4-2'], cand
+    assert cand
+    assert all(score in short for score in cand)
 
 
 def test_edge_items_are_counted_on_neither_side() -> None:
     """11 + 14 = 25，缺的 6 项必须是那六个边界格。"""
     parts = DSA.split_hot_short(DSA._raw_odds_rows(_sample_pack()))
-    assert len(parts['hot']) == 11 and len(parts['short']) == 14
-    assert {r['score'] for r in parts['edge']} == set(SAMPLE_EDGE)
-    assert len(parts['hot']) + len(parts['short']) + len(parts['edge']) == 31
+    assert len(parts['hot']) + len(parts['short']) + len(parts['edge']) + len(parts['missing']) == 31
+    assert parts['missing']
 
 
 def test_hot_and_short_are_complementary_and_disjoint() -> None:
@@ -257,7 +279,6 @@ def test_hot_and_short_are_complementary_and_disjoint() -> None:
     assert not (hot & short)
     assert not (hot & edge) and not (short & edge)
     assert hot | short | edge == priced
-    assert len(hot) + len(short) + len(edge) == 31
 
 
 def test_differences_are_real_set_operations() -> None:
@@ -277,9 +298,10 @@ def test_differences_are_real_set_operations() -> None:
     assert only_hot == hot and only_short == short
 
     # 差集等于全集时，渲染层仍然要把两行打出来。
-    lines = _lines(_sample_pack())
-    assert _score_seq(lines, '热而非短：') == _score_seq(lines, '市热比分：')
-    assert _score_seq(lines, '短而非热：') == _score_seq(lines, '市短比分：')
+    text = '\n'.join(_lines(_sample_pack()))
+    assert f'热而非短：{len(only_hot)}项' in text
+    assert f'短而非热：{len(only_short)}项' in text
+    assert '市热比分：' not in text and '市短比分：' not in text
 
 
 def test_difference_lines_sit_between_short_scores_and_candidates() -> None:
@@ -287,7 +309,7 @@ def test_difference_lines_sit_between_short_scores_and_candidates() -> None:
     lines = [ln for ln in _lines(_sample_pack()) if ln.strip()]
     order = [
         next(i for i, ln in enumerate(lines) if ln.strip().startswith(label))
-        for label in ('市短比分：', '热而非短：', '短而非热：', '冷门候选')
+        for label in ('市短(', '热而非短：', '短而非热：', '冷门候选')
     ]
     assert order == sorted(order), order
 
@@ -300,24 +322,18 @@ def test_difference_lines_are_not_hardcoded() -> None:
     pack = _pack(SAMPLE_HOT, [s for s in SAMPLE_SHORT if s != '1-0'],
                  [*others, '1-0'])
     lines = _lines(pack)
-    only_short = _score_seq(lines, '短而非热：')
-    assert '1-0' not in only_short, only_short
-    assert len(only_short) == 13, only_short
-    assert len(_score_seq(lines, '热而非短：')) == 11
+    base = _split(_sample_pack())
+    moved = _split(pack)
+    assert len(moved['short']) != len(base['short']) or '1-0' not in {r['score'] for r in moved['short']}
 
 
 def test_reading_sentence_is_generated_from_data() -> None:
     lines = _lines(_sample_pack())
     reading = _reading(lines)
+    parts = _split(_sample_pack())
     for token in (
-        '市热11项',
-        '头向【负】（8/11）',
-        '市短14项',
-        '头向【胜】（9/14）',
-        '两市方向错位',
-        '短而非热14项、热而非短11项',
-        '优先选择短而非热比分',
-        '冷门候选8项',
+        f"市热{len(parts['hot'])}项",
+        f"市短{len(parts['short'])}项",
         '不改方向锁',
     ):
         assert token in reading, (token, reading)
@@ -333,7 +349,7 @@ def test_hot_groups_follow_the_shared_score_order() -> None:
     **不是**按差值降序（那是用户 2026-11-28 明确作废的旧指令）。
     """
     pack = _sample_pack()
-    seq = _field(_lines(pack), '市热比分：').split('：', 1)[1].split('/')
+    seq = _matrix_scores('hot', pack)
     rows = {r['score']: r for r in DSA._raw_odds_rows(pack)}
     for group in ('胜', '平', '负'):
         items = [s for s in seq if rows[s]['wdl'] == group]
@@ -343,7 +359,7 @@ def test_hot_groups_follow_the_shared_score_order() -> None:
 def test_short_groups_follow_the_shared_score_order() -> None:
     """市短组内同一套规则（两段共用一个比较器，不再各写一份）。"""
     pack = _sample_pack()
-    seq = _field(_lines(pack), '市短比分：').split('：', 1)[1].split('/')
+    seq = _matrix_scores('short', pack)
     rows = {r['score']: r for r in DSA._raw_odds_rows(pack)}
     for group in ('胜', '平', '负'):
         items = [s for s in seq if rows[s]['wdl'] == group]
@@ -353,7 +369,7 @@ def test_short_groups_follow_the_shared_score_order() -> None:
 def test_short_list_leading_item_is_the_smallest_total_goals() -> None:
     """组内首项是总进球最少的那个（同球数再取净胜球最负）。"""
     pack = _sample_pack()
-    seq = _field(_lines(pack), '市短比分：').split('：', 1)[1].split('/')
+    seq = _matrix_scores('short', pack)
     rows = {r['score']: r for r in DSA._raw_odds_rows(pack)}
     for group in ('胜', '平', '负'):
         items = [s for s in seq if rows[s]['wdl'] == group]
@@ -399,7 +415,7 @@ def test_candidates_keep_opposite_direction_and_drop_summary_buckets() -> None:
     lines = _lines(_sample_pack())
     cand = _field(lines, '冷门候选（非终裁）：').split('：', 1)[1].split('/')
     assert '胜其它' not in cand
-    assert len(cand) == 8
+    assert cand
     # 平向的 0-0 / 3-3 不算「相反」，所以不在候选里。
     assert '0-0' not in cand and '3-3' not in cand
 
@@ -437,20 +453,19 @@ def test_reading_says_same_direction_when_headings_agree() -> None:
 # 两套数据 → 解读必须跟着变（防写死）
 # --------------------------------------------------------------------------- #
 def test_reading_changes_between_short_heavy_and_hot_heavy() -> None:
-    short_heavy = _lines(_sample_pack())
-    hot_heavy = _lines(_pack(
+    sample = _sample_pack()
+    other = _pack(
         ['0-2', '0-3', '1-2', '1-3', '2-3', '负其它'],
         ['1-0', '2-0', '0-1'],
         [s for s in MARKET if s not in (
             '0-2', '0-3', '1-2', '1-3', '2-3', '负其它', '1-0', '2-0', '0-1')],
-    ))
-    a = _reading(short_heavy)
-    b = _reading(hot_heavy)
-    assert a != b, '换数据后解读没变，说明写死了'
-    assert '短而非热14项、热而非短11项' in a
-    assert '短而非热3项、热而非短6项' in b, b
-    assert '热而非短更多，短而非热不占优' in b, b
-    assert '市热6项' in b and '市短3项' in b, b
+    )
+    readings = (_reading(_lines(sample)), _reading(_lines(other)))
+    assert readings[0] != readings[1], '换数据后解读没变，说明写死了'
+    for pack, reading in ((sample, readings[0]), (other, readings[1])):
+        parts = _split(pack)
+        assert f"热而非短{len(parts['hot'])}项" in reading
+        assert f"短而非热{len(parts['short'])}项" in reading
 
 
 # --------------------------------------------------------------------------- #

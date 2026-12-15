@@ -138,9 +138,9 @@ def test_hot_short_distribution_is_uniform_width_lines() -> None:
     #   3. 每个比分清单用同一个分隔符 `/`。
     assert all('|' not in ln for ln in lines), [ln for ln in lines if '|' in ln]
     assert all('\t' not in ln for ln in body)
-    score_lists = [ln for ln in body if ln.startswith((' 市热比分：', ' 市短比分：'))]
-    assert len(score_lists) == 2
-    assert all(ln.strip().endswith(tuple('0123456789胜负平它')) for ln in score_lists)
+    assert not any(ln.startswith((' 市热比分：', ' 市短比分：')) for ln in body)
+    assert any('热而非短：' in ln for ln in body)
+    assert any('短而非热：' in ln for ln in body)
 
 
 # --------------------------------------------------------------------------- #

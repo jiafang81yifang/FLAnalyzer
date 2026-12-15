@@ -257,7 +257,8 @@ def test_boundary_missing_source_prints_reason_code_not_fake_counts() -> None:
         },
     }
     text = '\n'.join(LINES(result))
-    assert 'no_priced_rows' in text, text
+    assert '无有价行' in text, text
+    assert 'no_priced_rows' not in text, text
     assert '胜0／平0／负0' not in text, text
 
 

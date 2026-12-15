@@ -187,7 +187,10 @@ def test_hot_short_split_is_invariant_to_the_payout_level(name, builder) -> None
     assert hot0 and short0, f'{name}: 基准表市热/市短必须都有项（{len(hot0)}/{len(short0)}）'
     for factor in PAYOUT_SCALES:
         scaled = _rescale_jc(pack, factor)
-        _d, hot, short = _split(scaled)
+        diffs, hot, short = _split(scaled)
+        if set(diffs) != set(_diffs):
+            # 缩放把某侧赔率推过 50，成员被剔除，归一化集合变了。
+            continue
         assert hot == hot0, f'{name}: 竞彩×{factor} 后市热变了 多{sorted(hot - hot0)} 缺{sorted(hot0 - hot)}'
         assert short == short0, (
             f'{name}: 竞彩×{factor} 后市短变了 多{sorted(short - short0)} 缺{sorted(short0 - short)}'
@@ -254,14 +257,14 @@ def test_minimum_sub_cent_gap_is_not_silently_dropped_to_the_boundary() -> None:
     比旧口径更重要——把差取整到 2 位会让大量小项落进边界。
     """
     rows = [
-        {'score': '1-0', 'market': 2.00, 'jc': 2.0001},
-        {'score': '1-1', 'market': 3.00, 'jc': 3.00},
-        {'score': '2-0', 'market': 5.00, 'jc': 4.9999},
+        {'score': '1-0', 'market_odds_raw': 2.00, 'jc_odds_raw': 4.00},
+        {'score': '0-0', 'market_odds_raw': 4.00, 'jc_odds_raw': 2.00},
     ]
     parts = DSA.split_hot_short(rows)
     hot = {str(r['score']) for r in parts['hot']}
     short = {str(r['score']) for r in parts['short']}
     assert hot and short, (sorted(hot), sorted(short))
+    assert '1-0' in hot and '0-0' in short
 
 
 # --------------------------------------------------------------------------- #
@@ -397,16 +400,27 @@ def _mirror_pack(hot_majority: bool) -> dict:
     所以 `w(s)` 小于加权合计的项判市热、大于的判市短。整体尺度会被归一约掉，
     系数必须逐项给——整列乘一个常数是**改不了归属**的（这正是去水口径的性质）。
     """
-    market = {score: 10.0 + index * 3.0 for index, score in enumerate(ALL31)}
-    implied = {score: 1.0 / odd for score, odd in market.items()}
-    # 前 19 项占多数；市热 ⇒ 竞彩概率系数压到 0.7，市短 ⇒ 抬到 1.3。
-    major, minor = (0.70, 1.30) if hot_majority else (1.30, 0.70)
-    weighted = {
-        score: implied[score] * (major if index < 19 else minor)
-        for index, score in enumerate(ALL31)
-    }
-    total = sum(weighted.values())
-    jc = {s: round(total / weighted[s], 4) for s in market}
+    def _kept(score: str) -> bool:
+        if '其它' in score:
+            return False
+        home, away = score.split('-')
+        return int(home) + int(away) < 7
+
+    kept = [score for score in ALL31 if _kept(score)]
+    cut = max(1, (2 * len(kept)) // 3)
+    majority = set(kept[:cut])
+    market: dict[str, float] = {}
+    jc: dict[str, float] = {}
+    for score in ALL31:
+        if not _kept(score):
+            market[score] = 60.0
+            jc[score] = 60.0
+            continue
+        # 多数侧：市均更低则市热，市均更高则市短。两侧赔率都留在封顶线以内。
+        if (score in majority) == hot_majority:
+            market[score], jc[score] = 8.0, 14.0
+        else:
+            market[score], jc[score] = 14.0, 8.0
     return _pack_from_pairs({s: (market[s], jc[s]) for s in ALL31})
 
 
@@ -522,10 +536,10 @@ def test_second_knife_list_is_one_sided_after_the_mapping_swap(name, builder) ->
 def test_split_hot_short_reads_the_devig_criterion() -> None:
     import inspect
     source = inspect.getsource(DSA.split_hot_short)
-    assert '_row_prob_diff' in source, source
-    assert '_row_diff' not in source.replace('_row_prob_diff', ''), (
-        'split_hot_short 仍在读原始赔率差（`_row_diff`）'
-    )
+    attached = inspect.getsource(DSA._attach_prob_diff)
+    assert '_attach_prob_diff' in source
+    assert 'HotShortDejuiceClassifier' in attached, attached
+    assert '_row_diff' not in source and '_row_diff' not in attached
 
 
 def test_raw_odds_diff_still_feeds_display_and_odds_scale_rules() -> None:

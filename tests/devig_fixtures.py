@@ -42,8 +42,8 @@ def build(
     short: list[str] | None = None,
     edge: list[str] | None = None,
     market: dict[str, float] | None = None,
-    hot_delta: float = 0.04,
-    short_delta: float = 0.04,
+    hot_delta: float = 0.10,
+    short_delta: float = 0.10,
     step: float = 0.001,
     lam: tuple[float, float] = DEFAULT_LAMBDAS,
 ) -> dict:

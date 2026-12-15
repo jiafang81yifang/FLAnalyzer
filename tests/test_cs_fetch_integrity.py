@@ -260,9 +260,11 @@ def test_all_priced_table_still_reports_a_real_same_price_conclusion() -> None:
                       'jc_odds_raw': r['jc_odds_raw']} for r in rows]}
     research = DSA.build_hot_short_research(pack)
     assert research['market_missing'] is False
-    assert len(research['edge_rows']) == 31
+    assert research['hot_rows'] == [] and research['short_rows'] == []
+    assert 0 < len(research['edge_rows']) < 31
     text = '\n'.join(DSA.format_hot_short_research_tg_lines(pack, home='甲', away='乙'))
-    assert '同价 31 项' in text, text
+    assert f"中性 {len(research['edge_rows'])} 项" in text, text
+    assert '同价' not in text, text
 
 
 # --------------------------------------------------------------------------- #
