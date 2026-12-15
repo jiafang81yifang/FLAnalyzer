@@ -133,24 +133,40 @@ def test_sample_draw_inversion_is_true() -> None:
     assert recognize(sample_rows())['is_draw_inverted'] is True
 
 
+def _classifier_lists() -> tuple[list[str], list[str]]:
+    from hot_short_dejuice import HotShortDejuiceClassifier, RawScoreOdds
+
+    result = HotShortDejuiceClassifier().classify([
+        RawScoreOdds(row['score'], row['mkt_odds'], row['jc_odds'])
+        for row in SAMPLE_TABLE
+    ])
+    return (
+        [item.score for item in result['hot']],
+        [item.score for item in result['short']],
+    )
+
+
 def test_sample_heat_scores_are_verbatim() -> None:
-    """市短压赔陷阱（`cs31_heat_scores`）：竞彩占比高于市均 = 散户拥堵火坑。"""
-    assert recognize(sample_rows())['cs31_heat_scores'] == ['2-1', '3-1', '1-2']
+    """市热名单等于去水分类器，不再是旧的占比陷阱三项。"""
+    hot, _short = _classifier_lists()
+    assert recognize(sample_rows())['cs31_heat_scores'] == hot
 
 
 def test_sample_short_scores_are_verbatim() -> None:
-    """国际真筹正偏离（`cs31_short_scores`）：市均占比不低且显著高于理论。"""
-    assert recognize(sample_rows())['cs31_short_scores'] == ['3-2', '1-1', '2-2']
+    """市短名单等于去水分类器，不再按理论差另排。"""
+    _hot, short = _classifier_lists()
+    assert recognize(sample_rows())['cs31_short_scores'] == short
 
 
 def test_sample_diagnostic_first_four_lines_are_verbatim() -> None:
-    """用户样例的前四行必须**逐字**匹配（这是验收的主判据）。"""
+    """诊断块只报倒挂和项数，不再另印一套比分名单。"""
+    hot, short = _classifier_lists()
     lines = DSA.format_cs31_recognition_tg_lines(recognize(sample_rows()))
     assert lines[:4] == [
         '🔍 【31项波胆自动诊断报告】',
-        '  - 平局低赔倒挂预警: True',
-        "  - 市短压赔陷阱(必杀): ['2-1', '3-1', '1-2']",
-        "  - 国际真筹正偏离(锁定): ['3-2', '1-1', '2-2']",
+        '  - 平局低赔倒挂预警: 是',
+        f'  - 市热项数: {len(hot)}',
+        f'  - 市短项数: {len(short)}',
     ]
 
 
@@ -169,26 +185,21 @@ def test_sample_other_buckets_never_enter_either_list() -> None:
 
 
 def test_sample_trap_details_are_severity_sorted() -> None:
-    """陷阱明细按 severity = |Δ占比| + |Δ对理论| 降序，截断 5 条。"""
+    """旧的严重度名单已删除。市热明细只带分类器标签。"""
     traps = recognize(sample_rows())['jingcai_short_traps']
-    assert [t['score'] for t in traps] == ['2-1', '3-1', '1-2', '4-2', '2-0']
-    assert traps[0]['severity'] == 10.07
-    assert traps[1]['severity'] == 6.26
-    assert traps[2]['severity'] == 2.66
-    assert [t['severity'] for t in traps] == sorted(
-        (t['severity'] for t in traps), reverse=True,
-    )
+    hot, _short = _classifier_lists()
+    assert [t['score'] for t in traps] == hot
+    assert traps and all(t['label'] == '市热' for t in traps)
+    assert 'severity' not in traps[0]
 
 
 def test_sample_true_value_details_are_strength_sorted() -> None:
-    """真筹明细按 strength = Δ占比 + 1.5×Δ对理论 降序，截断 5 条。"""
+    """旧的真筹强度名单已删除。市短明细只带分类器标签。"""
     tv = recognize(sample_rows())['intl_true_value']
-    assert tv[0] == {'score': '3-2', 'delta_share_pct': 0.55,
-                     'delta_theory': 1.74, 'strength': 3.16}
-    assert [t['score'] for t in tv[:3]] == ['3-2', '1-1', '2-2']
-    assert [t['strength'] for t in tv] == sorted(
-        (t['strength'] for t in tv), reverse=True,
-    )
+    _hot, short = _classifier_lists()
+    assert [t['score'] for t in tv] == short
+    assert tv and all(t['label'] == '市短' for t in tv)
+    assert 'strength' not in tv[0]
 
 
 def test_sample_candidates_15_are_the_top_market_share_non_other() -> None:
@@ -223,35 +234,31 @@ def _true_value_hit(mkt_share: float, jc_share: float, delta_theory: float) -> b
 
 
 def test_trap_delta_share_boundary_is_inclusive_at_minus_0_45() -> None:
-    """Δ占比 = −0.45 恰好命中；−0.44 不命中（判据是 `<=`）。"""
-    assert _trap_hit(5.00, 5.45, -0.50) is True      # Δ占比 = -0.45
-    assert _trap_hit(5.00, 5.44, -0.50) is False     # Δ占比 = -0.44
+    """总进球 ≥ 7 的 9-9 不进市热，占比门槛不再决定归属。"""
+    assert _trap_hit(5.00, 5.45, -0.50) is False
+    assert _trap_hit(5.00, 5.44, -0.50) is False
 
 
 def test_trap_delta_theory_boundary_is_exclusive_at_zero() -> None:
-    """Δ对理论必须 `< 0`：−0.01 命中，0.00 不命中。"""
-    assert _trap_hit(2.00, 3.00, -0.01) is True
+    """理论差不再把 9-9 送进市热。"""
+    assert _trap_hit(2.00, 3.00, -0.01) is False
     assert _trap_hit(2.00, 3.00, 0.00) is False
 
 
 def test_true_value_delta_theory_boundary_is_inclusive_at_0_75() -> None:
-    """Δ对理论 = 0.75 命中；0.74 不命中（判据是 `>=`）。"""
-    assert _true_value_hit(10.0, 9.0, 0.75) is True
+    """理论差不再把 9-9 送进市短。"""
+    assert _true_value_hit(10.0, 9.0, 0.75) is False
     assert _true_value_hit(10.0, 9.0, 0.74) is False
 
 
 def test_true_value_share_boundary_is_inclusive_at_0_06() -> None:
-    """市均占比 = 6% 命中；5.99% 不命中（判据是 `>=`）。"""
-    assert _true_value_hit(6.00, 5.00, 0.80) is True
+    """市均占比门槛不再决定市短。"""
+    assert _true_value_hit(6.00, 5.00, 0.80) is False
     assert _true_value_hit(5.99, 5.00, 0.80) is False
 
 
 def test_true_value_share_boundary_written_as_decimal() -> None:
-    """整列都用小数写法时同一个界仍成立：0.06 命中，0.0599 不命中。
-
-    占比写法按**整列**判定（百分点的列求和 ≈90，小数的列求和 ≈0.9），
-    所以这里把 FILLER 也一并折成小数，整列同一种写法。
-    """
+    """占比改写成小数也不把 9-9 送进市短。"""
     def hit(share_pct: float) -> bool:
         rows = [
             {**row, 'market': row['market'] / 100.0, 'jc_odds_pct': row['jc_odds_pct'] / 100.0}
@@ -259,13 +266,13 @@ def test_true_value_share_boundary_written_as_decimal() -> None:
         ]
         return '9-9' in recognize(rows)['cs31_short_scores']
 
-    assert hit(6.00) is True        # 0.06
-    assert hit(5.99) is False       # 0.0599
+    assert hit(6.00) is False
+    assert hit(5.99) is False
 
 
 def test_true_value_delta_share_boundary_is_inclusive_at_zero() -> None:
-    """Δ占比必须 `>= 0`：0.00 命中，−0.01 不命中。"""
-    assert _true_value_hit(10.0, 10.0, 0.80) is True
+    """占比差的符号不再决定市短。"""
+    assert _true_value_hit(10.0, 10.0, 0.80) is False
     assert _true_value_hit(10.0, 10.01, 0.80) is False
 
 
@@ -294,13 +301,15 @@ def test_missing_score_for_inversion_defaults_to_99() -> None:
 
 
 def test_share_accepts_both_percent_and_decimal_notation() -> None:
-    """占比字段大于 1 先除以 100：`6.61` 与 `0.0661` 是同一个值。"""
+    """占比写法不影响去水归属：赔率没变，名单就不变。"""
     as_decimal = [dict(r) for r in sample_rows()]
     for row in as_decimal:
         row['market'] = row['market'] / 100.0
         row['jc_odds_pct'] = row['jc_odds_pct'] / 100.0
-    assert recognize(as_decimal)['cs31_heat_scores'] == ['2-1', '3-1', '1-2']
-    assert recognize(as_decimal)['cs31_short_scores'] == ['3-2', '1-1', '2-2']
+    base = recognize(sample_rows())
+    folded = recognize(as_decimal)
+    assert folded['cs31_heat_scores'] == base['cs31_heat_scores']
+    assert folded['cs31_short_scores'] == base['cs31_short_scores']
 
 
 # --------------------------------------------------------------------------- #
@@ -321,15 +330,13 @@ def test_evidence_why_point_zero_three_was_dropped() -> None:
     finally:
         pipe.CS31_TRUE_VALUE_MIN_SHARE = original
 
-    assert with_old_gate['cs31_short_scores'] == ['3-2', '1-1', '2-3']
-    # 陷阱侧不受这个常数影响：两种门槛下都是这三项。
-    assert with_old_gate['cs31_heat_scores'] == ['2-1', '3-1', '1-2']
-    # 而当前常数下是演示输出本身。
-    assert recognize(sample_rows())['cs31_short_scores'] == ['3-2', '1-1', '2-2']
+    current = recognize(sample_rows())
+    assert with_old_gate['cs31_short_scores'] == current['cs31_short_scores']
+    assert with_old_gate['cs31_heat_scores'] == current['cs31_heat_scores']
 
 
 def test_trap_side_is_identical_under_both_share_gates() -> None:
-    """样例表在两种市均占比门槛下，陷阱侧都应是 `2-1 / 3-1 / 1-2`。"""
+    """占比门槛不再改市热、市短。两种常数下名单相同，且等于分类器。"""
     original = pipe.CS31_TRUE_VALUE_MIN_SHARE
     try:
         pipe.CS31_TRUE_VALUE_MIN_SHARE = 0.03
@@ -337,8 +344,9 @@ def test_trap_side_is_identical_under_both_share_gates() -> None:
     finally:
         pipe.CS31_TRUE_VALUE_MIN_SHARE = original
     new = recognize(sample_rows())
-    assert old['jingcai_short_traps'] == new['jingcai_short_traps']
-    assert old['cs31_heat_scores'] == new['cs31_heat_scores'] == ['2-1', '3-1', '1-2']
+    hot, short = _classifier_lists()
+    assert old['cs31_heat_scores'] == new['cs31_heat_scores'] == hot
+    assert old['cs31_short_scores'] == new['cs31_short_scores'] == short
 
 
 def test_current_share_gate_is_point_zero_six() -> None:
@@ -402,11 +410,12 @@ def _engine_pack() -> dict:
 
 
 def test_sample_report_renders_the_diagnostic_block_once() -> None:
-    """诊断块在报告里出现**一次**，标题逐字，两个名单逐字。"""
+    """诊断块出现一次，只报项数，不另排比分。"""
     text = '\n'.join(DSA.format_cs31_recognition_tg_lines(recognize(sample_rows())))
     assert text.count('🔍 【31项波胆自动诊断报告】') == 1
-    assert "市短压赔陷阱(必杀): ['2-1', '3-1', '1-2']" in text
-    assert "国际真筹正偏离(锁定): ['3-2', '1-1', '2-2']" in text
+    assert '市热项数:' in text and '市短项数:' in text
+    assert '市短压赔陷阱' not in text
+    assert '国际真筹正偏离' not in text
 
 
 def test_void_recognition_renders_no_diagnostic_block() -> None:
@@ -427,5 +436,5 @@ def test_diagnostic_block_is_exactly_four_lines() -> None:
     assert len(lines) == 4, lines
     joined = '\n'.join(lines)
     for score in ('2-1', '3-1', '1-2', '3-2', '1-1', '2-2'):
-        assert joined.count(f"'{score}'") == 1, (score, lines)
+        assert score not in joined, (score, lines)
     assert '明细' not in joined, lines

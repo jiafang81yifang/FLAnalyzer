@@ -547,7 +547,7 @@ def _directory() -> tuple[dict[str, list[str]], dict[str, list[str]]]:
 
 
 def _count_tier_lines(facts: dict[str, Any]) -> list[str]:
-    """目录清单逐字照抄 + 逐场「命中了几项、是哪几项」。"""
+    """静态目录只标层名和项数，不再把固定 12/10 项排成第二套市短或市热名单。"""
     short_dir, hot_dir = _directory()
     rows: list[list[str]] = []
     for matrix, directory, groups in (
@@ -557,19 +557,16 @@ def _count_tier_lines(facts: dict[str, Any]) -> list[str]:
         for direction in DIRECTIONS:
             catalog = [str(s) for s in directory.get(direction, [])]
             live = [str(s) for s in groups.get(direction, [])]
-            catalog_set = set(catalog)
             hit = [s for s in catalog if s in set(live)]
-            outside = [s for s in live if s not in catalog_set]
             rows.append([
                 matrix, direction, str(len(catalog)),
-                f'{len(hit)}／{len(catalog)}', _score_list(hit),
-                _score_list(outside), LAYER_TAGS[(matrix, direction)],
+                f'{len(hit)}／{len(catalog)}', LAYER_TAGS[(matrix, direction)],
             ])
-    lines = [SHORT_MATRIX_TEXT, HOT_MATRIX_TEXT]
+    lines = ['静态基线（31项目录）：类型并列保留，不另排市短名单或市热名单']
     lines.extend(_grid(
-        ['矩阵', '方向', '目录项数', '命中', '本场命中项', '本场目录外项', '层级'],
+        ['类型', '方向', '目录项数', '命中', '层级'],
         rows,
-        ['center', 'center', 'right', 'right', 'left', 'left', 'left'],
+        ['center', 'center', 'right', 'right', 'left'],
     ))
     return lines
 

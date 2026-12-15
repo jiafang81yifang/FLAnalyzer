@@ -127,7 +127,8 @@ def test_rebuild_builds_a_31_pack_with_real_market_odds() -> None:
     n_raw = sum(1 for r in rows if r.get('market_odds_raw') is not None)
     assert n_raw > 0, f'31 表 {len(rows)} 行里 market_odds_raw 全空，市热/市短无从谈起'
     diag = DSA.hot_short_diagnostic(pack)
-    assert diag['raw']['hot'] + diag['raw']['short'] > 0, diag['raw']
+    assert 'raw' not in diag
+    assert diag['prob']['hot'] + diag['prob']['short'] > 0, diag['prob']
 
 
 def test_new_records_persist_the_nested_signal_too() -> None:

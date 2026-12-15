@@ -153,26 +153,25 @@ def _five_matches() -> dict:
 
 def test_battle_review_summary_has_two_denominators() -> None:
     body = _review_body(_five_matches())
-    assert '【比分归因·市短/市热 双口径】' in body, body
-    assert '市短命中率: 2/2 = 100.00%（实际比分落在市短组）' in body, body
-    assert '市热命中率: 1/1 = 100.00%（实际比分落在市热组）' in body, body
-    assert '边界/缺赔: 1 场（不计入上面两个分母）' in body, body
-    assert '两者皆非: 1 场' in body, body
+    assert '【去水概率差口径 · 实际比分阵营统计】' in body, body
+    assert '落在市热: 2/4 (50.00%)' in body, body
+    assert '落在市短: 2/4 (50.00%)' in body, body
+    assert '落在中性: 0/4 (0.00%)' in body, body
+    assert '剔除/缺赛果 1 场，不计入阵营分母' in body, body
+    assert '市短命中率' not in body and '市热命中率' not in body
 
 
 def test_battle_review_lists_every_match_with_its_side() -> None:
     body = _review_body(_five_matches())
     assert 'S1｜实际 0-0 → 市短' in body, body
     assert 'H1｜实际 1-1 → 市热' in body, body
-    assert 'M1｜实际 3-3 → 缺赔' in body, body
-    assert 'N1｜实际 2-2 → 两者皆非' in body, body
-    # 每场都要给出两个候选各自的归属。复盘出口用 `预测一/预测二`：
-    # `scripts/scan_report_surfaces.py` 的 BANNED 含「首选/次选」，而
-    # `候选一…候选二` / `①…②` 两个扫描模式要求同向，不能拿来标跨方向的记录。
-    # 1-2 的本场归属是市热，0-0 是市短。同一个比分不再另写一套矛盾标签。
-    assert '预测一 1-2 属市热' in body, body
-    assert '口径矛盾' not in body and '分组标' not in body, body
-    assert '预测二 0-0 属市短' in body, body
+    assert 'M1｜实际 3-3 → 已剔除/未入池（缺赔）' in body, body
+    assert 'N1｜实际 2-2 → 市热' in body, body
+    start = body.index('【去水概率差口径 · 实际比分阵营统计】')
+    camp = body[start:body.find('——', start)]
+    assert '首选' not in camp and '次选' not in camp, camp
+    assert '口径矛盾' not in camp and '分组标' not in camp, camp
+    assert 'missing_odds' not in camp
 
 
 def test_battle_review_never_says_a_short_hit_was_missed_on_the_short_side() -> None:
@@ -211,6 +210,10 @@ def test_daily_learning_report_has_the_two_denominator_block() -> None:
          contextlib.redirect_stderr(io.StringIO()):
         fake_os.path.exists.return_value = True
         text = app.daily_result_learning_report()
-    assert '【比分归因·市短/市热 双口径】' in text, text
-    assert '市短命中率: 1/1 = 100.00%（实际比分落在市短组）' in text, text
-    assert '边界/缺赔: 1 场（不计入上面两个分母）' in text, text
+    assert '【去水概率差口径 · 实际比分阵营统计】' in text, text
+    assert '落在市短:' in text, text
+    assert '不计入阵营分母' in text, text
+    assert '综合命中率' in text
+    for line in text.splitlines():
+        if line.strip().startswith('落在市热') or '实际比分阵营统计' in line or line.strip().startswith('有效完赛'):
+            assert '命中率' not in line, line

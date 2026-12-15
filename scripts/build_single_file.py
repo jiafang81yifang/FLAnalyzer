@@ -26,6 +26,9 @@ MODULES = [
     # `import blade_ml_engine` 必然 ModuleNotFoundError（已实测，单文件版直接
     # 启动失败）。守卫：`tests/test_embedded_module_order.py`。
     'blade_ml_engine',
+    # 市热/市短唯一分类器。管道在函数里导入它，必须先于管道注册。
+    'hot_short_dejuice',
+    'daily_dejuice_review',
     'blade_deepseek_pipeline',
     'okooo_mobile_cs',
     'odds_index_math',

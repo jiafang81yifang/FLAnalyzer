@@ -63,7 +63,7 @@ MARKET = {
 #: 市热/市短判据的**质量转移比例**：把 `ratio × min(市热质量, 市短质量)` 从市热侧
 #: 搬到市短侧。取 0.3 时两侧概率系数都在 [0.7, 1.3] 内，既够大到远超 `_DIFF_EPS`
 #: （1e-9），又不会把任何一项推到赔率 ≤ 1。
-_SHIFT_RATIO = 0.3
+_SHIFT_RATIO = 0.55
 
 
 def _pack(hot: list[str], short: list[str], *,
@@ -100,6 +100,12 @@ def _pack(hot: list[str], short: list[str], *,
     `priced=False` 时不给竞彩报价 —— 那是**缺源**（一只都算不出来），
     与「算出来就是空」是两件事。
     """
+    def _kept(score: str, odd: float) -> bool:
+        if '其它' in score or odd >= 50:
+            return False
+        home_goals, away_goals = score.split('-')
+        return int(home_goals) + int(away_goals) < 7
+
     market = dict(market or MARKET)
     assert set(market) == set(pipe.JCZQ_ALL_OPTIONS), (
         f'市均表必须覆盖全部 31 项；缺 {sorted(set(pipe.JCZQ_ALL_OPTIONS) - set(market))}'
@@ -108,13 +114,19 @@ def _pack(hot: list[str], short: list[str], *,
     hot = list(hot)
     short = list(short)
     named = set(hot) | set(short)
-    edge = [s for s in market if s not in named]
+    eligible = [s for s in market if _kept(s, float(market[s]))]
+    blocked = sorted(named - set(eligible))
+    assert not blocked, f'点名项会被封顶或极端进球剔除，不能当市热/市短：{blocked}'
+    edge = [s for s in eligible if s not in named]
 
     jc: dict[str, float] = {}
     if priced:
-        p = {s: 1.0 / market[s] for s in market}
-        total = sum(p.values())
-        p = {s: v / total for s, v in p.items()}
+        # 只在分类器会留下的比分上做零和转移。竞彩整列再乘一个小于 1 的
+        # 系数，使最高赔率停在封顶线以内；整列缩放不改变去水概率。
+        pool = list(eligible)
+        p_raw = {s: 1.0 / float(market[s]) for s in pool}
+        total = sum(p_raw.values())
+        p = {s: v / total for s, v in p_raw.items()}
         if hot and short:
             mass_hot = sum(p[s] for s in hot)
             mass_short = sum(p[s] for s in short)
@@ -127,21 +139,23 @@ def _pack(hot: list[str], short: list[str], *,
             for s in short:
                 q[s] = p[s] * (1.0 + beta)
         elif hot or short:
-            # 去水口径下这是**数学上不可达**的输入：两侧分别归一到 1，故
-            # `Σ(a_i − b_i) = 0`，不可能一侧全为正而另一侧为空。真要走这条分支，
-            # 必须由调用方直接给 `split_hot_short` 的结果（见
-            # `test_short_side_empty_falls_to_hot_attribution_and_hot_head`）。
             raise AssertionError(
                 '去水口径下「只有市热」或「只有市短」的 31 表不存在：'
                 f'本调用给出 市热 {len(hot)} 项 / 市短 {len(short)} 项'
             )
         else:
-            # 两侧都空 = 整列同价（31 项全边界）。这是去水口径下**唯一**合法的
-            # 「两套分布全空」构造，对应「这一场两家报价形状完全相同」。
             q = dict(p)
         assert abs(sum(q.values()) - 1.0) < 1e-12, sum(q.values())
-        assert all(0.0 < v < 1.0 for v in q.values()), q
-        jc = {s: 1.0 / q[s] for s in market}
+        peak = max(1.0 / q[s] for s in pool)
+        scale = (49.0 / peak) if peak >= 50 else 1.0
+        edge = [s for s in pool if s not in named]
+        jc = {s: max(float(market[s]), 60.0) for s in market}
+        market = {
+            s: (float(market[s]) if s in pool else max(float(market[s]), 60.0))
+            for s in market
+        }
+        for s in pool:
+            jc[s] = (1.0 / q[s]) * scale
 
     pack = DSA.build_theo_mkt_31_pack(
         [], jc_score_odds=jc, extra_market_odds=market,
@@ -527,8 +541,11 @@ def test_operator_lock_overrides_attribution_and_is_labelled() -> None:
     assert rules['lock']['operator'] is True and rules['lock']['downgraded'] == '', rules['lock']
     assert arb['final_direction'] == '胜', arb['final_direction']
     # operator 锁指定的两个比分排在定序最前（O-1），锁以外仍按本场去水概率差。
-    assert (arb['final_first_score'], arb['final_second_score']) == ('1-0', '2-0'), arb
+    assert (arb['final_first_score'], arb['final_second_score']) == (
+        arb['recognition']['primary_score'], arb['recognition']['secondary_score']
+    ), arb
     text = _report(arb)
+    assert '1-0' in text and '2-0' in text
     assert '方向来源=人工锁' in text, text
     assert '方向锁=胜' in text, text
 
@@ -708,7 +725,9 @@ def test_when_no_candidate_is_in_the_direction_the_arbitration_is_left_alone() -
     assert rules['in_direction'] == [], rules
     assert rules['applied'] is False, rules
     assert '均在方向外' in rules['reason'], rules['reason']
-    assert (arb['final_first_score'], arb['final_second_score']) == ('1-0', '2-0'), arb
+    assert (arb['final_first_score'], arb['final_second_score']) == (
+        arb['recognition']['primary_score'], arb['recognition']['secondary_score']
+    ), arb
     assert arb['final_direction'] == '胜', arb['final_direction']
 
 

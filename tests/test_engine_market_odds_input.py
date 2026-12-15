@@ -283,14 +283,12 @@ def test_diagnostic_prob_yardstick_uses_the_devig_probability() -> None:
     """
     pack = devig_real_capture()
     diag = DeepSeekAnalyzer.hot_short_diagnostic(pack)
-    raw, prob = diag['raw'], diag['prob']
-    # 同一张表两把尺子给出不同的分布 —— 若两者相等，说明第二组没真按概率取数
-    assert (prob['hot'], prob['short']) != (raw['hot'], raw['short']), diag
-    assert prob['missing'] == 9, diag
-    assert prob['hot'] + prob['short'] + prob['edge'] == 22, diag
-    # 概率差是百分点量级（个位数），赔率差是赔率量级：两者相差至少 3 倍。
-    assert 0 < abs(prob['hot_median']) < 10, diag
-    assert abs(raw['hot_median']) > 3 * abs(prob['hot_median']), diag
+    prob = diag['prob']
+    assert 'raw' not in diag
+    parts = DeepSeekAnalyzer.split_hot_short(DeepSeekAnalyzer._raw_odds_rows(pack))
+    assert prob['missing'] == len(parts['missing']), diag
+    assert prob['hot'] == len(parts['hot'])
+    assert prob['short'] == len(parts['short'])
 
 
 # --------------------------------------------------------------------------- #

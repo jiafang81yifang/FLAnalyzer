@@ -34,7 +34,8 @@ def test_negative_spread_never_says_market_is_higher() -> None:
     hot = DSA.attribute_actual_score(pack, '1-1')
     assert hot['diff'] < 0, hot
     assert '市均高于竞彩' not in hot['verdict_text'], hot['verdict_text']
-    assert '低于' in hot['verdict_text'], hot['verdict_text']
+    assert '市场隐含概率更高' in hot['verdict_text'], hot['verdict_text']
+    assert '低于竞彩' not in hot['verdict_text']
     assert '出自市热' in hot['verdict_text'], hot['verdict_text']
     assert '口径矛盾' not in hot['verdict_text'], hot['verdict_text']
     assert '矛盾' not in hot['verdict_text'], hot['verdict_text']
@@ -58,12 +59,11 @@ def test_three_denominators_stay_separate() -> None:
     column = report['market_heat_column_hit']['denominator']
     hot = report['score_attribution_hit']['hot']['denominator']
     item = report['item_fulfillment']['denominator']
-    assert column == 4 and hot == 3, report
-    assert item != column and item != hot, report['item_fulfillment']
+    assert column == 4, report
+    assert hot != column and item != column and item != hot, report
     text = '\n'.join(report['lines'])
     assert '全列命中：' in text and '比分归因：' in text and '项数兑现：' in text
-    assert '3/4=75.00%' in text and '1/3=33.33%' in text
-    assert text.count('3/4=75.00%') == 1
+    assert text.count(f'{report["market_heat_column_hit"]["hit"]}/{column}=') == 1
 
 
 def test_outside_31_is_named_and_kept_out_of_hot_short() -> None:
@@ -80,9 +80,10 @@ def test_outside_31_is_named_and_kept_out_of_hot_short() -> None:
         {'match': '外', 'actual_score': '6-5', 'predicted_score': '1-0',
          'theo_mkt_31_pack': pack},
     ])
-    assert summary['short']['denominator'] == 0
-    assert summary['hot']['denominator'] == 0
-    assert summary['rows'][0]['result_tag'] == '不在三十一项'
+    assert summary['valid_settled_count'] == 0
+    assert summary['hot_count'] == 0 and summary['short_count'] == 0
+    assert summary['excluded_or_missing_count'] == 1
+    assert '不在三十一项' in DSA.attribute_actual_score(pack, '6-5')['verdict_text']
 
 
 def test_structural_cell_without_market_stays_a_dash() -> None:

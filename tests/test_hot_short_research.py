@@ -264,11 +264,12 @@ def test_learning_groups_skip_rows_without_a_pack() -> None:
 
 
 def test_learning_report_renders_the_group_section() -> None:
-    """复报告正文必须有「市短 / 市热 分组兑现率」这一节与四个分组行。"""
+    """每日复盘正文用去水阵营统计，不再印分组兑现率。"""
+    review = (ROOT / 'daily_dejuice_review.py').read_text(encoding='utf-8')
+    assert '【去水概率差口径 · 实际比分阵营统计】' in review
     source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
-    assert '【市短 / 市热 分组兑现率】' in source
-    for name in ('市短', '市热', '热而非短', '短而非热', '市短头向', '市热头向'):
-        assert f"'{name}'" in source or f'"{name}"' in source, name
+    body = source.split('# <<< FLANALYZER_EMBEDDED_RUNTIME_MODULES <<<', 1)[-1]
+    assert '【市短 / 市热 分组兑现率】' not in body
 
 
 def test_research_section_reaches_the_assembled_report() -> None:

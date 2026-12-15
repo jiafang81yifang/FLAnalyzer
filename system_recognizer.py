@@ -15,6 +15,7 @@ class ScoreEntry:
     jc_odds: Optional[float]
     in_short: bool = False
     in_hot: bool = False
+    level: bool = False
 
     @property
     def spread(self) -> Optional[float]:
@@ -172,6 +173,8 @@ class SystemRecognizer:
                 pool = "市热"
             elif entry.in_short and not entry.in_hot:
                 pool = "市短"
+            elif entry.level and not entry.in_hot and not entry.in_short:
+                pool = "中性"
             else:
                 pool = ""
             rows.append({

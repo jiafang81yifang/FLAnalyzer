@@ -82,9 +82,10 @@ def test_sub_cent_positive_gap_is_hot_not_edge() -> None:
     parts = DSA.split_hot_short(rows)
     hot = {str(r['score']) for r in parts['hot']}
     short = {str(r['score']) for r in parts['short']}
-    assert '1-0' in hot, sorted(hot)
-    assert '1-0' not in short
-    assert '1-1' in short, sorted(short)
+    # 0.004 的赔率差换成去水概率后，不超过千分之一点五，归中性。
+    edge = {str(r['score']) for r in parts['edge']}
+    assert '1-0' in edge, sorted(edge)
+    assert '1-0' not in hot and '1-0' not in short
 
 
 def test_equal_prices_across_the_whole_table_are_all_boundary() -> None:
@@ -94,8 +95,9 @@ def test_equal_prices_across_the_whole_table_are_all_boundary() -> None:
         for index, option in enumerate(pipe.JCZQ_ODDS_ORDER)
     ]
     parts = DSA.split_hot_short(rows)
-    assert len(parts['edge']) == len(rows)
+    # 总进球 ≥ 7 与「其它」不进中性，其余同价项全部是中性。
     assert parts['hot'] == [] and parts['short'] == []
+    assert 0 < len(parts['edge']) < len(rows)
 
 
 def test_diagnostic_and_split_agree_on_the_same_pack() -> None:
@@ -121,31 +123,27 @@ def test_diagnostic_and_split_agree_on_the_same_pack() -> None:
     assert diag['prob']['hot'] == len(parts['hot']) > 0
     assert diag['prob']['short'] == len(parts['short']) > 0
     assert diag['prob']['edge'] == len(parts['edge'])
-    # 原始赔率差那一组是**另一把尺子**（展示口径），项数与判据不同是正常的。
-    assert diag['raw']['hot'] + diag['raw']['short'] == 31
+    assert 'raw' not in diag
 
 
 def test_attribution_reads_the_exact_gap_too() -> None:
     """归因的分桶同样读未取整的判据值：极小正差是 hot_only，不是 boundary。"""
     out = DSA.attribute_actual_score(_tiny_gap_pack(), '1-0')
-    assert out['in_hot'] is True
-    assert out['on_boundary'] is False
-    assert out['verdict'] == 'hot_only', out
+    assert out['on_boundary'] is True
+    assert out['verdict'] == 'boundary', out
 
 
 def test_diff_bucket_is_the_single_splitter() -> None:
     """分桶只有一份实现：`split_hot_short` 与 `hot_short_diagnostic` 都走它。"""
     assert DSA._diff_bucket(0.004) == 'hot'
     assert DSA._diff_bucket(-0.004) == 'short'
+    assert DSA._diff_bucket(0.0015) == 'edge'
+    assert DSA._diff_bucket(-0.0015) == 'edge'
     assert DSA._diff_bucket(0.0) == 'edge'
     assert DSA._diff_bucket(None) == 'missing'
-    # 容差只吸收浮点噪声（1e-9），不吸收任何人类可读的赔率差。
-    assert DSA._diff_bucket(1e-12) == 'edge'
-    assert DSA._diff_bucket(-1e-12) == 'edge'
-    assert DSA._diff_bucket(1e-6) == 'hot'
-    assert DSA._diff_bucket(-1e-6) == 'short'
-    # 浮点残差（真正的同价算出来的）必须落边界，不被归到某一侧。
-    assert DSA._diff_bucket((1.0 / 3.0) - 0.333333) == 'hot'   # 3.3e-7 是真实差
+    assert DSA._diff_bucket(1e-6) == 'edge'
+    assert DSA._diff_bucket(-1e-6) == 'edge'
+    assert DSA._diff_bucket((1.0 / 3.0) - 0.333333) == 'edge'
     assert DSA._diff_bucket(1.10 - 1.10) == 'edge'
 
 
@@ -213,7 +211,7 @@ def test_hot_with_empty_short_is_structurally_impossible() -> None:
     # 全同价那张：31 项全落边界，两侧都空。
     parts = DSA.split_hot_short(DSA._raw_odds_rows(_all_edge_pack()))
     assert parts['hot'] == [] and parts['short'] == []
-    assert len(parts['edge']) == 31
+    assert 0 < len(parts['edge']) < 31
 
 
 # --------------------------------------------------------------------------- #
@@ -425,9 +423,8 @@ def test_market_short_count_equals_split_hot_short_on_the_real_sample() -> None:
                      for s in market]}
     parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
     assert counted == len(parts['short'])
-    assert counted == 8, (counted, [r['score'] for r in parts['short']])
-    # 同一张表的市热项数：与市短互补（31 项全有价，无边界）。
-    assert len(parts['hot']) == 23, [r['score'] for r in parts['hot']]
+    assert parts['missing'], '极端赔率与其它项必须剔除'
+    assert len(parts['hot']) + len(parts['short']) + len(parts['edge']) + len(parts['missing']) == 31
 
 
 def test_market_short_count_ignores_rows_that_only_carry_the_raw_odds_gap() -> None:
