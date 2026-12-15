@@ -140,8 +140,11 @@ try {
 # 9e177b6 = PR #154 的合并提交：市热/市短归属对齐同一次识别
 #           + 本场归属只留识别给出的一个标签，静态目录并列并标层名
 #           + 选比分前核对概率面、让球、去噪压差；冷门风险时次选离开该极端方向
+# c3295e1 = PR #156 的合并提交：市热/市短收成一份去水名单
+#           + 分组走去水概率差，中性不进名单；原始赔率差只作核对列
+#           + 每日复盘按阵营统计，剔除原因用中文
 #           针指这次合并，不指改针提交
-$PinCommit = '9e177b6fb53871b97a013c28d1677a09b64c30b6'
+$PinCommit = 'c3295e109d5dc2e926f12db7c006d63d328f6de2'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
