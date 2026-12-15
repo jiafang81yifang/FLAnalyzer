@@ -143,8 +143,10 @@ try {
 # c3295e1 = PR #156 的合并提交：市热/市短收成一份去水名单
 #           + 分组走去水概率差，中性不进名单；原始赔率差只作核对列
 #           + 每日复盘按阵营统计，剔除原因用中文
+# d0db6bc = PR #158 的合并提交：补回研判里的顺水推舟
+#           + 全量断言改成跟去水分类对，不把中性和剔除写回名单
 #           针指这次合并，不指改针提交
-$PinCommit = 'c3295e109d5dc2e926f12db7c006d63d328f6de2'
+$PinCommit = 'd0db6bcba2db5707d40db0f1ee7dda46cb95b82f'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
