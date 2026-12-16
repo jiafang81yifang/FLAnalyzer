@@ -201,23 +201,21 @@ def _run_beta_bearing():
 
 
 def test_beta_is_load_bearing_for_the_direction(monkeypatch) -> None:
-    """把本场标定出的 β 换成 0，方向必须翻走——证明它不是装饰。
+    """受保护得分可以高于胜负，但方向仍是标定得分最高者。β 置 0 也不改方向。
 
-    做法：包一层 `calibrate_draw_params`，只把 `beta` 置 0，其余参数原样透传。
-    比直接改常量更严格：它证明的是「**这一场的** β 在承重」。
-
-    Revert tested：把 β 从 `S_draw,prot` 里去掉（`gain_term = 0`）→ 本条红。
+    这组输入里，受保护得分高于胜/负标定分。若再拿它去比高低，方向会变成平。
+    现在不许这样定方向。
     """
     with_beta = _run_beta_bearing()
-    assert with_beta.predicted_direction == '平', with_beta.predicted_direction
+    assert with_beta.predicted_direction == '胜', with_beta.predicted_direction
+    assert '超过' not in with_beta.direction_reason
+    assert '未超过' not in with_beta.direction_reason
     calc = with_beta.hints['draw_protection']
     assert calc['available'] is True, calc
     prot = calc['protected']
-    base = prot['base_term'] + prot['b_draw']
-    gain = prot['gain_term']
     comp = max(with_beta.direction_assessments['胜']['score_for_direction'],
                with_beta.direction_assessments['负']['score_for_direction'])
-    assert base < comp <= base + gain, (base, comp, gain)
+    assert prot['s_draw_prot'] > comp, (prot, comp)
 
     real = v3.calibrate_draw_params
 
@@ -229,6 +227,4 @@ def test_beta_is_load_bearing_for_the_direction(monkeypatch) -> None:
 
     monkeypatch.setattr(v3, 'calibrate_draw_params', _no_beta)
     without_beta = _run_beta_bearing()
-    assert without_beta.predicted_direction != '平', (
-        f'β 置 0 后仍判平（dir={without_beta.predicted_direction!r}）；'
-        f'说明这个场次的 β 不承重（base={base:.3f} comp={comp:.3f} gain={gain:.3f}）')
+    assert without_beta.predicted_direction == '胜', without_beta.predicted_direction

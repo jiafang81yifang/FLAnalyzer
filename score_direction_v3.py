@@ -978,13 +978,9 @@ def identify_direction_and_matrix(
       即 `S_draw,raw = 同向和 + (1.2 或 0.4)`。被规范取代的是「用这对常量
       **直接定方向**」的布尔兜底，不是常量本身（规范 A 节把 `S_draw,raw`
       定义为「v3 产出的平局基础得分（未加保护前）」，原文含此项）；
-    * 平局保护/分流所需变量缺失时，**只把平局这一臂标为不可评估**
-      （`s_draw_prot = -inf` 不参与三向比较）+ `degraded=True` + `missing` 点名，
-      方向仍由胜/负两臂定出。**这不是规范 A 表「→ 未定」的字面实现**，
-      偏离理由见 `identify_direction_and_matrix` 里那段注释：
-      按字面「缺任一项就整场未定」会让 3 条既有测试红
-      （`even_counts` / `both_distributions_empty` / `case_002`），
-      而那 3 条要的正是「缺 λ 也要能定方向」。
+    * 平局受保护得分仍写入 `hints['draw_protection']`，只供数量回显。
+      方向只在胜、负两个标定得分里取唯一最高者，不因平向得分改方向。
+      分流计算保留在读数里；方向不是平时，不拿它落比分。
     """
     metrics_map, missing = _check_metrics(dir_metrics)
     if missing:
@@ -1096,8 +1092,8 @@ def identify_direction_and_matrix(
     # ------------------------------------------------------------------ #
     # 平局专项保护（五个参数全部本场标定，取代所有固定常数）
     #
-    # 顺序严格按规范 D 节：数量与偏离 → 规则一 → 规则二 → 定方向 →
-    # **平局保护** → 定平后分流。零信息已在上面短路，不进入这里。
+    # 保护量仍先算好，只放进 hints。定方向不读它。
+    # 方向已是平之后，分流才决定比分池。零信息已在上面短路。
     # ------------------------------------------------------------------ #
     pool_mean_goals = _pool_mean_goals(short_matrix, hot_matrix)
     draw_calc = _compute_draw_protection(
@@ -1110,29 +1106,22 @@ def identify_direction_and_matrix(
         model=model,
         pool_mean_goals=pool_mean_goals,
     )
-    # 平局保护只决定「平」这一臂能不能参与三向比较，**不是**整场的准入闸门：
-    # λ 只影响定平后的分流，不该否决由胜负两臂已经定出的方向。
-    draw_arm_available = bool(draw_calc.get('available'))
-    draw_arm_missing = list(draw_calc.get('missing') or [])
-
+    # 受保护得分只留在 hints 里回显。平向标定分也不拿来改方向：
+    # 这条比较以前只会在受保护得分压过胜负时把方向改成平。
     s_win = assessments["胜"].score_for_direction
     s_loss = assessments["负"].score_for_direction
-    s_draw_prot = (float(draw_calc['protected']['s_draw_prot'])
-                   if draw_arm_available else None)
-    competing = (max(s_win, s_loss)
-                 if (s_win is not None and s_loss is not None) else None)
 
-    chosen = choose_direction({"胜": s_win, "平": s_draw_prot, "负": s_loss})
+    chosen = choose_direction({"胜": s_win, "负": s_loss})
     chosen_dir = chosen['direction']
 
     if chosen_dir is None:
         # 并列或全不可判：显式报出并列者，**不按 DIRECTIONS 次序取第一个**。
         if chosen['tied']:
-            reason = (f"三向得分并列（{'、'.join(chosen['tied'])} 同为 {chosen['top']}）："
+            reason = (f"得分并列（{'、'.join(chosen['tied'])} 同为 {chosen['top']}）："
                       "并列即不唯一，不按方向书写次序取第一个，判【未定】")
-            miss_out = [f"三向得分并列：{'、'.join(chosen['tied'])}"]
+            miss_out = [f"得分并列：{'、'.join(chosen['tied'])}"]
         else:
-            reason = ('三向得分全部不可判（' + '、'.join(chosen['missing']) + '），判【未定】')
+            reason = ('胜负得分全部不可判（' + '、'.join(chosen['missing']) + '），判【未定】')
             miss_out = list(chosen['missing'])
         return IdentificationResult(
             predicted_direction=DIRECTION_UNDECIDED,
@@ -1148,30 +1137,12 @@ def identify_direction_and_matrix(
             calibration={"model": model},
         )
 
-    if chosen_dir == "平":
-        dir_reason = (
-            f"平局受保护得分 {s_draw_prot:.4f}"
-            f"（raw {draw_calc['protected']['s_draw_raw']:.4f}"
-            f"×C_draw {draw_calc['scarcity']['c_draw']:.4f}"
-            f" + β {draw_calc['params']['beta']}×W_balance"
-            f" {draw_calc['protected']['gain_term']:.4f}"
-            f" + B_draw {draw_calc['protected']['b_draw']:.4f}）"
-            f"超过竞争方向 {competing:.4f}（胜 {s_win:.4f} / 负 {s_loss:.4f}），判【平】"
-        )
-    else:
-        best = assessments[chosen_dir]
-        if draw_arm_available:
-            draw_note = f"（平局受保护得分 {s_draw_prot:.4f} 未超过 {competing:.4f}）"
-        else:
-            draw_note = (
-                f"（平局这一臂不可评估：{'、'.join(draw_arm_missing) or '缺项'}；"
-                "按规范 D 节不参与比较，方向由胜/负两臂定出）"
-            )
-        dir_reason = (
-            f"本场标定得分最高者为【{chosen_dir}】"
-            f"（同向和 {best.combined_count}、短/热 {best.short_count}/{best.hot_count}、"
-            f"均差 {best.signed_diff:+.2f}、偏离度 {best.deviation:.2f}）" + draw_note
-        )
+    best = assessments[chosen_dir]
+    dir_reason = (
+        f"本场标定得分最高者为【{chosen_dir}】"
+        f"（同向和 {best.combined_count}、短/热 {best.short_count}/{best.hot_count}、"
+        f"均差 {best.signed_diff:+.2f}、偏离度 {best.deviation:.2f}）"
+    )
 
     # ---- 判侧门槛同样由本场分布标定（旧 0.5 / 2 两个刻度已删）--------------
     side_thresholds = calibrate_side_thresholds(comparison, metrics_map)
@@ -1207,14 +1178,10 @@ def identify_direction_and_matrix(
             calibration=calib,
         )
 
-    # 方向由胜/负两臂定出，但平局这一臂没能参与比较 → 如实标 degraded。
-    # 不把方向改成「未定」：胜负证据是齐的，废掉它等于用缺失的平局项否决
-    # 已有的本场数据。`missing` 点名缺的是什么。
+    # 侧别标不出才降级。受保护得分缺不缺，不再拿来改方向或标降级。
     side_undecided = likely_matrix == "未定" and chosen_dir != "平"
-    degraded = (not draw_arm_available) or side_undecided
+    degraded = side_undecided
     missing_out: list[str] = []
-    if not draw_arm_available:
-        missing_out.extend(draw_arm_missing)
     if side_undecided:
         detail = '、'.join(str(x) for x in (side_thresholds.get('missing') or []))
         missing_out.append(f"{chosen_dir}向侧别不可判（{detail or '两轴门槛均标不出'}）")

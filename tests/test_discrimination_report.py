@@ -511,9 +511,9 @@ def test_rule_two_agreement_is_measured_on_the_real_sweep(v3_real: Any) -> None:
         f'｜v3 方向分布 {direction_counts}'
     )
 
-    # 1) 三个方向都要在样本里出现过——否则「方向分布」这个读数是假绿。
-    assert all(v > 0 for v in direction_counts.values()), (
-        f'v3 方向分布退化：{direction_counts}；本测试需要三个方向都出现')
+    # 1) 胜、负都要出现。平不再由受保护得分比较写进方向，所以这一批里平为 0。
+    assert direction_counts['平'] == 0, direction_counts
+    assert direction_counts['胜'] > 0 and direction_counts['负'] > 0, direction_counts
     # 2) 结论不变量：规则二单独用**弱于**「一律判负」。
     #    这条不依赖任何绝对数字，分母与基准都来自同一批现算数据。
     assert agree_rate < baseline, (
@@ -884,37 +884,38 @@ def test_landed_score_uses_multiple_keys_not_only_lowest_odds(v3_real: Any) -> N
 # 8. 平局不缩点
 # --------------------------------------------------------------------------- #
 def test_draw_pool_is_a_pair_not_a_single_score(v3_real: Any) -> None:
-    """`draw_sub_pool` 是二元组（低平或高平），不许缩成 0-0/1-1 单点。
-
-    直接跑**真模块**：平局分组由 v3 的 `_judge_matrix_from_direction` 给出，
-    渲染层原样转述，不缩点。
-    """
-    seen: set[tuple[str, ...]] = set()
+    """这些夹具不再因比较给出平局比分池。分流函数在方向已是平时仍给整组二元组。"""
     for profile in ('mixed', 'hot_many', 'short_many', 'draw_heavy'):
         pack = _pack(profile)
         for lam in ((0.4, 0.4), (1.45, 1.1), (3.0, 3.0)):
             res = _call_v3(v3_real, pack, lam)
-            pool = res.draw_sub_pool or []
-            if not pool:
-                continue  # 方向不是平、或平局臂不可评估 → 没有分组，不是缺陷
-            assert len(pool) == 2, pool
-            assert set(pool) in ({'0-0', '1-1'}, {'2-2', '3-3'})
-            seen.add(tuple(sorted(pool)))
-    assert seen, '所有夹具都没给出平局分组，这条断言没有覆盖到任何分支'
+            assert res.predicted_direction != '平', res.direction_reason
+            assert not res.draw_sub_pool, res.draw_sub_pool
+    for attack, gap, expect in (
+        (-2.0, -2.0, ['0-0', '1-1']),
+        (2.0, 2.0, ['2-2', '3-3']),
+    ):
+        split = v3_real.derive_draw_split(attack, gap, gamma1=1.0, gamma2=1.0)
+        _matrix, _reason, pool = v3_real._judge_matrix_from_direction(
+            direction='平',
+            short_cnt=2,
+            hot_cnt=2,
+            signed_diff=-1.0,
+            deviation=1.0,
+            avg_deviation=1.0,
+            draw_split=split,
+            split_params={'gamma1': 1.0, 'gamma2': 1.0},
+        )
+        assert pool == expect, pool
+        assert len(pool) == 2
 
 
 def test_draw_pool_never_defaults_to_a_single_low_score(v3_real: Any) -> None:
-    """平局分组不许被默认锁死在 0-0/1-1：高进攻场次必须能给 2-2/3-3。"""
-    lows = highs = 0
+    """识别结果不再附平局比分池。分流读数本身仍能分开低平与高平。"""
     for lam in ((0.4, 0.4), (1.0, 0.8), (2.6, 2.2), (3.2, 2.8)):
         for profile in ('mixed', 'short_many'):
             res = _call_v3(v3_real, _pack(profile), lam)
-            pool = set(res.draw_sub_pool or [])
-            if pool == {'0-0', '1-1'}:
-                lows += 1
-            elif pool == {'2-2', '3-3'}:
-                highs += 1
-    assert lows + highs > 0, '一次平局分组都没拿到，断言空转'
+            assert not res.draw_sub_pool, res.draw_sub_pool
     low_split = v3_real.derive_draw_split(-2.0, -2.0, gamma1=1.0, gamma2=1.0)
     high_split = v3_real.derive_draw_split(2.0, 2.0, gamma1=1.0, gamma2=1.0)
     assert '低平' in low_split['prefer'] and '高平' in high_split['prefer']
@@ -1203,19 +1204,15 @@ def test_missing_quantity_renders_undetermined_and_is_named(v3_real: Any) -> Non
     assert text.count('未定') >= 2
 
 
-def test_missing_competition_scores_make_the_overtake_undetermined(v3_real: Any) -> None:
-    """竞争方向得分缺失 → 反超判定写未定，不假装比过。"""
-    res = _without_keys(_real_res(v3_real), 'S_win', 'S_loss')
-    text = _protection_block(_pack(), res)
-    assert '反超判定：未定' in text
-
-
-def test_overtake_verdict_states_the_numeric_relation() -> None:
-    """反超判定只陈述数值关系，不改方向。"""
-    verdict = SDR._overtake_verdict('平', 8.4461, 8.1012, 7.6890)
-    assert '高于' in verdict and '胜=8.10' in verdict and '本场方向=平' in verdict
-    verdict_low = SDR._overtake_verdict('胜', 1.0, 8.1012, 7.6890)
-    assert '低于' in verdict_low
+def test_the_breakdown_does_not_state_an_overtake(v3_real: Any) -> None:
+    """逐场拆解不再写受保护得分与竞争方向的比较结论。"""
+    text = _protection_block(_pack(), _real_res(v3_real))
+    assert '反超判定' not in text
+    assert '超过竞争方向' not in text
+    assert '未超过' not in text
+    full = _text(_lines(_pack()))
+    assert '反超判定' not in full
+    assert '由平局保护项定' not in full
 
 
 def test_split_conclusion_reads_v3_verdict_not_a_local_threshold(v3_real: Any) -> None:
@@ -1523,48 +1520,36 @@ def test_single_file_probe_has_teeth_when_a_module_is_dropped(tmp_path: Any) -> 
 
 
 # --------------------------------------------------------------------------- #
-# 14. split_available：保护可用但分流不可用 → 方向仍为平，比分池给不出
+# 14. 分流缺项不改方向，也不再据此写平局结论
 # --------------------------------------------------------------------------- #
 def test_split_unavailable_keeps_direction_and_names_the_gap(v3_real: Any) -> None:
-    """λ 缺失 → 保护项可算、分流项不可用：方向仍是「平」，比分池给不出。
-
-    v3 `120c85a` 的核心语义：方向由「同向数量之和 + 均差/偏离度 + 平局保护项」
-    决定，`G_attack` 只影响**定平之后**选高平还是低平。所以缺 λ 不许把方向退回
-    「未定」，只许把比分池标成给不出。
-    """
+    """λ 缺失时分流不可用，方向仍是胜/负里的标定结果，不改成平。"""
     res = _call_v3(v3_real, _pack('short_many'), (None, None))
     block = res.hints['draw_protection']
     assert block['available'] is True, '保护项应当可算'
     assert block['split_available'] is False, '分流项应当不可用'
-    assert res.predicted_direction == '平', res.direction_reason
+    assert res.predicted_direction == '胜', res.direction_reason
     assert res.draw_sub_pool is None
-    assert res.likely_matrix == '未定'
-    assert res.degraded is True
-    assert any('G_attack' in str(m) for m in (res.missing or [])), res.missing
+    assert res.likely_matrix == '市热'
+    assert res.degraded is False
+    assert not any('G_attack' in str(m) for m in (res.missing or [])), res.missing
 
     text = _text(_lines(_pack('short_many'), lam=(None, None)))
-    # 结论格：写「方向已定（平）、比分池给不出」，**不是**「未定」
-    assert '方向已定（平）、比分池给不出' in text, text
-    assert '方向与分流' in text, text
-    assert '未定（本场方向未定）' not in text, (
-        '方向其实定了（平），不许写成整场未定'
-    )
-    # 缺件与判读提示都在
-    assert '缺件：' in text and 'G_attack' in text
-    assert '不依赖 λ' in text
-    # 最终归属那一行也要如实
-    assert '方向已定（平），比分池给不出' in text
-    # 方向判定那格仍是「平」
-    assert re.search(r'\|\s*方向判定\s*\|\s*平\s*\|', text), text
+    assert '方向已定（平）' not in text
+    assert '反超判定' not in text
+    assert '由平局保护项定' not in text
+    assert '未定（本场方向未定）' not in text
+    assert re.search(r'\|\s*方向判定\s*\|\s*胜\s*\|', text), text
+    assert '不用于落比分' in text
 
 
 def test_split_available_true_still_gives_a_pool(v3_real: Any) -> None:
-    """对照：λ 有值 → `split_available=True`，方向平且给出二元比分池。"""
+    """λ 有值时分流读数可算，但方向仍是胜，不给出平局二元比分池。"""
     res = _call_v3(v3_real, _pack('mixed'), (1.45, 1.10))
     block = res.hints['draw_protection']
     assert block['split_available'] is True
-    if res.predicted_direction == '平':
-        assert res.draw_sub_pool in (['0-0', '1-1'], ['2-2', '3-3']), res.draw_sub_pool
+    assert res.predicted_direction == '胜', res.direction_reason
+    assert res.draw_sub_pool is None
 
 
 def test_delta_m_draw_is_read_from_v3_when_split_is_down(v3_real: Any) -> None:

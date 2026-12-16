@@ -217,25 +217,25 @@ def _direction_from_head(head: Any, signals: Any) -> dict[str, Any]:
 def head_direction_from_attribution(attribution: Any) -> dict[str, Any]:
     """从 `count_attribution` 的产物取归因头向（第 2 层的计数，不改类型）。
 
-    归因侧 = 市短或市热；头向 = 该侧三个方向里只数最多的那一个（并列按
-    胜>平>负，与 `leading_direction` 同一口径）。`均衡` / `缺源` 一律返回空头向
-    ——那两种情形的定义就是「只数不指定方向」。
+    归因侧 = 市短或市热；头向 = 该侧三个方向里只数**唯一**最多的那一个。
+    `均衡` / `缺源` 一律返回空头向——那两种情形的定义就是「只数不指定方向」。
+
+    并列最高时不按书写次序取「胜」。`head` 留空，`tied` 列出并列者。
+    调用方拿不到唯一头向时走 WL-2，不猜一个方向。
     """
     attr = attribution if isinstance(attribution, dict) else {}
     side = str(attr.get('side') or '')
     per = attr.get('per_direction') if isinstance(attr.get('per_direction'), dict) else {}
     if side not in ('市短', '市热'):
         return {'head': '', 'side': side, 'counts': {'胜': 0, '平': 0, '负': 0},
-                'gap': None, 'available': False,
+                'gap': None, 'available': False, 'tied': [],
                 'reason': f'归因侧={side or "未形成"}，只数不指定方向'}
     key = 'short' if side == '市短' else 'hot'
     counts = {d: int((per.get(d) or {}).get(key, 0) or 0) for d in ('胜', '平', '负')}
     best = max(counts.values())
-    head = ''
-    for direction in ('胜', '平', '负'):
-        if counts[direction] == best:
-            head = direction
-            break
+    top_dirs = [d for d in ('胜', '平', '负') if counts[d] == best] if best > 0 else []
+    tied = top_dirs if len(top_dirs) > 1 else []
+    head = top_dirs[0] if len(top_dirs) == 1 else ''
     # 判据口径：归因侧只数差（本项目定义；原文未定义量纲）。
     gap_counts = abs(counts['胜'] - counts['负'])
     # 独立读数：diff 口径（逐方向 short − hot），只供复盘对照。
@@ -245,15 +245,25 @@ def head_direction_from_attribution(attribution: Any) -> dict[str, Any]:
             gap_diff = abs(int(per['胜'].get('diff', 0)) - int(per['负'].get('diff', 0)))
         except (TypeError, ValueError):
             gap_diff = None
+    if head:
+        reason = f'{side}侧只数 胜{counts["胜"]}／平{counts["平"]}／负{counts["负"]}'
+    elif tied:
+        reason = (
+            f'{side}侧只数 胜{counts["胜"]}／平{counts["平"]}／负{counts["负"]}：'
+            f'{"、".join(tied)} 并列最高，不指定唯一头向'
+        )
+    else:
+        reason = f'{side}侧三向只数全为 0，不指定方向'
     return {
-        'head': head if best > 0 else '',
+        'head': head,
         'side': side,
         'counts': counts,
+        'tied': tied,
         'gap': gap_counts,
         # `gap_diff` 是 diff 口径的独立读数，**不参与判定**。
         'gap_diff': gap_diff,
         'available': True,
-        'reason': f'{side}侧只数 胜{counts["胜"]}／平{counts["平"]}／负{counts["负"]}',
+        'reason': reason,
     }
 
 
@@ -680,6 +690,14 @@ def decide_attribution(
         head = str(head_direction or '').strip()
         signals = head_direction_from_attribution(
             ctx.get('attribution')) if isinstance(ctx.get('attribution'), dict) else {}
+        if signals.get('tied'):
+            rules.append({
+                'rule': 'ATTR-TIE',
+                'reason': (f'归因头向并列（{"、".join(signals["tied"])}）：'
+                           f'{signals.get("reason") or ""}；不按书写次序取第一个，'
+                           '改用 WL-2（无唯一头向时显式降级）'),
+            })
+            head = ''
         decided = _direction_from_head(head, signals)
         if decided['direction']:
             rules.append({'rule': decided['rule'], 'reason': decided['reason']})
@@ -701,7 +719,9 @@ def decide_attribution(
             direction_rule = 'WL-2'
             direction_reason = inferred['reason']
 
-    head_used = str(head_direction or '').strip()
+    head_used = '' if (isinstance(ctx.get('attribution'), dict)
+                       and head_direction_from_attribution(ctx.get('attribution')).get('tied')) \
+        else str(head_direction or '').strip()
     if head_used not in ('胜', '平', '负'):
         head_used = ''
 

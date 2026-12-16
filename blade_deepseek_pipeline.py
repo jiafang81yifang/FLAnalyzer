@@ -7489,6 +7489,9 @@ class DeepSeekAnalyzer:
             ],
             'verdict': verdict,
             'verdict_gaps': gaps,
+            # 市热矩阵三向均差。比较在函数里用未舍入原值做完，这里只带走结果。
+            # 不参与上面的三选一，也不改市热/市短归属。
+            '市热矩阵均差': DeepSeekAnalyzer.hot_matrix_direction_means(p),
             # 整场缺市均（市短/市热无法分组）——渲染层据此把「同价 N 项」换成
             # 「不可判定（缺市均）」，见 `format_hot_short_research_tg_lines`。
             'market_missing': market_missing,
@@ -7564,6 +7567,9 @@ class DeepSeekAnalyzer:
             )
             return lines
 
+        lines.append(DeepSeekAnalyzer._hot_matrix_mean_line(
+            research.get('市热矩阵均差'), label='胜平负均差',
+        ))
         if research['verdict']:
             verdict_line = f" ⑥ 结论：{research['verdict']}"
         else:
@@ -7740,6 +7746,71 @@ class DeepSeekAnalyzer:
         return '；'.join(bits) + '。'
 
     @staticmethod
+    def hot_matrix_direction_means(pack: Any = None) -> dict[str, Any]:
+        """市热矩阵里胜、平、负各自的均差。
+
+        均差是该向市热项去水概率差的算术平均，不舍入。没有市热项的方向为 None。
+        头向取未舍入均值的唯一最大者；并列不按书写顺序挑一个。
+        不读原始赔率差，也不改市热/市短归属。
+        """
+        holder = pack if isinstance(pack, dict) else {}
+        rows = DeepSeekAnalyzer._raw_odds_rows(holder)
+        listed = set(DeepSeekAnalyzer.recognition_lists(holder)['hot'])
+        hot = [
+            row for row in DeepSeekAnalyzer.split_hot_short(rows)['hot']
+            if str(row.get('score') or '') in listed
+        ]
+        means: dict[str, float | None] = {}
+        for direction in ('胜', '平', '负'):
+            values = [
+                value for value in (
+                    DeepSeekAnalyzer._row_prob_diff(row)
+                    for row in hot if row.get('wdl') == direction
+                )
+                if value is not None
+            ]
+            means[direction] = (sum(values) / len(values)) if values else None
+        leader, tied = DeepSeekAnalyzer._mean_gap_head(means)
+        return {'胜': means['胜'], '平': means['平'], '负': means['负'], '头向': leader, '并列': tied}
+
+    @staticmethod
+    def _mean_gap_head(means: dict[str, float | None]) -> tuple[str, list[str]]:
+        """未舍入原值里的唯一最大方向。并列返回空头向和并列名单。"""
+        usable = {direction: value for direction, value in means.items() if value is not None}
+        if not usable:
+            return '', []
+        top = max(usable.values())
+        leaders = [direction for direction in ('胜', '平', '负') if usable.get(direction) == top]
+        if len(leaders) == 1:
+            return leaders[0], []
+        return '', leaders
+
+    @staticmethod
+    def _hot_matrix_mean_line(gaps: Any, *, label: str = '均差') -> str:
+        """报表只留两位小数。缺值写「—」。比较结果已经在 `gaps` 里。
+
+        矩阵用「均差」，研判用「胜平负均差」。两处读同一组数，整行不重复。
+        """
+        data = gaps if isinstance(gaps, dict) else {}
+
+        def _shown(direction: str) -> str:
+            value = data.get(direction)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return '—'
+            return f'{float(value):+.2f}'
+
+        leader = str(data.get('头向') or '')
+        tied = [str(item) for item in (data.get('并列') or []) if str(item)]
+        if leader in ('胜', '平', '负'):
+            head = f'头向【{leader}】'
+        elif tied:
+            head = '头向并列' + '/'.join(tied)
+        else:
+            head = '头向未形成'
+        shown = ' '.join(f'{direction}{_shown(direction)}' for direction in ('胜', '平', '负'))
+        return f' {label}：{shown}｜{head}'
+
+    @staticmethod
     def format_jingcai_hot_wdl_matrix_tg_lines(pack: Any = None, **kwargs: Any) -> list[str]:
         """`市热·胜平负比分矩阵`：市热项按胜平负分三行，比分列按**市均升序**。
 
@@ -7783,6 +7854,9 @@ class DeepSeekAnalyzer:
         )
         assert_grid_aligned(head, _hot_grid)
         lines.extend(_hot_grid)
+        lines.append(DeepSeekAnalyzer._hot_matrix_mean_line(
+            DeepSeekAnalyzer.hot_matrix_direction_means(p),
+        ))
         # 样本那句「计数为市均最低前15」与数据自相矛盾：真正市均最低的 15 项里
         # 只有 6 项是市热，而「胜其它/负其它」根本不在前 15 内。所以口径只写
         # 市热的定义与项数，不写「前15」。
@@ -9642,6 +9716,9 @@ class DeepSeekAnalyzer:
             '三、热而非短与短而非热的比分对比（两个差集各列出全部比分）；\n'
             '四、市热比分的头向（并列必须写「并列」并列出并列方向）；\n'
             '五、市短比分的头向（并列必须写「并列」并列出并列方向）；\n'
+            '市热矩阵均差按胜、平、负分列，在事实数据的市热矩阵均差里。'
+            '头向已按未舍入原值比较定好，正文只写两位小数，缺的方向写「—」。'
+            '不得用原始赔率差改写市热或市短归属，也不得用均差改写第六项的三选一。\n'
             '六、由以上五项得出的结论：市短比分容易胜出、市热比分容易胜出、焦灼平局，'
             '三选一，必须明确给出一个，禁止写「综合判断」「视情况而定」；'
             '结论必须与事实数据里「市短市热研判」的 verdict 逐字一致。\n'

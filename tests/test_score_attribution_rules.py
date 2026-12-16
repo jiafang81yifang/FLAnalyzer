@@ -595,3 +595,53 @@ def test_ordering_follows_the_match_dynamic_diff() -> None:
     )
     assert first['primary'] == '1-0', first['ranked']
     assert second['primary'] == '3-1', second['ranked']
+
+
+def _attr_with_counts(win: int, draw: int, loss: int, side: str = '市热') -> dict:
+    """造一份只数产物，只填该侧。"""
+    key = 'short' if side == '市短' else 'hot'
+    return {
+        'side': side,
+        'per_direction': {
+            d: {key: v, 'hot' if key == 'short' else 'short': 0, 'diff': v}
+            for d, v in zip(('胜', '平', '负'), (win, draw, loss))
+        },
+    }
+
+
+def test_head_is_empty_when_win_ties_with_loss() -> None:
+    """胜与负只数相同，不按书写次序取胜。"""
+    for side in ('市热', '市短'):
+        out = R.head_direction_from_attribution(_attr_with_counts(5, 3, 5, side))
+        assert out['head'] == '', (side, out)
+        assert out['tied'] == ['胜', '负'], (side, out)
+        assert out['available'] is True, out
+        assert '并列最高' in out['reason'], out['reason']
+
+
+def test_head_is_empty_when_all_three_tie() -> None:
+    out = R.head_direction_from_attribution(_attr_with_counts(4, 4, 4))
+    assert out['head'] == '', out
+    assert out['tied'] == ['胜', '平', '负'], out
+    assert '并列最高' in out['reason'], out['reason']
+
+
+def test_head_is_returned_only_for_a_unique_maximum() -> None:
+    unique = R.head_direction_from_attribution(_attr_with_counts(7, 4, 6))
+    assert unique['head'] == '胜' and unique['tied'] == [], unique
+    tie_win_draw = R.head_direction_from_attribution(_attr_with_counts(6, 6, 2))
+    assert tie_win_draw['head'] == '' and tie_win_draw['tied'] == ['胜', '平']
+    tie_draw_loss = R.head_direction_from_attribution(_attr_with_counts(2, 6, 6))
+    assert tie_draw_loss['head'] == '' and tie_draw_loss['tied'] == ['平', '负']
+
+
+def test_decide_attribution_degrades_explicitly_on_a_tied_head() -> None:
+    out = R.decide_attribution(
+        ['1-0', '0-1'], odds_ctx={'attribution': _attr_with_counts(5, 3, 5)},
+    )
+    assert out['direction_rule'] == 'WL-2', out
+    assert out['head_direction'] == '', out
+    tie_rules = [r for r in out['rules'] if r['rule'] == 'ATTR-TIE']
+    assert len(tie_rules) == 1, out['rules']
+    assert '并列' in tie_rules[0]['reason'], tie_rules
+    assert all(r['rule'] != 'ATTR-TIE' for r in out['direction_rules']), out['direction_rules']

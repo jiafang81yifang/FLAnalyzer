@@ -631,18 +631,13 @@ def _protection_rows(protection: dict[str, Any]) -> list[list[str]]:
     return rows
 
 
-def _draw_protection_table(protection: dict[str, Any], direction: str) -> list[str]:
-    """平局保护量（含竞争方向得分，用于证明反超或未反超）。"""
+def _draw_protection_table(protection: dict[str, Any], _direction: str) -> list[str]:
+    """平局保护量。只回显读数，不比较受保护得分与竞争方向，也不写判定句。"""
     lines = _grid(
         ['量', '取值', '单位'],
         _protection_rows(protection),
         ['left', 'right', 'left'],
     )
-    win = protection['values'].get('S_win')
-    loss = protection['values'].get('S_loss')
-    prot = protection['values'].get('S_draw_prot')
-    verdict = _overtake_verdict(direction, prot, win, loss)
-    lines.append(' 反超判定：' + verdict)
     if protection['param_missing']:
         lines.append(
             ' 参数未形成：' + '、'.join(protection['param_missing'])
@@ -705,16 +700,7 @@ def _draw_split_table(protection: dict[str, Any], direction: str) -> list[str]:
     if direction == '平' and split_ok is False:
         gap = '、'.join(protection.get('split_missing') or []) or '分流项'
         lines.append(' 缺件：' + gap)
-        # 把「方向成立不依赖分流」这件事写成**本场读数**，不印固定判读模板。
-        prot = values.get('S_draw_prot')
-        win = values.get('S_win')
-        loss = values.get('S_loss')
-        best = max(win, loss) if win is not None and loss is not None else None
-        lines.append(
-            f' 方向与分流：方向=平由平局保护项定（受保护得分 {_fmt(prot)}'
-            f' 对 竞争方向最高 {_fmt(best)}），不依赖 λ；'
-            f'分流项缺「{gap}」，只影响比分池、不影响方向成立。'
-        )
+        lines.append(f' 分流项缺「{gap}」，只影响比分池，不改已经定下的方向。')
     return lines
 
 
@@ -747,24 +733,6 @@ def _unit_of(key: str) -> str:
         'P_hot_draw': '概率',
         'P_short_draw': '概率',
     }.get(key, '—')
-
-
-def _overtake_verdict(direction: str, prot: float | None,
-                      win: float | None, loss: float | None) -> str:
-    """保护得分是否反超竞争方向——结论只陈述数值关系，不改方向。
-
-    `direction` 已经是判别模块定的方向；这一行是**读者核对用**，写清
-    「平局受保护得分 vs 胜/负得分」的相对关系，以及方向是不是平。
-    """
-    if prot is None or win is None or loss is None:
-        return '未定（缺 平局受保护得分 / 胜向得分 / 负向得分）'
-    best = max(win, loss)
-    who = '胜' if win >= loss else '负'
-    relation = '高于' if prot > best else ('等于' if prot == best else '低于')
-    return (
-        f'平局受保护得分={prot:.2f} {relation} 竞争方向最高分（{who}={best:.2f}）'
-        f'｜本场方向={direction or "未定"}'
-    )
 
 
 # --------------------------------------------------------------------------- #
@@ -1033,9 +1001,7 @@ def build_match_discrimination_block(
             # hot_matrix / lam_home / lam_away。两个布尔 hint 参数已被 v3 删除
             # （平局保护改连续数学），渲染层不再导出任何 hint。
             #
-            # λ 缺失时**照样调用**：v3 会把「平局这一臂」判为不可评估，方向仍由
-            # 胜/负两臂定出并标 degraded（见 v3 `identify_direction_and_matrix`
-            # 的注释）。在这里提前短路会让 λ 缺失的场次连胜负方向都拿不到。
+            # λ 缺失时照样调用。方向由三向本场标定得分定，不因分流缺项提前短路。
             res = v3.identify_direction_and_matrix(
                 facts['metrics'],
                 facts['short_by_dir'],
@@ -1056,8 +1022,7 @@ def build_match_discrimination_block(
                     degraded.append(str(item))
                 res = None
             elif getattr(res, 'degraded', False):
-                # 方向给出来了，但某一条臂没参与比较（例如 λ 缺失 → 平局臂不可评估）。
-                # 照样出数，同时把 v3 的 missing 如实带到段里。
+                # 方向给出来了，但侧别或平局比分池给不出。照样出数，并带上缺项。
                 for item in (getattr(res, 'missing', None) or []):
                     degraded.append(str(item))
 
