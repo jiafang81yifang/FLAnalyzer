@@ -145,8 +145,12 @@ try {
 #           + 每日复盘按阵营统计，剔除原因用中文
 # d0db6bc = PR #158 的合并提交：补回研判里的顺水推舟
 #           + 全量断言改成跟去水分类对，不把中性和剔除写回名单
+# 1ddc63e = PR #160 的合并提交：停用反超判定，并写入市热胜平负均差
+#           + 核心判别与逐场拆解不再用平局受保护得分压过胜负
+#           + 市热矩阵胜、平、负均差用未舍入去水概率差，报表两位小数，缺值写 —
+#           + 归因头向并列不再按书写次序取胜
 #           针指这次合并，不指改针提交
-$PinCommit = 'd0db6bcba2db5707d40db0f1ee7dda46cb95b82f'
+$PinCommit = '1ddc63e9c2df9e0d3bd0331f010b28a9098510d1'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
