@@ -345,21 +345,9 @@ def _protected_draw_score(v3s):
 
 
 def test_case_002_is_called_a_draw_by_the_protected_draw_score() -> None:
-    """002 验收点：保护分把方向推成「平」，且该分与**本场参数重算值**一致。
+    """002：受保护得分仍按本场参数重算，但不再把方向改成平。
 
-    ## 为什么这里不再出现写死的数字
-
-    同一个用例的期望值已经变过三次：`17.8632`（α=0.35/τ=1.6/β=8.71 写死时代）
-    → `10.8999`（`9e58d88`）→ `14.4680`（`8d5f23c`）。每变一次就要改一次测试，
-    这本身就证明它不该是绝对值：**受保护得分由本场数据算出，写死等于要求常量回来**。
-
-    所以断言只剩两条，都是口径比对：
-
-    1. `predicted_direction == '平'`——这才是用例名说的事（保护分把方向推成平）；
-    2. `abs(模块值 − 独立重算值) < 5e-4`——实现与公式逐位一致。
-
-    独立重算用的 α/τ/β 取自快照自带的 `draw_protection.params`（本场标定值），
-    与该测试文件里 `_protected_draw_score` 的口径相同。
+    受保护得分由本场数据算出，不写死绝对值。方向保持胜。
     """
     import math
     _fx, arb, rules = _arbitrate_002()
@@ -377,6 +365,7 @@ def test_case_002_is_called_a_draw_by_the_protected_draw_score() -> None:
                                     + params['gamma2'] * split['d_m_draw'])))
         assert p_hot == pytest.approx(split['p_hot_draw'], abs=5e-4), split
     assert v3s['predicted_direction'] == '胜', v3s
+    assert '超过' not in str(v3s.get('direction_reason') or '')
     assert rules['effective_direction'] == '胜' and rules['direction_rule'] == 'W-1', rules
     assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, rules
     assert not rules['draw_group'], rules['draw_group']

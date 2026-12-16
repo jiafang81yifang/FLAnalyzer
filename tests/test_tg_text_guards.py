@@ -481,43 +481,22 @@ def test_the_real_emit_body_has_only_two_place_decimals(
     assert offenders == [], f'小数位超过 2 位：{sorted(set(offenders))}'
 
 
-def test_rounding_happens_at_render_time_not_before_the_comparison() -> None:
-    """变异必红：先把 `s_draw_prot` 舍到 2 位再比较，反超结论会翻。
+def test_the_breakdown_does_not_publish_an_overtake_line() -> None:
+    """逐场拆解不写受保护得分与竞争方向的比较句。"""
+    import inspect
 
-    平局受保护得分 8.4451 与竞争方向最高 8.4461：原值下「低于」，
-    先舍到 2 位（8.45 vs 8.45）就变成「等于」——这正是必须禁止的做法。
-    """
-    prot, win, loss = 8.4451, 8.4461, 7.6890
-    raw = sdr._overtake_verdict('平', prot, win, loss)
-    rounded = sdr._overtake_verdict('平', round(prot, 2), round(win, 2), round(loss, 2))
-    assert '低于' in raw, raw
-    assert '等于' in rounded, rounded
-    assert raw != rounded
-
-
-def test_draw_protection_comparison_uses_raw_values() -> None:
-    """渲染出的判定行必须由**未舍入**的原值推出（与数据层同一份数）。"""
     import score_direction_v3 as v3
 
-    pack = _pack('hot_many')
-    facts = sdr.match_facts(pack, lam_home=1.62, lam_away=0.88)
-    res = v3.identify_direction_and_matrix(
-        facts['metrics'], facts['short_by_dir'], facts['hot_by_dir'], 1.62, 0.88,
-    )
-    protection = sdr._draw_protection(res)
-    prot = protection['values'].get('S_draw_prot')
-    win = protection['values'].get('S_win')
-    loss = protection['values'].get('S_loss')
-    assert None not in (prot, win, loss), '夹具应当给出完整的三项竞争读数'
-    verdict = sdr._overtake_verdict(
-        str(getattr(res, 'predicted_direction', '') or '未定'), prot, win, loss,
-    )
-    best = max(win, loss)
-    expected = '高于' if prot > best else ('等于' if prot == best else '低于')
-    assert expected in verdict, verdict
-    # 两个数都按 2 位显示，但比较用的是原值：把原值舍到 2 位后结论可能不同，
-    # 这里断言「渲染出来的关系」与「原值关系」一致。
-    assert f'{prot:.2f}' in verdict and f'{best:.2f}' in verdict
+    body = _discrimination_text(_pack('hot_many'), (1.62, 0.88))
+    assert '反超判定' not in body
+    assert '超过竞争方向' not in body
+    assert '由平局保护项定' not in body
+    report_src = inspect.getsource(sdr)
+    assert '_overtake_verdict' not in report_src
+    assert '反超判定' not in report_src
+    logic_src = inspect.getsource(v3.identify_direction_and_matrix)
+    assert '超过竞争方向' not in logic_src
+    assert '未超过' not in logic_src
 
 
 # --------------------------------------------------------------------------- #

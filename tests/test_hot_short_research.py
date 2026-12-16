@@ -107,6 +107,10 @@ def test_six_items_are_all_rendered() -> None:
                    '⑤ 市短头向', '⑥ 结论'):
         assert marker in text, (marker, text)
     assert lines[0] == '🧠【市短 / 市热 研判】'
+    assert '均差：' in text
+    gaps = _research(_pack(SHORT3, HOT4))['市热矩阵均差']
+    assert gaps['头向'] in ('胜', '平', '负', '')
+    assert _research(_pack(SHORT3, HOT4))['verdict'] == '市热比分容易胜出'
     assert lines[1].strip() == f'{HOME} 对 {AWAY}'
 
 

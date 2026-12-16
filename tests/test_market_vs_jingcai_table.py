@@ -394,6 +394,64 @@ def test_hot_prints_every_direction_row_even_when_empty() -> None:
     assert '未形成' not in '\n'.join(lines), lines
     by_dir = {r[0]: r for r in _grid_rows(lines)[1:]}
     assert by_dir['【胜】'][1] == '0' and by_dir['【胜】'][2] == '（无）', by_dir
+    gaps = DSA.hot_matrix_direction_means(pack)
+    assert gaps['胜'] is None and gaps['负'] is None and gaps['平'] is not None
+    assert gaps['头向'] == '平'
+    text = '\n'.join(lines)
+    assert '胜—' in text and '负—' in text and '头向【平】' in text
+
+
+def test_hot_direction_means_use_devig_and_keep_two_decimals() -> None:
+    """三向均差等于市热项去水概率差的未舍入均值，报表只留两位，缺向写「—」。"""
+    pack = _sample_pack()
+    gaps = DSA.hot_matrix_direction_means(pack)
+    rows = {row['score']: row for row in DSA._raw_odds_rows(pack)}
+    listed = DSA.recognition_lists(pack)['hot']
+    for direction in ('胜', '平', '负'):
+        values = [
+            DSA._row_prob_diff(rows[score]) for score in listed
+            if rows[score]['wdl'] == direction and DSA._row_prob_diff(rows[score]) is not None
+        ]
+        if values:
+            assert gaps[direction] == sum(values) / len(values)
+        else:
+            assert gaps[direction] is None
+    text = '\n'.join(_lines(pack, 'format_jingcai_hot_wdl_matrix_tg_lines'))
+    for direction in ('胜', '平', '负'):
+        value = gaps[direction]
+        token = '—' if value is None else f'{value:+.2f}'
+        assert f'{direction}{token}' in text
+    assert '市均−竞彩' not in text.split('均差：', 1)[1].splitlines()[0]
+
+
+def test_mean_gap_comparison_uses_the_unrounded_value() -> None:
+    """两位小数打成平手时，头向仍跟未舍入原值。"""
+    leader, tied = DSA._mean_gap_head({'胜': 0.00449, '平': None, '负': 0.00451})
+    assert leader == '负' and tied == []
+    line = DSA._hot_matrix_mean_line({'胜': 0.00449, '平': None, '负': 0.00451, '头向': leader, '并列': tied})
+    assert '胜+0.00' in line and '负+0.00' in line and '平—' in line
+    assert '头向【负】' in line
+    tied_leader, tied_dirs = DSA._mean_gap_head({'胜': 0.02, '平': 0.02, '负': None})
+    assert tied_leader == '' and tied_dirs == ['胜', '平']
+
+
+def test_raw_odds_gap_does_not_change_hot_membership_or_means(monkeypatch) -> None:
+    """原始赔率差被换成常数时，市热名单和均差都不变。"""
+    pack = _sample_pack()
+    before_hot = {row['score'] for row in DSA.split_hot_short(DSA._raw_odds_rows(pack))['hot']}
+    before = DSA.hot_matrix_direction_means(pack)
+
+    def _raw(row):
+        return 9.0
+
+    monkeypatch.setattr(DSA, '_row_diff', staticmethod(_raw))
+    after_hot = {row['score'] for row in DSA.split_hot_short(DSA._raw_odds_rows(pack))['hot']}
+    after = DSA.hot_matrix_direction_means(pack)
+    assert after_hot == before_hot
+    assert after['胜'] == before['胜']
+    assert after['平'] == before['平']
+    assert after['负'] == before['负']
+    assert after['头向'] == before['头向']
 
 
 # --------------------------------------------------------------------------- #

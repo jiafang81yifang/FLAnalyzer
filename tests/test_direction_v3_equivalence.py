@@ -772,10 +772,10 @@ def test_scarcity_missing_inputs_never_yield_a_c_draw(nd, nw, nl) -> None:
 
 
 def test_a_draw_side_with_no_priced_scores_takes_the_draw_arm_out() -> None:
-    """端到端：平向两组都空、胜/负有项 → `C_draw` 不可算，平局这一臂退出比较。
+    """端到端：平向两组都空、胜/负有项 → `C_draw` 不可算。
 
-    这是缺项分支在真实调用链上唯一的入口（平向 31 项全落 edge，胜/负没有），
-    不是零信息——胜/负有判别信息，方向照常判，但不许判成「平」，并如实标缺。
+    受保护得分不算出来，也不据此改方向或把整场标成降级。
+    方向仍是三向标定得分的最高者。
     """
     short = {'胜': ['3-1', '2-0'], '平': [], '负': ['0-1']}
     hot = {'胜': ['1-0'], '平': [], '负': ['1-2', '0-2']}
@@ -791,9 +791,10 @@ def test_a_draw_side_with_no_priced_scores_takes_the_draw_arm_out() -> None:
     assert 'c_draw' not in calc['scarcity'], calc['scarcity']
     assert calc['available'] is False, calc
     assert calc['protected'] == {'available': False}, calc['protected']
-    assert res.predicted_direction in ('胜', '负'), res.predicted_direction
-    assert res.degraded is True
-    assert any(v3.DRAW_MATH_MISSING['N_draw'] in str(m) for m in res.missing), res.missing
+    assert res.predicted_direction == '负', res.predicted_direction
+    assert res.degraded is False
+    assert not any(v3.DRAW_MATH_MISSING['N_draw'] in str(m) for m in (res.missing or []))
+    assert any(v3.DRAW_MATH_MISSING['N_draw'] in str(m) for m in calc['missing']), calc['missing']
 
 
 def test_end_to_end_calibration_is_the_one_used_in_the_chain() -> None:

@@ -2,22 +2,15 @@
 
 ## 这个文件钉的三件事
 
-### 一、平局臂参战的条件 = 保护项齐备，**不含** `G_attack`
+### 一、方向由三向标定得分定，受保护得分不改方向
 
-用户 2026-12-10 的硬规则把方向定义为「市短/市热**同向数量之和** + 该方向
-**均差与偏离度**」的综合 —— λ 不在这个集合里。`G_attack` 只进
-`derive_draw_split`，而规范 D 节的顺序是
-
-    数量与偏离 → 规则一 → 规则二 → 定方向 → 平局保护 → 定平后分流
-
-分流在**定平之后**。所以让 `G_attack` 的可得性决定平局臂参不参战，等于让一个
-「只影响定平后选高平还是低平」的字段去否决方向。
+`G_attack` 只进定平之后的分流。λ 缺了只影响比分池，不改已经定下的方向。
 
 | 情形 | `predicted_direction` | `draw_sub_pool` | `likely_matrix` | `degraded` |
 |---|---|---|---|---|
-| 保护项齐 + 分流齐 | 按比较（可能平） | 整组二元组 | 市热/市短 | False |
-| 保护项齐 + 分流缺（如 λ 缺） | **按比较（可能平）** | `None` | `未定` | True |
-| 保护项缺（α/τ/β/B 缺） | 由胜/负两臂定 | — | — | True |
+| 胜/负分出高低 | 较高的一侧 | `None` | 市热/市短 | 侧别给不出才是 True |
+| 胜/负并列 | `未定` | `None` | `未定` | True |
+| 保护项缺 | 仍是胜/负里较高的一侧 | `None` | 按该方向 | 不因保护项缺而降级 |
 | 零信息 | `未定` | `None` | `未定` | True |
 
 ### 二、λ 的可得性**不得**改变方向
@@ -62,17 +55,24 @@ def _run(lam_home=None, lam_away=None, metrics=None, short=None, hot=None):
 # 一、方向不受 λ 影响
 # --------------------------------------------------------------------------- #
 def test_the_draw_arm_can_win_this_match() -> None:
-    """前置：这组输入平局臂确实能赢（否则下面几条都是空断言）。"""
-    assert _run(2.6, 2.4).predicted_direction == '平'
+    """受保护得分可以更高，方向仍是胜/负里较高的一侧。"""
+    res = _run(2.6, 2.4)
+    assert res.predicted_direction == '负', res.direction_reason
+    prot = res.hints['draw_protection']['protected']['s_draw_prot']
+    competing = max(
+        res.direction_assessments['胜']['score_for_direction'],
+        res.direction_assessments['负']['score_for_direction'],
+    )
+    assert prot > competing
+    assert '超过' not in res.direction_reason
+    assert '未超过' not in res.direction_reason
 
 
 def test_missing_lambda_still_decides_the_direction() -> None:
-    """λ 缺失时方向照出（该场判「平」），不因分流算不出而退回胜/负。"""
+    """λ 缺失不改方向，也不把方向改成平。"""
     res = _run(lam_home=None, lam_away=None)
-    assert res.predicted_direction == '平', (
-        f'λ 缺失时判了 {res.predicted_direction!r}；方向由同向和 + 均差/偏离度定，'
-        'λ 只影响定平后的分流，不该改变方向'
-    )
+    assert res.predicted_direction == '负', res.direction_reason
+    assert res.draw_sub_pool is None
 
 
 @pytest.mark.parametrize('lam_home,lam_away', [
@@ -81,7 +81,7 @@ def test_missing_lambda_still_decides_the_direction() -> None:
 def test_lambda_availability_never_flips_the_direction(lam_home, lam_away) -> None:
     """**核心断言**：同输入只改 λ，方向必须相同。"""
     res = _run(lam_home=lam_home, lam_away=lam_away)
-    assert res.predicted_direction == '平', (lam_home, lam_away, res.predicted_direction)
+    assert res.predicted_direction == '负', (lam_home, lam_away, res.predicted_direction)
 
 
 def test_zero_info_still_short_circuits_regardless_of_lambda() -> None:
@@ -101,26 +101,22 @@ def test_zero_info_still_short_circuits_regardless_of_lambda() -> None:
 # 二、分流缺 ≠ 方向缺：给不出池就如实说，不推翻方向
 # --------------------------------------------------------------------------- #
 def test_draw_verdict_without_split_gives_no_pool_and_says_why() -> None:
-    """判「平」但分流标不出 → `draw_sub_pool=None` + `likely_matrix=未定` + degraded。
-
-    方向是定得的，只是给不出比分池。`missing` 必须点名缺的是 `G_attack`。
-    """
+    """λ 缺失时方向仍是负，不把分流缺项写成方向结论。"""
     res = _run(lam_home=None, lam_away=None)
-    assert res.predicted_direction == '平'
+    assert res.predicted_direction == '负'
     assert res.draw_sub_pool is None, res.draw_sub_pool
-    assert res.likely_matrix == '未定', res.likely_matrix
-    assert res.degraded is True
-    assert 'G_attack' in ' '.join(res.missing or []), res.missing
+    assert res.likely_matrix == '市热', res.likely_matrix
+    assert res.degraded is False
+    assert not any('G_attack' in str(m) for m in (res.missing or [])), res.missing
 
 
 def test_draw_verdict_with_split_gives_the_two_item_group() -> None:
-    """λ 给足 → 分流可算 → 必须给出**整组二元组**，且不再标 degraded。"""
+    """λ 给足也不因分流把方向改成平，比分池不按平局二元组给出。"""
     res = _run(lam_home=2.6, lam_away=2.4)
-    assert res.predicted_direction == '平'
+    assert res.predicted_direction == '负'
     assert res.degraded is False, res.missing
-    assert res.draw_sub_pool in (['0-0', '1-1'], ['2-2', '3-3']), res.draw_sub_pool
-    assert len(res.draw_sub_pool) == 2
-    assert res.likely_matrix in ('市热', '市短'), res.likely_matrix
+    assert res.draw_sub_pool is None
+    assert res.likely_matrix == '市热', res.likely_matrix
 
 
 @pytest.mark.parametrize('lam_home,lam_away,expect_pool', [
@@ -129,10 +125,12 @@ def test_draw_verdict_with_split_gives_the_two_item_group() -> None:
     (0.0, 0.0, False),
 ])
 def test_split_availability_tracks_lambda_only(lam_home, lam_away, expect_pool) -> None:
-    """分流的可用性跟着 λ 走，但**不**反过来影响方向。"""
+    """分流读数仍跟着 λ 走，但不改方向，也不给出平局比分池。"""
     res = _run(lam_home=lam_home, lam_away=lam_away)
-    assert (res.draw_sub_pool is not None) is expect_pool, res.draw_sub_pool
-    assert res.predicted_direction == '平', res.predicted_direction
+    split = (res.hints['draw_protection'].get('split') or {})
+    assert bool(split.get('available')) is expect_pool, split
+    assert res.draw_sub_pool is None, res.draw_sub_pool
+    assert res.predicted_direction == '负', res.predicted_direction
 
 
 # --------------------------------------------------------------------------- #
@@ -149,22 +147,23 @@ _NO_DRAW_HOT = {'胜': ['1-0'], '平': [], '负': ['1-2']}
 
 
 def test_zero_priced_draw_scores_only_disables_the_draw_arm() -> None:
-    """`N_draw = 0`（平向零个有价比分）→ 平局臂算不出，方向仍由胜/负定。"""
+    """`N_draw = 0` 时受保护得分不可算，方向仍是标定得分最高者，不因此改判。"""
     res = _run(lam_home=2.6, lam_away=2.4, metrics=_NO_DRAW_METRICS,
                short=_NO_DRAW_SHORT, hot=_NO_DRAW_HOT)
-    assert res.predicted_direction in v3.DIRECTIONS, res.predicted_direction
-    assert res.predicted_direction != '平', '平局臂算不出却判了平'
-    assert res.degraded is True
+    assert res.predicted_direction == '胜', res.predicted_direction
+    assert '超过' not in res.direction_reason
+    assert res.degraded is False
     assert res.draw_sub_pool is None
 
 
 def test_protection_missing_names_the_draw_arm_reason() -> None:
-    """保护项缺时的 `missing` 要点名成因，不合并成一句笼统话。"""
+    """保护项缺时，缺项写在保护读数上，不写进方向结论。"""
     res = _run(lam_home=2.6, lam_away=2.4, metrics=_NO_DRAW_METRICS,
                short=_NO_DRAW_SHORT, hot=_NO_DRAW_HOT)
-    assert res.degraded is True
-    assert res.missing, '保护项缺却没写 missing'
-    assert any('N_draw' in str(m) for m in res.missing), res.missing
+    calc = res.hints['draw_protection']
+    assert calc['available'] is False
+    assert any('N_draw' in str(m) for m in calc['missing']), calc['missing']
+    assert not any('N_draw' in str(m) for m in (res.missing or []))
 
 
 def test_uncalibratable_params_never_pull_the_draw_arm_in() -> None:
@@ -184,5 +183,5 @@ def test_uncalibratable_params_never_pull_the_draw_arm_in() -> None:
     assert calc['missing'], calc
     assert any('N_draw' in str(m) for m in calc['missing']), calc['missing']
     assert calc['params']['alpha'] is None, calc['params']
-    assert res.predicted_direction != '平', '标定不齐却判了平'
-    assert res.degraded is True
+    assert res.predicted_direction == '胜', '标定不齐却改了方向'
+    assert res.degraded is False
