@@ -149,8 +149,11 @@ try {
 #           + 核心判别与逐场拆解不再用平局受保护得分压过胜负
 #           + 市热矩阵胜、平、负均差用未舍入去水概率差，报表两位小数，缺值写 —
 #           + 归因头向并列不再按书写次序取胜
+# cb6f75d = PR #162 的合并提交：每场报告标明是否用了 API-Football
+#           + 用了写「本场已用 API-Football」
+#           + 没用写「本场未用 API-Football，分析无效」，不出首选、次选、方向和大小球
 #           针指这次合并，不指改针提交
-$PinCommit = '1ddc63e9c2df9e0d3bd0331f010b28a9098510d1'
+$PinCommit = 'cb6f75d7d641f5a2224809a23ca3faf69704ddd9'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
