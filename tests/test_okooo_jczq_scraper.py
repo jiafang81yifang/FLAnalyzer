@@ -85,7 +85,8 @@ def test_first_match_fields_match_the_live_dom(listing: dict[str, Any]) -> None:
     assert first['home'] == '淡滨尼'
     assert first['away'] == '上海申'
     assert first['score'] == '1-7'
-    assert first['handicap'] == '0'
+    # betway=0 的「0」是胜平负占位，不是让球。让球在 betway=1 的 rangfen 上。
+    assert first['handicap'] == '+1'
     # betway=0 是胜平负，betway=1 是让球胜平负。
     assert first['wdl_odds'] == {'胜': 5.80, '平': 4.90, '负': 1.31}
     assert first['handicap_odds'] == {'胜': 2.72, '平': 3.60, '负': 2.03}

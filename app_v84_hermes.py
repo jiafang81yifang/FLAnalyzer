@@ -29765,19 +29765,88 @@ def _okooo_http_get(url, headers=None, timeout=15, proxies=None):
     return None
 
 
-def fetch_okooo_jingcai_match_map(proxies=None):
+def _parse_jc_handicap_int(raw):
+    """竞彩让球整数。±1、±2、±3 同一条路径，上限与 `_record_jc_handicap` 一样是 5。
+
+    认 `data-rq` / `data-v` 的 `+2`、`-3`、`-2.0`，也认「让2球」「让3球」「两球」。
+    中文走 `ah_text_to_line`（主让为负）。认不出返回 None，不把缺写成 0。
+    """
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        if not math.isfinite(float(raw)) or abs(float(raw) - round(float(raw))) > 1e-6:
+            return None
+        val = int(round(float(raw)))
+        return val if abs(val) <= 5 else None
+    text = str(raw).strip()
+    if not text:
+        return None
+    from okooo_mobile_cs import _jc_line_of_boundary, ah_text_to_line
+    line = _jc_line_of_boundary(text)
+    if line is None:
+        parsed = ah_text_to_line(text)
+        if parsed is not None and abs(float(parsed) - round(float(parsed))) <= 1e-6:
+            line = float(round(float(parsed)))
+    if line is None:
+        return None
+    val = int(round(float(line)))
+    return val if abs(val) <= 5 else None
+
+
+def _jingcai_play_selling(card):
+    """任一玩法组有可售按钮则这场在售。没有玩法组时返回 None。
+
+    让 2 / 让 3 经常只开让球胜平负，胜平负整组是 `ctrl_not_sale`。
+    卡片上任意一个未开售按钮不能把整场判成未开售。
+    """
+    if not hasattr(card, 'select'):
+        return None
+    groups = card.select('div.ctrl_betway_wrap')
+    if not groups:
+        return None
+    for group in groups:
+        for opt in group.select('div.ctrl_betopt'):
+            if 'ctrl_not_sale' not in (opt.get('class') or []):
+                return True
+    return False
+
+
+def _mobile_card_jc_handicap(card):
+    """手机卡片让球胜平负（betway=1）上的整球，含 ±2 与 ±3。"""
+    if not hasattr(card, 'select'):
+        return None
+    em = None
+    for group in card.select('div.ctrl_betway_wrap'):
+        if str(group.get('betway', '')).strip() == '1':
+            em = group.select_one('em.rangqiu')
+            break
+    if em is None:
+        em = card.select_one('em.rangqiu[data-type="rangfen"]')
+    if em is None:
+        return None
+    raw = em.get('data-v')
+    if raw is None or str(raw).strip() == '':
+        raw = em.get_text(' ', strip=True)
+    return _parse_jc_handicap_int(raw)
+
+
+def fetch_okooo_jingcai_match_map(proxies=None, html=None):
     """抓取澳客竞彩在售列表，返回完整队名 + 开赛时间。
 
     注意：data-hname/data-aname 常被澳客截成短名；须从行内全文还原完整队名。
+    `html` 传入时不发请求（夹具 / 离线测试）。
     """
     from bs4 import BeautifulSoup as _BS
-    url = 'https://www.okooo.com/jingcai/'
-    print(f"   📡 [澳客竞彩] 抓取赛程列表: {url}")
-    resp = _okooo_http_get(url, proxies=proxies, timeout=20)
-    if resp is None:
-        print("   ⚠️ [澳客竞彩] 列表抓取失败")
-        return {}
-    text = _okooo_decode_page(resp)
+    if html is None:
+        url = 'https://www.okooo.com/jingcai/'
+        print(f"   📡 [澳客竞彩] 抓取赛程列表: {url}")
+        resp = _okooo_http_get(url, proxies=proxies, timeout=20)
+        if resp is None:
+            print("   ⚠️ [澳客竞彩] 列表抓取失败")
+            return {}
+        text = _okooo_decode_page(resp)
+    else:
+        text = html.decode('gbk', 'replace') if isinstance(html, (bytes, bytearray)) else str(html)
     soup = _BS(text, 'html.parser')
     result = {}
     for div in soup.select('[data-mid][data-ordercn]'):
@@ -29814,12 +29883,11 @@ def fetch_okooo_jingcai_match_map(proxies=None):
             'data_end': str(div.get('data-end') or '').strip(),
             'jc_handicap_int_okooo': None,
         }
-        try:
-            rq = div.get('data-rq')
-            if rq is not None and str(rq).strip() != '':
-                item['jc_handicap_int_okooo'] = int(str(rq).strip())
-        except (TypeError, ValueError):
-            pass
+        rq = div.get('data-rq')
+        if rq is not None and str(rq).strip() != '':
+            parsed_rq = _parse_jc_handicap_int(rq)
+            if parsed_rq is not None:
+                item['jc_handicap_int_okooo'] = parsed_rq
         result[ordercn] = item
         result[mid] = item
         m_no = re.search(r'(\d{3})$', ordercn)
@@ -29840,26 +29908,33 @@ _OKOOO_DIGIT_WEEK = {
 }
 
 
-def fetch_okooo_mobile_jingcai_board(proxies=None, now=None):
-    """澳客手机竞足赛程。已开售才可建场；end=1 与完场比分为停售，未开售单独标出。"""
+def fetch_okooo_mobile_jingcai_board(proxies=None, now=None, html=None):
+    """澳客手机竞足赛程。已开售才可建场；end=1 与完场比分为停售，未开售单独标出。
+
+    让球胜平负在售、胜平负未开售的场次仍是已开售（让 2 / 让 3 常见这种卡片）。
+    `html` 传入时不发请求。
+    """
     from bs4 import BeautifulSoup as _BS
     now = now or datetime.now()
-    url = 'https://m.okooo.com/jczq/'
-    headers = {
-        'User-Agent': (
-            'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) '
-            'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1'
-        ),
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'zh-CN,zh;q=0.9',
-        'Referer': 'https://m.okooo.com/jczq/',
-    }
-    print(f"   📡 [澳客手机] 抓取竞足赛程: {url}")
-    resp = _okooo_http_get(url, headers=headers, proxies=proxies, timeout=25)
-    if resp is None:
-        print("   ⚠️ [澳客手机] 竞足赛程抓取失败")
-        return []
-    text = _okooo_decode_page(resp)
+    if html is None:
+        url = 'https://m.okooo.com/jczq/'
+        headers = {
+            'User-Agent': (
+                'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) '
+                'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1'
+            ),
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'zh-CN,zh;q=0.9',
+            'Referer': 'https://m.okooo.com/jczq/',
+        }
+        print(f"   📡 [澳客手机] 抓取竞足赛程: {url}")
+        resp = _okooo_http_get(url, headers=headers, proxies=proxies, timeout=25)
+        if resp is None:
+            print("   ⚠️ [澳客手机] 竞足赛程抓取失败")
+            return []
+        text = _okooo_decode_page(resp)
+    else:
+        text = html.decode('gbk', 'replace') if isinstance(html, (bytes, bytearray)) else str(html)
     soup = _BS(text, 'html.parser')
     from okooo_mobile_cs import jingcai_board_row_finished, parse_mobile_nav_ft_score
     today_md = now.strftime('%m-%d')
@@ -29880,9 +29955,12 @@ def fetch_okooo_mobile_jingcai_board(proxies=None, now=None):
             inside_end_hide=el.find_parent(class_='jsEndHideContent') is not None,
         )
         status = '已开售'
+        selling = _jingcai_play_selling(el)
         if finished:
             status = '停售'
-        elif el.select_one('.ctrl_not_sale') is not None:
+        elif selling is False or (
+            selling is None and el.select_one('.ctrl_not_sale') is not None
+        ):
             status = '未开售'
         else:
             vs = el.select_one('.zVS')
@@ -29954,6 +30032,7 @@ def fetch_okooo_mobile_jingcai_board(proxies=None, now=None):
             'kickoff_time': kick,
             'channel': 'mobile',
             'ft_score': ft_score,
+            'jc_handicap_int': _mobile_card_jc_handicap(el),
         })
     n_on = sum(1 for r in rows if r['sale_status'] == '已开售')
     n_stop = sum(1 for r in rows if r['sale_status'] == '停售')
@@ -30272,9 +30351,12 @@ def attach_okooo_ids_to_matches(all_raw, okooo_map=None):
                     continue
             if desk:
                 item = dict(item)
-                for key in ('hname', 'aname', 'jc_handicap_int_okooo'):
+                for key in ('hname', 'aname'):
                     if desk.get(key):
                         item[key] = desk.get(key)
+                # 0 是平手，不能用真值判断丢掉。让 2 / 让 3 同样从这里抄进来。
+                if desk.get('jc_handicap_int_okooo') is not None:
+                    item['jc_handicap_int_okooo'] = desk.get('jc_handicap_int_okooo')
                 # 「比赛时间」是开赛钟点。手机时间格的 22:00 是日切，不能留下。
                 desk_kick = ''
                 if desk.get('kickoff_source') == 'okooo_match_time':
@@ -30306,8 +30388,11 @@ def attach_okooo_ids_to_matches(all_raw, okooo_map=None):
             for _tk in ('match_time', 'time', 'kickoff_time', 'kickoff_source'):
                 if item.get(_tk):
                     m[_tk] = item.get(_tk)
-            if item.get('jc_handicap_int_okooo') is not None:
-                m['jc_handicap_int'] = item['jc_handicap_int_okooo']
+            _jc_line = item.get('jc_handicap_int_okooo')
+            if _jc_line is None:
+                _jc_line = item.get('jc_handicap_int')
+            if _jc_line is not None:
+                m['jc_handicap_int'] = int(_jc_line)
             all_raw.append(m)
         print(f"   ✅ [澳客手机] 已开售建场 {len(all_raw)} 场（停售/未开售不建）")
     elif not all_raw and board and not onsale:
@@ -32814,12 +32899,11 @@ def get_official_matches():
                         m['fixture_id_500'] = tr.get('data-fixtureid', '')
                         patched += 1
                     if m.get('jc_handicap_int') is None:
-                        try:
-                            _rq = tr.get('data-rangqiu', '')
-                            if _rq and str(_rq).strip():
-                                m['jc_handicap_int'] = int(str(_rq).strip())
-                        except (TypeError, ValueError):
-                            pass
+                        _rq = tr.get('data-rangqiu', '')
+                        if _rq and str(_rq).strip():
+                            _parsed_rq = _parse_jc_handicap_int(_rq)
+                            if _parsed_rq is not None:
+                                m['jc_handicap_int'] = _parsed_rq
                 print(f"   ℹ️ [500补缺] 已补 fixture/让球 {patched} 场（不进市均）")
         except Exception as e_req500:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             print(f"   ⚠️ [500补缺] 跳过: {e_req500}")
