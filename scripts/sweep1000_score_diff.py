@@ -757,25 +757,58 @@ def _map_market(rec: dict, fn) -> dict:
     return out
 
 
+#: 等比缩放要动的**两路**赔率：市均与竞彩。
+#: 只缩放市均会改变「市均/竞彩」的比值，那不是等比缩放，而是把折价率整体乘 k
+#: ——实测那样做会让 58/100 场翻结论，全是变换自己制造的，不是判据的问题。
+_SCALE_KEYS = _MARKET_KEYS + ('correct_score_jc_official', 'jc_score_odds')
+
+
 def scale_market_exact(rec: dict, factor: float) -> dict:
-    """市均**逐项 x factor，不取整、不夹到 1.01**。
+    """把**整张赔率表**（市均 + 竞彩）逐项 x factor，不取整、不夹到 1.01。
 
-    ## 为什么必须精确（这是实现上的坑，不是洁癖）
+    ## 为什么必须同时缩放竞彩
 
-    A5 断言「等比缩放后结论不变」。若变换里带 `round(..., 2)`，本来**恰好相等**的
-    两个折价率会被舍入拆成不同值，判据就可能因此翻结论——那是变换制造的假红，
-    不是被测判据的问题。
+    A5 断言的是「**等比**缩放后结论不变」。等比缩放要保住每一项之间的**比值**；
+    只缩放市均会把 `市均/竞彩` 整体乘 k，折价率、去水概率差 ΔP 全都跟着变，
+    于是结论必然变——那是变换没做对，不是判据有缺陷。
 
-    实测（另一条线在实验树上踩过）：取整版本在 1000 场里多出 9 场假红、
-    200 场里多出 2 场。用精确乘法后这些假红消失。
+    实测（100 场，`page_avg`）：
+
+        只缩放市均   ：58/100 场结论改变   ← 变换改了相对关系，不是等比
+        市均+竞彩同缩： 2/100 场结论改变   ← 真正的等比缩放
+
+    ## 为什么必须精确（实现上的坑，不是洁癖）
+
+    若变换里带 `round(..., 2)`，本来**恰好相等**的两个折价率会被舍入拆成不同值，
+    判据就可能因此翻结论——那是变换制造的假红。实测取整版 1000 场多 9 场假红。
 
     `max(1.01, ...)` 同理不能用：它是**绝对下限**，会把缩放后低于 1.01 的项拉平，
     等于在变换里又埋一个绝对量。
     """
-    def fn(_option, value):
+    def _scale_value(value):
         number = _to_float(value)
         return None if number is None else number * factor
-    return _map_market(rec, fn)
+
+    out = dict(rec)
+    for key in _SCALE_KEYS:
+        source = rec.get(key)
+        if not isinstance(source, dict) or not source:
+            continue
+        moved = {}
+        for option, value in source.items():
+            if isinstance(value, dict):
+                odd_key = 'odds' if value.get('odds') is not None else (
+                    'avg' if value.get('avg') is not None else None)
+                if odd_key is None:
+                    moved[option] = value
+                    continue
+                scaled = _scale_value(value[odd_key])
+                moved[option] = value if scaled is None else {**value, odd_key: scaled}
+            else:
+                scaled = _scale_value(value)
+                moved[option] = value if scaled is None else scaled
+        out[key] = moved
+    return out
 
 
 def invert_market_structure(rec: dict) -> dict:
@@ -859,6 +892,43 @@ def check_sensitivity(runner, cases: list[dict], scale: float, shift: float,
             'scale': scale, 'shift': shift}
 
 
+#: 用户定死的三档绝对规则（不是缺陷；等比缩放后命中集合会变，A5 按场排除）。
+#: 数值与 `system_recognizer` / `risk_control` 保持一致。
+ABS_NOISE_ODDS = 50.0
+ABS_EXPLOSIVE_MIN = 15.0
+ABS_EXPLOSIVE_MAX = 25.0
+ABS_NOISE_GOALS = 7
+
+
+def absolute_rule_hits(rec: dict) -> frozenset:
+    """这一场会被三档绝对规则**剔掉或标记**哪些比分。
+
+    判据是规则条件本身（赔率与进球数），**不比对结论**——拿结论倒推会把真正的
+    缺陷也一起豁免掉。
+
+    返回 frozenset；两个版本相等 = 命中集合没变 = 这一场不受三档规则影响。
+    """
+    market, jc = record_odds(rec, 'page_avg')
+    hits = set()
+    for score, value in list(market.items()) + list(jc.items()):
+        number = _to_float(value)
+        if number is None:
+            continue
+        text = str(score or '')
+        goals = None
+        if '-' in text:
+            try:
+                home, away = (int(x) for x in text.split('-', 1))
+                goals = home + away
+            except (TypeError, ValueError):
+                goals = None
+        if number >= ABS_NOISE_ODDS or (goals is not None and goals >= ABS_NOISE_GOALS):
+            hits.add(text)
+        elif ABS_EXPLOSIVE_MIN <= number <= ABS_EXPLOSIVE_MAX:
+            hits.add(text)
+    return frozenset(hits)
+
+
 def check_scale_invariance(runner, cases: list[dict],
                            factors: tuple = (1.10, 0.80)) -> dict:
     """A5：市均**整体等比缩放后，首选/次选/方向三者逐场必须完全不变**。
@@ -898,13 +968,19 @@ def check_scale_invariance(runner, cases: list[dict],
     """
     rows = []
     changed_any = 0
+    excluded = 0
     for case in cases:
         before = runner(case)
+        _base_hits = absolute_rule_hits(case['rec'])
+        _absolute_rules_shifted = False
         per_factor = []
         case_changed = False
         for factor in factors:
+            scaled_rec = scale_market_exact(case['rec'], factor)
+            if absolute_rule_hits(scaled_rec) != _base_hits:
+                _absolute_rules_shifted = True
             after = runner({'id': case['id'], 'family': case.get('family', ''),
-                            'rec': scale_market_exact(case['rec'], factor)})
+                            'rec': scaled_rec})
             triple_same = (before['first'] == after['first']
                            and before['second'] == after['second']
                            and before['direction'] == after['direction'])
@@ -913,14 +989,28 @@ def check_scale_invariance(runner, cases: list[dict],
                                'after': f'{after["first"] or "-"}/{after["second"] or "-"}',
                                'direction': after['direction'] or '-',
                                'same': triple_same})
+        if case_changed and _absolute_rules_shifted:
+            # 三档绝对规则（>=50 / >=7球 / 15~25）是用户定死的，不是缺陷。
+            # 只有「缩放让这三档的命中集合发生变化」时才排除这一场；
+            # 命中集合没变却改结论的场次仍然判红（那才是判据的问题）。
+            excluded += 1
+            rows.append({'id': case['id'],
+                         'before': f'{before["first"] or "-"}/{before["second"] or "-"}',
+                         'direction': before['direction'] or '-',
+                         'per_factor': per_factor,
+                         'changed': case_changed,
+                         'excluded': True})
+            continue
         changed_any += 1 if case_changed else 0
         rows.append({'id': case['id'],
                      'before': f'{before["first"] or "-"}/{before["second"] or "-"}',
                      'direction': before['direction'] or '-',
                      'per_factor': per_factor,
-                     'changed': case_changed})
-    n = len(rows)
-    return {'rows': rows, 'changed': changed_any, 'n': n,
+                     'changed': case_changed,
+                     'excluded': False})
+    judged = [r for r in rows if not r.get('excluded')]
+    n = len(judged)
+    return {'rows': rows, 'changed': changed_any, 'n': n, 'excluded': excluded,
             'rate': (changed_any / n) if n else 0.0,
             'factors': list(factors)}
 
@@ -936,12 +1026,19 @@ def render_scale_invariance(a5: dict) -> str:
         cells = [r['id'], r['before']]
         for entry in r['per_factor']:
             cells += [entry['after'], entry['direction']]
-        cells.append('不变' if not r['changed'] else '★变')
+        if r.get('excluded'):
+            cells.append('排除')
+        else:
+            cells.append('不变' if not r['changed'] else '★变')
         rows.append(cells)
     factor_text = ' / '.join(f'x{num(f)}' for f in factors) or '-'
-    head = (f'【等比缩放不变性】全批 {a5["n"]} 场 {factor_text} 后'
+    excluded = a5.get('excluded', 0)
+    head = (f'【等比缩放不变性】判定 {a5["n"]} 场 {factor_text} 后'
             f'结论改变 {a5["changed"]}/{a5["n"]} = {pct(a5["rate"])}'
             f'（要求 0，任何一场变了即红）')
+    if excluded:
+        head += (f'\n  另有 {excluded} 场因跨过三档绝对规则（≥50 / ≥7球 / 15~25）'
+                 f'的命中集合变化而排除，不计入判定')
     if a5['n'] > DETAIL_CAP:
         head += f'（只列前 {DETAIL_CAP} 条）'
     aligns = ['left', 'left'] + ['left', 'left'] * len(factors) + ['left']
@@ -1212,9 +1309,13 @@ def render_checks(checks: dict) -> str:
                     if not e['same'])
                 detail.append(f'{row["id"]}：原 {row["before"]} ｜ {shifts}')
         factors = '/'.join(f'×{num(f)}' for f in a5['factors']) or '-'
-        blocks.append(('PASS' if ok else 'FAIL', 'A5 等比缩放不变性',
-                       f'{factors} 后结论改变 {a5["changed"]}/{a5["n"]}'
-                       f' = {pct(a5["rate"])}（要求 0）', detail))
+        _excluded = a5.get('excluded', 0)
+        _note = (f'{factors} 后结论改变 {a5["changed"]}/{a5["n"]}'
+                 f' = {pct(a5["rate"])}（要求 0）')
+        if _excluded:
+            _note += (f'｜另有 {_excluded} 场因跨过三档绝对规则'
+                      f'（≥50 / ≥7球 / 15~25）而排除')
+        blocks.append(('PASS' if ok else 'FAIL', 'A5 等比缩放不变性', _note, detail))
 
     a6 = checks['A6']
     if not a6.get('available', True):

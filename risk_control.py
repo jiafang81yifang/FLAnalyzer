@@ -516,6 +516,8 @@ def judge_rows(
     head = normalize_side(short_head_side)
     if head is None and present:
         head = _infer_short_head(scores)
+    # 去水概率差由全仓唯一实现算出，识别器排序用；缺项保持 None，不补 0。
+    delta_p_by_score = _delta_p_by_score(scores)
     packet = MatchPacket(
         match_id=str(match_id or ""),
         entries=[
@@ -526,6 +528,7 @@ def judge_rows(
                 in_short=item.in_short,
                 in_hot=item.in_hot,
                 level=item.level,
+                delta_p=delta_p_by_score.get(item.score),
             )
             for item in scores
         ],
@@ -683,6 +686,47 @@ def _recognition_log(
         ),
     ]
     return lines
+
+
+def _delta_p_by_score(scores: List[MatchScore]) -> Dict[str, float]:
+    """`{比分: 未舍入 ΔP}`，走全仓唯一的去水实现 `HotShortDejuiceClassifier`。
+
+    识别器用它做跨项排序（见 `ScoreEntry.rank_key`）。缺市均或竞彩的项不进结果，
+    调用方拿到 `None` 后按「ΔP 未知」处理——不补 0，也不拿绝对赔率顶替。
+
+    分类器自带的三档剔除（≥50 / ≥7 球）按**定死口径**生效：这些行既不进归一化、
+    也不进群组，因此不会出现在返回的 ΔP 里。调用方拿到 `None` 时按「ΔP 未知」
+    处理，不补 0，也不拿绝对赔率顶替。
+    """
+    rows = []
+    for item in scores or []:
+        if item.market_odds is None or item.jc_odds is None:
+            continue
+        if item.market_odds <= 1 or item.jc_odds <= 1:
+            continue
+        rows.append({"score": item.score, "market": item.market_odds, "jc": item.jc_odds})
+    if len(rows) < 2:
+        return {}
+    try:
+        from hot_short_dejuice import HotShortDejuiceClassifier, RawScoreOdds
+    except Exception:  # noqa: BLE001 - 模块缺失时不给 ΔP，识别器退到稳定兜底键
+        return {}
+    try:
+        # **用分类器现有的池**：总进球 >= 7 或任一侧赔率 >= 50 的行不进归一化，
+        # 也不进群组。这是用户定死的口径，不在这里放宽、不在这里另设阈值。
+        #
+        # 代价是这类行跨过 50 时归一化成员会变、ΔP 随之变；那属于三档绝对规则
+        # 的正常后果，由 A5 按「命中集合是否真的变了」排除，不靠这里绕开。
+        classifier = HotShortDejuiceClassifier()
+        raws = [RawScoreOdds(str(r["score"]), r["market"], r["jc"]) for r in rows]
+        result = classifier.classify(raws)
+    except Exception:  # noqa: BLE001 - 去水失败不拖垮终裁
+        return {}
+    return {
+        str(item.score): float(item.delta_prob)
+        for item in (result.get("items") or [])
+        if getattr(item, "delta_prob", None) is not None
+    }
 
 
 def scores_from_rows(rows: Any) -> List[MatchScore]:
