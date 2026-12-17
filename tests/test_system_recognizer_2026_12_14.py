@@ -357,7 +357,8 @@ def test_every_arbitration_calls_recognize_and_probability_can_override_the_lock
     assert recognition["direction"] == "W"
     assert "final_vs_lock(W!=L)" in recognition["conflicts"]
     assert arb["final_direction"] == "胜"
-    assert arb["final_first_score"] == "1-0"
+    # ΔP 排序：2-0 的去水差高于 1-0，首选不再按原始赔率差取 1-0。
+    assert arb["final_first_score"] == "2-0"
     assert arb["allow_weight_learning"] is True
     log = arb["arbitration_log"]
     assert "归因对照" in log and "不覆盖系统识别" in log
