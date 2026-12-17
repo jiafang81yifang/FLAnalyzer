@@ -516,6 +516,8 @@ def judge_rows(
     head = normalize_side(short_head_side)
     if head is None and present:
         head = _infer_short_head(scores)
+    # 去水概率差由全仓唯一实现算出，识别器排序用；缺项保持 None，不补 0。
+    delta_p_by_score = _delta_p_by_score(scores)
     packet = MatchPacket(
         match_id=str(match_id or ""),
         entries=[
@@ -526,6 +528,7 @@ def judge_rows(
                 in_short=item.in_short,
                 in_hot=item.in_hot,
                 level=item.level,
+                delta_p=delta_p_by_score.get(item.score),
             )
             for item in scores
         ],
@@ -683,6 +686,51 @@ def _recognition_log(
         ),
     ]
     return lines
+
+
+def _delta_p_by_score(scores: List[MatchScore]) -> Dict[str, float]:
+    """`{比分: 未舍入 ΔP}`，走全仓唯一的去水实现 `HotShortDejuiceClassifier`。
+
+    识别器用它做跨项排序（见 `ScoreEntry.rank_key`）。缺市均或竞彩的项不进结果，
+    调用方拿到 `None` 后按「ΔP 未知」处理——不补 0，也不拿绝对赔率顶替。
+
+    分类器自带的三档剔除（≥50 / ≥7 球 / 15~25 保留标记）在这里只影响**是否给出
+    ΔP**，不改任何阈值，也不改早退顺序。
+    """
+    rows = []
+    for item in scores or []:
+        if item.market_odds is None or item.jc_odds is None:
+            continue
+        if item.market_odds <= 1 or item.jc_odds <= 1:
+            continue
+        rows.append({"score": item.score, "market": item.market_odds, "jc": item.jc_odds})
+    if len(rows) < 2:
+        return {}
+    try:
+        from hot_short_dejuice import HotShortDejuiceClassifier, RawScoreOdds
+    except Exception:  # noqa: BLE001 - 模块缺失时不给 ΔP，识别器退到稳定兜底键
+        return {}
+    try:
+        # **关闭三档剔除后再归一化**。分类器默认会先剔掉 `>=50` / `>=7 球` 的项
+        # 再算去水份额；那样整体等比缩放一旦让某些项跨过 50，参与归一化的池子
+        # 成员就变了，ΔP 随之改变——实测 13 项池缩成 11 项，首选从 `2-3` 跳 `1-2`。
+        #
+        # 剔除本身是用户定死的绝对规则，保留在原处（噪音清洗、爆点池）；这里只是
+        # 让它**不参与 ΔP 的归一化基数**。归一化只在「本场所有有价项」上做，
+        # 那是一个与量级无关的集合，等比缩放下成员不变。
+        classifier = HotShortDejuiceClassifier(
+            max_odds_cutoff=float("inf"),
+            max_goals_cutoff=10 ** 6,
+        )
+        raws = [RawScoreOdds(str(r["score"]), r["market"], r["jc"]) for r in rows]
+        result = classifier.classify(raws)
+    except Exception:  # noqa: BLE001 - 去水失败不拖垮终裁
+        return {}
+    return {
+        str(item.score): float(item.delta_prob)
+        for item in (result.get("items") or [])
+        if getattr(item, "delta_prob", None) is not None
+    }
 
 
 def scores_from_rows(rows: Any) -> List[MatchScore]:

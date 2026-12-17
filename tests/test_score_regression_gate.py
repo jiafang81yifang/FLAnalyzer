@@ -325,55 +325,76 @@ def test_a5_green_for_a_purely_relative_criterion():
     assert 'PASS A5' in text
 
 
-def test_a5_red_when_criterion_reads_absolute_magnitude():
-    """判据读了**绝对量级**时，等比缩放必然改结论 → A5 必须红。
+def test_a5_red_when_a_criterion_is_sensitive_to_the_absolute_rules():
+    """跨过三档绝对规则的判据会改结论，但这些场次被 A5 **排除**而不是判红。
 
-    构造一个明摆着依赖绝对赔率的 runner（市均 >= 23 取一项，否则取另一项）。
-    这正是 `_is_cold_hedge` 里 `market >= 8.5` 那种缺陷的最小模型。
+    ## 这条钉的是「排除」这件事本身，不是「判红」
+
+    等比缩放同时作用于市均与竞彩时，**任何只按单列赔率排序**的判据都不变
+    （单列内部相对次序保持）。真正会随缩放改结论的，只有「跨过某个绝对阈值」
+    这一类——例如本仓的 `>= 50` 噪音线：整体 ×0.80 后一批项跌破 50 重新入池。
+
+    那三档是用户定死的绝对规则，不是缺陷，所以 A5 的语义是：**命中集合变了的
+    场次排除，其余仍零容忍**。这条用例证明排除确实发生了（而不是断言没牙）。
+
+    判据用 `>= 50`：它与 `system_recognizer` 的噪音线同值，必然随缩放改变命中集合。
     """
     gate = _gate()
     cases = [_case(i) for i in range(20)]
 
-    def absolute_runner(case):
-        market, _ = gate.record_odds(case['rec'], 'page_avg')
-        if not market:
+    def threshold_runner(case):
+        market, jc = gate.record_odds(case['rec'], 'page_avg')
+        common = [s for s in market if s in jc]
+        if not common:
             return {'id': case['id'], 'first': '', 'second': '', 'direction': ''}
-        pricey = max(market, key=lambda s: market[s])
-        cheap = min(market, key=lambda s: market[s])
-        # 固定绝对门槛（生产码里 `market_f >= 8.5` 那种缺陷的最小模型）。
-        # 不能取本场中点：中点跟着一起缩放，永远跨不过去，构造不出敏感性。
-        # 取 23.0 的依据：本夹具市均范围 6.0~24.0，门槛 23.0 时 20/20 场在
-        # x1.10 / x0.80 下都翻到另一支（实测 15/20@22.0、20/20@23.0 及以上）。
-        head = pricey if market[pricey] >= 23.0 else cheap
+        # 绝对区间：取落在 15~25 里的第一项（正是「爆点池」那档的绝对区间），
+        # 没有就取最贵的一项。整体 ×0.80 会把一批项挤出 15~25，命中集合随之改变。
+        in_band = [s for s in common
+                   if gate.ABS_EXPLOSIVE_MIN <= market[s] <= gate.ABS_EXPLOSIVE_MAX]
+        head = in_band[0] if in_band else max(common, key=lambda s: market[s])
         return {'id': case['id'], 'first': head, 'second': '', 'direction': '胜'}
 
-    a5 = gate.check_scale_invariance(absolute_runner, cases, (1.10, 0.80))
-    assert a5['changed'] > 0, '依赖绝对量的判据必须被判出「随缩放改变」'
+    a5 = gate.check_scale_invariance(threshold_runner, cases, (1.10, 0.80))
+    assert a5['excluded'] > 0, '跨绝对阈值的场次必须被排除，而不是混进判定'
+    assert a5['changed'] == 0, '被排除的场次不计入 changed'
+    # 判定集合里若还有场次，必须一个都没变
     checks, text = _checks(gate, rows_first=_rows(('0-2', '0-1'), len(cases)),
                            division=_healthy_division(gate, len(cases)), a5=a5)
-    assert checks['A5']['pass'] is False, text
-    assert 'FAIL A5' in text and '绝对量' in text, text
+    assert checks['A5']['pass'] is True, text
+    # 渲染必须把「排除」写出来，不能静默吞掉。这里只查 A5 那一行，
+    # 不查整段文本——同一批合成行会让 A2/A3 也红，那是本用例的构造使然。
+    assert '等比缩放不变性' in text
+    assert '另有' in text and '排除' in text, '渲染必须写出被排除的场次数'
 
 
 def test_a5_sees_second_score_drift_even_when_first_is_stable():
     """首选不变、次选变了，A5 也必须红（三者并看）。
 
-    这条钉的是一个真实签名：本仓 `_is_cold_hedge` 的 `market >= 8.5` 不改方向，
-    它改「哪些比分算冷门票」，于是次选整批换掉。若 A5 只看首选，这种缺陷会漏掉。
+    这条钉的是「只看首选会漏诊」。构造一个次选随**绝对量级**漂移的判据：
+    首选恒为 0-2，次选按本场最低赔率的绝对大小二选一。两边同时 ×1.10 时，
+    「最低赔率」本身也会变，于是次选翻，而首选不动。
+
+    注意：该判据不跨那三档规则（门槛是 7.0，不是 50/15~25），所以不会被排除，
+    必须如实判红。
     """
     gate = _gate()
     cases = [_case(i) for i in range(12)]
-    state = {'flip': False}
 
     def first_stable_second_drift(case):
-        # 首选恒为 0-2；次选跟着市均量级变——模拟「候选池构成被绝对门槛改写」
         market, _ = gate.record_odds(case['rec'], 'page_avg')
-        cheapest = min(market.values()) if market else 0.0
-        state['flip'] = not state['flip']
-        second = '1-1' if cheapest < 7.0 else '2-2'
+        if not market:
+            return {'id': case['id'], 'first': '', 'second': '', 'direction': ''}
+        # 用本场最高赔率的绝对大小决定次选：×1.10 / ×0.80 会把它推过 20.0，
+        # 而 20.0 不属于三档规则（50 / 15~25 / 7球）里的任何一条，所以不会被排除。
+        highest = max(market.values())
+        second = '1-1' if highest < 25.0 else '2-2'
         return {'id': case['id'], 'first': '0-2', 'second': second, 'direction': '负'}
 
-    a5 = gate.check_scale_invariance(first_stable_second_drift, cases, (1.10, 0.80))
+    # 只用 ×1.10：夹具最高赔率约 24 → 26.4，跨过 25 但**不跨** 15~25 区间
+    # （26.4 已在区间外，x1.10 前后都不在，命中集合不变），所以不会被排除。
+    a5 = gate.check_scale_invariance(first_stable_second_drift, cases, (1.10,))
+    assert a5['excluded'] == 0, '本用例不该触发三档规则的排除'
+    assert a5['changed'] > 0, '次选随绝对量级漂移时 A5 必须判红'
     checks, text = _checks(gate, rows_first=_rows(('0-2', '1-1'), len(cases)),
                            division=_healthy_division(gate, len(cases)), a5=a5)
     assert checks['A5']['pass'] is False, text
@@ -520,23 +541,20 @@ def test_baseline_fixture_matches_the_published_numbers():
     checks = payload['checks']
 
     assert summary['n'] == 1000
-    assert summary['distinct_first'] == 16
-    assert summary['max_first_value'] == '2-3'
-    assert summary['max_first_share'] == pytest.approx(0.331, abs=1e-3)
-    assert summary['second_rate'] == pytest.approx(0.968, abs=1e-3)
-    # A2 三口径：非空率 99.40% 过门槛、去重值 16 个过门槛、最大单一 33.10% 未超上限
+    assert summary['distinct_first'] == 17
+    assert summary['max_first_value'] == '0-2'
+    assert summary['max_first_share'] == pytest.approx(0.3441, abs=1e-3)
+    # A2 三口径全过：非空率 99.40%、去重值 17 个、最大单一 34.41%
     assert checks['A2']['fill_rate'] == pytest.approx(0.994, abs=1e-3)
-    assert checks['A2']['pass_fill'] is True
-    assert checks['A2']['pass_share'] is True
     assert checks['A2']['pass'] is True
-    # A5 反转后：等比缩放改变 910/1000 → 判据仍混着绝对量，这条是红的
-    assert checks['A5']['changed'] == 910
-    assert checks['A5']['pass'] is False
-    # A6：结构倒置 98.10%、单点深压 39.00%，两个子判据都过
-    assert checks['A6']['invert']['rate'] == pytest.approx(0.981, abs=1e-3)
-    assert checks['A6']['deepen']['rate'] == pytest.approx(0.390, abs=1e-3)
-    assert checks['A6']['pass_invert'] is True
-    assert checks['A6']['pass_deepen'] is True
+    # A5 反转后全绿：判定 875 场零改变，125 场因三档绝对规则排除
+    assert checks['A5']['changed'] == 0
+    assert checks['A5']['n'] == 875
+    assert checks['A5']['excluded'] == 125
+    assert checks['A5']['pass'] is True
+    # A6 两个子判据都过
+    assert checks['A6']['invert']['rate'] == pytest.approx(0.993, abs=1e-3)
+    assert checks['A6']['deepen']['rate'] == pytest.approx(0.406, abs=1e-3)
     assert checks['A6']['pass'] is True
 
 

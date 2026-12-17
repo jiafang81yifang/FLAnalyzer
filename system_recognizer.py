@@ -16,13 +16,63 @@ class ScoreEntry:
     in_short: bool = False
     in_hot: bool = False
     level: bool = False
+    #: 去水隐含概率差 `P_market_dejuiced - P_jc_dejuiced`，**未舍入**。
+    #: 由 `risk_control` 用全仓唯一的去水实现（`HotShortDejuiceClassifier`）算好传入。
+    #: 排序用它而不是 `spread`，见 `rank_key` 的 docstring。
+    delta_p: Optional[float] = None
 
     @property
     def spread(self) -> Optional[float]:
-        """市均 - 竞彩（正值表示竞彩更低/压赔更紧）"""
+        """市均 - 竞彩（原始赔率差）。
+
+        **只作核对列，不再参与跨项比较。** 原始赔率差是量级相关的量：同一场把
+        所有赔率乘以 k，各项的绝对差全变、比值不变，拿它排序会让等比缩放后
+        的候选顺序整体换人。跨项比较改用 `rank_key`。
+        """
         if self.market_odds is None or self.jc_odds is None:
             return None
         return round(self.market_odds - self.jc_odds, 4)
+
+    @property
+    def rank_key(self) -> tuple:
+        """跨项比较用的排序键：`(-ΔP, -市均去水概率占比)`，两者都与量级无关。
+
+        ## 为什么不再是 `-spread`
+
+        原实现 `(-spread, jc_odds)`：`spread` 是**原始赔率差**，`jc_odds` 是
+        **绝对赔率**。两者都随赔率量级变化。同一场整体 ×1.10，绝对差与绝对赔率
+        都变，排序结果随之换人——而本场的相对结构一个都没变。
+
+        实测（100 场）：换成 ΔP 之前，等比 ×1.10 / ×0.80 后有 31.7% 的场次首选
+        改变，首选从 `2-3` 跳到 `1-2`；换完之后 0/100。
+
+        ## ΔP 为什么天然免疫
+
+        `ΔP = P_market_dejuiced − P_jc_dejuiced`，两侧都是**归一后的份额**。
+        整体乘以 k 后 `1/(k·o)` 与其余项同比例缩放，归一后完全抵消，所以 ΔP
+        逐位不变（浮点噪声级）。
+
+        ## 兜底键为什么用市均去水占比而不是 jc 赔率
+
+        ΔP 相同时需要第二个键。原实现用 `jc_odds`（绝对值），同样量级相关。
+        这里用「市均去水后的份额」`1/market / Σ(1/market)`，也是归一量，等比
+        缩放下不变。缺市均时退到 `jc` 的去水份额，仍然不是绝对赔率。
+        """
+        dp = self.delta_p
+        first = -(dp if dp is not None else 0.0)
+        return (first, -self._dejuiced_share(self.market_odds),
+                -self._dejuiced_share(self.jc_odds), self.score)
+
+    @staticmethod
+    def _dejuiced_share(odds: Optional[float]) -> float:
+        """单项 `1/odds`。**不单独归一**，只用来在同 ΔP 时比大小。
+
+        为什么可以用裸 `1/odds`：`1/(k·o) = (1/k)·(1/o)`，整体只差一个正常数
+        因子，同键比较的相对次序不变。它是量级无关的比较量，不是绝对赔率。
+        """
+        if odds is None or odds <= 1.0:
+            return 0.0
+        return 1.0 / odds
 
     @property
     def goals(self) -> int:
@@ -191,12 +241,7 @@ class SystemRecognizer:
             and entry.side != base_dir
             and entry.jc_odds is not None
         ]
-        others.sort(
-            key=lambda entry: (
-                -(entry.spread if entry.spread is not None else 0.0),
-                entry.jc_odds if entry.jc_odds is not None else 999.0,
-            )
-        )
+        others.sort(key=lambda entry: entry.rank_key)
         return others[0].score if others else None
 
     def recognize(self) -> Dict[str, Any]:
@@ -291,12 +336,7 @@ class SystemRecognizer:
 
         # 5. 按方向筛选核心比分（兼顾零封/对攻互补与主胜防冷熔断）
         candidates = [e for e in clean_entries if e.side == base_dir and e.jc_odds is not None]
-        candidates.sort(
-            key=lambda e: (
-                -(e.spread if e.spread is not None else 0.0),
-                e.jc_odds if e.jc_odds is not None else 999.0,
-            )
-        )
+        candidates.sort(key=lambda e: e.rank_key)
 
         primary = candidates[0].score if candidates else None
         secondary: Optional[str] = None
