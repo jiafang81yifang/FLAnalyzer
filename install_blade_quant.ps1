@@ -152,8 +152,12 @@ try {
 # cb6f75d = PR #162 的合并提交：每场报告标明是否用了 API-Football
 #           + 用了写「本场已用 API-Football」
 #           + 没用写「本场未用 API-Football，分析无效」，不出首选、次选、方向和大小球
+# bb31ad7 = PR #164 的合并提交：已连通且能对上的场次必须用上该场数据
+#           + 健康检查的「今日 0/7500」不再把能对上的场次判成无效
+#           + 赛号前缀和 fixture_date 也能对上，取到赔率才写「本场已用 API-Football」
+#           + 没取到该场数据才写「本场未用 API-Football，分析无效」
 #           针指这次合并，不指改针提交
-$PinCommit = 'cb6f75d7d641f5a2224809a23ca3faf69704ddd9'
+$PinCommit = 'bb31ad7a3f58f5545029081211a0461ae05c182b'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
