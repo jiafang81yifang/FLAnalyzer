@@ -4245,6 +4245,159 @@ def api_football_match_usage_tg_line(payload: Any) -> str:
     return API_FOOTBALL_UNUSED_TG_LINE
 
 
+_AF_1X2_SIDES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (('Home', '胜'), '胜'),
+    (('Draw', '平'), '平'),
+    (('Away', '负'), '负'),
+)
+_AF_SCORE_CHUNK = 6
+
+
+def _af_number_text(value: Any, *, odds: bool) -> str | None:
+    """渲染两位。赔率只认有限且大于 1 的原值；盘口认任意有限数。原值不改。"""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    if odds and number <= 1.0:
+        return None
+    return f'{number:.2f}'
+
+
+def _af_side_text(mapping: Any, keys: tuple[str, ...]) -> str | None:
+    if not isinstance(mapping, dict):
+        return None
+    for key in keys:
+        text = _af_number_text(mapping.get(key), odds=True)
+        if text:
+            return text
+    return None
+
+
+def _af_market_dict(payload: Any) -> dict[str, Any]:
+    """本场已经落盘的接口报价。只读这一份，不从别的源补数。"""
+    holder = payload if isinstance(payload, dict) else {}
+    market = holder.get('api_football_market')
+    if isinstance(market, dict) and market:
+        return market
+    six = holder.get('six_market_mobile')
+    if isinstance(six, dict):
+        boards = six.get('api_football_boards')
+        if isinstance(boards, dict) and boards:
+            return boards
+    return {}
+
+
+def _af_aligned_rows(headers: list[str], values: list[str]) -> list[str]:
+    widths = [
+        max(_display_width(head), _display_width(cell)) + 2
+        for head, cell in zip(headers, values)
+    ]
+
+    def _row(cells: list[str]) -> str:
+        return GRID_SEP + GRID_SEP.join(
+            _fit_display(cell, width) for cell, width in zip(cells, widths)
+        ) + GRID_SEP
+
+    return [_row(headers), _row(values)]
+
+
+def _af_score_groups(scores: Any) -> list[tuple[str, list[tuple[str, str]]]]:
+    if not isinstance(scores, dict):
+        return []
+    grouped: dict[str, list[tuple[str, str]]] = {'胜': [], '平': [], '负': []}
+    for score in JCZQ_ODDS_ORDER:
+        text = _af_number_text(scores.get(score), odds=True)
+        if not text:
+            continue
+        if score in JCZQ_HOME_WIN_SCORES or score == '胜其它':
+            grouped['胜'].append((score, text))
+        elif score in JCZQ_DRAW_SCORES or score == '平其它':
+            grouped['平'].append((score, text))
+        elif score in JCZQ_AWAY_WIN_SCORES or score == '负其它':
+            grouped['负'].append((score, text))
+    return [(name, rows) for name, rows in grouped.items() if rows]
+
+
+def format_api_football_match_data_tg_lines(payload: Any) -> list[str]:
+    """列出本场已经取到的接口报价。
+
+    只在用量行是「本场已用」时出表。没取到的盘整段不写，不补一盘假数。
+    同一盘里缺的一侧写「—」。格子用未舍入原值渲染成两位，不改原值，也不拿
+    舍入后的数做任何判据。庄家名、密钥都不进正文。
+    """
+    if api_football_match_usage_tg_line(payload) != API_FOOTBALL_USED_TG_LINE:
+        return []
+    market = _af_market_dict(payload)
+    if not market:
+        return []
+    lines: list[str] = ['【本场已取数据】']
+    before = len(lines)
+
+    winner = market.get('match_winner')
+    winner_cells = [
+        _af_side_text(winner, keys) or GRID_EMPTY for keys, _label in _AF_1X2_SIDES
+    ]
+    if any(cell != GRID_EMPTY for cell in winner_cells):
+        lines.append('胜平负')
+        lines.extend(_af_aligned_rows(['胜', '平', '负'], winner_cells))
+
+    ah_line = _af_number_text(market.get('asian_handicap'), odds=False)
+    if ah_line is None:
+        ah_line = _af_number_text(market.get('asian_handicap_label'), odds=False)
+    ah_prices = market.get('asian_handicap_odds')
+    ah_home = _af_side_text(ah_prices, ('home', '主'))
+    ah_away = _af_side_text(ah_prices, ('away', '客'))
+    if ah_line or ah_home or ah_away:
+        lines.append('亚盘')
+        lines.extend(_af_aligned_rows(
+            ['盘口', '主', '客'],
+            [ah_line or GRID_EMPTY, ah_home or GRID_EMPTY, ah_away or GRID_EMPTY],
+        ))
+
+    ou_line = _af_number_text(market.get('ou_line'), odds=False)
+    ou_over = _af_number_text(market.get('ou_over'), odds=True)
+    ou_under = _af_number_text(market.get('ou_under'), odds=True)
+    if ou_line or ou_over or ou_under:
+        lines.append('大小球')
+        lines.extend(_af_aligned_rows(
+            ['盘口', '大', '小'],
+            [ou_line or GRID_EMPTY, ou_over or GRID_EMPTY, ou_under or GRID_EMPTY],
+        ))
+
+    goals = market.get('total_goals')
+    goal_cells = [
+        _af_number_text(goals.get(key), odds=True) if isinstance(goals, dict) else None
+        for key in GOAL_BUCKETS
+    ]
+    if any(cell for cell in goal_cells):
+        lines.append('总进球')
+        lines.extend(_af_aligned_rows(
+            list(GOAL_BUCKETS),
+            [cell or GRID_EMPTY for cell in goal_cells],
+        ))
+
+    score_map = market.get('scores')
+    if not isinstance(score_map, dict):
+        score_map = market.get('correct_score')
+    for direction, pairs in _af_score_groups(score_map):
+        lines.append(f'波胆·{direction}')
+        for start in range(0, len(pairs), _AF_SCORE_CHUNK):
+            chunk = pairs[start:start + _AF_SCORE_CHUNK]
+            lines.extend(_af_aligned_rows(
+                [score for score, _text in chunk],
+                [text for _score, text in chunk],
+            ))
+
+    if len(lines) == before:
+        return []
+    return lines
+
+
 def invalid_analysis_judgement(reason: str = '') -> dict[str, Any]:
     """本场没使用 API-Football：判定块不出任何比分、方向、大小球。"""
     why = str(reason or '').strip() or '未取到外部赛事接口数据'
@@ -8703,6 +8856,16 @@ class DeepSeekAnalyzer:
             ) if part
         )
         title_pending = bool(title_text)
+        # 已用才列出本场取到的报价。未用时函数返回空，不补一盘没有的数。
+        _af_data_lines = (
+            format_api_football_match_data_tg_lines(payload)
+            if _af_usage_line == API_FOOTBALL_USED_TG_LINE else []
+        )
+        if _af_data_lines:
+            sections.append('\n'.join(
+                part for part in (title_text, *_af_data_lines) if part
+            ))
+            title_pending = False
 
         # 1) 31 项对比表：优先用调用方已渲染好的行，否则按 pack 现渲染。
         _t31 = _as_lines(kwargs.get('theo_mkt_31_tg_lines'))
