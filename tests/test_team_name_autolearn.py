@@ -418,3 +418,198 @@ def test_app_alias_still_matches_ahead_of_learning(monkeypatch, tmp_path, capsys
     assert got == '40', out
     assert 'source=auto' not in out
     assert not (tmp_path / 'team_name_map.json').exists()
+
+
+def test_sale_status_is_stripped_before_matching() -> None:
+    """「未开售」和赛号抬头里的销售状态不是队名的一部分。"""
+    assert af.plain_team_name('红色小鬼 未开售') == '红色小鬼'
+    assert af.plain_team_name('库普斯 未开售') == '库普斯'
+    assert af.plain_team_name('[周四012 未开售] 库普斯') == '库普斯'
+    assert af.plain_team_name('[周五002] 悉尼FC') == '悉尼FC'
+    assert af.plain_team_name('周四012 未开售 库普斯') == '库普斯'
+    table = {'库普斯': ['KuPS'], '摩纳哥': ['Monaco']}
+    home, away = af._split_teams({
+        'home_team': '[周四012 未开售] 摩纳哥',
+        'away_team': '库普斯 未开售',
+    })
+    assert (home, away) == ('摩纳哥', '库普斯')
+    hit = af.match_fixture(
+        {'home_team': '摩纳哥', 'away_team': '库普斯 未开售', 'time': KICKOFF},
+        [_row(77, 'Monaco', 'KuPS')],
+        team_map=table,
+    )
+    assert hit['matched'] is True, hit
+    assert hit['fixture_id'] == '77'
+
+
+def _dated_row(fixture_id, home, away, *, date_epoch, stamped, league_id=2):
+    """timestamp 收成同一个值，真正的开球在 date 的 ISO 钟点上。"""
+    text = af.utc_epoch_to_text(date_epoch)
+    iso = text[:-1] + ':00+00:00' if text.endswith('Z') else text
+    return {
+        'fixture': {'id': fixture_id, 'timestamp': stamped, 'date': iso},
+        'league': {'id': league_id, 'name': 'X', 'season': 2026},
+        'teams': {'home': {'name': home}, 'away': {'name': away}},
+    }
+
+
+def test_collapsed_timestamps_use_the_real_kickoff(tmp_path: Path) -> None:
+    """timestamp 全等于本场开球时，date 上的钟点才是各场时间差。
+
+    差 120 分钟的场次必须离开窗口，不能再以「时间差 0.0 分钟」留在候选里。
+    窗口里只剩摩纳哥这场，一侧已映射，就锁定 1636455，写入的中文名不带「未开售」。
+    """
+    kick = af.shanghai_to_utc_epoch('2026-12-18 03:45')
+    assert kick is not None
+    fixtures = [
+        _dated_row(1636455, 'Monaco', 'Lincoln Red Imps FC', date_epoch=kick, stamped=kick),
+        _dated_row(11, 'Crewe', 'Salford City', date_epoch=kick + 120 * 60, stamped=kick),
+        _dated_row(12, 'Ajax', 'Getafe', date_epoch=kick + 180 * 60, stamped=kick),
+        _dated_row(13, 'Atalanta', 'Mjallby', date_epoch=kick + 240 * 60, stamped=kick),
+    ]
+    probed = af.match_fixture(
+        {'home_team': '摩纳哥', 'away_team': '红色小鬼 未开售', 'time': '2026-12-18 03:45'},
+        fixtures,
+    )
+    deltas = [row['kickoff_delta_min'] for row in probed['window_candidates']]
+    assert deltas == [0.0], deltas
+    assert probed['unmapped_team'] == '红色小鬼'
+    assert '未开售' not in probed['unmapped_team']
+    out = _learn(
+        {
+            'home_team': '摩纳哥',
+            'away_team': '红色小鬼 未开售',
+            'time': '2026-12-18 03:45',
+            'league': '竞彩赛事',
+        },
+        fixtures,
+        tmp_path,
+        league_id=None,
+    )
+    assert out['promoted'] is True, out
+    assert out['fixture_id'] == '1636455'
+    assert out['match']['kickoff_delta_min'] == 0.0
+    discarded = [row['kickoff_delta_min'] for row in out['discarded']]
+    assert discarded, out
+    assert 0.0 not in discarded
+    assert any(abs(delta - 120) < 0.2 for delta in discarded), discarded
+    saved = _saved_teams(tmp_path)
+    assert '红色小鬼' in saved
+    assert '红色小鬼 未开售' not in saved
+    assert saved['红色小鬼']['names'] == ['Lincoln Red Imps FC']
+    assert saved['红色小鬼']['source'] == 'auto'
+
+
+def test_gent_brann_locks_on_the_known_side(tmp_path: Path) -> None:
+    """根特已映射、布兰未映射，窗口里只剩 1636413 时锁定，时间差不是集体 0。"""
+    kick = af.shanghai_to_utc_epoch('2026-12-18 01:00')
+    assert kick is not None
+    fixtures = [
+        _dated_row(1636413, 'Gent', 'Brann', date_epoch=kick, stamped=0),
+        _dated_row(21, 'Crewe', 'Salford City', date_epoch=kick + 90 * 60, stamped=0),
+    ]
+    out = _learn(
+        {'home_team': '根特', 'away_team': '布兰 未开售', 'time': '2026-12-18 01:00'},
+        fixtures,
+        tmp_path,
+        league_id=None,
+    )
+    assert out['fixture_id'] == '1636413', out
+    assert out['promoted'] is True
+    assert _saved_teams(tmp_path)['布兰']['names'] == ['Brann']
+    assert '布兰 未开售' not in _saved_teams(tmp_path)
+    assert any(abs(row['kickoff_delta_min'] - 90) < 0.2 for row in out['discarded'])
+
+
+def test_two_real_kickoffs_inside_the_window_do_not_write(tmp_path: Path) -> None:
+    """两场的真实开球都在 ±15 分钟内：不挑，不写正式库，也不给出 fixture。"""
+    kick = _epoch()
+    fixtures = [
+        _dated_row(1, 'WSG Wattens', 'Liverpool', date_epoch=kick, stamped=kick),
+        _dated_row(2, 'SCR Altach', 'Liverpool', date_epoch=kick + 10 * 60, stamped=kick),
+    ]
+    out = _learn(
+        {'match': '瓦腾斯 vs 利物浦', 'time': KICKOFF, 'league': '奥甲'},
+        fixtures,
+        tmp_path,
+        league_id=None,
+    )
+    assert out['action'] == 'pending', out
+    assert out['wrote'] is False
+    assert out['fixture_id'] == ''
+    assert out.get('use_match') is not True
+    assert not (tmp_path / 'team_name_map.json').exists()
+    deltas = sorted(abs(row['kickoff_delta_min']) for row in out['candidates'])
+    assert deltas == [0.0, 10.0], deltas
+
+
+def test_placeholder_league_still_uses_the_unique_lock(monkeypatch, tmp_path, capsys) -> None:
+    """占位联赛「竞彩赛事」不写 fixture 映射，但本场唯一锁定必须返回并算已用。"""
+    _reset_app(monkeypatch, tmp_path)
+    kick = af.shanghai_to_utc_epoch('2026-12-18 03:45')
+    assert kick is not None
+    fixtures = [
+        _dated_row(1636455, 'Monaco', 'Lincoln Red Imps FC', date_epoch=kick, stamped=kick),
+        _dated_row(11, 'Crewe', 'Salford City', date_epoch=kick + 120 * 60, stamped=kick),
+        _dated_row(1636413, 'Gent', 'Brann', date_epoch=kick + 180 * 60, stamped=kick),
+    ]
+
+    def _fetch(url, headers=None, timeout=None, params=None, **kwargs):
+        return _Resp(fixtures)
+
+    got = app.api_football_fixture_for_auto(
+        {
+            'home_team': '摩纳哥',
+            'away_team': '红色小鬼 未开售',
+            'time': '2026-12-18 03:45',
+            'league': '竞彩赛事',
+            'okooo_match_id': 'live-monaco',
+        },
+        {},
+        fetch=_fetch,
+    )
+    out = capsys.readouterr().out
+    assert got == '1636455', out
+    assert not (tmp_path / 'fixture_id_map.json').exists()
+    assert '不写入映射表' in out
+    saved = _saved_teams(tmp_path)
+    assert saved['红色小鬼']['names'] == ['Lincoln Red Imps FC']
+    assert '未开售' not in json.dumps(saved, ensure_ascii=False)
+    assert FAKE_KEY not in out
+    usage = app.assess_api_football_match_usage(
+        enabled=True,
+        live={'ok': True, 'reason_code': 'ok'},
+        fixture_id=got,
+        pack={'available': True, 'reason': 'ok', 'markets': {'match_winner': {'Home': 1.8}}},
+        scores={'1-0': 6.0},
+        boards={'match_winner': {'Home': 1.8}},
+    )
+    assert usage['used'] is True
+    assert usage['fixture_id'] == '1636455'
+
+
+def test_name_conflict_uses_the_fixture_without_writing(monkeypatch, tmp_path, capsys) -> None:
+    """英文名已属于别的中文键：正式表不写，唯一锁定的这场仍然返回 fixture。"""
+    _reset_app(monkeypatch, tmp_path)
+    kick = _epoch()
+    fixtures = [_dated_row(77, 'Monaco', 'Liverpool', date_epoch=kick, stamped=kick, league_id=39)]
+
+    def _fetch(url, headers=None, timeout=None, params=None, **kwargs):
+        return _Resp(fixtures)
+
+    got = app.api_football_fixture_for_auto(
+        {
+            'home_team': '摩纳哥',
+            'away_team': '新来的客队',
+            'time': KICKOFF,
+            'league': '竞彩赛事',
+            'okooo_match_id': 'live-conflict',
+        },
+        {},
+        fetch=_fetch,
+    )
+    out = capsys.readouterr().out
+    assert got == '77', out
+    assert '新来的客队' not in _saved_teams(tmp_path)
+    assert '不写入' in out
+    assert not (tmp_path / 'fixture_id_map.json').exists()

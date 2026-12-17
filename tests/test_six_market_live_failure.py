@@ -1311,3 +1311,84 @@ def test_gate_still_flags_when_line_in_no_layer() -> None:
     assert gate['disclosure'] == 'missing_boards'
     assert gate['missing_boards'] == ['亚盘让球', '大小球']
     assert '亚盘让球' in gate['gap']['prompt_block'] and '大小球' in gate['gap']['prompt_block']
+
+
+def _nwdl_odds_page(mid: str = '88001', oid: str = '88001') -> str:
+    """只有 SportteryNWDL / SportteryWDL 的 oddsData。没有亚盘，也没有 31 项比分。"""
+    return (
+        f'<div class="jsMatchItem" matchid="{mid}" id="match_{oid}" orderid="{oid}"></div>'
+        '<script>var oddsData = {'
+        f'"{oid}":{{"Boundary":{{"SportteryWDL":"-1"}},"OddsList":{{'
+        '"SportteryNWDL":{"16":"1.70","15":"3.40","14":"4.20"},'
+        '"SportteryWDL":{"13":"2.10","11":"3.30","10":"2.90"}'
+        '}}}};</script>'
+    )
+
+
+def test_gate_uses_nwdl_when_it_only_lives_inside_list_boards() -> None:
+    """胜平负只躺在 jc_list_boards 里时，质量门不得再报缺胜平负。
+
+    亚盘/大小球页面 405 仍然披露，盘口线保持空，不编造。
+    """
+    parsed = okooo.parse_jczq_list_boards(_nwdl_odds_page(), '88001')
+    assert parsed['blocks']['胜平负']['stage'] == 'ok'
+    assert parsed['blocks']['胜平负']['source_block'] == 'SportteryNWDL'
+    pipe = _pipe()
+    payload = {
+        'asian_handicap': None,
+        'ou_line': None,
+        'odds_1x2': {},
+        'six_market_mobile': {
+            'odds_1x2': {},
+            'asian_handicap': None,
+            'ou_line': None,
+            'jc_list_boards': parsed,
+        },
+    }
+    gate = pipe.DeepSeekAnalyzer.ensure_judgment_standard_sections(
+        '数据分析研判报告 正文', payload=payload,
+    )
+    assert '胜平负' not in gate['missing_boards'], gate['missing_boards']
+    assert '亚盘让球' in gate['missing_boards']
+    assert '大小球' in gate['missing_boards']
+    assert gate['reject'] is False
+    union = pipe.DeepSeekAnalyzer.six_market_union(payload)
+    assert union['odds_1x2']['home'] == 1.70
+    assert union['asian_handicap'] is None
+    assert union['ou_line'] is None
+
+
+def test_company_pages_405_still_take_nwdl_from_cached_oddsdata(monkeypatch, tmp_path) -> None:
+    """公司亚盘/大小球/欧指全部 HTTP 405，缓存页里的 SportteryNWDL 仍进入六盘口。"""
+    html = _nwdl_odds_page()
+    monkeypatch.setattr(okooo, '_cache_path', lambda *a, **k: tmp_path / 'missing-six.json')
+
+    def _blocked(url, *a, **k):
+        return {
+            'ok': False, 'url': url, 'status': 405, 'bytes': 800, 'title': '',
+            'blocked': True, 'origin_blocked': True, 'error': 'HTTP 405', 'html': '',
+        }
+
+    monkeypatch.setattr(okooo, '_fetch_detail', _blocked)
+    monkeypatch.setattr(
+        okooo, '_jczq_page_cached',
+        lambda *a, **k: ({
+            'ok': True, 'status': 200, 'bytes': len(html), 'html': html,
+            'title': '竞彩', 'blocked': False, 'error': '',
+        }, True, '2026-12-18 03:00:00'),
+    )
+    pack = okooo.scrape_okooo_mobile_six_markets('88001')
+    assert pack['odds_1x2']['home'] == 1.70
+    assert pack['odds_1x2']['draw'] == 3.40
+    assert pack['odds_1x2']['away'] == 4.20
+    assert pack.get('odds_1x2_source') == 'jczq_list_oddsData'
+    assert 'odds_1x2' not in (pack.get('missing') or [])
+    assert pack['asian_handicap'] is None
+    assert pack['ou_line'] is None
+    pipe = _pipe()
+    gate = pipe.DeepSeekAnalyzer.ensure_judgment_standard_sections(
+        '数据分析研判报告 正文', payload={'six_market_mobile': pack},
+    )
+    assert '胜平负' not in gate['missing_boards'], gate['reject_reason']
+    assert '亚盘让球' in gate['missing_boards'] and '大小球' in gate['missing_boards']
+    assert '结构性不可达' in gate['reject_reason']

@@ -108,6 +108,23 @@ def test_desktop_data_rq_keeps_two_and_three():
     assert mapped['周四016']['jc_handicap_int_okooo'] == 0
 
 
+def test_sale_status_suffix_is_not_stored_on_the_team_name():
+    """客队节点写成「红色小鬼 未开售」时，队名去掉后缀，开售状态仍看玩法按钮。"""
+    page = (
+        '<div class="jsContentBar">12-17 周四</div>'
+        + _card('9301', '四018', '摩纳哥', '红色小鬼 未开售', '-1', wdl_open=False, rq_open=True)
+        + _card('9302', '四019', '根特', '[周四019 未开售] 库普斯', '-2', wdl_open=False, rq_open=False)
+    )
+    rows = app.fetch_okooo_mobile_jingcai_board(html=page, now=NOW)
+    by_id = {row['okooo_match_id']: row for row in rows}
+    assert by_id['9301']['sale_status'] == '已开售'
+    assert by_id['9301']['away_team'] == '红色小鬼'
+    assert by_id['9301']['home_team'] == '摩纳哥'
+    assert '未开售' not in by_id['9301']['away_team']
+    assert by_id['9302']['sale_status'] == '未开售'
+    assert by_id['9302']['away_team'] == '库普斯'
+
+
 def test_mobile_board_admits_handicap_two_and_three_when_wdl_is_closed():
     rows = app.fetch_okooo_mobile_jingcai_board(html=_page(), now=NOW)
     by_id = {row['okooo_match_id']: row for row in rows}
