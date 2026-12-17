@@ -572,15 +572,23 @@ def _has_team_map_entry(cn_name: str, team_map: dict[str, list[str]]) -> bool:
 # --------------------------------------------------------------------------- #
 # 匹配
 # --------------------------------------------------------------------------- #
-_LOTTERY_TAG = re.compile(r'^\[[^\]]+\]\s*')
+_LOTTERY_TAG = re.compile(r'^(?:\[[^\]]+\]\s*)+')
+_LOTTERY_HEADER = re.compile(r'^周[一二三四五六日]\d{3}\s*')
+_SALE_STATUS = re.compile(r'(?:未开售|已开售|停售)')
 
 
 def plain_team_name(name: Any) -> str:
-    """去掉竞彩赛号前缀。`[周五002] 悉尼FC` 与表里的 `悉尼FC` 是同一支队。
+    """去掉竞彩赛号前缀和销售状态，留下队名本身。
 
-    没有方括号前缀时原样返回。只去掉开头的一对方括号，不改队名正文。
+    `[周五002] 悉尼FC` 与表里的 `悉尼FC` 是同一支队。赛号抬头里的销售状态
+    （`[周四012 未开售]`）和粘在队名上的「未开售 / 已开售 / 停售」也要剥掉：
+    `红色小鬼 未开售`、`库普斯 未开售` 对表时用的是 `红色小鬼`、`库普斯`。
+    销售状态是场次属性，不是队名的一部分，写入对照表时也不能带这个后缀。
     """
-    return _LOTTERY_TAG.sub('', str(name or '').strip()).strip()
+    text = _LOTTERY_TAG.sub('', str(name or '').strip())
+    text = _LOTTERY_HEADER.sub('', text.strip())
+    text = _SALE_STATUS.sub('', text)
+    return re.sub(r'\s+', ' ', text).strip()
 
 
 def kickoff_text(record: Any) -> str:
@@ -737,14 +745,8 @@ def match_fixture(rec: Any, fixtures: Any, *,
         teams = row.get('teams') if isinstance(row.get('teams'), dict) else {}
         home_block = teams.get('home') if isinstance(teams.get('home'), dict) else {}
         away_block = teams.get('away') if isinstance(teams.get('away'), dict) else {}
-        epoch = fixture.get('timestamp')
+        epoch = fixture_kickoff_epoch(fixture)
         if epoch is None:
-            # 没有 timestamp 时用 `date` 兜底（同样按 UTC 解析）。
-            parsed_date = _parse_api_date(fixture.get('date'))
-            epoch = int(parsed_date.timestamp()) if parsed_date else None
-        try:
-            epoch = int(epoch)
-        except (TypeError, ValueError):
             continue
         parsed.append({
             'fixture_id': str(fixture.get('id') or ''),
@@ -1151,7 +1153,7 @@ def _window_candidate_rows(timed: list[dict[str, Any]], kickoff_epoch: int) -> l
             'fixture_id': str(item.get('fixture_id') or ''),
             'home': str(item.get('home') or ''),
             'away': str(item.get('away') or ''),
-            'kickoff_delta_min': round((int(item.get('epoch') or kickoff_epoch) - kickoff_epoch) / 60.0, 2),
+            'kickoff_delta_min': round((int(item['epoch']) - kickoff_epoch) / 60.0, 2),
         })
     rows.sort(key=lambda row: abs(float(row.get('kickoff_delta_min') or 0.0)))
     return rows
@@ -1245,6 +1247,55 @@ def _parse_api_date(value: Any) -> datetime | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed
+
+
+#: 2000-01-01 .. 2100-01-01。这个区间外的整数不是开球时间。
+_FIXTURE_EPOCH_MIN = 946684800
+_FIXTURE_EPOCH_MAX = 4102444800
+
+
+def _coerce_unix_seconds(value: Any) -> int | None:
+    """把 API 的 timestamp 收成秒。0、缺失、毫秒、明显不是开球的数都不当时间。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    if number == 0:
+        return None
+    if abs(number) >= 10 ** 12:
+        number = int(number / 1000)
+    if number < _FIXTURE_EPOCH_MIN or number > _FIXTURE_EPOCH_MAX:
+        return None
+    return number
+
+
+def _date_has_clock(moment: datetime | None) -> bool:
+    if moment is None:
+        return False
+    return bool(moment.hour or moment.minute or moment.second or moment.microsecond)
+
+
+def fixture_kickoff_epoch(fixture: Any) -> int | None:
+    """一场 API-Football 赛程的开球 epoch。
+
+    `fixture.date` 带钟点、且与 `timestamp` 相差超过 90 秒时，以 date 为准。
+    实盘里同一批赛程的 timestamp 会被收成同一个值（或 0、或毫秒），date 上的
+    ISO 钟点才是各场真正的开球。timestamp 缺失、为 0、或是毫秒时同样回退到 date。
+    两边都没有可用时间就返回 None——**不用本场开球时间顶上**，否则时间差会全变成 0.0。
+    """
+    block = fixture if isinstance(fixture, dict) else {}
+    stamped = _coerce_unix_seconds(block.get('timestamp'))
+    parsed = _parse_api_date(block.get('date'))
+    dated = int(parsed.timestamp()) if parsed is not None else None
+    if dated is not None and _date_has_clock(parsed) and (
+        stamped is None or abs(dated - stamped) > 90
+    ):
+        return dated
+    if stamped is not None:
+        return stamped
+    return dated
 
 
 def format_match_log(match: dict[str, Any], league: str = '') -> str:
@@ -1435,13 +1486,8 @@ def _parse_schedule_rows(fixtures: Any) -> list[dict[str, Any]]:
         home_block = teams.get('home') if isinstance(teams.get('home'), dict) else {}
         away_block = teams.get('away') if isinstance(teams.get('away'), dict) else {}
         league = row.get('league') if isinstance(row.get('league'), dict) else {}
-        epoch = fixture.get('timestamp')
+        epoch = fixture_kickoff_epoch(fixture)
         if epoch is None:
-            parsed_date = _parse_api_date(fixture.get('date'))
-            epoch = int(parsed_date.timestamp()) if parsed_date else None
-        try:
-            epoch = int(epoch)
-        except (TypeError, ValueError):
             continue
         league_id = league.get('id')
         try:
@@ -1464,7 +1510,7 @@ def _row_brief(row: dict[str, Any], kickoff_epoch: int) -> dict[str, Any]:
         'home': row.get('home') or '',
         'away': row.get('away') or '',
         'league_id': row.get('league_id'),
-        'kickoff_delta_min': round((int(row.get('epoch') or kickoff_epoch) - kickoff_epoch) / 60.0, 2),
+        'kickoff_delta_min': round((int(row['epoch']) - kickoff_epoch) / 60.0, 2),
     }
 
 
@@ -2010,13 +2056,42 @@ def learn_unmapped_fixture(rec: Any, fixtures: Any, *,
         if isinstance(existing, dict) and _shadow_disagrees(existing, api_name):
             conflict_bits.append(f'{cn} 的候补里已有不同英文名')
     if conflict_bits or not proposals:
+        # 正式表不写（英文名已属于别的中文键，或没有可写的一侧）。
+        # 窗口已经唯一锁定时，这场仍然用这个 fixture：不写表不等于放弃本场。
+        fid = str(locked.get('fixture_id') or '')
+        use_match = bool(high_conf and fid)
+        locked_match = None
+        if use_match:
+            delta = round((int(locked['epoch']) - kickoff_epoch) / 60.0, 2)
+            locked_match = {
+                'fixture_id': fid,
+                'matched': True,
+                'reason': 'ok',
+                'candidates': len(filtered),
+                'home': locked.get('home') or '',
+                'away': locked.get('away') or '',
+                'epoch': locked.get('epoch'),
+                'kickoff_delta_min': delta,
+                'nearest': '',
+                'unmapped_team': '',
+                'detail': '唯一锁定，正式映射有冲突，本场使用、不写入',
+                'evidence': (
+                    f'{home_cn}/{away_cn} ↔ {locked.get("home")}/{locked.get("away")}'
+                ),
+                'learn_promoted': False,
+                'high_conf': high_conf,
+                'map_write_skipped': True,
+                'window_candidates': candidate_rows,
+            }
         return _finish(_learn_result(
             action='conflict',
             reason='name_conflict' if conflict_bits else 'no_unmapped_side',
             conflict=bool(conflict_bits),
             detail='；'.join(conflict_bits) or '没有可写入的未映射一侧',
-            fixture_id=str(locked.get('fixture_id') or ''),
+            fixture_id=fid,
             high_conf=high_conf,
+            use_match=use_match,
+            match=locked_match,
             **base_lists,
         ))
 

@@ -9266,7 +9266,26 @@ class DeepSeekAnalyzer:
                     out.setdefault(key, value)
                     continue
                 out[key] = value
-        return out
+        return DeepSeekAnalyzer.absorb_jingcai_list_boards(out)
+
+    @staticmethod
+    def absorb_jingcai_list_boards(source: Any) -> dict[str, Any]:
+        """oddsData 里已经解析出的胜平负等四块，补进六盘口键。
+
+        质量门只读 `odds_1x2` / `jc_handicap` / `total_goals_odds` / `htft_odds`。
+        块留在 `jc_list_boards` 里、顶层键还是空的，就会被报成「缺六盘口(胜平负)」，
+        尽管竞彩 oddsData 里这场有 SportteryNWDL。这里只补空键，不覆盖已有值，
+        也不写亚盘/大小球——那两块不在竞彩赔率里，页面 405 时继续披露、不编造。
+        """
+        src: dict[str, Any] = source if isinstance(source, dict) else {}
+        try:
+            from okooo_mobile_cs import copy_ok_list_boards
+        except Exception:  # noqa: BLE001 - 解析器缺失时保持原包，不猜盘口
+            return src
+        parsed = src.get('jc_list_boards')
+        if isinstance(parsed, dict):
+            copy_ok_list_boards(src, parsed, overwrite=False)
+        return src
 
     @staticmethod
     def six_market_gaps(source: Any) -> list[str]:

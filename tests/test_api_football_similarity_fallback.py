@@ -29,6 +29,7 @@ from __future__ import annotations
 import importlib
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -59,8 +60,9 @@ class _Resp:
 
 
 def _row(fixture_id, home, away, *, epoch=KICKOFF_EPOCH, league='Premier League'):
+    iso = datetime.fromtimestamp(int(epoch), tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%S+00:00')
     return {
-        'fixture': {'id': fixture_id, 'date': KICKOFF_UTC, 'timestamp': epoch},
+        'fixture': {'id': fixture_id, 'date': iso, 'timestamp': epoch},
         'league': {'id': 39, 'name': league, 'season': 2026},
         'teams': {'home': {'id': 1, 'name': home}, 'away': {'id': 2, 'name': away}},
     }

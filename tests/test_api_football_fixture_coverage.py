@@ -33,6 +33,7 @@ from __future__ import annotations
 import importlib
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -59,8 +60,11 @@ def _snapshot_names() -> set[str]:
 
 
 def _row(fixture_id, home, away, *, epoch=KICKOFF_EPOCH, league_id=188):
+    # date 与 timestamp 描述同一开球。只改 epoch、留下默认 date，会让「date 与
+    # timestamp 不一致时信 date」的解析把这场判到错误的钟点上。
+    iso = datetime.fromtimestamp(int(epoch), tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%S+00:00')
     return {
-        'fixture': {'id': fixture_id, 'date': KICKOFF_UTC, 'timestamp': epoch},
+        'fixture': {'id': fixture_id, 'date': iso, 'timestamp': epoch},
         'league': {'id': league_id, 'name': 'A-League', 'season': 2026},
         'teams': {'home': {'id': 1, 'name': home}, 'away': {'id': 2, 'name': away}},
     }

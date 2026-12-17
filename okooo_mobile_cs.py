@@ -1472,6 +1472,74 @@ def parse_jczq_list_boards(html: Any, match_id: Any) -> dict[str, Any]:
     return out
 
 
+def _board_value_present(value: Any) -> bool:
+    """空串、空容器、None 算没有。0 与 0.0 是平手盘，算有。"""
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (dict, list, tuple, set)):
+        return bool(value)
+    return True
+
+
+def copy_ok_list_boards(target: dict[str, Any], parsed: Any, *, overwrite: bool = False) -> list[str]:
+    """把 oddsData 里 stage==ok 的四块抄进六盘口包。
+
+    只抄胜平负 / 竞彩让球 / 总进球 / 半全场。亚盘和大小球不在这份 oddsData 里，
+    这里不写、也不造。某一块已经有值时默认不覆盖。
+    返回这次新写上的字段名。
+    """
+    if not isinstance(target, dict) or not isinstance(parsed, dict):
+        return []
+    blocks = parsed.get('blocks') if isinstance(parsed.get('blocks'), dict) else {}
+    written: list[str] = []
+
+    def _take(field: str, value: Any) -> None:
+        if not _board_value_present(value):
+            return
+        if not overwrite and _board_value_present(target.get(field)):
+            return
+        target[field] = value
+        written.append(field)
+
+    for name, block in blocks.items():
+        if not isinstance(block, dict) or str(block.get('stage') or '') != 'ok':
+            continue
+        if name == '胜平负':
+            _take('odds_1x2', dict(block.get('odds_1x2') or {}))
+        elif name == '竞彩让球':
+            _take('jc_handicap', block.get('line'))
+            if 'jc_handicap' in written or _board_value_present(target.get('jc_handicap')):
+                odds = block.get('odds')
+                if isinstance(odds, dict) and odds and (
+                    overwrite or not _board_value_present(target.get('jc_handicap_odds'))
+                ):
+                    target['jc_handicap_odds'] = dict(odds)
+        elif name == '总进球':
+            _take('total_goals_odds', dict(block.get('odds') or {}))
+        elif name == '半全场':
+            _take('htft_odds', dict(block.get('odds') or {}))
+    if written:
+        missing = [item for item in (target.get('missing') or []) if item not in written]
+        target['missing'] = missing
+        hit = target.get('boards_hit')
+        if not isinstance(hit, dict):
+            hit = {}
+            target['boards_hit'] = hit
+        labels = {
+            'odds_1x2': '胜平负',
+            'jc_handicap': '竞彩让球',
+            'total_goals_odds': '总进球',
+            'htft_odds': '半全场',
+        }
+        for field in written:
+            label = labels.get(field)
+            if label:
+                hit[label] = True
+    return written
+
+
 def _stage_reason(stage: Any, page: dict[str, Any] | None = None) -> str:
     """把解析阶段翻成一个能指导处置的原因码。
 
@@ -2504,25 +2572,30 @@ def scrape_okooo_mobile_six_markets(match_id: Any, proxies: Any = None, session:
             'stage': '',
         }
         if _jc_fetch.get('ok'):
-            _jc = parse_jczq_score_odds(_jc_fetch.get('html'), mid)
+            # 比分块不满 31 项时会再抓一次。再抓若被 WAF 拦，四块玩法仍用
+            # 手里这份已经有 oddsData 的页面，不能改去解析失败响应。
+            _jc_html = _jc_fetch.get('html')
+            _jc = parse_jczq_score_odds(_jc_html, mid)
             _jc_report['stage'] = _jc.get('stage') or ''
             _jc_report['orderid'] = _jc.get('orderid') or ''
             if not _jc.get('available') and _jc_cached:
                 # 缓存页里没有本场（抓缓存时这场还没上架）：允许真抓一次再解析。
+                # 再抓失败就留着缓存页：胜平负在那份 oddsData 里，不能改去解析 405 的空正文。
                 _jc_page = _fetch_detail(_jc_url, proxies=proxies, session=session, retries=1)
-                _jc_fetch = _jc_page
-                _jc_report.update({
-                    'status': int(_jc_fetch.get('status') or 0),
-                    'bytes': int(_jc_fetch.get('bytes') or 0),
-                    'title': str(_jc_fetch.get('title') or ''),
-                    'blocked': bool(_jc_fetch.get('blocked')),
-                    'error': str(_jc_fetch.get('error') or ''),
-                    'cached': False,
-                    'fetched_at': time.strftime('%Y-%m-%d %H:%M:%S'),
-                })
-                if _jc_fetch.get('ok'):
+                if _jc_page.get('ok'):
+                    _jc_fetch = _jc_page
+                    _jc_html = _jc_page.get('html')
+                    _jc_report.update({
+                        'status': int(_jc_page.get('status') or 0),
+                        'bytes': int(_jc_page.get('bytes') or 0),
+                        'title': str(_jc_page.get('title') or ''),
+                        'blocked': bool(_jc_page.get('blocked')),
+                        'error': str(_jc_page.get('error') or ''),
+                        'cached': False,
+                        'fetched_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+                    })
                     _remember_jczq_page(_jc_url, _jc_fetch)
-                    _jc = parse_jczq_score_odds(_jc_fetch.get('html'), mid)
+                    _jc = parse_jczq_score_odds(_jc_html, mid)
                     _jc_report['stage'] = _jc.get('stage') or ''
                     _jc_report['orderid'] = _jc.get('orderid') or ''
             if _jc.get('available'):
@@ -2538,7 +2611,7 @@ def scrape_okooo_mobile_six_markets(match_id: Any, proxies: Any = None, session:
                 )
             # 同一份 oddsData 里另外四块：胜平负 / 竞彩让球(+让球数) / 总进球 / 半全场。
             # 与比分块共用这一次已抓到的页面，不额外发请求，也不碰会被 WAF 拦的桌面端点。
-            _lb = parse_jczq_list_boards(_jc_fetch.get('html'), mid)
+            _lb = parse_jczq_list_boards(_jc_html, mid)
             _jc_report['list_boards'] = {
                 name: {'stage': blk.get('stage'), 'reason': _stage_reason(blk.get('stage'))}
                 for name, blk in (_lb.get('blocks') or {}).items()
