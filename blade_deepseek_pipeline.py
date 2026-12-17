@@ -4224,6 +4224,54 @@ def _fj_field_line(judgement: Any, field: str, label: str, ou_line: Any = None) 
     return f' {_fj_label_cell(label)}: {value}'
 
 
+#: 每场 TG 报告都必须有的用量行。产品名按用户指定保留，其余是中文。
+API_FOOTBALL_USED_TG_LINE = '本场已用 API-Football'
+API_FOOTBALL_UNUSED_TG_LINE = '本场未用 API-Football，分析无效'
+
+
+def api_football_match_usage_tg_line(payload: Any) -> str:
+    """本场是否用了 API-Football 的数据。没有用量章时返回空串，由发报入口补章。"""
+    holder = payload if isinstance(payload, dict) else {}
+    usage = holder.get('api_football_usage')
+    declared = isinstance(usage, dict) or holder.get('analysis_invalid') is True
+    if not declared:
+        return ''
+    if (
+        isinstance(usage, dict)
+        and usage.get('used') is True
+        and holder.get('analysis_invalid') is not True
+    ):
+        return API_FOOTBALL_USED_TG_LINE
+    return API_FOOTBALL_UNUSED_TG_LINE
+
+
+def invalid_analysis_judgement(reason: str = '') -> dict[str, Any]:
+    """本场没使用 API-Football：判定块不出任何比分、方向、大小球。"""
+    why = str(reason or '').strip() or '未取到外部赛事接口数据'
+    judgement: dict[str, Any] = {
+        'available': False,
+        'primary_score': '',
+        'secondary_score': '',
+        'direction': '',
+        'ou': '',
+        'missing': list(FINAL_JUDGEMENT_FIELDS),
+        'missing_detail': {field: why for field in FINAL_JUDGEMENT_FIELDS},
+        'source': {field: '' for field in FINAL_JUDGEMENT_FIELDS},
+        'lines': [],
+        'ou_line': None,
+        'not_ready': False,
+        'not_ready_reason': '',
+        'analysis_invalid': True,
+        'analysis_invalid_reason': why,
+        'direction_basis': 'invalid',
+        'model_note': '',
+        'lock_note': '',
+        'prob_note': '',
+    }
+    judgement['lines'] = format_final_judgement_lines(judgement)
+    return judgement
+
+
 def format_final_judgement_lines(judgement: Any, *, ou_line: Any = None) -> list[str]:
     """把判定块渲染成中文等宽行：四字段 + 来源，共 **5** 行（齐全时）。
 
@@ -4251,6 +4299,13 @@ def format_final_judgement_lines(judgement: Any, *, ou_line: Any = None) -> list
     j = judgement if isinstance(judgement, dict) else {}
     if ou_line is None:
         ou_line = j.get('ou_line')
+
+    if j.get('analysis_invalid'):
+        why = str(j.get('analysis_invalid_reason') or '').strip()
+        return [
+            f' 本场分析无效（{why}）' if why else ' 本场分析无效',
+            ' 本场不出首选比分、次选比分、主推方向与大小球',
+        ]
 
     if j.get('not_ready'):
         # 数据未就绪：四行一律「未形成」，**不写来源行**（没有结论就没有出处），
@@ -8628,9 +8683,24 @@ class DeepSeekAnalyzer:
             title_text = format_tg_match_header(
                 _title_src, kickoff=_title_kick, match_no=_title_no,
             )
-        # API-Football 连通行紧跟抬头、每场都在，跟抬头一起挂进第一节第 1 页。
+        # 用量行紧跟抬头：已用 / 未用。未用则后面的结论段改成无效，不再给比分。
+        # 连通状态行仍在用量行之后，两件事不混写。
+        _af_usage_line = api_football_match_usage_tg_line(payload)
+        _af_analysis_invalid = _af_usage_line == API_FOOTBALL_UNUSED_TG_LINE
+        _af_invalid_reason = ''
+        if _af_analysis_invalid and isinstance(payload, dict):
+            _af_invalid_reason = str(payload.get('analysis_invalid_reason') or '').strip()
+            raw_section = [
+                '🧠【数据分析研判报告】',
+                ' 本场分析无效，本段不出首选比分、次选比分、主推方向与大小球',
+            ]
+            kwargs['deepseek_section_lines'] = raw_section
         title_text = '\n'.join(
-            part for part in (title_text, DeepSeekAnalyzer.api_football_status_tg_line(payload)) if part
+            part for part in (
+                title_text,
+                _af_usage_line,
+                DeepSeekAnalyzer.api_football_status_tg_line(payload),
+            ) if part
         )
         title_pending = bool(title_text)
 
@@ -8701,6 +8771,13 @@ class DeepSeekAnalyzer:
         _research = DeepSeekAnalyzer.format_hot_short_research_tg_lines(
             pack, home=kwargs.get('home'), away=kwargs.get('away'),
         )
+        if _af_analysis_invalid:
+            # 市短/市热的分组数字仍在，但「结论」不再当成有效研判发出。
+            _research = [
+                ' ⑥ 结论：本场分析无效，不出结论'
+                if str(ln).lstrip().startswith('⑥ 结论') else ln
+                for ln in _research
+            ]
         sections.append('\n'.join(_research))
 
         # 3e3) 核心判别逻辑｜逐场拆解：本场六件事（数量与层级、平局分流、规则一、
@@ -8711,7 +8788,9 @@ class DeepSeekAnalyzer:
         _disc = _as_lines(kwargs.get('discrimination_tg_lines'))
         if not _disc and isinstance(payload, dict):
             _disc = _as_lines(payload.get('discrimination_tg_lines'))
-        if not _disc:
+        if _af_analysis_invalid:
+            _disc = ['🧩【逐场拆解】', ' 本场分析无效，不出归属结论']
+        elif not _disc:
             import score_discrimination_report as _sdr
 
             # λ 只从 kwargs 与 payload 两处取（本场期望总进球 → high_scoring_hint）；
@@ -8762,6 +8841,9 @@ class DeepSeekAnalyzer:
             or (isinstance(_fj_arb, dict) and bool(_fj_arb))
             or _fj_ou_line is not None
         )
+        if _af_analysis_invalid:
+            _fj_block = invalid_analysis_judgement(_af_invalid_reason)
+            _fj_has_input = True
         if _fj_has_input:
             if not isinstance(_fj_block, dict):
                 # 调用方没带判定块：就地带仲裁结果现装一份，不打印空节。

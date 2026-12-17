@@ -160,6 +160,10 @@ def _record(*, lam: bool = True, attribution_head: str = '') -> dict[str, Any]:
             'ah_trajectory': 'neutral', 'ou_trajectory': 'neutral',
             'synergy': False, 'trap_signal': False,
         },
+        'api_football_usage': {
+            'used': True, 'reason_code': 'ok', 'reason': '', 'fixture_id': FID,
+        },
+        'analysis_invalid': False,
     }
     if lam:
         rec.update({'lam_h': 1.45, 'lam_a': 1.10, 'lambda_home': 1.45, 'lambda_away': 1.10})

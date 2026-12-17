@@ -178,6 +178,9 @@ def latin_tokens(text: Any, *, extra_names: Iterable[Any] = (),
         line = _TAG_RE.sub('', raw)
         if allow_title_separator and _TITLE_RE.match(line.strip()):
             line = re.sub(r'\svs\s', '  ', line, count=1)
+        # 用户指定的用量行保留产品名，只放行这一句，不放行正文里的其它拉丁词。
+        if line.strip() in ('本场已用 API-Football', '本场未用 API-Football，分析无效'):
+            line = line.replace('API-Football', ' ' * len('API-Football'))
         masked = _mask_names(line, names)
         for match in _LATIN_TOKEN_RE.finditer(masked):
             findings.append((line_no, match.group(0)))

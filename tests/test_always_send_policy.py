@@ -76,6 +76,10 @@ def _record(six: dict[str, Any] | None, *, lam: bool = True) -> dict[str, Any]:
         'correct_score_jc_official': dict(jc),
         'jc_score_odds': dict(jc),
         'six_market_mobile': six if six is not None else {},
+        'api_football_usage': {
+            'used': True, 'reason_code': 'ok', 'reason': '', 'fixture_id': FID,
+        },
+        'analysis_invalid': False,
     }
     if lam:
         rec.update({'lam_h': 1.45, 'lam_a': 1.10,

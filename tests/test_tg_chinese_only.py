@@ -113,6 +113,10 @@ def _record() -> dict[str, Any]:
         'six_market_mobile': _six(),
         'lam_h': 1.45, 'lam_a': 1.10,
         'lambda_home': 1.45, 'lambda_away': 1.10,
+        'api_football_usage': {
+            'used': True, 'reason_code': 'ok', 'reason': '', 'fixture_id': FID,
+        },
+        'analysis_invalid': False,
     }
 
 
