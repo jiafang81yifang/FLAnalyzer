@@ -6,8 +6,9 @@
      四个值随后被澳客那一段**逐个覆盖**（`odds_correct_score = {}`、
      `asian_handicap = None`、`ou_line = None`、`odds_1x2_dict = {}`），只有三个
     字符串活了下来——而它们只进提示词与日志。**报告里一个字都看不到。**
-  2. `【市场主源】`那一段。波胆进了 31 表；1x2 / 亚盘 / 大小球只写在
-     `api_football_market` 这个记录字段里，没有任何渲染点读它。
+  2. `【市场主源】`那一段。波胆进了 31 表；1x2 / 亚盘 / 大小球 / 总进球记在
+     `api_football_market`。六盘口事实板已删除；本场取到的报价由
+     `format_api_football_match_data_tg_lines` 列在「本场已用」之下。
 
 本文件把结论钉成可执行断言：
 
