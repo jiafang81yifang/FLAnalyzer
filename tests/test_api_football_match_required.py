@@ -143,6 +143,180 @@ def test_used_line_keeps_the_judgement_pick() -> None:
     assert usage_rows == ['本场已用 API-Football']
 
 
+def _schedule_row(fixture_id, home, away, epoch):
+    return {
+        'fixture': {'id': fixture_id, 'timestamp': epoch},
+        'teams': {'home': {'name': home}, 'away': {'name': away}},
+        'league': {'id': 188, 'name': 'A-League', 'season': 2026},
+    }
+
+
+def test_healthcheck_zero_does_not_block_a_matched_fixture(monkeypatch, tmp_path) -> None:
+    """已连通（今日 0/7500）只是 /status 的快照。本场能对上时必须取该场赔率。
+
+    实盘报告同时出现「本场未用 API-Football，分析无效」和
+    「外部赛事接口：已连通（今日 0/7500）」：健康检查过了，抬头只有
+    `[周五002] 队名 vs 队名`，开球时间在 `fixture_date`。对不上就不打 /odds，
+    于是被判无效。能对上时报告必须写「本场已用 API-Football」，结论保留。
+    """
+    fmap = importlib.import_module('fixture_id_map')
+    monkeypatch.setenv(fmap.ENV_OVERRIDE, str(tmp_path / 'fixture_id_map.json'))
+    monkeypatch.delenv('API_FOOTBALL_FIXTURE_MAP', raising=False)
+    monkeypatch.setattr(app, 'API_FOOTBALL_KEY', FAKE_KEY)
+    monkeypatch.setattr(app, 'API_FOOTBALL_ENABLED', True)
+    monkeypatch.setattr(app, '_API_FOOTBALL_FIXTURE_MATCH_CACHE', {})
+    monkeypatch.setattr(app, '_API_FOOTBALL_SCHEDULE_CACHE', {})
+    monkeypatch.setattr(app, '_API_FOOTBALL_QUOTA_STATE', {})
+    monkeypatch.setattr(app, '_API_FOOTBALL_ODDS_CACHE', {})
+    monkeypatch.setattr(app, '_API_FOOTBALL_ODDS_FAILED', set())
+    app.api_football_quota_note(used=0, limit=7500)
+    assert app._api_football_quota_exhausted() is False
+
+    epoch = app.api_football_fixtures.shanghai_to_utc_epoch('2026-12-05 20:00')
+    assert epoch is not None
+    schedule_calls: list[tuple] = []
+
+    def _schedule(day, league_id=None, season=None, fetch=None):
+        schedule_calls.append((day, league_id))
+        return {
+            'available': True,
+            'fixtures': [_schedule_row(1593713, 'Sydney', 'Melbourne Victory', epoch)],
+            'reason': 'ok',
+        }
+
+    odds_calls: list[str] = []
+
+    def _odds(fixture_id, fetch=None, timeout=15):
+        odds_calls.append(str(fixture_id))
+        app.api_football_quota_note(used=2, limit=7500)
+        return {
+            'available': True,
+            'scores': {'1-0': 6.5, '0-0': 8.0},
+            'markets': {
+                'correct_score': {'1-0': 6.5, '0-0': 8.0},
+                'match_winner': {'Home': 1.9, 'Draw': 3.4, 'Away': 4.1},
+            },
+            'reason': 'ok',
+        }
+
+    monkeypatch.setattr(app, 'api_football_daily_fixtures', _schedule)
+    monkeypatch.setattr(app, 'fetch_api_football_odds', _odds)
+
+    # 历史记录上的空字符串不能把本场对象的队名和开球时间盖掉。
+    rec = {
+        'id': '1347776',
+        'home': '',
+        'away': '',
+        'match_time': '',
+        'api_football_status': app.api_football_status_payload({
+            'ok': True, 'reason_code': 'ok', 'used': 0, 'limit': 7500, 'checked_at': 1.0,
+        }),
+    }
+    match_obj = {
+        'id': '1347776',
+        'cn_name': '[周五002] 悉尼FC vs 墨尔本胜利',
+        'okooo_match_id': '1347776',
+        'league': '竞彩赛事',
+        'fixture_date': '2026-12-05T20:00:00',
+    }
+    live = {'ok': True, 'reason_code': 'ok', 'used': 0, 'limit': 7500}
+    offline = bool(app.API_FOOTBALL_ENABLED and not live.get('ok'))
+    assert offline is False
+    fixture = app.api_football_fixture_for(rec, match_obj)
+    assert fixture == '1593713', (fixture, schedule_calls)
+    assert schedule_calls, '能对上的场次必须去拉赛程，不能停在健康检查'
+    pack = app.fetch_api_football_odds(fixture)
+    assert odds_calls == ['1593713']
+    usage = app.assess_api_football_match_usage(
+        enabled=True, live=live, fixture_id=fixture, pack=pack,
+        scores=pack.get('scores'), boards=pack.get('markets'),
+    )
+    app.stamp_api_football_match_usage(rec, usage)
+    app._api_football_sync_status_quota(rec)
+    assert usage['used'] is True
+    assert rec['analysis_invalid'] is False
+    assert rec['api_football_status']['used'] == 2
+    assert pipe.api_football_match_usage_tg_line(rec) == '本场已用 API-Football'
+    status_line = pipe.DeepSeekAnalyzer.api_football_status_tg_line(rec)
+    assert status_line == '外部赛事接口：已连通（今日 2/7500）'
+    block = pipe.build_final_judgement(
+        {'final_first_score': '1-0', 'final_second_score': '0-0'}, 2.5,
+    )
+    assert block['primary_score'] == '1-0'
+    assert '1-0' in '\n'.join(pipe.format_final_judgement_lines(block))
+
+
+def test_connected_but_unmatched_stays_unused(monkeypatch, tmp_path) -> None:
+    """接口通着、但这场对不上赛程：仍然写未用，不出结论。"""
+    fmap = importlib.import_module('fixture_id_map')
+    monkeypatch.setenv(fmap.ENV_OVERRIDE, str(tmp_path / 'fixture_id_map.json'))
+    monkeypatch.delenv('API_FOOTBALL_FIXTURE_MAP', raising=False)
+    monkeypatch.setattr(app, 'API_FOOTBALL_KEY', FAKE_KEY)
+    monkeypatch.setattr(app, 'API_FOOTBALL_ENABLED', True)
+    monkeypatch.setattr(app, '_API_FOOTBALL_FIXTURE_MATCH_CACHE', {})
+    monkeypatch.setattr(app, '_API_FOOTBALL_SCHEDULE_CACHE', {})
+    monkeypatch.setattr(app, '_API_FOOTBALL_QUOTA_STATE', {})
+    epoch = app.api_football_fixtures.shanghai_to_utc_epoch('2026-12-05 20:00')
+
+    def _schedule(day, league_id=None, season=None, fetch=None):
+        return {
+            'available': True,
+            'fixtures': [_schedule_row(1, 'Sydney', 'Melbourne Victory', epoch)],
+            'reason': 'ok',
+        }
+
+    odds_calls: list[str] = []
+
+    def _odds(fixture_id, fetch=None, timeout=15):
+        odds_calls.append(str(fixture_id))
+        return {'available': True, 'scores': {'1-0': 6.5}, 'markets': {}, 'reason': 'ok'}
+
+    monkeypatch.setattr(app, 'api_football_daily_fixtures', _schedule)
+    monkeypatch.setattr(app, 'fetch_api_football_odds', _odds)
+    rec = {'okooo_match_id': 'no-such-match', 'home': '', 'away': ''}
+    match_obj = {
+        'cn_name': '[周五009] 海登海姆 vs 纽伦堡',
+        'fixture_date': '2026-12-05T20:00:00',
+        'league': '竞彩赛事',
+        'okooo_match_id': 'no-such-match',
+    }
+    fixture = app.api_football_fixture_for(rec, match_obj)
+    assert fixture == ''
+    assert odds_calls == []
+    live = {'ok': True, 'reason_code': 'ok', 'used': 0, 'limit': 7500}
+    usage = app.assess_api_football_match_usage(
+        enabled=True, live=live, fixture_id=fixture, pack={}, scores={}, boards={},
+    )
+    app.stamp_api_football_match_usage(rec, usage)
+    rec['api_football_status'] = app.api_football_status_payload({
+        'ok': True, 'reason_code': 'ok', 'used': 0, 'limit': 7500, 'checked_at': 1.0,
+    })
+    assert usage['used'] is False
+    assert rec['analysis_invalid'] is True
+    assert pipe.api_football_match_usage_tg_line(rec) == '本场未用 API-Football，分析无效'
+    block = pipe.invalid_analysis_judgement(rec['analysis_invalid_reason'])
+    assert block['primary_score'] == ''
+    assert block['direction'] == ''
+
+
+def test_daily_remaining_header_updates_the_zero_snapshot() -> None:
+    """日限额头给的是 remaining，不是 used。0 不能被每分钟的小数字冒充。"""
+    app._API_FOOTBALL_QUOTA_STATE.clear()
+
+    class _Resp:
+        headers = {
+            'x-ratelimit-requests-limit': '7500',
+            'x-ratelimit-requests-remaining': '7498',
+            'X-RateLimit-Limit': '300',
+            'X-RateLimit-Remaining': '299',
+        }
+
+    app._api_football_note_quota_from_headers(_Resp())
+    assert app._API_FOOTBALL_QUOTA_STATE.get('used') == 2
+    assert app._API_FOOTBALL_QUOTA_STATE.get('limit') == 7500
+    assert app._api_football_quota_exhausted() is False
+
+
 def test_usage_reasons_stay_chinese() -> None:
     for code in (
         'missing_key', 'bad_key_shape', 'network', 'unauthorized', 'quota_exhausted',
