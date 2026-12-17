@@ -162,7 +162,12 @@ try {
 #           + ΔP 仍只在本场分类器池内归一化（总进球≥7 / 任一侧≥50 不进池）
 #           + 单文件已随该功能重建（内嵌块与功能同源）
 #           针指这次合并，不指功能提交、也不指改针提交
-$PinCommit = '7ce165eb7568a66ddc4c438a613710519b9f9fee'
+# 4338fb8 = PR #170 的合并提交：仲裁层交出同向候选序
+#           + scores 是终裁首选、次选，再加识别器按 ΔP 排好的同向竞彩报价
+#           + 缺字段时候选序留空，不拿更早一次仲裁的次选来补
+#           + 冷门票分位、ΔP 排序、0.70/0.50、早退、反超停用、API-Football 报告都保持
+#           针指这次合并，不指功能提交 c31ddfc、也不指改针提交
+$PinCommit = '4338fb8ecdada773880b390f2419fdc1946ef071'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'

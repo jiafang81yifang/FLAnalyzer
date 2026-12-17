@@ -373,6 +373,9 @@ class SystemRecognizer:
             "direction": base_dir,
             "primary_score": primary,
             "secondary_score": secondary,
+            # 同向、有竞彩报价的全部候选，顺序与上面选首选/次选用的是同一份。
+            # 早退、0.70/0.50 和首选次选的取法都不靠这份名单改。
+            "candidate_scores": [entry.score for entry in candidates],
             "explosive_scores": explosive_scores,
             "direction_checks": checks,
             "attributions": self._attributions(),
