@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "kind": "team_learn_policy",
+  "note": "全球队名自动学习门槛。主表和别名都未命中才启用，不按联赛单独放宽。开赛时间差超出 kickoff_window_minutes 的场次直接丢掉；联赛已经映射成功且窗口里有该联赛的场时，只留同联赛。累计命中达到 min_seen_to_promote，或这一次就是高置信且没有冲突，才追加 team_name_map.json 并标 source=auto。多候选进待确认，不进正式库。",
+  "kickoff_window_minutes": 15,
+  "min_seen_to_promote": 2,
+  "allow_single_high_conf": true,
+  "lock_sources": ["okooo", "betfair", "other_side"]
+}

@@ -224,6 +224,19 @@ def _root_snapshot() -> set[str]:
 
 
 @pytest.fixture(autouse=True)
+def _isolate_team_name_candidates(tmp_path, monkeypatch):
+    """队名候补库按测试隔离。
+
+    不隔离的话，同一对未映射队名被两条测试各看一次，第二次会计入累计命中，
+    把正式 `team_name_map.json` 写脏。候补是运行期产物，不能落在仓库根目录。
+    """
+    monkeypatch.setenv(
+        'TEAM_NAME_CANDIDATES_PATH',
+        str(tmp_path / 'team_name_candidates.json'),
+    )
+
+
+@pytest.fixture(autouse=True)
 def _isolate_cwd_writes(request):
     """Fail the test that writes into the repo root, then clean it up.
 

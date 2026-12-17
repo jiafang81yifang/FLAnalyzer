@@ -13,6 +13,10 @@ API-Football **不支持中文队名**（`/teams?search=摩雷伦斯` 直接返�
     **匹配只查这张表**，不做拼音/编辑距离相似度：`摩雷伦斯` 是意译
     （Moreirense），音译相似度会把没对上的判成对上，违背「球队必须对上」。
   * 表里没有的队 → 不匹配，日志点名「请补充」。
+  * 主表和别名都未命中时才走 `learn_unmapped_fixture`：先按 ±15 分钟
+    丢掉窗外场次，联赛已映射时再收窄到同联赛；唯一锁定或双侧交叉印证
+    之后才可能写入，并标 `source=auto`。多候选、窗外、有冲突只进候补，
+    不进正式库，也不贴这场赔率。
   * `knowledge_base/league_map.json` —— 澳客联赛名 → API-Football `league.id`。
     映射不到时退化为「按日期取全量 + 时间 + 队名都要求」，且日志说明退化了。
 
@@ -33,8 +37,10 @@ API-Football 的 `fixture.timestamp` 比，容差见 `KICKOFF_TOLERANCE_MINUTES`
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -176,14 +182,35 @@ def _resolve_map(path: Path, key: str, clean: Callable[[dict[str, Any]], dict[st
     return {}, MAP_SOURCE_EMPTY
 
 
+def _team_alias_values(names: Any) -> list[str]:
+    """一条队名条目里的英文名。
+
+    人工表是 `["Liverpool"]`。自动写入的是 `{"names": ["WSG Wattens"], "source": "auto"}`。
+    两种都收成英文名列表，匹配逻辑不用关心来源。
+    """
+    if isinstance(names, dict):
+        nested = names.get('names')
+        if not isinstance(nested, list):
+            nested = names.get('aliases')
+        names = nested if isinstance(nested, list) else []
+    values = names if isinstance(names, list) else [names]
+    cleaned: list[str] = []
+    for name in values:
+        if isinstance(name, dict):
+            continue
+        text = str(name or '').strip()
+        if text:
+            cleaned.append(text)
+    return cleaned
+
+
 def _clean_team_map(raw: dict[str, Any]) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for cn, names in raw.items():
         key = str(cn or '').strip()
         if not key:
             continue
-        values = names if isinstance(names, list) else [names]
-        cleaned = [str(name).strip() for name in values if str(name or '').strip()]
+        cleaned = _team_alias_values(names)
         if cleaned:
             out[key] = cleaned
     return out
@@ -385,6 +412,16 @@ def seed_map_files(kb_dir: Path | str) -> list[str]:
             continue
 
         merged_payload, added, corrected = _merge_map_payload(disk_payload, embedded_payload)
+        raw_file = _payload(disk_doc, key)
+        if isinstance(raw_file, dict):
+            # 文件独有的原始条目原样留着。自动学习写成
+            # `{"names": [...], "source": "auto"}`，清洗后会变成列表，
+            # 这里把清洗结果换回原文，避免每次安装都把 source 抹掉。
+            # 循环变量不能叫 name：外层 name 是文件名，结果行靠它。
+            for raw_name, spec in raw_file.items():
+                token = str(raw_name or '').strip()
+                if token and token not in embedded_payload:
+                    merged_payload[token] = spec
         # 顶层字段：schema_version / kind / note 用内嵌的（note 说明文件来源），
         # 用户自己加的其它顶层字段保留。
         merged_doc: dict[str, Any] = dict(embedded)
@@ -1317,6 +1354,748 @@ class FixtureScheduleFetcher:
         if not isinstance(rows, list):
             return {'available': False, 'fixtures': [], 'reason': 'bad_body'}
         return {'available': True, 'fixtures': rows, 'reason': 'ok'}
+
+
+# --------------------------------------------------------------------------- #
+# 主表和别名都未命中：时间窗 → 唯一锁定 → 候补 → 安全写入
+# --------------------------------------------------------------------------- #
+#: 全球一套门槛，不按联赛放宽。文件 `knowledge_base/team_learn_policy.json`
+#: 存在且字段合法时覆盖这里；缺文件、坏文件都用这一份。
+GLOBAL_TEAM_LEARN: dict[str, Any] = {
+    'kickoff_window_minutes': 15,
+    'min_seen_to_promote': 2,
+    'allow_single_high_conf': True,
+    'lock_sources': ['okooo', 'betfair', 'other_side'],
+}
+
+#: 候补库是运行期产物，跟 fixture 映射一样放 `models/`，不进随版本分发的主表。
+CANDIDATES_ENV = 'TEAM_NAME_CANDIDATES_PATH'
+DEFAULT_CANDIDATES_PATH = Path('models') / 'team_name_candidates.json'
+_PENDING_CAP = 200
+
+
+def candidates_path() -> Path:
+    override = str(os.environ.get(CANDIDATES_ENV) or '').strip()
+    return Path(override) if override else DEFAULT_CANDIDATES_PATH
+
+
+def load_team_learn_policy(path: Path | None = None) -> dict[str, Any]:
+    """全球队名学习门槛。只认三个字段，别的键忽略，不把文件内容打进日志。"""
+    policy = dict(GLOBAL_TEAM_LEARN)
+    target = Path(path) if path is not None else (_default_kb_dir() / 'team_learn_policy.json')
+    try:
+        doc = json.loads(target.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return policy
+    if not isinstance(doc, dict):
+        return policy
+    window = doc.get('kickoff_window_minutes')
+    if isinstance(window, int) and not isinstance(window, bool) and 1 <= window <= 60:
+        policy['kickoff_window_minutes'] = window
+    seen = doc.get('min_seen_to_promote')
+    if isinstance(seen, int) and not isinstance(seen, bool) and 1 <= seen <= 10:
+        policy['min_seen_to_promote'] = seen
+    flag = doc.get('allow_single_high_conf')
+    if isinstance(flag, bool):
+        policy['allow_single_high_conf'] = flag
+    return policy
+
+
+def _learn_result(**kwargs: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        'action': '',
+        'reason': '',
+        'promoted': False,
+        'wrote': False,
+        'high_conf': False,
+        'blocked_picks': True,
+        'fixture_id': '',
+        'candidates': [],
+        'discarded': [],
+        'league_rejected': [],
+        'written': [],
+        'detail': '',
+        'match': None,
+        'seen': {},
+        'conflict': False,
+        'window_minutes': GLOBAL_TEAM_LEARN['kickoff_window_minutes'],
+    }
+    out.update(kwargs)
+    out['blocked_picks'] = not bool(out.get('promoted'))
+    return out
+
+
+def _parse_schedule_rows(fixtures: Any) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for row in fixtures if isinstance(fixtures, list) else []:
+        if not isinstance(row, dict):
+            continue
+        fixture = row.get('fixture') if isinstance(row.get('fixture'), dict) else {}
+        teams = row.get('teams') if isinstance(row.get('teams'), dict) else {}
+        home_block = teams.get('home') if isinstance(teams.get('home'), dict) else {}
+        away_block = teams.get('away') if isinstance(teams.get('away'), dict) else {}
+        league = row.get('league') if isinstance(row.get('league'), dict) else {}
+        epoch = fixture.get('timestamp')
+        if epoch is None:
+            parsed_date = _parse_api_date(fixture.get('date'))
+            epoch = int(parsed_date.timestamp()) if parsed_date else None
+        try:
+            epoch = int(epoch)
+        except (TypeError, ValueError):
+            continue
+        league_id = league.get('id')
+        try:
+            league_id = int(league_id) if league_id is not None else None
+        except (TypeError, ValueError):
+            league_id = None
+        rows.append({
+            'fixture_id': str(fixture.get('id') or '').strip(),
+            'home': str(home_block.get('name') or ''),
+            'away': str(away_block.get('name') or ''),
+            'epoch': epoch,
+            'league_id': league_id,
+        })
+    return rows
+
+
+def _row_brief(row: dict[str, Any], kickoff_epoch: int) -> dict[str, Any]:
+    return {
+        'fixture_id': row.get('fixture_id') or '',
+        'home': row.get('home') or '',
+        'away': row.get('away') or '',
+        'league_id': row.get('league_id'),
+        'kickoff_delta_min': round((int(row.get('epoch') or kickoff_epoch) - kickoff_epoch) / 60.0, 2),
+    }
+
+
+def _filter_learn_rows(rows: list[dict[str, Any]], kickoff_epoch: int,
+                       league_id: Any, window_minutes: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """±window 分钟硬过滤。联赛已映射且窗口里有该联赛的场时，只留同联赛。
+
+    同联赛一场都没有就不改用空集：赛程往往已经按联赛请求过，行上的 league id
+    对不上时仍把时间窗留下，交给后面的唯一性门槛，不在这里把唯一候选丢掉。
+    """
+    limit = max(0, int(window_minutes)) * 60
+    kept: list[dict[str, Any]] = []
+    discarded: list[dict[str, Any]] = []
+    for row in rows:
+        if abs(int(row['epoch']) - kickoff_epoch) <= limit:
+            kept.append(row)
+        else:
+            discarded.append(row)
+    league_rejected: list[dict[str, Any]] = []
+    if league_id is not None:
+        try:
+            wanted = int(league_id)
+        except (TypeError, ValueError):
+            wanted = None
+        if wanted is not None:
+            same = [row for row in kept if row.get('league_id') == wanted]
+            if same:
+                league_rejected = [row for row in kept if row.get('league_id') != wanted]
+                kept = same
+    return kept, discarded, league_rejected
+
+
+def _external_lock_ids(record: dict[str, Any], explicit: Any) -> dict[str, str]:
+    """澳客 / 必发给出的 API-Football fixture id。没有就不猜。
+
+    `okooo_match_id` 是澳客自己的比赛号，不是 fixture id，不能拿来锁定。
+    """
+    found: dict[str, str] = {}
+    holder = record if isinstance(record, dict) else {}
+    merged: dict[str, Any] = {}
+    raw = holder.get('external_locks')
+    if isinstance(raw, dict):
+        merged.update(raw)
+    if isinstance(explicit, dict):
+        merged.update(explicit)
+    for source, keys in (
+        ('okooo', ('okooo_fixture_id', 'api_fixture_id_okooo')),
+        ('betfair', ('betfair_fixture_id', 'api_fixture_id_betfair')),
+    ):
+        value = str(merged.get(source) or merged.get(f'{source}_fixture_id') or '').strip()
+        if not value:
+            for key in keys:
+                value = str(holder.get(key) or '').strip()
+                if value:
+                    break
+        if not value:
+            nested = holder.get(source)
+            if isinstance(nested, dict):
+                value = str(nested.get('fixture_id') or '').strip()
+        if value:
+            found[source] = value
+    return found
+
+
+def _votes_in_window(filtered: list[dict[str, Any]], locks: dict[str, str]) -> dict[str, str]:
+    counts: dict[str, int] = {}
+    for row in filtered:
+        fid = str(row.get('fixture_id') or '')
+        if fid:
+            counts[fid] = counts.get(fid, 0) + 1
+    votes: dict[str, str] = {}
+    for source, fid in locks.items():
+        if counts.get(fid) == 1:
+            votes[source] = fid
+    return votes
+
+
+def _known_side_matches(keys: list[str], api_name: str, team_map: dict[str, list[str]]) -> bool:
+    return any(_team_matches_map(key, api_name, team_map) for key in keys)
+
+
+def _structural_rows(filtered: list[dict[str, Any]], home_keys: list[str], away_keys: list[str],
+                     team_map: dict[str, list[str]]) -> list[dict[str, Any]]:
+    """已知的那一侧必须落在同一侧。两侧都不认识时，这里给不出交叉证据。"""
+    picked: list[dict[str, Any]] = []
+    if not home_keys and not away_keys:
+        return picked
+    for row in filtered:
+        home_ok = not home_keys or _known_side_matches(home_keys, str(row.get('home') or ''), team_map)
+        away_ok = not away_keys or _known_side_matches(away_keys, str(row.get('away') or ''), team_map)
+        if home_ok and away_ok:
+            picked.append(row)
+    return picked
+
+
+def _row_contradicts_known(row: dict[str, Any], home_keys: list[str], away_keys: list[str],
+                           team_map: dict[str, list[str]]) -> bool:
+    home_bad = bool(home_keys) and not _known_side_matches(
+        home_keys, str(row.get('home') or ''), team_map,
+    )
+    away_bad = bool(away_keys) and not _known_side_matches(
+        away_keys, str(row.get('away') or ''), team_map,
+    )
+    return home_bad or away_bad
+
+
+def _api_name_owners(api_name: str, team_map: dict[str, list[str]]) -> list[str]:
+    target = _norm_name(api_name)
+    if not target:
+        return []
+    return [
+        key for key, aliases in team_map.items()
+        if any(_norm_name(alias) == target for alias in aliases)
+    ]
+
+
+def _shadow_disagrees(team: dict[str, Any], api_name: str) -> bool:
+    proposals = team.get('proposals') if isinstance(team.get('proposals'), dict) else {}
+    target = _norm_name(api_name)
+    for name, spec in proposals.items():
+        if _norm_name(name) == target:
+            continue
+        seen = spec.get('seen_count') if isinstance(spec, dict) else 0
+        try:
+            seen = int(seen)
+        except (TypeError, ValueError):
+            seen = 0
+        if seen > 0:
+            return True
+    return False
+
+
+def _empty_shadow() -> dict[str, Any]:
+    return {
+        'schema_version': 1,
+        'kind': 'team_name_candidates',
+        'note': '未映射中文队名的候补。seen_count 累加。未过门槛的不进入 team_name_map.json。',
+        'teams': {},
+        'pending': [],
+    }
+
+
+def _load_shadow(path: Path) -> dict[str, Any]:
+    doc = _empty_shadow()
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return doc
+    if not isinstance(raw, dict):
+        return doc
+    teams = raw.get('teams') if isinstance(raw.get('teams'), dict) else {}
+    pending = raw.get('pending') if isinstance(raw.get('pending'), list) else []
+    doc['teams'] = teams
+    doc['pending'] = [item for item in pending if isinstance(item, dict)]
+    return doc
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix='.team-name-', dir=str(path.parent))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(text)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _save_shadow(path: Path, doc: dict[str, Any]) -> None:
+    _atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=2) + '\n')
+
+
+def _bump_shadow(doc: dict[str, Any], cn: str, api_name: str = '', fixture_id: str = '') -> dict[str, Any]:
+    teams = doc.setdefault('teams', {})
+    if not isinstance(teams, dict):
+        teams = {}
+        doc['teams'] = teams
+    team = teams.get(cn)
+    if not isinstance(team, dict):
+        team = {'seen_count': 0, 'proposals': {}}
+        teams[cn] = team
+    try:
+        team['seen_count'] = int(team.get('seen_count') or 0) + 1
+    except (TypeError, ValueError):
+        team['seen_count'] = 1
+    proposals = team.get('proposals')
+    if not isinstance(proposals, dict):
+        proposals = {}
+        team['proposals'] = proposals
+    if api_name:
+        prop = proposals.get(api_name)
+        if not isinstance(prop, dict):
+            prop = {'seen_count': 0, 'fixture_ids': []}
+            proposals[api_name] = prop
+        try:
+            prop['seen_count'] = int(prop.get('seen_count') or 0) + 1
+        except (TypeError, ValueError):
+            prop['seen_count'] = 1
+        fids = prop.get('fixture_ids')
+        if not isinstance(fids, list):
+            fids = []
+            prop['fixture_ids'] = fids
+        if fixture_id and fixture_id not in fids:
+            fids.append(fixture_id)
+    return team
+
+
+def _proposal_seen(doc: dict[str, Any], cn: str, api_name: str) -> int:
+    team = doc.get('teams', {}).get(cn) if isinstance(doc.get('teams'), dict) else None
+    if not isinstance(team, dict):
+        return 0
+    proposals = team.get('proposals') if isinstance(team.get('proposals'), dict) else {}
+    prop = proposals.get(api_name)
+    if not isinstance(prop, dict):
+        return 0
+    try:
+        return int(prop.get('seen_count') or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _remember_pending(doc: dict[str, Any], entry: dict[str, Any]) -> None:
+    pending = doc.get('pending')
+    if not isinstance(pending, list):
+        pending = []
+        doc['pending'] = pending
+    signature = (
+        entry.get('cn_home'), entry.get('cn_away'), entry.get('kickoff'),
+        tuple(row.get('fixture_id') for row in entry.get('candidates') or []),
+    )
+    for old in pending:
+        old_sig = (
+            old.get('cn_home'), old.get('cn_away'), old.get('kickoff'),
+            tuple(row.get('fixture_id') for row in old.get('candidates') or []),
+        )
+        if old_sig == signature:
+            return
+    pending.append(entry)
+    if len(pending) > _PENDING_CAP:
+        del pending[:-_PENDING_CAP]
+
+
+def _drop_map_cache(path: Path) -> None:
+    _CACHE.pop((str(Path(path)), 'teams'), None)
+
+
+def _append_auto_teams(entries: list[tuple[str, str]], path: Path,
+                       team_map: dict[str, list[str]]) -> bool:
+    """把自动学到的中文队名追加进正式表，并标 `source=auto`。
+
+    新文件必须带上现有全表。只写新队的话，加载器会把这份非空文件当成全表，
+    内嵌的几百支队就全部看不见了。
+    """
+    if not entries:
+        return False
+    disk = _load_json_doc(path)
+    raw_teams = _payload(disk, 'teams')
+    if not _clean_team_map(raw_teams):
+        disk = {
+            'schema_version': EMBEDDED_TEAM_NAME_MAP.get('schema_version', 1),
+            'kind': EMBEDDED_TEAM_NAME_MAP.get('kind', 'team_name_map'),
+            'note': EMBEDDED_TEAM_NAME_MAP.get('note', ''),
+            'teams': {key: list(value) for key, value in _clean_team_map(
+                _payload(EMBEDDED_TEAM_NAME_MAP, 'teams')).items()},
+        }
+        raw_teams = disk['teams']
+    teams = dict(raw_teams)
+    sources = disk.get('sources') if isinstance(disk.get('sources'), dict) else {}
+    sources = dict(sources)
+    cleaned = _clean_team_map(teams) or dict(team_map)
+    for cn, api_name in entries:
+        owners = [owner for owner in _api_name_owners(api_name, cleaned) if owner != cn]
+        if owners:
+            return False
+        current = _team_alias_values(teams.get(cn))
+        if current and _norm_name(api_name) not in {_norm_name(name) for name in current}:
+            return False
+        if _norm_name(api_name) not in {_norm_name(name) for name in current}:
+            current = [*current, api_name]
+        teams[cn] = {'names': current, 'source': 'auto'}
+        sources[cn] = 'auto'
+        cleaned[cn] = list(current)
+    disk['teams'] = teams
+    disk['sources'] = sources
+    try:
+        _atomic_write_text(path, format_map_document(disk, 'teams'))
+    except OSError:
+        return False
+    _drop_map_cache(path)
+    return True
+
+
+def _seen_map(doc: dict[str, Any], names: list[str]) -> dict[str, int]:
+    teams = doc.get('teams') if isinstance(doc.get('teams'), dict) else {}
+    out: dict[str, int] = {}
+    for name in names:
+        team = teams.get(name)
+        if not isinstance(team, dict):
+            continue
+        try:
+            out[name] = int(team.get('seen_count') or 0)
+        except (TypeError, ValueError):
+            out[name] = 0
+    return out
+
+
+def _describe_learn_rows(rows: list[dict[str, Any]]) -> str:
+    parts = [
+        f"{row.get('fixture_id') or '-'} {row.get('home') or '?'} vs {row.get('away') or '?'}"
+        f"（时间差 {row.get('kickoff_delta_min')} 分钟）"
+        for row in rows[:3]
+        if isinstance(row, dict)
+    ]
+    if len(rows) > 3:
+        parts.append(f'…还有 {len(rows) - 3} 场')
+    return '；'.join(parts)
+
+
+def learn_unmapped_fixture(rec: Any, fixtures: Any, *,
+                           team_map: dict[str, list[str]] | None = None,
+                           league_id: Any = None,
+                           league_name: str = '',
+                           external_locks: dict[str, Any] | None = None,
+                           team_map_path: Path | None = None,
+                           shadow_path: Path | None = None,
+                           policy: dict[str, Any] | None = None,
+                           persist: bool = True) -> dict[str, Any]:
+    """主表和别名都未命中之后的兜底。不猜。
+
+    顺序固定：
+      1. 开赛时间差超出门槛的场次丢掉。联赛已经映射成功、且窗口里有该联赛的场时只留同联赛。
+      2. 窗口里只剩一场，且已知的另一侧队名对得上主客；或澳客、必发、
+         另一侧已确认队名能唯一锁定同一个 fixture_id → 高置信。
+      3. 每个未映射队名写入候补并累加 seen_count。
+      4. 时间在门槛内，且候选唯一或双侧交叉印证，并且累计命中达到门槛，
+         或这一次就是高置信且没有冲突 → 追加正式表，`source` 为 `auto`。
+      5. 同日多场锁不住 → 待确认，不写正式表。调用方不得贴赔率，
+         也不得给出首选、次选、方向、大小球。
+    """
+    rules = dict(GLOBAL_TEAM_LEARN)
+    if isinstance(policy, dict):
+        rules.update(policy)
+    else:
+        rules = load_team_learn_policy()
+    window = int(rules.get('kickoff_window_minutes') or 15)
+    min_seen = int(rules.get('min_seen_to_promote') or 2)
+    allow_single = bool(rules.get('allow_single_high_conf'))
+    record = rec if isinstance(rec, dict) else {}
+    table = team_map if isinstance(team_map, dict) else load_team_name_map(team_map_path)
+    home_cn, away_cn = _split_teams(record)
+    home_keys = team_candidate_keys(home_cn, table) if home_cn else []
+    away_keys = team_candidate_keys(away_cn, table) if away_cn else []
+    if home_cn and away_cn and home_keys and away_keys:
+        return _learn_result(
+            action='alias_first', reason='alias_first', window_minutes=window,
+            detail='主表或别名已经能对上两侧队名，不改写',
+        )
+
+    unmapped = [name for name, keys in ((home_cn, home_keys), (away_cn, away_keys)) if name and not keys]
+    kickoff_epoch = shanghai_to_utc_epoch(kickoff_text(record))
+    shadow_file = Path(shadow_path) if shadow_path is not None else candidates_path()
+    map_file = Path(team_map_path) if team_map_path is not None else TEAM_MAP_FILE
+    shadow = _load_shadow(shadow_file) if persist else _empty_shadow()
+
+    def _finish(result: dict[str, Any], *, proposals: list[tuple[str, str]] | None = None,
+                pending: dict[str, Any] | None = None) -> dict[str, Any]:
+        if persist and unmapped:
+            for name in unmapped:
+                paired = next((api for cn, api in (proposals or []) if cn == name), '')
+                fid = str(result.get('fixture_id') or '') if paired else ''
+                _bump_shadow(shadow, name, paired, fid if paired else '')
+            if pending:
+                _remember_pending(shadow, pending)
+            try:
+                _save_shadow(shadow_file, shadow)
+            except OSError:
+                result['detail'] = (result.get('detail') or '') + '；候补库写入失败'
+                result['promoted'] = False
+                result['wrote'] = False
+                result['blocked_picks'] = True
+                result['match'] = None
+                result['seen'] = _seen_map(shadow, unmapped)
+                return result
+        result['seen'] = _seen_map(shadow, unmapped) if persist else result.get('seen') or {}
+        if not (result.get('promoted') and proposals):
+            return result
+        seen_ready = all(_proposal_seen(shadow, cn, api) >= min_seen for cn, api in proposals)
+        high_conf = bool(result.get('high_conf'))
+        if not (seen_ready or (high_conf and allow_single)):
+            result['promoted'] = False
+            result['action'] = 'shadow'
+            result['reason'] = 'below_seen'
+            result['blocked_picks'] = True
+            result['match'] = None
+            result['fixture_id'] = ''
+            result['detail'] = f'累计命中未到 {min_seen}，只记候补'
+            return result
+        wrote = _append_auto_teams(proposals, map_file, table) if persist else True
+        if not wrote:
+            result['promoted'] = False
+            result['wrote'] = False
+            result['action'] = 'conflict'
+            result['reason'] = 'write_rejected'
+            result['conflict'] = True
+            result['blocked_picks'] = True
+            result['match'] = None
+            result['fixture_id'] = ''
+            result['detail'] = result.get('detail') or '正式表拒绝写入'
+            return result
+        result['wrote'] = True
+        result['written'] = [
+            {'cn': cn, 'api_name': api, 'source': 'auto'} for cn, api in proposals
+        ]
+        return result
+
+    if kickoff_epoch is None:
+        return _learn_result(
+            action='no_kickoff', reason='no_kickoff', window_minutes=window,
+            detail='记录里没有开球时间',
+        )
+
+    parsed = _parse_schedule_rows(fixtures)
+    filtered, discarded, league_rejected = _filter_learn_rows(parsed, kickoff_epoch, league_id, window)
+    candidate_rows = [_row_brief(row, kickoff_epoch) for row in filtered]
+    discarded_rows = [_row_brief(row, kickoff_epoch) for row in discarded]
+    rejected_rows = [_row_brief(row, kickoff_epoch) for row in league_rejected]
+    base_lists = {
+        'candidates': candidate_rows,
+        'discarded': discarded_rows,
+        'league_rejected': rejected_rows,
+        'window_minutes': window,
+    }
+
+    if not filtered:
+        if league_id is not None and rejected_rows and not candidate_rows:
+            reason = 'league_empty'
+            detail = f'联赛已映射，同联赛 ±{window} 分钟内没有候选'
+        elif discarded_rows:
+            reason = 'outside_window'
+            detail = f'候选都在 ±{window} 分钟以外，已丢弃'
+        else:
+            reason = 'no_candidates'
+            detail = '时间窗内没有场次'
+        return _finish(_learn_result(
+            action='discarded', reason=reason, detail=detail, **base_lists,
+        ))
+
+    structural = _structural_rows(filtered, home_keys, away_keys, table)
+    locks = _external_lock_ids(record, external_locks)
+    votes = _votes_in_window(filtered, locks)
+    vote_ids = set(votes.values())
+    vote_conflict = len(vote_ids) > 1
+    structural_id = structural[0]['fixture_id'] if len(structural) == 1 else ''
+    vote_vs_side = bool(structural_id and vote_ids and structural_id not in vote_ids)
+    sole = filtered[0] if len(filtered) == 1 else None
+    sole_contradicts = bool(sole and _row_contradicts_known(sole, home_keys, away_keys, table))
+
+    locked: dict[str, Any] | None = None
+    high_conf = False
+    action = ''
+    reason = ''
+    detail = ''
+    conflict = False
+    if vote_conflict or vote_vs_side or sole_contradicts:
+        action = 'conflict'
+        reason = 'lock_disagrees' if (vote_conflict or vote_vs_side) else 'role_mismatch'
+        conflict = True
+        detail = '澳客、必发或已确认的一侧队名锁到了不同场次' if reason == 'lock_disagrees' else '已知一侧队名对不上这场，不写入'
+    elif len(structural) == 1 and (not vote_ids or structural_id in vote_ids):
+        locked = structural[0]
+        high_conf = True
+        reason = 'other_side' if not vote_ids else 'cross_lock'
+    elif len(vote_ids) == 1:
+        wanted = next(iter(vote_ids))
+        matches = [row for row in filtered if row.get('fixture_id') == wanted]
+        if len(matches) == 1 and not _row_contradicts_known(matches[0], home_keys, away_keys, table):
+            locked = matches[0]
+            high_conf = True
+            reason = 'external_lock'
+        else:
+            action = 'conflict'
+            reason = 'role_mismatch'
+            conflict = True
+            detail = '外部 fixture id 对不上已知一侧的主客'
+    elif len(structural) > 1 or len(filtered) > 1:
+        action = 'pending'
+        reason = 'ambiguous'
+        detail = f'时间窗内 {len(filtered)} 场，锁不住唯一 fixture'
+    elif sole is not None and not home_keys and not away_keys:
+        locked = sole
+        high_conf = False
+        reason = 'unique_window'
+    else:
+        action = 'pending'
+        reason = 'ambiguous'
+        detail = '锁不住唯一 fixture'
+
+    if locked is None:
+        pending_entry = None
+        if action == 'pending':
+            pending_entry = {
+                'cn_home': home_cn,
+                'cn_away': away_cn,
+                'league_id': league_id,
+                'league': league_name,
+                'kickoff': kickoff_text(record),
+                'reason': 'ambiguous',
+                'candidates': candidate_rows,
+            }
+        return _finish(_learn_result(
+            action=action or 'pending',
+            reason=reason or 'ambiguous',
+            conflict=conflict,
+            detail=detail,
+            high_conf=False,
+            **base_lists,
+        ), pending=pending_entry)
+
+    if not str(locked.get('fixture_id') or '').strip():
+        return _finish(_learn_result(
+            action='pending', reason='missing_fixture_id', detail='候选没有 fixture id',
+            **base_lists,
+        ), pending={
+            'cn_home': home_cn, 'cn_away': away_cn, 'league_id': league_id,
+            'kickoff': kickoff_text(record), 'reason': 'ambiguous', 'candidates': candidate_rows,
+        })
+
+    proposals: list[tuple[str, str]] = []
+    if home_cn and not home_keys and str(locked.get('home') or '').strip():
+        proposals.append((home_cn, str(locked.get('home') or '').strip()))
+    if away_cn and not away_keys and str(locked.get('away') or '').strip():
+        proposals.append((away_cn, str(locked.get('away') or '').strip()))
+    conflict_bits: list[str] = []
+    for cn, api_name in proposals:
+        owners = [owner for owner in _api_name_owners(api_name, table) if owner != cn]
+        if owners:
+            conflict_bits.append(f'{api_name} 已是 {"/".join(owners)} 的英文名')
+        existing = shadow.get('teams', {}).get(cn) if isinstance(shadow.get('teams'), dict) else None
+        if isinstance(existing, dict) and _shadow_disagrees(existing, api_name):
+            conflict_bits.append(f'{cn} 的候补里已有不同英文名')
+    if conflict_bits or not proposals:
+        return _finish(_learn_result(
+            action='conflict',
+            reason='name_conflict' if conflict_bits else 'no_unmapped_side',
+            conflict=bool(conflict_bits),
+            detail='；'.join(conflict_bits) or '没有可写入的未映射一侧',
+            fixture_id=str(locked.get('fixture_id') or ''),
+            high_conf=high_conf,
+            **base_lists,
+        ))
+
+    delta = round((int(locked['epoch']) - kickoff_epoch) / 60.0, 2)
+    fid = str(locked.get('fixture_id') or '')
+    match = {
+        'fixture_id': fid,
+        'matched': True,
+        'reason': 'ok',
+        'candidates': len(filtered),
+        'home': locked.get('home') or '',
+        'away': locked.get('away') or '',
+        'epoch': locked.get('epoch'),
+        'kickoff_delta_min': delta,
+        'nearest': '',
+        'unmapped_team': '',
+        'detail': '',
+        'evidence': (
+            f'{home_cn}/{away_cn} ↔ {locked.get("home")}/{locked.get("away")}'
+            f'（source=auto）'
+        ),
+        'learn_promoted': True,
+        'high_conf': high_conf,
+        'window_candidates': candidate_rows,
+    }
+    kind = '高置信' if high_conf else '候选唯一'
+    return _finish(_learn_result(
+        action='promoted',
+        reason=reason or kind,
+        promoted=True,
+        high_conf=high_conf,
+        fixture_id=fid,
+        match=match,
+        detail=f'{kind}，准备写入正式表',
+        **base_lists,
+    ), proposals=proposals)
+
+
+def format_learn_log(info: dict[str, Any]) -> str:
+    """队名自动学习的一行排查日志。不含密钥。"""
+    holder = info if isinstance(info, dict) else {}
+    action = str(holder.get('action') or '')
+    window = holder.get('window_minutes') or GLOBAL_TEAM_LEARN['kickoff_window_minutes']
+    if action == 'promoted':
+        pairs = '、'.join(
+            f"{item.get('cn')} → {item.get('api_name')}"
+            for item in (holder.get('written') or [])
+            if isinstance(item, dict)
+        )
+        kind = '高置信' if holder.get('high_conf') else '累计命中'
+        return (
+            f'📝 [市场主源] 队名自动写入 team_name_map.json：{pairs}'
+            f'（source=auto，{kind}，无冲突）'
+        )
+    if action == 'pending':
+        rows = [row for row in (holder.get('candidates') or []) if isinstance(row, dict)]
+        listed = _describe_learn_rows(rows)
+        return (
+            f'ℹ️ [市场主源] 队名锁不住：±{window} 分钟内 {len(rows)} 场，'
+            '已进入待确认，不贴赔率，不出首选、次选、方向、大小球'
+            + (f'。候选：{listed}' if listed else '')
+        )
+    if action == 'discarded':
+        return (
+            f'ℹ️ [市场主源] 队名候选在 ±{window} 分钟窗外，或同联赛没有可锁定的场，'
+            '已丢弃，不写入正式库'
+        )
+    if action == 'conflict':
+        detail = str(holder.get('detail') or '有冲突')
+        return f'ℹ️ [市场主源] 队名冲突，不写入正式库：{detail}'
+    if action == 'shadow':
+        seen = holder.get('seen') if isinstance(holder.get('seen'), dict) else {}
+        shown = '、'.join(f'{name} seen={count}' for name, count in seen.items())
+        return (
+            'ℹ️ [市场主源] 队名已记入候补，未达自动写入门槛'
+            + (f'（{shown}）' if shown else '')
+            + '，不贴赔率'
+        )
+    return ''
 
 
 # >>> FLANALYZER_EMBEDDED_FIXTURE_MAPS >>>
