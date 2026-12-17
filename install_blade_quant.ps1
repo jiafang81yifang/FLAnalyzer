@@ -169,8 +169,12 @@ try {
 #           + 标题里的 VS / 对阵也能拆出主客
 #           + 墨尔本这类撞车短名，靠另一队和窗口里唯一那场收窄
 #           + 不来梅、米堡这类写法对上表里的队；表里没有的队仍标无效
-#           针指这次合并，不指改针提交
-$PinCommit = '8c43d9d06b23d974e00c9b61f8282eb2e2ad316a'
+# f538587 = PR #173 的合并提交：让 2 球和让 3 球场次进入在售名单
+#           + 胜平负未开售、让球胜平负在售的场次仍建场
+#           + 让球整数从让球盘读入，±2 与 ±3 与 ±1 同一条路径
+#           + 桌面 data-rq 认 -2.0 和「让2球」「让3球」（主让为负）
+#           针指这次合并，不指功能提交 4b141e5，也不指改针提交
+$PinCommit = 'f53858716d4b4d66e7fae43452fa77d8e70ef327'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
