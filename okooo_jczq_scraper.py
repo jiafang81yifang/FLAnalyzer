@@ -377,6 +377,32 @@ def _betway_odds(card: Any, betway: str) -> dict[str, float]:
     return odds
 
 
+def _rangfen_handicap(card: Any) -> str:
+    """让球胜平负的整球（betway=1）。胜平负那组的 `0` 不是让球。
+
+    让 2、让 3 写在 `data-type="rangfen"` 的 `data-v` / 文本上（`-2`、`+3`）。
+    只读第一枚 `em.rangqiu` 会把每一场都记成 `0`。
+    """
+    for group in card.select('div.ctrl_betway_wrap'):
+        if str(group.get('betway', '')).strip() != '1':
+            continue
+        em = group.select_one('em.rangqiu')
+        if em is None:
+            continue
+        text = _text(em)
+        if text:
+            return text
+        data_v = str(em.get('data-v') or '').strip()
+        if data_v:
+            return data_v
+    em = card.select_one('em.rangqiu[data-type="rangfen"]')
+    if em is not None:
+        text = _text(em) or str(em.get('data-v') or '').strip()
+        if text:
+            return text
+    return _text(card.select_one('em.rangqiu'))
+
+
 def _parse_card(card: Any, html: str) -> dict[str, Any] | None:
     sub_urls = _card_hrefs(card)
     match_urls = _match_sub_urls(sub_urls)
@@ -402,7 +428,7 @@ def _parse_card(card: Any, html: str) -> dict[str, Any] | None:
         'home': normalize_team_name(_text(card.select_one('em.ctrl_homename'))),
         'away': normalize_team_name(_text(card.select_one('em.ctrl_awayname'))),
         'score': score,
-        'handicap': _text(card.select_one('em.rangqiu')),
+        'handicap': _rangfen_handicap(card),
         'wdl_odds': _betway_odds(card, '0'),
         'handicap_odds': _betway_odds(card, '1'),
         'sub_urls': sub_urls,
