@@ -156,8 +156,12 @@ try {
 #           + 健康检查的「今日 0/7500」不再把能对上的场次判成无效
 #           + 赛号前缀和 fixture_date 也能对上，取到赔率才写「本场已用 API-Football」
 #           + 没取到该场数据才写「本场未用 API-Football，分析无效」
+# 0bad581 = PR #166 的合并提交：TG 报告列出本场已经取到的 API-Football 数据
+#           + 已用时列出这场的胜平负、亚盘、大小球、总进球和波胆
+#           + 缺值写「—」，没取到的盘不编
+#           + 未取到该场数据仍写「本场未用 API-Football，分析无效」
 #           针指这次合并，不指改针提交
-$PinCommit = 'bb31ad7a3f58f5545029081211a0461ae05c182b'
+$PinCommit = '0bad581262dfcf4ba40d2b2b103be7d8769ef1e1'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
