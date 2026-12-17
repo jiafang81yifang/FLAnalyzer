@@ -560,21 +560,95 @@ def kickoff_text(record: Any) -> str:
     return ''
 
 
-def _split_teams(record: dict[str, Any]) -> tuple[str, str]:
-    """取本场主客队中文名：优先记录字段，否则从「A vs B」拆。
+_VS_MARK = re.compile(r'(?i)\s*vs\.?\s*')
 
-    抬头常写成 `[周五002] 悉尼FC vs 墨尔本胜利`，而主客字段又是空的。
-    不剥掉赛号，队名就对不上对照表，本场在发赔率请求之前就被放弃。
+
+def _vs_parts(text: Any) -> list[str]:
+    """把「A vs B / A VS B / A对阵B」拆成两队。不是正好两段就返回空，不猜。"""
+    raw = plain_team_name(text)
+    if not raw:
+        return []
+    normalized = _VS_MARK.sub(' vs ', raw).replace('对阵', ' vs ')
+    parts = [part.strip() for part in normalized.split(' vs ') if part.strip()]
+    if len(parts) == 2:
+        return parts
+    return []
+
+
+def _orthographic_key(name: str, team_map: dict[str, list[str]]) -> str:
+    """竞彩把「不莱梅」写成「不来梅」。替换后恰好是表键才认，否则返回空串。"""
+    swapped = name.replace('来', '莱')
+    if swapped != name and swapped in team_map:
+        return swapped
+    return ''
+
+
+def _first_last_key(name: str, team_map: dict[str, list[str]]) -> str:
+    """两字缩写：全表只有一支更长的队是「首字 + 末字」（米堡 → 米德尔斯堡）。
+
+    不止一支时返回空串。缩写不是证据，证据仍是后面那条 API 队名。
+    """
+    if len(name) != 2:
+        return ''
+    hits = [
+        key for key in team_map
+        if len(key) >= 4 and key[0] == name[0] and key[-1] == name[-1]
+    ]
+    if len(hits) == 1:
+        return hits[0]
+    return ''
+
+
+def team_candidate_keys(cn_name: Any, team_map: dict[str, list[str]] | None = None) -> list[str]:
+    """这个中文名可能对应的表键。空列表是对不上；多于一个是短名撞车。
+
+    单队撞车不在这里挑一支。`match_fixture` 用主客两边一起、再对 API 队名，
+    窗口里只剩一场才算对上。
+    """
+    table = team_map if isinstance(team_map, dict) else load_team_name_map()
+    text = str(cn_name or '').strip()
+    if not text:
+        return []
+    if text in table:
+        return [text]
+    alias = resolve_team_alias(text, table)
+    if alias:
+        return [alias]
+    swapped = _orthographic_key(text, table)
+    if swapped:
+        return [swapped]
+    collisions = resolve_team_alias_collisions(table)
+    hit = collisions.get(text)
+    if hit:
+        return list(hit)
+    abbreviated = _first_last_key(text, table)
+    if abbreviated:
+        return [abbreviated]
+    return []
+
+
+def _split_teams(record: dict[str, Any]) -> tuple[str, str]:
+    """取本场主客队中文名：优先记录字段，否则从对阵标题拆。
+
+    抬头常写成 `[周五002] 悉尼FC vs 墨尔本胜利`，竞彩正文里的分隔又是大写
+    `VS` 或「对阵」。主客字段有时是整段对阵。不先拆开，队名就对不上对照表，
+    本场在发赔率请求之前就被放弃。
     """
     home = plain_team_name(record.get('home_team') or record.get('home') or '')
     away = plain_team_name(record.get('away_team') or record.get('away') or '')
+    blob = _vs_parts(home) or _vs_parts(away)
+    if blob:
+        home, away = blob
     if not home or not away:
-        name = plain_team_name(record.get('match') or record.get('cn_name') or '')
-        if ' vs ' in name:
-            parts = name.split(' vs ', 1)
-            home = home or plain_team_name(parts[0])
-            away = away or plain_team_name(parts[1])
-    return home, away
+        for key in ('match', 'cn_name', 'match_name'):
+            parts = _vs_parts(record.get(key))
+            if not parts:
+                continue
+            home = home or parts[0]
+            away = away or parts[1]
+            if home and away:
+                break
+    return plain_team_name(home), plain_team_name(away)
 
 
 def match_fixture(rec: Any, fixtures: Any, *,
@@ -658,42 +732,40 @@ def match_fixture(rec: Any, fixtures: Any, *,
         out['reason'] = 'no_candidates'
         return out
 
-    # 第 2 步：球队。**只查人工对照表**，不做任何相似度推断。
-    # 表里查不到时再走一次单向短名解析（竞彩把队名截成 ≤3 字）；解析出来的
-    # 一定是**表里已有的**全名键，且只在唯一/同队时成立。
-    resolved: dict[str, str] = {}
-    for name in (home_cn, away_cn):
-        if not name:
-            continue
-        if name in team_table:
-            resolved[name] = name
-            continue
-        alias = resolve_team_alias(name, team_table)
-        if alias:
-            resolved[name] = alias
-    unmapped = [
-        name for name in (home_cn, away_cn)
-        if name and name not in resolved
+    # 第 2 步：球队。只查人工对照表。一边可以有多支候选（短名撞车），
+    # 但必须主客两边的 API 队名同时落在各自候选上，窗口里只剩一场才算对上。
+    # 单看「墨尔本」分不清城和胜利；对上「麦克阿瑟」之后，窗口里那场是谁就定了。
+    home_keys = team_candidate_keys(home_cn, team_table)
+    away_keys = team_candidate_keys(away_cn, team_table)
+    missing = [
+        name for name, keys in ((home_cn, home_keys), (away_cn, away_keys))
+        if name and not keys
     ]
-    if unmapped:
+    if missing:
         out['reason'] = 'team_not_in_map'
-        out['unmapped_team'] = unmapped[0]
-        # 短名撞车（同一前缀指向不同球队）必须点名，让人确认该配哪一支；
-        # 否则「请补充」这四个字会被读成「表里没写」，而其实是被撞车挡住了。
+        out['unmapped_team'] = missing[0]
         collisions = resolve_team_alias_collisions(team_table)
-        hit = collisions.get(str(unmapped[0] or '').strip()[:JC_SHORT_NAME_LEN])
+        label = str(missing[0] or '').strip()
+        hit = collisions.get(label) or collisions.get(label[:JC_SHORT_NAME_LEN])
         if hit:
             out['detail'] = (
-                f'短名 {str(unmapped[0]).strip()} 同时可能是 {" / ".join(hit)}，'
+                f'短名 {label} 同时可能是 {" / ".join(hit)}，'
                 f'不是同一支球队——不自动补，请确认本场是哪一支'
             )
         return out
 
-    confirmed = [
-        item for item in timed
-        if _team_matches_map(home_cn, item['home'], team_table)
-        and _team_matches_map(away_cn, item['away'], team_table)
-    ]
+    def _keys_for(keys: list[str], api_name: str) -> list[str]:
+        return [key for key in keys if _team_matches_map(key, api_name, team_table)]
+
+    confirmed: list[dict[str, Any]] = []
+    chosen: dict[str, tuple[str, str]] = {}
+    for item in timed:
+        home_hit = _keys_for(home_keys, item['home'])
+        away_hit = _keys_for(away_keys, item['away'])
+        if not home_hit or not away_hit:
+            continue
+        confirmed.append(item)
+        chosen[item['fixture_id']] = (home_hit[0], away_hit[0])
     if not confirmed:
         out['reason'] = 'team_mismatch'
         out['detail'] = '；'.join(
@@ -707,8 +779,15 @@ def match_fixture(rec: Any, fixtures: Any, *,
         )
         return out
     winner = confirmed[0]
+    home_key, away_key = chosen.get(winner['fixture_id'], ('', ''))
     # 抬头写**竞彩原始的写法**，括号里补上它是怎么解析到表里的那一支：
-    # `神户胜利(→神户胜利船)`。不写清楚，排障时会以为是表里真有一条「神户胜利」。
+    # `神户胜利(→神户胜利船)`、`墨尔本(→墨尔本胜利)`。
+    resolved = {
+        name: key
+        for name, key in ((home_cn, home_key), (away_cn, away_key))
+        if name and key
+    }
+
     def _label(cn: str) -> str:
         key = resolved.get(cn) or cn
         return f'{cn}(→{key})' if key and key != cn else cn

@@ -438,17 +438,87 @@ def test_colliding_prefixes_are_never_auto_filled() -> None:
         assert af._has_team_map_entry(prefix, table) is False, prefix
 
 
-def test_collision_is_named_in_the_log_not_silently_dropped() -> None:
-    """撞车的短名走「不在表里」路线，但日志必须点名它可能是哪几支球队。"""
+def test_pair_picks_the_one_collision_candidate_the_fixture_names() -> None:
+    """短名「圣路易斯」单独分不清两支，但对上客队之后窗口里只剩城队那场。"""
     rec = {'match': '圣路易斯 vs 波特兰伐木者', 'time': KICKOFF_CN, 'league': '美职'}
-    fixtures = [_row(1, 'St. Louis City', 'Portland Timbers', league_id=253)]
+    out = af.match_fixture(rec, [_row(1, 'St. Louis City', 'Portland Timbers', league_id=253)])
+    assert out['matched'] is True, out
+    assert out['fixture_id'] == '1'
+    assert out['resolved_teams']['圣路易斯'] == '圣路易斯城'
+    assert '圣路易斯(→圣路易斯城)' in out['evidence']
+    assert af.resolve_team_alias('圣路易斯') == ''
+
+
+def test_two_collision_fixtures_stay_unpicked() -> None:
+    """窗口里城队和竞技队都在，短名仍然分不清，不挑一场。"""
+    rec = {'match': '圣路易斯 vs 波特兰伐木者', 'time': KICKOFF_CN, 'league': '美职'}
+    fixtures = [
+        _row(1, 'St. Louis City', 'Portland Timbers', league_id=253),
+        _row(2, 'Atletico San Luis', 'Portland Timbers', league_id=253),
+    ]
     out = af.match_fixture(rec, fixtures)
     assert out['matched'] is False
+    assert out['reason'] == 'ambiguous', out
+
+
+def test_collision_without_either_club_stays_unmatched() -> None:
+    """窗口里没有这两支，短名不自动补成别的队。"""
+    rec = {'cn_name': '[周五002] 圣路易斯 VS 波特兰伐木者', 'time': KICKOFF_CN}
+    out = af.match_fixture(rec, [_row(9, 'Benfica', 'Porto', league_id=94)])
+    assert out['matched'] is False
+    assert out['reason'] == 'team_mismatch', out
+    assert out['fixture_id'] == ''
+
+
+def test_melbourne_short_name_follows_the_other_team() -> None:
+    """「墨尔本」同时是城和胜利。客队是麦克阿瑟时，只认胜利那场。"""
+    rec = {
+        'cn_name': '[周四013] 麦克阿 VS 墨尔本',
+        'home': '麦克阿',
+        'away': '墨尔本',
+        'fixture_date': '2026-12-05T20:00:00',
+    }
+    fixtures = [
+        _row(1593713, 'Sydney', 'Melbourne Victory'),
+        _row(1593800, 'Macarthur', 'Melbourne Victory'),
+        _row(1593801, 'Macarthur', 'Melbourne City'),
+    ]
+    # 城和胜利都对得上麦克阿瑟，两场都在窗口里，不能挑。
+    both = af.match_fixture(rec, fixtures)
+    assert both['matched'] is False
+    assert both['reason'] == 'ambiguous', both
+    only = af.match_fixture(rec, fixtures[:2])
+    assert only['matched'] is True, only
+    assert only['fixture_id'] == '1593800'
+    assert only['resolved_teams']['墨尔本'] == '墨尔本胜利'
+    assert only['resolved_teams']['麦克阿'] == '麦克阿瑟'
+
+
+def test_jingcai_spelling_and_abbreviation_still_hit_the_table() -> None:
+    """竞彩写「不来梅」「米堡」，表里是「不莱梅」「米德尔斯堡」。"""
+    bremen = af.match_fixture(
+        {'match': '不来梅 vs 门兴', 'time': KICKOFF_CN},
+        [_row(40, 'Werder Bremen', 'Borussia Mönchengladbach', league_id=78)],
+    )
+    assert bremen['matched'] is True, bremen
+    assert bremen['resolved_teams']['不来梅'] == '不莱梅'
+    boro = af.match_fixture(
+        {'home_team': '米堡', 'away_team': '桑德兰', 'time': KICKOFF_CN},
+        [_row(41, 'Middlesbrough', 'Sunderland', league_id=40)],
+    )
+    assert boro['matched'] is True, boro
+    assert boro['resolved_teams']['米堡'] == '米德尔斯堡'
+
+
+def test_a_name_absent_from_the_table_stays_unmatched() -> None:
+    """表里没有的队仍然不编一场。"""
+    out = af.match_fixture(
+        {'match': '淡滨尼 vs 上海申', 'time': KICKOFF_CN},
+        [_row(42, 'Tampines Rovers', 'Shanghai Shenhua', league_id=368)],
+    )
+    assert out['matched'] is False
     assert out['reason'] == 'team_not_in_map'
-    assert out['unmapped_team'] == '圣路易斯'
-    log = af.format_match_log(out)
-    assert '圣路易斯城' in log and '圣路易斯竞技' in log, log
-    assert '不自动补' in log, log
+    assert out['unmapped_team'] == '淡滨尼'
 
 
 def test_resolution_is_one_way_and_never_shadows_an_existing_key() -> None:
