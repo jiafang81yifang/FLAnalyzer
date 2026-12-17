@@ -535,16 +535,45 @@ def _has_team_map_entry(cn_name: str, team_map: dict[str, list[str]]) -> bool:
 # --------------------------------------------------------------------------- #
 # 匹配
 # --------------------------------------------------------------------------- #
+_LOTTERY_TAG = re.compile(r'^\[[^\]]+\]\s*')
+
+
+def plain_team_name(name: Any) -> str:
+    """去掉竞彩赛号前缀。`[周五002] 悉尼FC` 与表里的 `悉尼FC` 是同一支队。
+
+    没有方括号前缀时原样返回。只去掉开头的一对方括号，不改队名正文。
+    """
+    return _LOTTERY_TAG.sub('', str(name or '').strip()).strip()
+
+
+def kickoff_text(record: Any) -> str:
+    """开球时间原文。认 time / match_time / kickoff_time / kickoff / fixture_date。
+
+    整理赛事时开球时间写在 `fixture_date`，形状是 `2026-12-05T20:00:00`。
+    解析器只认空格，这里把第一个 `T` 换成空格。解析不了的值跳过，不猜当前时间。
+    """
+    holder = record if isinstance(record, dict) else {}
+    for key in ('time', 'match_time', 'kickoff_time', 'kickoff', 'fixture_date'):
+        text = str(holder.get(key) or '').strip().replace('T', ' ', 1)
+        if shanghai_to_utc_epoch(text) is not None:
+            return text
+    return ''
+
+
 def _split_teams(record: dict[str, Any]) -> tuple[str, str]:
-    """取本场主客队中文名：优先记录字段，否则从「A vs B」拆。"""
-    home = str(record.get('home_team') or record.get('home') or '').strip()
-    away = str(record.get('away_team') or record.get('away') or '').strip()
+    """取本场主客队中文名：优先记录字段，否则从「A vs B」拆。
+
+    抬头常写成 `[周五002] 悉尼FC vs 墨尔本胜利`，而主客字段又是空的。
+    不剥掉赛号，队名就对不上对照表，本场在发赔率请求之前就被放弃。
+    """
+    home = plain_team_name(record.get('home_team') or record.get('home') or '')
+    away = plain_team_name(record.get('away_team') or record.get('away') or '')
     if not home or not away:
-        name = str(record.get('match') or record.get('cn_name') or '')
+        name = plain_team_name(record.get('match') or record.get('cn_name') or '')
         if ' vs ' in name:
             parts = name.split(' vs ', 1)
-            home = home or parts[0].strip()
-            away = away or parts[1].strip()
+            home = home or plain_team_name(parts[0])
+            away = away or plain_team_name(parts[1])
     return home, away
 
 
@@ -582,10 +611,7 @@ def match_fixture(rec: Any, fixtures: Any, *,
         'window_candidates': [],
     }
 
-    kickoff_epoch = shanghai_to_utc_epoch(
-        record.get('time') or record.get('match_time') or record.get('kickoff_time')
-        or record.get('kickoff')
-    )
+    kickoff_epoch = shanghai_to_utc_epoch(kickoff_text(record))
     if kickoff_epoch is None:
         out['reason'] = 'no_kickoff'
         return out
@@ -853,10 +879,7 @@ def match_fixture_by_similarity(rec: Any, fixtures: Any, *,
         'similarity': 0.0, 'map_suggestion': {},
         'window_candidates': [], 'cn_home': '', 'cn_away': '',
     }
-    kickoff_epoch = shanghai_to_utc_epoch(
-        record.get('time') or record.get('match_time') or record.get('kickoff_time')
-        or record.get('kickoff')
-    )
+    kickoff_epoch = shanghai_to_utc_epoch(kickoff_text(record))
     if kickoff_epoch is None:
         out['reason'] = 'no_kickoff'
         return out
