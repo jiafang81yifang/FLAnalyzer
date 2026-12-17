@@ -88,8 +88,8 @@
      "id": "#5"
     },
     {
-     "after": "5-1/5-0",
-     "before": "5-1/5-0",
+     "after": "5-0/5-1",
+     "before": "5-0/5-1",
      "changed": false,
      "id": "#6"
     },
@@ -142,8 +142,8 @@
      "id": "#14"
     },
     {
-     "after": "1-0/5-1",
-     "before": "1-0/5-1",
+     "after": "5-0/5-1",
+     "before": "5-0/5-1",
      "changed": false,
      "id": "#15"
     },
@@ -190,8 +190,8 @@
      "id": "#22"
     },
     {
-     "after": "1-0/5-1",
-     "before": "1-0/5-1",
+     "after": "5-0/5-1",
+     "before": "5-0/5-1",
      "changed": false,
      "id": "#23"
     },
@@ -298,12 +298,12 @@
   "A5": {
    "available": true,
    "changed": 0,
-   "excluded": 125,
+   "excluded": 197,
    "factors": [
     1.1,
     0.8
    ],
-   "n": 875,
+   "n": 803,
    "pass": true,
    "rate": 0.0,
    "rows": [
@@ -372,9 +372,9 @@
     },
     {
      "before": "1-0/2-0",
-     "changed": false,
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#3",
      "per_factor": [
       {
@@ -384,10 +384,10 @@
        "same": true
       },
       {
-       "after": "1-0/2-0",
+       "after": "3-0/2-0",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -434,20 +434,20 @@
      ]
     },
     {
-     "before": "5-1/5-0",
+     "before": "5-0/5-1",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#6",
      "per_factor": [
       {
-       "after": "5-1/5-0",
+       "after": "5-0/5-1",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "5-1/5-0",
+       "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -623,20 +623,20 @@
      ]
     },
     {
-     "before": "1-0/5-1",
+     "before": "5-0/5-1",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#15",
      "per_factor": [
       {
-       "after": "1-0/5-1",
+       "after": "5-0/5-1",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "1-0/5-1",
+       "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -645,9 +645,9 @@
     },
     {
      "before": "2-0/1-0",
-     "changed": false,
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#16",
      "per_factor": [
       {
@@ -657,10 +657,10 @@
        "same": true
       },
       {
-       "after": "2-0/1-0",
+       "after": "2-0/3-0",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -791,7 +791,7 @@
      ]
     },
     {
-     "before": "1-0/5-1",
+     "before": "5-0/5-1",
      "changed": true,
      "direction": "胜",
      "excluded": true,
@@ -804,7 +804,7 @@
        "same": false
       },
       {
-       "after": "1-0/5-1",
+       "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -1211,20 +1211,20 @@
      ]
     },
     {
-     "before": "0-1/0-2",
-     "changed": false,
+     "before": "0-1/1-5",
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#43",
      "per_factor": [
       {
        "after": "0-1/0-2",
        "direction": "负",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
-       "after": "0-1/0-2",
+       "after": "0-1/1-5",
        "direction": "负",
        "factor": 0.8,
        "same": true
@@ -1359,16 +1359,16 @@
     },
     {
      "before": "0-2/0-1",
-     "changed": false,
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#50",
      "per_factor": [
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-5",
        "direction": "负",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
        "after": "0-2/0-1",
@@ -1463,23 +1463,23 @@
      ]
     },
     {
-     "before": "0-2/0-1",
-     "changed": false,
+     "before": "0-2/1-2",
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#55",
      "per_factor": [
       {
        "after": "0-2/0-1",
        "direction": "负",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
        "after": "0-2/0-1",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -1568,20 +1568,20 @@
      ]
     },
     {
-     "before": "0-2/0-1",
+     "before": "0-2/1-3",
      "changed": false,
      "direction": "负",
      "excluded": false,
      "id": "#60",
      "per_factor": [
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-3",
        "direction": "负",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-3",
        "direction": "负",
        "factor": 0.8,
        "same": true
@@ -1589,14 +1589,14 @@
      ]
     },
     {
-     "before": "0-1/1-3",
-     "changed": false,
+     "before": "0-1/1-4",
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#61",
      "per_factor": [
       {
-       "after": "0-1/1-3",
+       "after": "0-1/1-4",
        "direction": "负",
        "factor": 1.1,
        "same": true
@@ -1605,7 +1605,7 @@
        "after": "0-1/1-3",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -1946,20 +1946,20 @@
      ]
     },
     {
-     "before": "0-0/1-1",
+     "before": "0-0/2-2",
      "changed": false,
      "direction": "平",
      "excluded": false,
      "id": "#78",
      "per_factor": [
       {
-       "after": "0-0/1-1",
+       "after": "0-0/2-2",
        "direction": "平",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "0-0/1-1",
+       "after": "0-0/2-2",
        "direction": "平",
        "factor": 0.8,
        "same": true
@@ -1989,9 +1989,9 @@
     },
     {
      "before": "2-0/1-0",
-     "changed": false,
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#80",
      "per_factor": [
       {
@@ -2001,10 +2001,10 @@
        "same": true
       },
       {
-       "after": "2-0/1-0",
+       "after": "2-0/3-0",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -2261,20 +2261,20 @@
      ]
     },
     {
-     "before": "5-1/5-0",
+     "before": "5-0/5-1",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#93",
      "per_factor": [
       {
-       "after": "5-1/5-0",
+       "after": "5-0/5-1",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "5-1/5-0",
+       "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -2562,7 +2562,7 @@
      "id": "#107",
      "per_factor": [
       {
-       "after": "1-3/1-2",
+       "after": "1-3/0-3",
        "direction": "负",
        "factor": 1.1,
        "same": false
@@ -3039,9 +3039,9 @@
     },
     {
      "before": "1-1/2-2",
-     "changed": false,
+     "changed": true,
      "direction": "平",
-     "excluded": false,
+     "excluded": true,
      "id": "#130",
      "per_factor": [
       {
@@ -3051,10 +3051,10 @@
        "same": true
       },
       {
-       "after": "1-1/2-2",
+       "after": "2-2/1-1",
        "direction": "平",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -3102,16 +3102,16 @@
     },
     {
      "before": "0-2/0-1",
-     "changed": false,
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#133",
      "per_factor": [
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-3",
        "direction": "负",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
        "after": "0-2/0-1",
@@ -3123,9 +3123,9 @@
     },
     {
      "before": "2-1/1-0",
-     "changed": true,
+     "changed": false,
      "direction": "胜",
-     "excluded": true,
+     "excluded": false,
      "id": "#134",
      "per_factor": [
       {
@@ -3135,10 +3135,10 @@
        "same": true
       },
       {
-       "after": "5-1/1-0",
+       "after": "2-1/1-0",
        "direction": "胜",
        "factor": 0.8,
-       "same": false
+       "same": true
       }
      ]
     },
@@ -3164,14 +3164,14 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#136",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -3180,25 +3180,25 @@
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
     {
-     "before": "5-0/5-1",
+     "before": "5-1/5-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#137",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -3248,20 +3248,20 @@
      ]
     },
     {
-     "before": "0-2/0-1",
-     "changed": false,
+     "before": "0-2/1-4",
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#140",
      "per_factor": [
       {
        "after": "0-2/0-1",
        "direction": "负",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 0.8,
        "same": true
@@ -3395,20 +3395,20 @@
      ]
     },
     {
-     "before": "5-0/5-1",
+     "before": "5-1/5-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#147",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -3458,23 +3458,23 @@
      ]
     },
     {
-     "before": "1-0/5-1",
-     "changed": false,
+     "before": "5-1/1-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#150",
      "per_factor": [
       {
-       "after": "1-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
-       "after": "1-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -3500,14 +3500,14 @@
      ]
     },
     {
-     "before": "2-1/3-1",
-     "changed": false,
+     "before": "3-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#152",
      "per_factor": [
       {
-       "after": "2-1/3-1",
+       "after": "3-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -3516,7 +3516,7 @@
        "after": "2-1/3-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -3605,14 +3605,14 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#157",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -3621,7 +3621,7 @@
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -4235,14 +4235,14 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#187",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -4251,7 +4251,7 @@
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -4697,14 +4697,14 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#209",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -4713,7 +4713,7 @@
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -4845,9 +4845,9 @@
     },
     {
      "before": "5-0/4-0",
-     "changed": false,
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#216",
      "per_factor": [
       {
@@ -4857,10 +4857,10 @@
        "same": true
       },
       {
-       "after": "5-0/4-0",
+       "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -5025,7 +5025,7 @@
        "same": true
       },
       {
-       "after": "1-0/5-1",
+       "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
        "same": false
@@ -5096,20 +5096,20 @@
      ]
     },
     {
-     "before": "1-0/2-0",
+     "before": "2-0/1-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#228",
      "per_factor": [
       {
-       "after": "1-0/2-0",
+       "after": "2-0/1-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "1-0/2-0",
+       "after": "2-0/1-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -5579,20 +5579,20 @@
      ]
     },
     {
-     "before": "1-0/2-0",
+     "before": "1-0/2-1",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#251",
      "per_factor": [
       {
-       "after": "1-0/2-0",
+       "after": "1-0/2-1",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "1-0/2-0",
+       "after": "1-0/2-1",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -5726,20 +5726,20 @@
      ]
     },
     {
-     "before": "5-0/5-1",
+     "before": "5-1/5-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#258",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -5832,9 +5832,9 @@
     },
     {
      "before": "2-2/0-0",
-     "changed": false,
+     "changed": true,
      "direction": "平",
-     "excluded": false,
+     "excluded": true,
      "id": "#263",
      "per_factor": [
       {
@@ -5844,10 +5844,10 @@
        "same": true
       },
       {
-       "after": "2-2/0-0",
+       "after": "3-3/0-0",
        "direction": "平",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -5915,17 +5915,17 @@
      ]
     },
     {
-     "before": "1-1/0-0",
+     "before": "0-0/1-1",
      "changed": true,
      "direction": "平",
      "excluded": true,
      "id": "#267",
      "per_factor": [
       {
-       "after": "1-1/0-0",
+       "after": "0-0/2-2",
        "direction": "平",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
        "after": "3-3/0-0",
@@ -5958,16 +5958,16 @@
     },
     {
      "before": "0-2/0-1",
-     "changed": false,
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#269",
      "per_factor": [
       {
-       "after": "0-2/0-1",
+       "after": "0-1/0-2",
        "direction": "负",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
        "after": "0-2/0-1",
@@ -6062,20 +6062,20 @@
      ]
     },
     {
-     "before": "0-2/1-4",
-     "changed": false,
+     "before": "0-2/1-3",
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#274",
      "per_factor": [
       {
        "after": "0-2/1-4",
        "direction": "负",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
-       "after": "0-2/1-4",
+       "after": "0-2/1-3",
        "direction": "负",
        "factor": 0.8,
        "same": true
@@ -6084,9 +6084,9 @@
     },
     {
      "before": "1-1/2-2",
-     "changed": false,
+     "changed": true,
      "direction": "平",
-     "excluded": false,
+     "excluded": true,
      "id": "#275",
      "per_factor": [
       {
@@ -6096,10 +6096,10 @@
        "same": true
       },
       {
-       "after": "1-1/2-2",
+       "after": "1-1/3-3",
        "direction": "平",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -6132,10 +6132,10 @@
      "id": "#277",
      "per_factor": [
       {
-       "after": "1-0/2-0",
+       "after": "2-0/1-0",
        "direction": "胜",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
        "after": "5-1/1-0",
@@ -6209,14 +6209,14 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#281",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -6225,7 +6225,7 @@
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -6251,23 +6251,23 @@
      ]
     },
     {
-     "before": "1-0/5-1",
-     "changed": false,
+     "before": "5-1/1-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#283",
      "per_factor": [
       {
-       "after": "1-0/5-1",
+       "after": "5-1/1-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "1-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -6398,14 +6398,14 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#290",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -6414,7 +6414,7 @@
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -6524,23 +6524,23 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#296",
      "per_factor": [
       {
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -6692,14 +6692,14 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#304",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -6708,7 +6708,7 @@
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -6776,23 +6776,23 @@
      ]
     },
     {
-     "before": "0-0/1-1",
-     "changed": false,
+     "before": "0-0/2-2",
+     "changed": true,
      "direction": "平",
-     "excluded": false,
+     "excluded": true,
      "id": "#308",
      "per_factor": [
       {
-       "after": "0-0/1-1",
+       "after": "0-0/2-2",
        "direction": "平",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "0-0/1-1",
+       "after": "0-0/3-3",
        "direction": "平",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -6915,7 +6915,7 @@
        "same": true
       },
       {
-       "after": "5-1/2-0",
+       "after": "5-1/3-0",
        "direction": "胜",
        "factor": 0.8,
        "same": false
@@ -7007,14 +7007,14 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#319",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -7023,25 +7023,25 @@
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
     {
-     "before": "5-0/5-1",
+     "before": "5-1/5-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#320",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -7091,20 +7091,20 @@
      ]
     },
     {
-     "before": "1-1/2-2",
+     "before": "2-2/1-1",
      "changed": false,
      "direction": "平",
      "excluded": false,
      "id": "#323",
      "per_factor": [
       {
-       "after": "1-1/2-2",
+       "after": "2-2/1-1",
        "direction": "平",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "1-1/2-2",
+       "after": "2-2/1-1",
        "direction": "平",
        "factor": 0.8,
        "same": true
@@ -7112,23 +7112,23 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#324",
      "per_factor": [
       {
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -7322,23 +7322,23 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#334",
      "per_factor": [
       {
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -7448,14 +7448,14 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#340",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -7464,7 +7464,7 @@
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -7532,14 +7532,14 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-0/4-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#344",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-0/4-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -7548,7 +7548,7 @@
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -7784,20 +7784,20 @@
      ]
     },
     {
-     "before": "1-0/5-1",
+     "before": "5-1/1-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#356",
      "per_factor": [
       {
-       "after": "1-0/5-1",
+       "after": "5-1/1-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "1-0/5-1",
+       "after": "5-1/1-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -7868,20 +7868,20 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#360",
      "per_factor": [
       {
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -8057,20 +8057,20 @@
      ]
     },
     {
-     "before": "1-2/0-1",
+     "before": "0-1/1-2",
      "changed": false,
      "direction": "负",
      "excluded": false,
      "id": "#369",
      "per_factor": [
       {
-       "after": "1-2/0-1",
+       "after": "0-1/1-2",
        "direction": "负",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "1-2/0-1",
+       "after": "0-1/1-2",
        "direction": "负",
        "factor": 0.8,
        "same": true
@@ -8078,20 +8078,20 @@
      ]
     },
     {
-     "before": "5-1/1-0",
+     "before": "5-1/5-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#370",
      "per_factor": [
       {
-       "after": "5-1/1-0",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "5-1/1-0",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -8393,20 +8393,20 @@
      ]
     },
     {
-     "before": "0-2/1-3",
+     "before": "0-2/1-4",
      "changed": false,
      "direction": "负",
      "excluded": false,
      "id": "#385",
      "per_factor": [
       {
-       "after": "0-2/1-3",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "0-2/1-3",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 0.8,
        "same": true
@@ -8414,14 +8414,14 @@
      ]
     },
     {
-     "before": "0-1/0-2",
-     "changed": false,
+     "before": "0-1/1-5",
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#386",
      "per_factor": [
       {
-       "after": "0-1/0-2",
+       "after": "0-1/1-5",
        "direction": "负",
        "factor": 1.1,
        "same": true
@@ -8430,7 +8430,7 @@
        "after": "0-1/0-2",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -8499,9 +8499,9 @@
     },
     {
      "before": "0-2/1-3",
-     "changed": false,
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#390",
      "per_factor": [
       {
@@ -8511,10 +8511,10 @@
        "same": true
       },
       {
-       "after": "0-2/1-3",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -8687,20 +8687,20 @@
      ]
     },
     {
-     "before": "1-0/2-0",
+     "before": "2-0/1-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#399",
      "per_factor": [
       {
-       "after": "1-0/2-0",
+       "after": "2-0/1-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "1-0/2-0",
+       "after": "2-0/1-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -8856,9 +8856,9 @@
     },
     {
      "before": "0-0/2-2",
-     "changed": false,
+     "changed": true,
      "direction": "平",
-     "excluded": false,
+     "excluded": true,
      "id": "#407",
      "per_factor": [
       {
@@ -8868,10 +8868,10 @@
        "same": true
       },
       {
-       "after": "0-0/2-2",
+       "after": "0-0/3-3",
        "direction": "平",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -9129,9 +9129,9 @@
     },
     {
      "before": "0-2/0-1",
-     "changed": false,
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#420",
      "per_factor": [
       {
@@ -9141,10 +9141,10 @@
        "same": true
       },
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -9309,7 +9309,7 @@
        "same": true
       },
       {
-       "after": "5-1/1-0",
+       "after": "5-1/3-0",
        "direction": "胜",
        "factor": 0.8,
        "same": false
@@ -9338,20 +9338,20 @@
      ]
     },
     {
-     "before": "1-0/5-1",
-     "changed": false,
+     "before": "5-0/5-1",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#430",
      "per_factor": [
       {
-       "after": "1-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
-       "after": "1-0/5-1",
+       "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -9569,20 +9569,20 @@
      ]
     },
     {
-     "before": "1-2/0-3",
+     "before": "0-1/0-2",
      "changed": false,
      "direction": "负",
      "excluded": false,
      "id": "#441",
      "per_factor": [
       {
-       "after": "1-2/0-3",
+       "after": "0-1/0-2",
        "direction": "负",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "1-2/0-3",
+       "after": "0-1/0-2",
        "direction": "负",
        "factor": 0.8,
        "same": true
@@ -9591,9 +9591,9 @@
     },
     {
      "before": "0-1/1-2",
-     "changed": false,
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#442",
      "per_factor": [
       {
@@ -9603,10 +9603,10 @@
        "same": true
       },
       {
-       "after": "0-1/1-2",
+       "after": "0-1/1-5",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -9653,20 +9653,20 @@
      ]
     },
     {
-     "before": "0-2/0-1",
+     "before": "0-2/1-4",
      "changed": false,
      "direction": "负",
      "excluded": false,
      "id": "#445",
      "per_factor": [
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 0.8,
        "same": true
@@ -10073,7 +10073,7 @@
      ]
     },
     {
-     "before": "1-0/5-1",
+     "before": "5-1/1-0",
      "changed": true,
      "direction": "胜",
      "excluded": true,
@@ -10086,7 +10086,7 @@
        "same": false
       },
       {
-       "after": "1-0/5-1",
+       "after": "5-1/1-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -10430,20 +10430,20 @@
      ]
     },
     {
-     "before": "1-0/5-1",
+     "before": "5-1/1-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#482",
      "per_factor": [
       {
-       "after": "1-0/5-1",
+       "after": "5-1/1-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "1-0/5-1",
+       "after": "5-1/1-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -10535,20 +10535,20 @@
      ]
     },
     {
-     "before": "2-2/0-0",
+     "before": "1-1/0-0",
      "changed": false,
      "direction": "平",
      "excluded": false,
      "id": "#487",
      "per_factor": [
       {
-       "after": "2-2/0-0",
+       "after": "1-1/0-0",
        "direction": "平",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "2-2/0-0",
+       "after": "1-1/0-0",
        "direction": "平",
        "factor": 0.8,
        "same": true
@@ -10724,20 +10724,20 @@
      ]
     },
     {
-     "before": "5-1/1-0",
+     "before": "5-1/5-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#496",
      "per_factor": [
       {
-       "after": "5-1/1-0",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "5-1/1-0",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -10787,7 +10787,7 @@
      ]
     },
     {
-     "before": "1-0/5-1",
+     "before": "5-1/1-0",
      "changed": true,
      "direction": "胜",
      "excluded": true,
@@ -10800,7 +10800,7 @@
        "same": false
       },
       {
-       "after": "1-0/5-1",
+       "after": "5-1/1-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -10850,20 +10850,20 @@
      ]
     },
     {
-     "before": "5-1/3-0",
-     "changed": false,
+     "before": "3-0/5-1",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#502",
      "per_factor": [
       {
        "after": "5-1/3-0",
        "direction": "胜",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
-       "after": "5-1/3-0",
+       "after": "3-0/5-1",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -10934,20 +10934,20 @@
      ]
     },
     {
-     "before": "1-1/0-0",
+     "before": "0-0/1-1",
      "changed": false,
      "direction": "平",
      "excluded": false,
      "id": "#506",
      "per_factor": [
       {
-       "after": "1-1/0-0",
+       "after": "0-0/1-1",
        "direction": "平",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "1-1/0-0",
+       "after": "0-0/1-1",
        "direction": "平",
        "factor": 0.8,
        "same": true
@@ -11040,9 +11040,9 @@
     },
     {
      "before": "0-1/1-3",
-     "changed": false,
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#511",
      "per_factor": [
       {
@@ -11052,10 +11052,10 @@
        "same": true
       },
       {
-       "after": "0-1/1-3",
+       "after": "0-1/1-4",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -11312,20 +11312,20 @@
      ]
     },
     {
-     "before": "5-0/5-1",
+     "before": "5-1/5-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#524",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -11333,14 +11333,14 @@
      ]
     },
     {
-     "before": "0-1/0-2",
-     "changed": false,
+     "before": "0-1/1-5",
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#525",
      "per_factor": [
       {
-       "after": "0-1/0-2",
+       "after": "0-1/1-5",
        "direction": "负",
        "factor": 1.1,
        "same": true
@@ -11349,7 +11349,7 @@
        "after": "0-1/0-2",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -11480,20 +11480,20 @@
      ]
     },
     {
-     "before": "0-1/1-2",
+     "before": "0-1/1-3",
      "changed": false,
      "direction": "负",
      "excluded": false,
      "id": "#532",
      "per_factor": [
       {
-       "after": "0-1/1-2",
+       "after": "0-1/1-3",
        "direction": "负",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "0-1/1-2",
+       "after": "0-1/1-3",
        "direction": "负",
        "factor": 0.8,
        "same": true
@@ -11774,14 +11774,14 @@
      ]
     },
     {
-     "before": "1-0/2-1",
+     "before": "1-0/2-0",
      "changed": true,
      "direction": "胜",
      "excluded": true,
      "id": "#546",
      "per_factor": [
       {
-       "after": "1-0/2-1",
+       "after": "1-0/2-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -11816,20 +11816,20 @@
      ]
     },
     {
-     "before": "0-2/1-3",
-     "changed": false,
+     "before": "0-2/1-4",
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#548",
      "per_factor": [
       {
        "after": "0-2/1-3",
        "direction": "负",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
-       "after": "0-2/1-3",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 0.8,
        "same": true
@@ -11880,9 +11880,9 @@
     },
     {
      "before": "0-2/1-3",
-     "changed": false,
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#551",
      "per_factor": [
       {
@@ -11892,10 +11892,10 @@
        "same": true
       },
       {
-       "after": "0-2/1-3",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -12131,14 +12131,14 @@
      ]
     },
     {
-     "before": "0-1/0-2",
-     "changed": false,
+     "before": "0-1/1-3",
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#563",
      "per_factor": [
       {
-       "after": "0-1/0-2",
+       "after": "0-1/1-3",
        "direction": "负",
        "factor": 1.1,
        "same": true
@@ -12147,7 +12147,7 @@
        "after": "0-1/0-2",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -12258,9 +12258,9 @@
     },
     {
      "before": "0-2/1-3",
-     "changed": false,
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#569",
      "per_factor": [
       {
@@ -12270,10 +12270,10 @@
        "same": true
       },
       {
-       "after": "0-2/1-3",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -12354,7 +12354,7 @@
        "same": true
       },
       {
-       "after": "5-1/1-0",
+       "after": "5-1/3-0",
        "direction": "胜",
        "factor": 0.8,
        "same": false
@@ -12510,16 +12510,16 @@
     },
     {
      "before": "1-0/2-0",
-     "changed": false,
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#581",
      "per_factor": [
       {
-       "after": "1-0/2-0",
+       "after": "2-0/1-0",
        "direction": "胜",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
        "after": "1-0/2-0",
@@ -12551,20 +12551,20 @@
      ]
     },
     {
-     "before": "1-0/2-0",
+     "before": "2-0/1-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#583",
      "per_factor": [
       {
-       "after": "1-0/2-0",
+       "after": "2-0/1-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "1-0/2-0",
+       "after": "2-0/1-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -12720,22 +12720,22 @@
     },
     {
      "before": "0-2/1-2",
-     "changed": false,
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#591",
      "per_factor": [
       {
-       "after": "0-2/1-2",
+       "after": "0-2/1-3",
        "direction": "负",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
-       "after": "0-2/1-2",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -12992,20 +12992,20 @@
      ]
     },
     {
-     "before": "5-0/5-1",
+     "before": "5-1/5-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#604",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -13895,14 +13895,14 @@
      ]
     },
     {
-     "before": "5-1/5-0",
-     "changed": false,
+     "before": "5-0/5-1",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#647",
      "per_factor": [
       {
-       "after": "5-1/5-0",
+       "after": "5-0/5-1",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -13911,7 +13911,7 @@
        "after": "5-1/5-0",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -14421,9 +14421,9 @@
     },
     {
      "before": "0-2/0-1",
-     "changed": false,
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#672",
      "per_factor": [
       {
@@ -14433,10 +14433,10 @@
        "same": true
       },
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -14532,7 +14532,7 @@
      "id": "#677",
      "per_factor": [
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-3",
        "direction": "负",
        "factor": 1.1,
        "same": false
@@ -14736,9 +14736,9 @@
     },
     {
      "before": "0-2/0-1",
-     "changed": false,
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#687",
      "per_factor": [
       {
@@ -14748,10 +14748,10 @@
        "same": true
       },
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -14903,14 +14903,14 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#695",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -14919,7 +14919,7 @@
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -15428,20 +15428,20 @@
      ]
     },
     {
-     "before": "1-0/2-0",
+     "before": "2-0/1-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#720",
      "per_factor": [
       {
-       "after": "1-0/2-0",
+       "after": "2-0/1-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "1-0/2-0",
+       "after": "2-0/1-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -15470,20 +15470,20 @@
      ]
     },
     {
-     "before": "1-0/5-1",
+     "before": "5-1/1-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#722",
      "per_factor": [
       {
-       "after": "1-0/5-1",
+       "after": "5-1/1-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "1-0/5-1",
+       "after": "5-1/1-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -15554,20 +15554,20 @@
      ]
     },
     {
-     "before": "1-0/5-1",
+     "before": "5-1/1-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#726",
      "per_factor": [
       {
-       "after": "1-0/5-1",
+       "after": "5-1/1-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "1-0/5-1",
+       "after": "5-1/1-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -15714,7 +15714,7 @@
        "same": true
       },
       {
-       "after": "5-1/5-0",
+       "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
        "same": false
@@ -15722,20 +15722,20 @@
      ]
     },
     {
-     "before": "0-2/0-1",
-     "changed": false,
+     "before": "0-2/1-4",
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#734",
      "per_factor": [
       {
        "after": "0-2/0-1",
        "direction": "负",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 0.8,
        "same": true
@@ -16059,9 +16059,9 @@
     },
     {
      "before": "1-0/2-0",
-     "changed": false,
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#750",
      "per_factor": [
       {
@@ -16071,10 +16071,10 @@
        "same": true
       },
       {
-       "after": "1-0/2-0",
+       "after": "3-0/2-0",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -16248,9 +16248,9 @@
     },
     {
      "before": "0-2/1-3",
-     "changed": false,
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#759",
      "per_factor": [
       {
@@ -16260,10 +16260,10 @@
        "same": true
       },
       {
-       "after": "0-2/1-3",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -16302,7 +16302,7 @@
        "same": true
       },
       {
-       "after": "1-0/5-1",
+       "after": "5-1/1-0",
        "direction": "胜",
        "factor": 0.8,
        "same": false
@@ -16353,16 +16353,16 @@
     },
     {
      "before": "1-0/2-0",
-     "changed": false,
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#764",
      "per_factor": [
       {
-       "after": "1-0/2-0",
+       "after": "2-0/1-0",
        "direction": "胜",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
        "after": "1-0/2-0",
@@ -16499,23 +16499,23 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#771",
      "per_factor": [
       {
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -16646,20 +16646,20 @@
      ]
     },
     {
-     "before": "0-2/1-3",
-     "changed": false,
+     "before": "0-2/1-4",
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#778",
      "per_factor": [
       {
        "after": "0-2/1-3",
        "direction": "负",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
-       "after": "0-2/1-3",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 0.8,
        "same": true
@@ -16688,20 +16688,20 @@
      ]
     },
     {
-     "before": "0-2/0-1",
+     "before": "0-2/1-4",
      "changed": false,
      "direction": "负",
      "excluded": false,
      "id": "#780",
      "per_factor": [
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 0.8,
        "same": true
@@ -16710,16 +16710,16 @@
     },
     {
      "before": "1-0/2-0",
-     "changed": false,
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#781",
      "per_factor": [
       {
-       "after": "1-0/2-0",
+       "after": "2-0/1-0",
        "direction": "胜",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
        "after": "1-0/2-0",
@@ -16884,7 +16884,7 @@
      "id": "#789",
      "per_factor": [
       {
-       "after": "0-2/0-1",
+       "after": "0-2/0-3",
        "direction": "负",
        "factor": 1.1,
        "same": false
@@ -16920,22 +16920,22 @@
     },
     {
      "before": "0-2/0-1",
-     "changed": false,
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#791",
      "per_factor": [
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-3",
        "direction": "负",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -17024,35 +17024,35 @@
      ]
     },
     {
-     "before": "0-2/0-1",
-     "changed": false,
+     "before": "0-2/1-4",
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#796",
      "per_factor": [
       {
        "after": "0-2/0-1",
        "direction": "负",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
        "after": "0-2/0-1",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
     {
-     "before": "1-3/0-1",
+     "before": "1-3/0-2",
      "changed": true,
      "direction": "负",
      "excluded": true,
      "id": "#797",
      "per_factor": [
       {
-       "after": "1-3/0-1",
+       "after": "1-3/0-2",
        "direction": "负",
        "factor": 1.1,
        "same": true
@@ -17100,7 +17100,7 @@
        "same": true
       },
       {
-       "after": "1-0/5-1",
+       "after": "5-1/1-0",
        "direction": "胜",
        "factor": 0.8,
        "same": false
@@ -17318,20 +17318,20 @@
      ]
     },
     {
-     "before": "5-0/5-1",
+     "before": "5-1/5-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#810",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -17619,7 +17619,7 @@
      "id": "#824",
      "per_factor": [
       {
-       "after": "1-0/2-1",
+       "after": "1-0/2-0",
        "direction": "胜",
        "factor": 1.1,
        "same": false
@@ -17759,20 +17759,20 @@
      ]
     },
     {
-     "before": "5-0/5-1",
+     "before": "5-1/5-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#831",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -17948,20 +17948,20 @@
      ]
     },
     {
-     "before": "0-2/0-1",
+     "before": "0-2/1-4",
      "changed": false,
      "direction": "负",
      "excluded": false,
      "id": "#840",
      "per_factor": [
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-4",
        "direction": "负",
        "factor": 0.8,
        "same": true
@@ -17969,23 +17969,23 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#841",
      "per_factor": [
       {
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -18137,20 +18137,20 @@
      ]
     },
     {
-     "before": "5-0/4-1",
-     "changed": false,
+     "before": "2-0/1-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#849",
      "per_factor": [
       {
        "after": "5-0/4-1",
        "direction": "胜",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
-       "after": "5-0/4-1",
+       "after": "2-0/1-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -18263,23 +18263,23 @@
      ]
     },
     {
-     "before": "1-0/2-1",
-     "changed": false,
+     "before": "1-0/2-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#855",
      "per_factor": [
       {
-       "after": "1-0/2-1",
+       "after": "1-0/2-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "1-0/2-1",
+       "after": "3-0/2-0",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -18494,14 +18494,14 @@
      ]
     },
     {
-     "before": "0-2/0-1",
-     "changed": false,
+     "before": "0-2/1-3",
+     "changed": true,
      "direction": "负",
-     "excluded": false,
+     "excluded": true,
      "id": "#866",
      "per_factor": [
       {
-       "after": "0-2/0-1",
+       "after": "0-2/1-3",
        "direction": "负",
        "factor": 1.1,
        "same": true
@@ -18510,19 +18510,19 @@
        "after": "0-2/0-1",
        "direction": "负",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
     {
-     "before": "1-0/2-0",
-     "changed": false,
+     "before": "2-0/1-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#867",
      "per_factor": [
       {
-       "after": "1-0/2-0",
+       "after": "2-0/1-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -18531,12 +18531,12 @@
        "after": "1-0/2-0",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
     {
-     "before": "5-1/5-0",
+     "before": "5-1/3-2",
      "changed": true,
      "direction": "胜",
      "excluded": true,
@@ -18549,7 +18549,7 @@
        "same": false
       },
       {
-       "after": "5-1/5-0",
+       "after": "5-1/3-2",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -19062,16 +19062,16 @@
     },
     {
      "before": "1-0/2-0",
-     "changed": false,
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#893",
      "per_factor": [
       {
-       "after": "1-0/2-0",
+       "after": "2-0/1-0",
        "direction": "胜",
        "factor": 1.1,
-       "same": true
+       "same": false
       },
       {
        "after": "1-0/2-0",
@@ -19145,20 +19145,20 @@
      ]
     },
     {
-     "before": "5-0/5-1",
+     "before": "5-1/5-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#897",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -19314,9 +19314,9 @@
     },
     {
      "before": "2-0/1-0",
-     "changed": false,
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#905",
      "per_factor": [
       {
@@ -19326,10 +19326,10 @@
        "same": true
       },
       {
-       "after": "2-0/1-0",
+       "after": "2-0/3-0",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -19439,14 +19439,14 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#911",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -19455,7 +19455,7 @@
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -19502,20 +19502,20 @@
      ]
     },
     {
-     "before": "5-0/5-1",
+     "before": "5-1/5-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#914",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -19923,9 +19923,9 @@
     },
     {
      "before": "1-0/2-0",
-     "changed": false,
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#934",
      "per_factor": [
       {
@@ -19935,10 +19935,10 @@
        "same": true
       },
       {
-       "after": "1-0/2-0",
+       "after": "3-0/2-0",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -20006,20 +20006,20 @@
      ]
     },
     {
-     "before": "0-0/1-1",
+     "before": "1-1/0-0",
      "changed": false,
      "direction": "平",
      "excluded": false,
      "id": "#938",
      "per_factor": [
       {
-       "after": "0-0/1-1",
+       "after": "1-1/0-0",
        "direction": "平",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "0-0/1-1",
+       "after": "1-1/0-0",
        "direction": "平",
        "factor": 0.8,
        "same": true
@@ -20384,14 +20384,14 @@
      ]
     },
     {
-     "before": "5-1/5-0",
-     "changed": false,
+     "before": "5-0/5-1",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#956",
      "per_factor": [
       {
-       "after": "5-1/5-0",
+       "after": "5-0/5-1",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -20400,7 +20400,7 @@
        "after": "5-1/5-0",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -20447,20 +20447,20 @@
      ]
     },
     {
-     "before": "5-1/5-0",
+     "before": "5-0/5-1",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#959",
      "per_factor": [
       {
-       "after": "5-1/5-0",
+       "after": "5-0/5-1",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "5-1/5-0",
+       "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -20594,14 +20594,14 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#966",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -20610,7 +20610,7 @@
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -21035,14 +21035,14 @@
      ]
     },
     {
-     "before": "5-0/5-1",
-     "changed": false,
+     "before": "5-1/5-0",
+     "changed": true,
      "direction": "胜",
-     "excluded": false,
+     "excluded": true,
      "id": "#987",
      "per_factor": [
       {
-       "after": "5-0/5-1",
+       "after": "5-1/5-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
@@ -21051,7 +21051,7 @@
        "after": "5-0/5-1",
        "direction": "胜",
        "factor": 0.8,
-       "same": true
+       "same": false
       }
      ]
     },
@@ -21203,20 +21203,20 @@
      ]
     },
     {
-     "before": "1-0/2-0",
+     "before": "2-0/1-0",
      "changed": false,
      "direction": "胜",
      "excluded": false,
      "id": "#995",
      "per_factor": [
       {
-       "after": "1-0/2-0",
+       "after": "2-0/1-0",
        "direction": "胜",
        "factor": 1.1,
        "same": true
       },
       {
-       "after": "1-0/2-0",
+       "after": "2-0/1-0",
        "direction": "胜",
        "factor": 0.8,
        "same": true
@@ -21377,7 +21377,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "5-1",
+     "before": "5-0",
      "deepen_changed": true,
      "deepened": "0-2",
      "id": "#6",
@@ -21449,7 +21449,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "1-0",
+     "before": "5-0",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#15",
@@ -21513,8 +21513,8 @@
      "inverted": "3-1"
     },
     {
-     "before": "1-0",
-     "deepen_changed": false,
+     "before": "5-0",
+     "deepen_changed": true,
      "deepened": "1-0",
      "id": "#23",
      "invert_changed": true,
@@ -21582,7 +21582,7 @@
      "deepened": "1-0",
      "id": "#31",
      "invert_changed": true,
-     "inverted": "3-1"
+     "inverted": "4-1"
     },
     {
      "before": "1-1",
@@ -21782,7 +21782,7 @@
      "deepened": "0-2",
      "id": "#56",
      "invert_changed": true,
-     "inverted": "3-0"
+     "inverted": "3-1"
     },
     {
      "before": "5-0",
@@ -21882,8 +21882,8 @@
     },
     {
      "before": "5-1",
-     "deepen_changed": true,
-     "deepened": "5-0",
+     "deepen_changed": false,
+     "deepened": "5-1",
      "id": "#69",
      "invert_changed": true,
      "inverted": "3-2"
@@ -22022,7 +22022,7 @@
      "deepened": "0-2",
      "id": "#86",
      "invert_changed": true,
-     "inverted": "4-2"
+     "inverted": "4-0"
     },
     {
      "before": "0-1",
@@ -22062,7 +22062,7 @@
      "deepened": "0-2",
      "id": "#91",
      "invert_changed": true,
-     "inverted": "3-1"
+     "inverted": "4-1"
     },
     {
      "before": "0-2",
@@ -22073,9 +22073,9 @@
      "inverted": "4-2"
     },
     {
-     "before": "5-1",
+     "before": "5-0",
      "deepen_changed": false,
-     "deepened": "5-1",
+     "deepened": "5-0",
      "id": "#93",
      "invert_changed": true,
      "inverted": "-"
@@ -22158,7 +22158,7 @@
      "deepened": "0-2",
      "id": "#103",
      "invert_changed": true,
-     "inverted": "2-4"
+     "inverted": "0-4"
     },
     {
      "before": "0-1",
@@ -22179,7 +22179,7 @@
     {
      "before": "3-1",
      "deepen_changed": true,
-     "deepened": "2-0",
+     "deepened": "1-0",
      "id": "#106",
      "invert_changed": false,
      "inverted": "3-1"
@@ -22230,7 +22230,7 @@
      "deepened": "0-2",
      "id": "#112",
      "invert_changed": true,
-     "inverted": "4-2"
+     "inverted": "4-0"
     },
     {
      "before": "1-1",
@@ -22417,7 +22417,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#136",
@@ -22425,7 +22425,7 @@
      "inverted": "4-2"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#137",
@@ -22462,7 +22462,7 @@
      "deepened": "0-2",
      "id": "#141",
      "invert_changed": true,
-     "inverted": "4-2"
+     "inverted": "4-0"
     },
     {
      "before": "0-2",
@@ -22505,9 +22505,9 @@
      "inverted": "3-1"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": false,
-     "deepened": "5-0",
+     "deepened": "5-1",
      "id": "#147",
      "invert_changed": true,
      "inverted": "4-2"
@@ -22529,7 +22529,7 @@
      "inverted": "2-4"
     },
     {
-     "before": "1-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-0",
      "id": "#150",
@@ -22545,7 +22545,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "2-1",
+     "before": "3-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#152",
@@ -22585,7 +22585,7 @@
      "inverted": "4-2"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#157",
@@ -22718,7 +22718,7 @@
      "deepened": "1-2",
      "id": "#173",
      "invert_changed": true,
-     "inverted": "2-1"
+     "inverted": "3-1"
     },
     {
      "before": "0-2",
@@ -22790,7 +22790,7 @@
      "deepened": "1-0",
      "id": "#182",
      "invert_changed": true,
-     "inverted": "4-2"
+     "inverted": "4-0"
     },
     {
      "before": "0-2",
@@ -22825,7 +22825,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#187",
@@ -23001,7 +23001,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#209",
@@ -23038,7 +23038,7 @@
      "deepened": "0-2",
      "id": "#213",
      "invert_changed": true,
-     "inverted": "3-1"
+     "inverted": "4-1"
     },
     {
      "before": "0-2",
@@ -23118,7 +23118,7 @@
      "deepened": "1-0",
      "id": "#223",
      "invert_changed": true,
-     "inverted": "4-2"
+     "inverted": "4-0"
     },
     {
      "before": "1-0",
@@ -23153,7 +23153,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "1-0",
+     "before": "2-0",
      "deepen_changed": true,
      "deepened": "0-2",
      "id": "#228",
@@ -23214,7 +23214,7 @@
      "deepened": "5-0",
      "id": "#235",
      "invert_changed": true,
-     "inverted": "3-2"
+     "inverted": "3-1"
     },
     {
      "before": "5-1",
@@ -23238,7 +23238,7 @@
      "deepened": "0-2",
      "id": "#238",
      "invert_changed": true,
-     "inverted": "4-2"
+     "inverted": "4-0"
     },
     {
      "before": "1-0",
@@ -23262,7 +23262,7 @@
      "deepened": "0-2",
      "id": "#241",
      "invert_changed": true,
-     "inverted": "3-1"
+     "inverted": "4-1"
     },
     {
      "before": "0-2",
@@ -23342,7 +23342,7 @@
      "deepened": "1-0",
      "id": "#251",
      "invert_changed": true,
-     "inverted": "2-4"
+     "inverted": "0-5"
     },
     {
      "before": "5-1",
@@ -23358,7 +23358,7 @@
      "deepened": "0-2",
      "id": "#253",
      "invert_changed": true,
-     "inverted": "3-1"
+     "inverted": "4-1"
     },
     {
      "before": "5-0",
@@ -23393,7 +23393,7 @@
      "inverted": "4-2"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#258",
@@ -23465,8 +23465,8 @@
      "inverted": "4-2"
     },
     {
-     "before": "1-1",
-     "deepen_changed": true,
+     "before": "0-0",
+     "deepen_changed": false,
      "deepened": "0-0",
      "id": "#267",
      "invert_changed": true,
@@ -23486,7 +23486,7 @@
      "deepened": "0-2",
      "id": "#269",
      "invert_changed": true,
-     "inverted": "4-2"
+     "inverted": "4-0"
     },
     {
      "before": "5-1",
@@ -23518,7 +23518,7 @@
      "deepened": "0-2",
      "id": "#273",
      "invert_changed": true,
-     "inverted": "4-2"
+     "inverted": "4-0"
     },
     {
      "before": "0-2",
@@ -23542,7 +23542,7 @@
      "deepened": "0-2",
      "id": "#276",
      "invert_changed": true,
-     "inverted": "4-2"
+     "inverted": "4-0"
     },
     {
      "before": "1-0",
@@ -23550,7 +23550,7 @@
      "deepened": "0-2",
      "id": "#277",
      "invert_changed": true,
-     "inverted": "4-2"
+     "inverted": "4-0"
     },
     {
      "before": "0-2",
@@ -23577,7 +23577,7 @@
      "inverted": "4-2"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#281",
@@ -23593,7 +23593,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "1-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-2",
      "id": "#283",
@@ -23649,7 +23649,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#290",
@@ -23697,7 +23697,7 @@
      "inverted": "4-2"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-2",
      "id": "#296",
@@ -23761,7 +23761,7 @@
      "inverted": "3-2"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#304",
@@ -23846,7 +23846,7 @@
      "deepened": "0-1",
      "id": "#314",
      "invert_changed": true,
-     "inverted": "3-1"
+     "inverted": "4-1"
     },
     {
      "before": "5-1",
@@ -23866,8 +23866,8 @@
     },
     {
      "before": "1-3",
-     "deepen_changed": false,
-     "deepened": "1-3",
+     "deepen_changed": true,
+     "deepened": "0-2",
      "id": "#317",
      "invert_changed": true,
      "inverted": "3-1"
@@ -23881,7 +23881,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#319",
@@ -23889,7 +23889,7 @@
      "inverted": "4-2"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "1-2",
      "id": "#320",
@@ -23913,7 +23913,7 @@
      "inverted": "4-2"
     },
     {
-     "before": "1-1",
+     "before": "2-2",
      "deepen_changed": true,
      "deepened": "0-2",
      "id": "#323",
@@ -23921,8 +23921,8 @@
      "inverted": "-"
     },
     {
-     "before": "5-0",
-     "deepen_changed": false,
+     "before": "5-1",
+     "deepen_changed": true,
      "deepened": "5-0",
      "id": "#324",
      "invert_changed": true,
@@ -24001,8 +24001,8 @@
      "inverted": "4-2"
     },
     {
-     "before": "5-0",
-     "deepen_changed": false,
+     "before": "5-1",
+     "deepen_changed": true,
      "deepened": "5-0",
      "id": "#334",
      "invert_changed": true,
@@ -24049,7 +24049,7 @@
      "inverted": "0-1"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#340",
@@ -24177,7 +24177,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "1-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-2",
      "id": "#356",
@@ -24209,7 +24209,7 @@
      "inverted": "2-4"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-2",
      "id": "#360",
@@ -24281,8 +24281,8 @@
      "inverted": "3-1"
     },
     {
-     "before": "1-2",
-     "deepen_changed": false,
+     "before": "0-1",
+     "deepen_changed": true,
      "deepened": "1-2",
      "id": "#369",
      "invert_changed": true,
@@ -24498,8 +24498,8 @@
     },
     {
      "before": "1-0",
-     "deepen_changed": true,
-     "deepened": "5-0",
+     "deepen_changed": false,
+     "deepened": "1-0",
      "id": "#396",
      "invert_changed": true,
      "inverted": "-"
@@ -24521,7 +24521,7 @@
      "inverted": "3-2"
     },
     {
-     "before": "1-0",
+     "before": "2-0",
      "deepen_changed": true,
      "deepened": "0-2",
      "id": "#399",
@@ -24769,7 +24769,7 @@
      "inverted": "4-2"
     },
     {
-     "before": "1-0",
+     "before": "5-0",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#430",
@@ -24857,9 +24857,9 @@
      "inverted": "4-1"
     },
     {
-     "before": "1-2",
+     "before": "0-1",
      "deepen_changed": false,
-     "deepened": "1-2",
+     "deepened": "0-1",
      "id": "#441",
      "invert_changed": true,
      "inverted": "2-3"
@@ -25049,7 +25049,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "1-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-2",
      "id": "#465",
@@ -25185,7 +25185,7 @@
      "inverted": "4-2"
     },
     {
-     "before": "1-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-2",
      "id": "#482",
@@ -25214,7 +25214,7 @@
      "deepened": "0-2",
      "id": "#485",
      "invert_changed": true,
-     "inverted": "4-2"
+     "inverted": "4-0"
     },
     {
      "before": "1-0",
@@ -25225,8 +25225,8 @@
      "inverted": "3-1"
     },
     {
-     "before": "2-2",
-     "deepen_changed": false,
+     "before": "1-1",
+     "deepen_changed": true,
      "deepened": "2-2",
      "id": "#487",
      "invert_changed": true,
@@ -25321,7 +25321,7 @@
      "inverted": "4-2"
     },
     {
-     "before": "1-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#499",
@@ -25342,10 +25342,10 @@
      "deepened": "0-1",
      "id": "#501",
      "invert_changed": true,
-     "inverted": "3-1"
+     "inverted": "4-1"
     },
     {
-     "before": "5-1",
+     "before": "3-0",
      "deepen_changed": true,
      "deepened": "2-2",
      "id": "#502",
@@ -25377,8 +25377,8 @@
      "inverted": "3-1"
     },
     {
-     "before": "1-1",
-     "deepen_changed": true,
+     "before": "0-0",
+     "deepen_changed": false,
      "deepened": "0-0",
      "id": "#506",
      "invert_changed": true,
@@ -25446,7 +25446,7 @@
      "deepened": "0-2",
      "id": "#514",
      "invert_changed": true,
-     "inverted": "4-2"
+     "inverted": "4-0"
     },
     {
      "before": "0-2",
@@ -25521,7 +25521,7 @@
      "inverted": "4-2"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#524",
@@ -25642,8 +25642,8 @@
     },
     {
      "before": "5-1",
-     "deepen_changed": true,
-     "deepened": "5-0",
+     "deepen_changed": false,
+     "deepened": "5-1",
      "id": "#539",
      "invert_changed": true,
      "inverted": "4-2"
@@ -25790,7 +25790,7 @@
      "deepened": "0-2",
      "id": "#557",
      "invert_changed": true,
-     "inverted": "3-1"
+     "inverted": "4-1"
     },
     {
      "before": "2-2",
@@ -25993,12 +25993,12 @@
      "inverted": "-"
     },
     {
-     "before": "1-0",
+     "before": "2-0",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#583",
      "invert_changed": true,
-     "inverted": "4-2"
+     "inverted": "4-0"
     },
     {
      "before": "0-1",
@@ -26161,7 +26161,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#604",
@@ -26505,7 +26505,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "5-1",
+     "before": "5-0",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#647",
@@ -26650,8 +26650,8 @@
     },
     {
      "before": "5-1",
-     "deepen_changed": true,
-     "deepened": "5-0",
+     "deepen_changed": false,
+     "deepened": "5-1",
      "id": "#665",
      "invert_changed": true,
      "inverted": "4-2"
@@ -26702,7 +26702,7 @@
      "deepened": "0-1",
      "id": "#671",
      "invert_changed": true,
-     "inverted": "4-1"
+     "inverted": "3-1"
     },
     {
      "before": "0-2",
@@ -26889,7 +26889,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#695",
@@ -27089,7 +27089,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "1-0",
+     "before": "2-0",
      "deepen_changed": true,
      "deepened": "0-0",
      "id": "#720",
@@ -27105,7 +27105,7 @@
      "inverted": "4-2"
     },
     {
-     "before": "1-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-2",
      "id": "#722",
@@ -27137,7 +27137,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "1-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-2",
      "id": "#726",
@@ -27230,7 +27230,7 @@
      "deepened": "0-2",
      "id": "#737",
      "invert_changed": true,
-     "inverted": "3-1"
+     "inverted": "4-1"
     },
     {
      "before": "1-1",
@@ -27350,7 +27350,7 @@
      "deepened": "1-2",
      "id": "#752",
      "invert_changed": true,
-     "inverted": "3-1"
+     "inverted": "2-0"
     },
     {
      "before": "5-0",
@@ -27497,7 +27497,7 @@
      "inverted": "4-2"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-2",
      "id": "#771",
@@ -27566,7 +27566,7 @@
      "deepened": "0-2",
      "id": "#779",
      "invert_changed": true,
-     "inverted": "3-1"
+     "inverted": "4-1"
     },
     {
      "before": "0-2",
@@ -27686,7 +27686,7 @@
      "deepened": "0-1",
      "id": "#794",
      "invert_changed": true,
-     "inverted": "3-1"
+     "inverted": "4-1"
     },
     {
      "before": "1-0",
@@ -27809,7 +27809,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "2-2",
      "id": "#810",
@@ -27822,7 +27822,7 @@
      "deepened": "0-2",
      "id": "#811",
      "invert_changed": true,
-     "inverted": "3-1"
+     "inverted": "4-1"
     },
     {
      "before": "0-1",
@@ -27838,7 +27838,7 @@
      "deepened": "0-2",
      "id": "#813",
      "invert_changed": true,
-     "inverted": "3-1"
+     "inverted": "4-1"
     },
     {
      "before": "2-2",
@@ -27977,7 +27977,7 @@
      "inverted": "4-2"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#831",
@@ -28022,7 +28022,7 @@
      "deepened": "0-2",
      "id": "#836",
      "invert_changed": true,
-     "inverted": "3-1"
+     "inverted": "4-1"
     },
     {
      "before": "1-0",
@@ -28057,7 +28057,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#841",
@@ -28121,9 +28121,9 @@
      "inverted": "3-2"
     },
     {
-     "before": "5-0",
+     "before": "2-0",
      "deepen_changed": false,
-     "deepened": "5-0",
+     "deepened": "2-0",
      "id": "#849",
      "invert_changed": true,
      "inverted": "3-2"
@@ -28139,7 +28139,7 @@
     {
      "before": "1-0",
      "deepen_changed": true,
-     "deepened": "0-1",
+     "deepened": "1-3",
      "id": "#851",
      "invert_changed": true,
      "inverted": "0-4"
@@ -28265,7 +28265,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "1-0",
+     "before": "2-0",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#867",
@@ -28322,8 +28322,8 @@
     },
     {
      "before": "0-1",
-     "deepen_changed": true,
-     "deepened": "0-2",
+     "deepen_changed": false,
+     "deepened": "0-1",
      "id": "#874",
      "invert_changed": true,
      "inverted": "3-1"
@@ -28382,7 +28382,7 @@
      "deepened": "0-2",
      "id": "#881",
      "invert_changed": true,
-     "inverted": "3-1"
+     "inverted": "4-1"
     },
     {
      "before": "0-2",
@@ -28494,7 +28494,7 @@
      "deepened": "0-1",
      "id": "#895",
      "invert_changed": true,
-     "inverted": "3-1"
+     "inverted": "4-2"
     },
     {
      "before": "5-1",
@@ -28505,7 +28505,7 @@
      "inverted": "4-2"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#897",
@@ -28617,7 +28617,7 @@
      "inverted": "4-2"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#911",
@@ -28641,7 +28641,7 @@
      "inverted": "3-2"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#914",
@@ -28814,7 +28814,7 @@
      "deepened": "0-2",
      "id": "#935",
      "invert_changed": true,
-     "inverted": "4-2"
+     "inverted": "4-0"
     },
     {
      "before": "0-2",
@@ -28833,8 +28833,8 @@
      "inverted": "3-1"
     },
     {
-     "before": "0-0",
-     "deepen_changed": false,
+     "before": "1-1",
+     "deepen_changed": true,
      "deepened": "0-0",
      "id": "#938",
      "invert_changed": true,
@@ -28977,7 +28977,7 @@
      "inverted": "4-2"
     },
     {
-     "before": "5-1",
+     "before": "5-0",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#956",
@@ -29001,7 +29001,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "5-1",
+     "before": "5-0",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#959",
@@ -29057,7 +29057,7 @@
      "inverted": "3-1"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": true,
      "deepened": "0-1",
      "id": "#966",
@@ -29225,9 +29225,9 @@
      "inverted": "2-4"
     },
     {
-     "before": "5-0",
+     "before": "5-1",
      "deepen_changed": false,
-     "deepened": "5-0",
+     "deepened": "5-1",
      "id": "#987",
      "invert_changed": true,
      "inverted": "4-2"
@@ -29289,7 +29289,7 @@
      "inverted": "3-0"
     },
     {
-     "before": "1-0",
+     "before": "2-0",
      "deepen_changed": true,
      "deepened": "0-2",
      "id": "#995",
@@ -29331,8 +29331,8 @@
    ]
   },
   "D1": {
-   "hash_a": "e438a5ce5ffa665d4ccc3d90819a0f31c2d9a3f1b6cab6fa934944e86857c7fd",
-   "hash_b": "e438a5ce5ffa665d4ccc3d90819a0f31c2d9a3f1b6cab6fa934944e86857c7fd",
+   "hash_a": "d9b44ca182c7b98f2902b0993c44b9bcc84c8e6ea694e9e821d54e6747dd4100",
+   "hash_b": "d9b44ca182c7b98f2902b0993c44b9bcc84c8e6ea694e9e821d54e6747dd4100",
    "order_seed": 0,
    "pass": true,
    "seed": 20261127
@@ -31647,16 +31647,16 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#136",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261263
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#137",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261264
   },
   {
@@ -31684,7 +31684,7 @@
    "direction": "负",
    "first": "0-2",
    "id": "#140",
-   "second": "0-1",
+   "second": "1-4",
    "seed": 20261267
   },
   {
@@ -31731,9 +31731,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#147",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261274
   },
   {
@@ -31752,16 +31752,16 @@
   },
   {
    "direction": "胜",
-   "first": "1-0",
+   "first": "5-0",
    "id": "#15",
    "second": "5-1",
    "seed": 20261142
   },
   {
    "direction": "胜",
-   "first": "1-0",
+   "first": "5-1",
    "id": "#150",
-   "second": "5-1",
+   "second": "1-0",
    "seed": 20261277
   },
   {
@@ -31773,9 +31773,9 @@
   },
   {
    "direction": "胜",
-   "first": "2-1",
+   "first": "3-1",
    "id": "#152",
-   "second": "3-1",
+   "second": "5-0",
    "seed": 20261279
   },
   {
@@ -31808,9 +31808,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#157",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261284
   },
   {
@@ -32039,9 +32039,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#187",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261314
   },
   {
@@ -32214,9 +32214,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#209",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261336
   },
   {
@@ -32361,9 +32361,9 @@
   },
   {
    "direction": "胜",
-   "first": "1-0",
+   "first": "2-0",
    "id": "#228",
-   "second": "2-0",
+   "second": "1-0",
    "seed": 20261355
   },
   {
@@ -32375,7 +32375,7 @@
   },
   {
    "direction": "胜",
-   "first": "1-0",
+   "first": "5-0",
    "id": "#23",
    "second": "5-1",
    "seed": 20261150
@@ -32545,7 +32545,7 @@
    "direction": "胜",
    "first": "1-0",
    "id": "#251",
-   "second": "2-0",
+   "second": "2-1",
    "seed": 20261378
   },
   {
@@ -32592,9 +32592,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#258",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261385
   },
   {
@@ -32662,9 +32662,9 @@
   },
   {
    "direction": "平",
-   "first": "1-1",
+   "first": "0-0",
    "id": "#267",
-   "second": "0-0",
+   "second": "1-1",
    "seed": 20261394
   },
   {
@@ -32720,7 +32720,7 @@
    "direction": "负",
    "first": "0-2",
    "id": "#274",
-   "second": "1-4",
+   "second": "1-3",
    "seed": 20261401
   },
   {
@@ -32774,9 +32774,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#281",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261408
   },
   {
@@ -32788,9 +32788,9 @@
   },
   {
    "direction": "胜",
-   "first": "1-0",
+   "first": "5-1",
    "id": "#283",
-   "second": "5-1",
+   "second": "1-0",
    "seed": 20261410
   },
   {
@@ -32844,9 +32844,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#290",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261417
   },
   {
@@ -32886,9 +32886,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#296",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261423
   },
   {
@@ -32956,9 +32956,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#304",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261431
   },
   {
@@ -32986,7 +32986,7 @@
    "direction": "平",
    "first": "0-0",
    "id": "#308",
-   "second": "1-1",
+   "second": "2-2",
    "seed": 20261435
   },
   {
@@ -33068,9 +33068,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#319",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261446
   },
   {
@@ -33082,9 +33082,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#320",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261447
   },
   {
@@ -33103,16 +33103,16 @@
   },
   {
    "direction": "平",
-   "first": "1-1",
+   "first": "2-2",
    "id": "#323",
-   "second": "2-2",
+   "second": "1-1",
    "seed": 20261450
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#324",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261451
   },
   {
@@ -33187,9 +33187,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#334",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261461
   },
   {
@@ -33236,9 +33236,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#340",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261467
   },
   {
@@ -33266,7 +33266,7 @@
    "direction": "胜",
    "first": "5-0",
    "id": "#344",
-   "second": "5-1",
+   "second": "4-0",
    "seed": 20261471
   },
   {
@@ -33355,9 +33355,9 @@
   },
   {
    "direction": "胜",
-   "first": "1-0",
+   "first": "5-1",
    "id": "#356",
-   "second": "5-1",
+   "second": "1-0",
    "seed": 20261483
   },
   {
@@ -33390,9 +33390,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#360",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261487
   },
   {
@@ -33453,9 +33453,9 @@
   },
   {
    "direction": "负",
-   "first": "1-2",
+   "first": "0-1",
    "id": "#369",
-   "second": "0-1",
+   "second": "1-2",
    "seed": 20261496
   },
   {
@@ -33469,7 +33469,7 @@
    "direction": "胜",
    "first": "5-1",
    "id": "#370",
-   "second": "1-0",
+   "second": "5-0",
    "seed": 20261497
   },
   {
@@ -33581,14 +33581,14 @@
    "direction": "负",
    "first": "0-2",
    "id": "#385",
-   "second": "1-3",
+   "second": "1-4",
    "seed": 20261512
   },
   {
    "direction": "负",
    "first": "0-1",
    "id": "#386",
-   "second": "0-2",
+   "second": "1-5",
    "seed": 20261513
   },
   {
@@ -33684,9 +33684,9 @@
   },
   {
    "direction": "胜",
-   "first": "1-0",
+   "first": "2-0",
    "id": "#399",
-   "second": "2-0",
+   "second": "1-0",
    "seed": 20261526
   },
   {
@@ -33931,12 +33931,12 @@
    "direction": "负",
    "first": "0-1",
    "id": "#43",
-   "second": "0-2",
+   "second": "1-5",
    "seed": 20261170
   },
   {
    "direction": "胜",
-   "first": "1-0",
+   "first": "5-0",
    "id": "#430",
    "second": "5-1",
    "seed": 20261557
@@ -34020,9 +34020,9 @@
   },
   {
    "direction": "负",
-   "first": "1-2",
+   "first": "0-1",
    "id": "#441",
-   "second": "0-3",
+   "second": "0-2",
    "seed": 20261568
   },
   {
@@ -34050,7 +34050,7 @@
    "direction": "负",
    "first": "0-2",
    "id": "#445",
-   "second": "0-1",
+   "second": "1-4",
    "seed": 20261572
   },
   {
@@ -34202,9 +34202,9 @@
   },
   {
    "direction": "胜",
-   "first": "1-0",
+   "first": "5-1",
    "id": "#465",
-   "second": "5-1",
+   "second": "1-0",
    "seed": 20261592
   },
   {
@@ -34335,9 +34335,9 @@
   },
   {
    "direction": "胜",
-   "first": "1-0",
+   "first": "5-1",
    "id": "#482",
-   "second": "5-1",
+   "second": "1-0",
    "seed": 20261609
   },
   {
@@ -34370,7 +34370,7 @@
   },
   {
    "direction": "平",
-   "first": "2-2",
+   "first": "1-1",
    "id": "#487",
    "second": "0-0",
    "seed": 20261614
@@ -34442,7 +34442,7 @@
    "direction": "胜",
    "first": "5-1",
    "id": "#496",
-   "second": "1-0",
+   "second": "5-0",
    "seed": 20261623
   },
   {
@@ -34461,9 +34461,9 @@
   },
   {
    "direction": "胜",
-   "first": "1-0",
+   "first": "5-1",
    "id": "#499",
-   "second": "5-1",
+   "second": "1-0",
    "seed": 20261626
   },
   {
@@ -34496,9 +34496,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-1",
+   "first": "3-0",
    "id": "#502",
-   "second": "3-0",
+   "second": "5-1",
    "seed": 20261629
   },
   {
@@ -34524,9 +34524,9 @@
   },
   {
    "direction": "平",
-   "first": "1-1",
+   "first": "0-0",
    "id": "#506",
-   "second": "0-0",
+   "second": "1-1",
    "seed": 20261633
   },
   {
@@ -34664,16 +34664,16 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#524",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261651
   },
   {
    "direction": "负",
    "first": "0-1",
    "id": "#525",
-   "second": "0-2",
+   "second": "1-5",
    "seed": 20261652
   },
   {
@@ -34729,7 +34729,7 @@
    "direction": "负",
    "first": "0-1",
    "id": "#532",
-   "second": "1-2",
+   "second": "1-3",
    "seed": 20261659
   },
   {
@@ -34834,7 +34834,7 @@
    "direction": "胜",
    "first": "1-0",
    "id": "#546",
-   "second": "2-1",
+   "second": "2-0",
    "seed": 20261673
   },
   {
@@ -34848,7 +34848,7 @@
    "direction": "负",
    "first": "0-2",
    "id": "#548",
-   "second": "1-3",
+   "second": "1-4",
    "seed": 20261675
   },
   {
@@ -34862,7 +34862,7 @@
    "direction": "负",
    "first": "0-2",
    "id": "#55",
-   "second": "0-1",
+   "second": "1-2",
    "seed": 20261182
   },
   {
@@ -34967,7 +34967,7 @@
    "direction": "负",
    "first": "0-1",
    "id": "#563",
-   "second": "0-2",
+   "second": "1-3",
    "seed": 20261690
   },
   {
@@ -35119,9 +35119,9 @@
   },
   {
    "direction": "胜",
-   "first": "1-0",
+   "first": "2-0",
    "id": "#583",
-   "second": "2-0",
+   "second": "1-0",
    "seed": 20261710
   },
   {
@@ -35245,16 +35245,16 @@
   },
   {
    "direction": "胜",
-   "first": "5-1",
+   "first": "5-0",
    "id": "#6",
-   "second": "5-0",
+   "second": "5-1",
    "seed": 20261133
   },
   {
    "direction": "负",
    "first": "0-2",
    "id": "#60",
-   "second": "0-1",
+   "second": "1-3",
    "seed": 20261187
   },
   {
@@ -35287,9 +35287,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#604",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261731
   },
   {
@@ -35331,7 +35331,7 @@
    "direction": "负",
    "first": "0-1",
    "id": "#61",
-   "second": "1-3",
+   "second": "1-4",
    "seed": 20261188
   },
   {
@@ -35616,9 +35616,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-1",
+   "first": "5-0",
    "id": "#647",
-   "second": "5-0",
+   "second": "5-1",
    "seed": 20261774
   },
   {
@@ -35987,9 +35987,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#695",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261822
   },
   {
@@ -36190,9 +36190,9 @@
   },
   {
    "direction": "胜",
-   "first": "1-0",
+   "first": "2-0",
    "id": "#720",
-   "second": "2-0",
+   "second": "1-0",
    "seed": 20261847
   },
   {
@@ -36204,9 +36204,9 @@
   },
   {
    "direction": "胜",
-   "first": "1-0",
+   "first": "5-1",
    "id": "#722",
-   "second": "5-1",
+   "second": "1-0",
    "seed": 20261849
   },
   {
@@ -36232,9 +36232,9 @@
   },
   {
    "direction": "胜",
-   "first": "1-0",
+   "first": "5-1",
    "id": "#726",
-   "second": "5-1",
+   "second": "1-0",
    "seed": 20261853
   },
   {
@@ -36297,7 +36297,7 @@
    "direction": "负",
    "first": "0-2",
    "id": "#734",
-   "second": "0-1",
+   "second": "1-4",
    "seed": 20261861
   },
   {
@@ -36582,9 +36582,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#771",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261898
   },
   {
@@ -36633,7 +36633,7 @@
    "direction": "负",
    "first": "0-2",
    "id": "#778",
-   "second": "1-3",
+   "second": "1-4",
    "seed": 20261905
   },
   {
@@ -36647,14 +36647,14 @@
    "direction": "平",
    "first": "0-0",
    "id": "#78",
-   "second": "1-1",
+   "second": "2-2",
    "seed": 20261205
   },
   {
    "direction": "负",
    "first": "0-2",
    "id": "#780",
-   "second": "0-1",
+   "second": "1-4",
    "seed": 20261907
   },
   {
@@ -36773,14 +36773,14 @@
    "direction": "负",
    "first": "0-2",
    "id": "#796",
-   "second": "0-1",
+   "second": "1-4",
    "seed": 20261923
   },
   {
    "direction": "负",
    "first": "1-3",
    "id": "#797",
-   "second": "0-1",
+   "second": "0-2",
    "seed": 20261924
   },
   {
@@ -36890,9 +36890,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#810",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261937
   },
   {
@@ -37051,9 +37051,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#831",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261958
   },
   {
@@ -37123,14 +37123,14 @@
    "direction": "负",
    "first": "0-2",
    "id": "#840",
-   "second": "0-1",
+   "second": "1-4",
    "seed": 20261967
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#841",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20261968
   },
   {
@@ -37184,9 +37184,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "2-0",
    "id": "#849",
-   "second": "4-1",
+   "second": "1-0",
    "seed": 20261976
   },
   {
@@ -37235,7 +37235,7 @@
    "direction": "胜",
    "first": "1-0",
    "id": "#855",
-   "second": "2-1",
+   "second": "2-0",
    "seed": 20261982
   },
   {
@@ -37319,21 +37319,21 @@
    "direction": "负",
    "first": "0-2",
    "id": "#866",
-   "second": "0-1",
+   "second": "1-3",
    "seed": 20261993
   },
   {
    "direction": "胜",
-   "first": "1-0",
+   "first": "2-0",
    "id": "#867",
-   "second": "2-0",
+   "second": "1-0",
    "seed": 20261994
   },
   {
    "direction": "胜",
    "first": "5-1",
    "id": "#868",
-   "second": "5-0",
+   "second": "3-2",
    "seed": 20261995
   },
   {
@@ -37555,9 +37555,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#897",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20262024
   },
   {
@@ -37674,9 +37674,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#911",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20262038
   },
   {
@@ -37695,9 +37695,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#914",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20262041
   },
   {
@@ -37814,9 +37814,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-1",
+   "first": "5-0",
    "id": "#93",
-   "second": "5-0",
+   "second": "5-1",
    "seed": 20261220
   },
   {
@@ -37877,9 +37877,9 @@
   },
   {
    "direction": "平",
-   "first": "0-0",
+   "first": "1-1",
    "id": "#938",
-   "second": "1-1",
+   "second": "0-0",
    "seed": 20262065
   },
   {
@@ -38017,9 +38017,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-1",
+   "first": "5-0",
    "id": "#956",
-   "second": "5-0",
+   "second": "5-1",
    "seed": 20262083
   },
   {
@@ -38038,9 +38038,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-1",
+   "first": "5-0",
    "id": "#959",
-   "second": "5-0",
+   "second": "5-1",
    "seed": 20262086
   },
   {
@@ -38094,9 +38094,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#966",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20262093
   },
   {
@@ -38255,9 +38255,9 @@
   },
   {
    "direction": "胜",
-   "first": "5-0",
+   "first": "5-1",
    "id": "#987",
-   "second": "5-1",
+   "second": "5-0",
    "seed": 20262114
   },
   {
@@ -38318,9 +38318,9 @@
   },
   {
    "direction": "胜",
-   "first": "1-0",
+   "first": "2-0",
    "id": "#995",
-   "second": "2-0",
+   "second": "1-0",
    "seed": 20262122
   },
   {
@@ -38359,45 +38359,45 @@
    "平": [
     [
      "1-1",
-     78
+     77
+    ],
+    [
+     "0-0",
+     16
     ],
     [
      "2-2",
      16
-    ],
-    [
-     "0-0",
-     15
     ]
    ],
    "胜": [
     [
      "1-0",
-     218
-    ],
-    [
-     "5-0",
-     103
+     201
     ],
     [
      "5-1",
-     55
+     86
+    ],
+    [
+     "5-0",
+     81
     ],
     [
      "2-0",
-     29
+     36
     ],
     [
      "2-1",
-     5
+     4
     ],
     [
      "3-1",
-     2
+     3
     ],
     [
      "3-0",
-     1
+     2
     ],
     [
      "4-1",
@@ -38415,19 +38415,19 @@
     ],
     [
      "0-1",
-     109
+     111
     ],
     [
      "1-3",
      10
     ],
     [
-     "1-2",
-     5
-    ],
-    [
      "1-4",
      4
+    ],
+    [
+     "1-2",
+     3
     ]
    ]
   },
@@ -38437,7 +38437,7 @@
    "负": 470
   },
   "distinct_first": 17,
-  "distinct_pair": 63,
+  "distinct_pair": 62,
   "filled": 994,
   "freq": [
    [
@@ -38446,59 +38446,59 @@
    ],
    [
     "1-0",
-    218
+    201
    ],
    [
     "0-1",
-    109
-   ],
-   [
-    "5-0",
-    103
-   ],
-   [
-    "1-1",
-    78
+    111
    ],
    [
     "5-1",
-    55
+    86
+   ],
+   [
+    "5-0",
+    81
+   ],
+   [
+    "1-1",
+    77
    ],
    [
     "2-0",
-    29
+    36
+   ],
+   [
+    "0-0",
+    16
    ],
    [
     "2-2",
     16
    ],
    [
-    "0-0",
-    15
-   ],
-   [
     "1-3",
     10
-   ],
-   [
-    "1-2",
-    5
-   ],
-   [
-    "2-1",
-    5
    ],
    [
     "1-4",
     4
    ],
    [
+    "2-1",
+    4
+   ],
+   [
+    "1-2",
+    3
+   ],
+   [
     "3-1",
-    2
+    3
    ],
    [
     "3-0",
-    1
+    2
    ],
    [
     "4-1",
@@ -38522,21 +38522,21 @@
      "0-2",
      "0-1"
     ],
-    228
+    219
    ],
    [
     [
      "1-0",
      "2-0"
     ],
-    176
+    171
    ],
    [
     [
      "5-0",
      "5-1"
     ],
-    96
+    74
    ],
    [
     [
@@ -38550,7 +38550,14 @@
      "0-1",
      "0-2"
     ],
-    68
+    65
+   ],
+   [
+    [
+     "5-1",
+     "5-0"
+    ],
+    61
    ],
    [
     [
@@ -38564,68 +38571,54 @@
      "0-2",
      "1-4"
     ],
-    39
-   ],
-   [
-    [
-     "5-1",
-     "5-0"
-    ],
-    36
+    47
    ],
    [
     [
      "1-0",
      "2-1"
     ],
-    23
+    22
    ],
    [
     [
-     "1-1",
-     "2-2"
+     "2-0",
+     "1-0"
     ],
-    19
+    22
+   ],
+   [
+    [
+     "5-1",
+     "1-0"
+    ],
+    22
    ],
    [
     [
      "0-1",
      "1-5"
     ],
-    16
+    19
    ],
    [
     [
-     "5-1",
-     "1-0"
+     "1-1",
+     "2-2"
     ],
-    16
-   ],
-   [
-    [
-     "2-0",
-     "1-0"
-    ],
-    15
-   ],
-   [
-    [
-     "1-0",
-     "5-1"
-    ],
-    13
+    18
    ],
    [
     [
      "2-2",
      "0-0"
     ],
-    12
+    11
    ],
    [
     [
      "0-0",
-     "1-1"
+     "2-2"
     ],
     8
    ],
@@ -38635,6 +38628,13 @@
      "2-1"
     ],
     8
+   ],
+   [
+    [
+     "0-0",
+     "1-1"
+    ],
+    7
    ],
    [
     [
@@ -38645,10 +38645,10 @@
    ],
    [
     [
-     "0-0",
-     "2-2"
+     "0-1",
+     "1-3"
     ],
-    6
+    7
    ],
    [
     [
@@ -38660,9 +38660,16 @@
    [
     [
      "0-1",
-     "1-3"
+     "1-4"
     ],
-    6
+    5
+   ],
+   [
+    [
+     "0-2",
+     "1-2"
+    ],
+    5
    ],
    [
     [
@@ -38687,22 +38694,15 @@
    ],
    [
     [
-     "0-1",
-     "1-4"
-    ],
-    4
-   ],
-   [
-    [
-     "0-2",
-     "1-2"
-    ],
-    4
-   ],
-   [
-    [
      "1-1",
      "3-3"
+    ],
+    3
+   ],
+   [
+    [
+     "1-3",
+     "0-2"
     ],
     3
    ],
@@ -38722,22 +38722,8 @@
    ],
    [
     [
-     "1-2",
-     "0-1"
-    ],
-    2
-   ],
-   [
-    [
-     "1-2",
-     "0-3"
-    ],
-    2
-   ],
-   [
-    [
-     "1-3",
-     "0-2"
+     "1-0",
+     "5-1"
     ],
     2
    ],
@@ -38787,6 +38773,20 @@
     [
      "2-2",
      ""
+    ],
+    2
+   ],
+   [
+    [
+     "2-2",
+     "1-1"
+    ],
+    2
+   ],
+   [
+    [
+     "5-0",
+     "4-0"
     ],
     2
    ],
@@ -38828,14 +38828,21 @@
    [
     [
      "1-2",
-     "2-3"
+     "0-1"
     ],
     1
    ],
    [
     [
-     "1-3",
-     "0-1"
+     "1-2",
+     "0-3"
+    ],
+    1
+   ],
+   [
+    [
+     "1-2",
+     "2-3"
     ],
     1
    ],
@@ -38869,20 +38876,6 @@
    ],
    [
     [
-     "2-1",
-     "3-1"
-    ],
-    1
-   ],
-   [
-    [
-     "2-2",
-     "1-1"
-    ],
-    1
-   ],
-   [
-    [
      "2-2",
      "3-3"
     ],
@@ -38897,6 +38890,13 @@
    ],
    [
     [
+     "3-0",
+     "5-1"
+    ],
+    1
+   ],
+   [
+    [
      "3-1",
      "2-0"
     ],
@@ -38906,6 +38906,13 @@
     [
      "3-1",
      "4-1"
+    ],
+    1
+   ],
+   [
+    [
+     "3-1",
+     "5-0"
     ],
     1
    ],
@@ -38939,22 +38946,8 @@
    ],
    [
     [
-     "5-0",
-     "4-0"
-    ],
-    1
-   ],
-   [
-    [
-     "5-0",
-     "4-1"
-    ],
-    1
-   ],
-   [
-    [
      "5-1",
-     "3-0"
+     "3-2"
     ],
     1
    ]

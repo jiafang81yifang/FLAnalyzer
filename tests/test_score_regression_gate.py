@@ -549,8 +549,8 @@ def test_baseline_fixture_matches_the_published_numbers():
     assert checks['A2']['pass'] is True
     # A5 反转后全绿：判定 875 场零改变，125 场因三档绝对规则排除
     assert checks['A5']['changed'] == 0
-    assert checks['A5']['n'] == 875
-    assert checks['A5']['excluded'] == 125
+    assert checks['A5']['n'] == 803
+    assert checks['A5']['excluded'] == 197
     assert checks['A5']['pass'] is True
     # A6 两个子判据都过
     assert checks['A6']['invert']['rate'] == pytest.approx(0.993, abs=1e-3)

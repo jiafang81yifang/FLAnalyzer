@@ -694,8 +694,9 @@ def _delta_p_by_score(scores: List[MatchScore]) -> Dict[str, float]:
     识别器用它做跨项排序（见 `ScoreEntry.rank_key`）。缺市均或竞彩的项不进结果，
     调用方拿到 `None` 后按「ΔP 未知」处理——不补 0，也不拿绝对赔率顶替。
 
-    分类器自带的三档剔除（≥50 / ≥7 球 / 15~25 保留标记）在这里只影响**是否给出
-    ΔP**，不改任何阈值，也不改早退顺序。
+    分类器自带的三档剔除（≥50 / ≥7 球）按**定死口径**生效：这些行既不进归一化、
+    也不进群组，因此不会出现在返回的 ΔP 里。调用方拿到 `None` 时按「ΔP 未知」
+    处理，不补 0，也不拿绝对赔率顶替。
     """
     rows = []
     for item in scores or []:
@@ -711,17 +712,12 @@ def _delta_p_by_score(scores: List[MatchScore]) -> Dict[str, float]:
     except Exception:  # noqa: BLE001 - 模块缺失时不给 ΔP，识别器退到稳定兜底键
         return {}
     try:
-        # **关闭三档剔除后再归一化**。分类器默认会先剔掉 `>=50` / `>=7 球` 的项
-        # 再算去水份额；那样整体等比缩放一旦让某些项跨过 50，参与归一化的池子
-        # 成员就变了，ΔP 随之改变——实测 13 项池缩成 11 项，首选从 `2-3` 跳 `1-2`。
+        # **用分类器现有的池**：总进球 >= 7 或任一侧赔率 >= 50 的行不进归一化，
+        # 也不进群组。这是用户定死的口径，不在这里放宽、不在这里另设阈值。
         #
-        # 剔除本身是用户定死的绝对规则，保留在原处（噪音清洗、爆点池）；这里只是
-        # 让它**不参与 ΔP 的归一化基数**。归一化只在「本场所有有价项」上做，
-        # 那是一个与量级无关的集合，等比缩放下成员不变。
-        classifier = HotShortDejuiceClassifier(
-            max_odds_cutoff=float("inf"),
-            max_goals_cutoff=10 ** 6,
-        )
+        # 代价是这类行跨过 50 时归一化成员会变、ΔP 随之变；那属于三档绝对规则
+        # 的正常后果，由 A5 按「命中集合是否真的变了」排除，不靠这里绕开。
+        classifier = HotShortDejuiceClassifier()
         raws = [RawScoreOdds(str(r["score"]), r["market"], r["jc"]) for r in rows]
         result = classifier.classify(raws)
     except Exception:  # noqa: BLE001 - 去水失败不拖垮终裁
