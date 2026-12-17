@@ -115,6 +115,10 @@ def _record(fid: str, name: str, lam, odds, arb: dict[str, Any]) -> dict[str, An
         'lam_h': lam[0], 'lam_a': lam[1],
         'lambda_home': lam[0], 'lambda_away': lam[1],
         'unified_arbitration': arb,
+        'api_football_usage': {
+            'used': True, 'reason_code': 'ok', 'reason': '', 'fixture_id': fid,
+        },
+        'analysis_invalid': False,
     }
 
 

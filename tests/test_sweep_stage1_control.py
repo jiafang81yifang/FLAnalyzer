@@ -4,8 +4,10 @@ Stage 2 is all the sweep used to drive, so `DeepSeekAnalyzer._score_wdl` missing
 from the class surface crashed every live match at the final-score landing while
 1000/1000 cases stayed green. Pinned here, each with its red side:
 
-* the stage-1 control runs the real `analyze_match` on a case's own odds, reaches
-  the landing (`predicted_score` + `predicted_result` written), and is clean;
+* without an API-Football quote the real `analyze_match` lands an invalid record
+  (empty scores, `analysis_invalid`) and is clean — that empty score is the rule;
+* with a fixture quote the same control still reaches the landing
+  (`predicted_score` + `predicted_result` written) and is clean;
 * with `_score_wdl` removed from the class, the same control goes E1 on the
   outer handler's `分析受阻`, the traceback, the TG `【分析异常】` body, the `None`
   return and the empty first score;
@@ -48,11 +50,53 @@ def _e1(S, result):
     return [d for inv, d in S._check_stage1(result) if inv == 'E1']
 
 
-def test_stage1_control_reaches_the_landing_and_is_clean(S, tmp_path) -> None:
+def test_stage1_without_api_football_is_invalid_and_clean(S, tmp_path) -> None:
+    """离线、没有外部赛事接口报价时，阶段1 必须落成无效，且不得带出比分。"""
     result = S._run_stage1(_stage1_case(S), str(tmp_path / 'stage1'))
     record = result['record']
     assert result['raised'] == ''
-    assert record.get('predicted_score'), 'stage-1 control never reached the final-score landing'
+    assert record.get('analysis_invalid') is True
+    assert not record.get('predicted_score')
+    assert not record.get('second_score')
+    assert result['returned'] == ''
+    assert record.get('api_football_usage', {}).get('used') is not True
+    assert '无效' in result['log']
+    assert S._check_stage1(result) == []
+
+
+def test_stage1_with_an_api_football_quote_still_lands(S, tmp_path, monkeypatch) -> None:
+    """有报价时融合终裁仍要落盘首选和方向。报价是夹具，不走网络，也不含密钥。"""
+    monkeypatch.setattr(S.APP, 'API_FOOTBALL_ENABLED', True)
+    monkeypatch.setattr(S.APP, 'api_football_announce_liveness', lambda *_a, **_k: {
+        'ok': True, 'reason_code': 'ok', 'used': 1, 'limit': 100,
+    })
+    monkeypatch.setattr(S.APP, 'api_football_fixture_for', lambda *_a, **_k: '900001')
+
+    def _pack(*_a, **_k):
+        scores = {'1-0': 6.5, '0-0': 8.0, '0-1': 9.5, '1-1': 7.2, '2-1': 11.0}
+        return {
+            'available': True,
+            'scores': dict(scores),
+            'markets': {
+                'correct_score': dict(scores),
+                'match_winner': {'home': 1.91, 'draw': 3.4, 'away': 4.2},
+                'asian_handicap': -0.25,
+                'ou_line': 2.5,
+                'ou_over': 1.9,
+                'ou_under': 1.9,
+            },
+            'bookmaker': 'Bet365',
+            'status': '200',
+            'reason': '',
+        }
+
+    monkeypatch.setattr(S.APP, 'fetch_api_football_odds', _pack)
+    result = S._run_stage1(_stage1_case(S), str(tmp_path / 'stage1-api'))
+    record = result['record']
+    assert result['raised'] == ''
+    assert record.get('analysis_invalid') is not True
+    assert record.get('api_football_usage', {}).get('used') is True
+    assert record.get('predicted_score'), 'a quoted match must still land a first score'
     assert result['returned'] == record['predicted_score']
     assert record.get('predicted_result') in ('胜', '平', '负'), record.get('predicted_result')
     assert S._check_stage1(result) == []

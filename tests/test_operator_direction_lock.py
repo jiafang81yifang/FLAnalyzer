@@ -84,6 +84,10 @@ def _record(**overrides: Any) -> dict[str, Any]:
         'lam_a': 1.10,
         'lambda_home': 1.45,
         'lambda_away': 1.10,
+        'api_football_usage': {
+            'used': True, 'reason_code': 'ok', 'reason': '', 'fixture_id': FID,
+        },
+        'analysis_invalid': False,
     }
     rec.update(overrides)
     return rec

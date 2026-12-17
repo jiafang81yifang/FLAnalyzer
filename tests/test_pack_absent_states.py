@@ -65,6 +65,10 @@ def _base_rec(**over):
         'no': '周六001', 'order': '4001', 'status': 'pending',
         'time': '2026-11-30 20:00', 'match_time': '2026-11-30 20:00',
         'kickoff_source': 'okooo_match_time', 'okooo_match_id': '1347776',
+        'api_football_usage': {
+            'used': True, 'reason_code': 'ok', 'reason': '', 'fixture_id': '1347776',
+        },
+        'analysis_invalid': False,
     }
     rec.update(over)
     return rec

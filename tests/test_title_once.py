@@ -47,6 +47,10 @@ def _record() -> dict:
         'correct_score_page_avg': {'1-0': 6.4, '2-0': 4.1, '2-1': 5.5,
                                    '1-1': 6.2, '0-0': 7.9, '0-1': 8.8},
         'jc_score_odds': jc,
+        'api_football_usage': {
+            'used': True, 'reason_code': 'ok', 'reason': '', 'fixture_id': '1347776',
+        },
+        'analysis_invalid': False,
     }
 
 

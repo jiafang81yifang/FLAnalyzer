@@ -497,6 +497,12 @@ def _build_case(seed: int) -> dict[str, Any]:
             'htft_odds': {'胜胜': 3.2, '平胜': 4.6, '负胜': 12.0, '胜平': 14.0,
                           '平平': 6.2, '负平': 15.0, '胜负': 30.0, '平负': 9.0, '负负': 4.4},
         },
+        # 这批夹具的赔率已经在记录里，代表「本场已经取到外部赛事接口」。
+        # 不盖这枚章的话，阶段2 会把整场判成无效，报告不变量测的就不再是完整研判。
+        'api_football_usage': {
+            'used': True, 'reason_code': 'ok', 'reason': '', 'fixture_id': str(match_id),
+        },
+        'analysis_invalid': False,
     }
     return {
         'seed': seed,
@@ -1038,10 +1044,19 @@ def _check_stage1(result: dict[str, Any]) -> list[tuple[str, str]]:
     elif returned is None:
         out.append(('E1', 'stage1_returned_none'))
     score = str(record.get('predicted_score') or '')
-    if not score or (not result.get('raised') and not str(returned or '')):
-        out.append(('E1', f'stage1_first_score_empty:returned={returned!r} record={score!r}'))
-    elif returned is not None and str(returned) != score:
-        out.append(('E1', f'stage1_return_record_mismatch:{returned!r}!={score!r}'))
+    # 没取到外部赛事接口：空比分是设计结果，不是阶段1崩溃。
+    # 真崩溃（分析受阻、Traceback、返回值与落盘不一致）仍算 E1。
+    designed_invalid = (
+        record.get('analysis_invalid') is True
+        and not score
+        and not result.get('raised')
+        and not str(returned or '')
+    )
+    if not designed_invalid:
+        if not score or (not result.get('raised') and not str(returned or '')):
+            out.append(('E1', f'stage1_first_score_empty:returned={returned!r} record={score!r}'))
+        elif returned is not None and str(returned) != score:
+            out.append(('E1', f'stage1_return_record_mismatch:{returned!r}!={score!r}'))
     for line in log.splitlines():
         text = line.strip()
         if any(marker in text for marker in _STAGE1_CRASH_MARKERS) or _STAGE1_CODE_DEFECT.search(text):

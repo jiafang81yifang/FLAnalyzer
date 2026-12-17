@@ -426,6 +426,10 @@ def _record() -> dict[str, Any]:
             'final_direction': '平', 'writes_first_score': False,
         },
         'defense_focus': 'home_win',
+        'api_football_usage': {
+            'used': True, 'reason_code': 'ok', 'reason': '', 'fixture_id': FID,
+        },
+        'analysis_invalid': False,
     }
 
 
