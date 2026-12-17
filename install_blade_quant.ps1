@@ -156,12 +156,13 @@ try {
 #           + 健康检查的「今日 0/7500」不再把能对上的场次判成无效
 #           + 赛号前缀和 fixture_date 也能对上，取到赔率才写「本场已用 API-Football」
 #           + 没取到该场数据才写「本场未用 API-Football，分析无效」
-# 34d9fd5 = 冷门票改本场分位 + 候选排序改用去水概率差 ΔP 的提交
+# 7ce165e = PR #169 的合并提交：冷门票改本场分位 + 候选排序改用去水概率差 ΔP
 #           + `_is_cold_hedge` / 信号分类不再用绝对赔率 8.5，改本场分位
 #           + 识别器排序键由 (-spread, jc_odds) 改为 ΔP（未舍入）+ 去水份额
-#           + 单文件已重建（内嵌块随这次改动一起刷新）
-#           针指功能提交本身；若后续以 merge commit 落库，合并后再把针改成那个 merge sha
-$PinCommit = '34d9fd5f87a62fa38f3126af3e389f6116290538'
+#           + ΔP 仍只在本场分类器池内归一化（总进球≥7 / 任一侧≥50 不进池）
+#           + 单文件已随该功能重建（内嵌块与功能同源）
+#           针指这次合并，不指功能提交、也不指改针提交
+$PinCommit = '7ce165eb7568a66ddc4c438a613710519b9f9fee'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
