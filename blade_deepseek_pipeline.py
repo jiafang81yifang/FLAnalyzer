@@ -4398,6 +4398,298 @@ def format_api_football_match_data_tg_lines(payload: Any) -> list[str]:
     return lines
 
 
+#: 赔率不低于这个数，或总进球档是 7+，不进归一。与既有去水规则同一条线，这里只读不改。
+_AF_NORM_ODDS_MAX = 50.0
+_AF_1X2_ORDER: tuple[str, ...] = ('胜', '平', '负')
+_AF_1X2_KEY_ALIASES: dict[str, tuple[str, ...]] = {
+    '胜': ('胜', '主', 'Home', 'home', 'H'),
+    '平': ('平', 'Draw', 'draw', 'D'),
+    '负': ('负', '客', 'Away', 'away', 'A'),
+}
+
+
+def _af_quote(value: Any) -> float | None:
+    """有限且大于 1 的原值。不舍入，缺值不是 0。"""
+    if isinstance(value, bool) or isinstance(value, dict):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or number <= 1.0:
+        return None
+    return number
+
+
+def _af_goal_bucket(raw: Any) -> str:
+    text = str(raw or '').strip().replace('球', '').replace(' ', '').replace('＋', '+')
+    lowered = text.lower()
+    if lowered in ('7+', '7plus', 'more7', 'more+7'):
+        return '7+'
+    if text.isdigit():
+        goals = int(text)
+        if 0 <= goals <= 6:
+            return f'{goals}球'
+        if goals >= 7:
+            return '7+'
+    if text in GOAL_BUCKETS:
+        return text
+    return ''
+
+
+def _af_pick_quote(mapping: Any, keys: tuple[str, ...]) -> float | None:
+    if not isinstance(mapping, dict):
+        return None
+    for key in keys:
+        number = _af_quote(mapping.get(key))
+        if number is not None:
+            return number
+    return None
+
+
+def api_football_match_was_used(holder: Any) -> bool:
+    """用量章明确写了已用。没盖章的旧记录不改写成已用。"""
+    if not isinstance(holder, dict):
+        return False
+    usage = holder.get('api_football_usage')
+    return isinstance(usage, dict) and usage.get('used') is True
+
+
+def api_football_cs31_market_quotes(holder: Any) -> dict[str, float] | None:
+    """本场已用时，31 项市均只留 API-Football 波胆里真有赔率的比分。
+
+    返回 ``None`` 表示本场没用这路数据，调用方继续走原来的市均收集。
+    返回字典（可以是空的）表示市均侧只认这些报价：缺的比分不在字典里，
+    不补 0，也不把别的公司赔率写进来。
+    """
+    if not api_football_match_was_used(holder):
+        return None
+    market = _af_market_dict(holder)
+    scores = market.get('scores')
+    if not isinstance(scores, dict) or not scores:
+        scores = market.get('correct_score')
+    allowed = set(JCZQ_ALL_OPTIONS)
+    out: dict[str, float] = {}
+    if isinstance(scores, dict):
+        for raw_score, raw_odd in scores.items():
+            key = _norm_score(raw_score).replace('其他', '其它')
+            if key not in allowed:
+                continue
+            number = _af_quote(raw_odd)
+            if number is None:
+                continue
+            out.setdefault(key, number)
+    return out
+
+
+def _af_board_side(mapping: Any, item: str, *, goals: bool) -> float | None:
+    if goals:
+        if not isinstance(mapping, dict):
+            return None
+        wanted = _af_goal_bucket(item)
+        for raw_key, raw_odd in mapping.items():
+            if _af_goal_bucket(raw_key) == wanted:
+                number = _af_quote(raw_odd)
+                if number is not None:
+                    return number
+        return None
+    return _af_pick_quote(mapping, _AF_1X2_KEY_ALIASES[item])
+
+
+def _af_jingcai_1x2(payload: Any) -> dict[str, Any]:
+    holder = payload if isinstance(payload, dict) else {}
+    six = holder.get('six_market_mobile')
+    for source in (holder.get('odds_1x2'), six.get('odds_1x2') if isinstance(six, dict) else None):
+        if isinstance(source, dict) and source:
+            return source
+    return {}
+
+
+def _af_jingcai_total_goals(payload: Any) -> dict[str, Any]:
+    holder = payload if isinstance(payload, dict) else {}
+    six = holder.get('six_market_mobile')
+    for source in (
+        holder.get('total_goals_odds'),
+        six.get('total_goals_odds') if isinstance(six, dict) else None,
+    ):
+        if isinstance(source, dict) and source:
+            return source
+    return {}
+
+
+def compare_api_football_board(
+    market: Any,
+    jingcai: Any,
+    items: tuple[str, ...],
+    *,
+    goals: bool,
+) -> dict[str, Any]:
+    """市均与竞彩同一盘的对照。研判用未舍入隐含概率差，展示不在这里取整。
+
+    归一集合丢掉总进球 7+，以及任一侧赔率不低于 50 的项。这些项仍留在
+    ``rows`` 里供展示，``in_norm`` 为假，不参与研判。
+    研判取归一集合里「市均隐含 − 竞彩隐含」最大的项。这不是首选比分。
+    """
+    rows: list[dict[str, Any]] = []
+    for item in items:
+        market_odd = _af_board_side(market, item, goals=goals)
+        jingcai_odd = _af_board_side(jingcai, item, goals=goals)
+        excluded = item == '7+' or (
+            (market_odd is not None and market_odd >= _AF_NORM_ODDS_MAX)
+            or (jingcai_odd is not None and jingcai_odd >= _AF_NORM_ODDS_MAX)
+        )
+        in_norm = market_odd is not None and jingcai_odd is not None and not excluded
+        rows.append({
+            'item': item,
+            'market': market_odd,
+            'jingcai': jingcai_odd,
+            'in_norm': in_norm,
+            'excluded': bool(excluded and market_odd is not None and jingcai_odd is not None),
+        })
+    usable = [row for row in rows if row['in_norm']]
+    deltas: dict[str, float] = {}
+    if usable:
+        market_mass = sum(1.0 / float(row['market']) for row in usable)
+        jingcai_mass = sum(1.0 / float(row['jingcai']) for row in usable)
+        for row in usable:
+            deltas[row['item']] = (
+                (1.0 / float(row['market'])) / market_mass
+                - (1.0 / float(row['jingcai'])) / jingcai_mass
+            )
+    for row in rows:
+        row['delta_p'] = deltas.get(row['item'])
+    winners: list[str] = []
+    if deltas:
+        best = max(deltas.values())
+        winners = [item for item in items if deltas.get(item) == best]
+    if not winners:
+        verdict = '研判：未形成（没有可归一的对照项）'
+    elif all(abs(value) == 0.0 for value in deltas.values()):
+        verdict = '研判：市均与竞彩隐含概率一致'
+    else:
+        verdict = '研判：市场较竞彩更看好' + '、'.join(winners)
+    return {
+        'rows': rows,
+        'winners': winners,
+        'verdict': verdict,
+        'excluded_any': any(row['excluded'] for row in rows),
+    }
+
+
+def _af_compare_table(title: str, compared: dict[str, Any]) -> list[str]:
+    headers = ['项目', '市均赔率', '竞彩赔率', '赔率差']
+    body: list[list[str]] = []
+    for row in compared['rows']:
+        market = row['market']
+        jingcai = row['jingcai']
+        gap = GRID_EMPTY
+        if market is not None and jingcai is not None:
+            gap = f'{float(market) - float(jingcai):+.2f}'
+        body.append([
+            str(row['item']),
+            f'{float(market):.2f}' if market is not None else GRID_EMPTY,
+            f'{float(jingcai):.2f}' if jingcai is not None else GRID_EMPTY,
+            gap,
+        ])
+    widths = [
+        max(_display_width(cell) for cell in [head, *(line[index] for line in body)]) + 2
+        for index, head in enumerate(headers)
+    ]
+
+    def _row(cells: list[str]) -> str:
+        return GRID_SEP + GRID_SEP.join(
+            _fit_display(cell, width) for cell, width in zip(cells, widths)
+        ) + GRID_SEP
+
+    lines = [title, _row(headers)]
+    lines.extend(_row(cells) for cells in body)
+    lines.append(' ' + str(compared['verdict']))
+    if compared.get('excluded_any'):
+        lines.append(' 不进归一：7+ 与赔率不低于 50 的项只展示，不参与研判')
+    return lines
+
+
+def format_api_football_odds_compare_tg_lines(payload: Any) -> list[str]:
+    """胜平负、总进球：已取到的 API-Football 赔率对竞彩同盘。未用则不出这两段。"""
+    if not api_football_match_was_used(payload):
+        return []
+    market = _af_market_dict(payload)
+    winner = compare_api_football_board(
+        market.get('match_winner'),
+        _af_jingcai_1x2(payload),
+        _AF_1X2_ORDER,
+        goals=False,
+    )
+    goals = compare_api_football_board(
+        market.get('total_goals'),
+        _af_jingcai_total_goals(payload),
+        GOAL_BUCKETS,
+        goals=True,
+    )
+    lines = _af_compare_table('【胜平负赔率对比】', winner)
+    lines.append('')
+    lines.extend(_af_compare_table('【总进球赔率对比】', goals))
+    return lines
+
+
+def cs31_pack_with_api_football_market(
+    pack: Any,
+    quotes: dict[str, float],
+    *,
+    jc_score_odds: Any = None,
+    home: str = '',
+    away: str = '',
+    lam_home: Any = None,
+    lam_away: Any = None,
+) -> dict[str, Any]:
+    """31 表的市均列改成已取到的波胆。缺的比分不带市均，旧的别家报价不留。"""
+    previous = pack if isinstance(pack, dict) else {}
+    jc: dict[str, float] = {}
+    rows: list[dict[str, Any]] = []
+    allowed = set(JCZQ_ALL_OPTIONS)
+    for row in previous.get('rows') or []:
+        if not isinstance(row, dict):
+            continue
+        score = _norm_score(row.get('score')).replace('其他', '其它')
+        if score not in allowed:
+            continue
+        rows.append({
+            'score': score,
+            'theory': row.get('theory') if row.get('theory') is not None else row.get('theory_prob'),
+            'ibi': row.get('ibi'),
+        })
+        raw_jc = row.get('jc_odds_raw')
+        if raw_jc in (None, ''):
+            raw_jc = row.get('jc_odds')
+        number = _af_quote(raw_jc)
+        if number is not None:
+            jc.setdefault(score, number)
+    extra_jc = jc_score_odds if isinstance(jc_score_odds, dict) else {}
+    for raw_score, raw_odd in extra_jc.items():
+        score = _norm_score(raw_score).replace('其他', '其它')
+        number = _af_quote(raw_odd if not isinstance(raw_odd, dict) else raw_odd.get('odds'))
+        if score in allowed and number is not None:
+            jc.setdefault(score, number)
+    clean_quotes = {
+        _norm_score(score).replace('其他', '其它'): float(odd)
+        for score, odd in (quotes or {}).items()
+        if _norm_score(score).replace('其他', '其它') in allowed and _af_quote(odd) is not None
+    }
+    lam = previous.get('lambda_provenance') if isinstance(previous.get('lambda_provenance'), dict) else {}
+    return DeepSeekAnalyzer.build_theo_mkt_31_pack(
+        rows,
+        extra_market_odds=clean_quotes,
+        market_provenance={score: 'api_football' for score in clean_quotes},
+        market_provenance_source='api_football',
+        jc_score_odds=jc,
+        home=str(home or previous.get('home') or ''),
+        away=str(away or previous.get('away') or ''),
+        lam_home=lam_home if lam_home is not None else lam.get('home'),
+        lam_away=lam_away if lam_away is not None else lam.get('away'),
+        lambda_provenance=lam,
+    )
+
+
 def invalid_analysis_judgement(reason: str = '') -> dict[str, Any]:
     """本场没使用 API-Football：判定块不出任何比分、方向、大小球。"""
     why = str(reason or '').strip() or '未取到外部赛事接口数据'
@@ -4852,6 +5144,13 @@ class DeepSeekAnalyzer:
         src_obj = source if isinstance(source, dict) else {}
         pay_obj = payload if isinstance(payload, dict) else {}
         for holder in (src_obj, pay_obj):
+            af_quotes = api_football_cs31_market_quotes(holder)
+            if af_quotes is not None:
+                return {
+                    'provenance': {score: 'api_football' for score in af_quotes},
+                    'source': 'api_football',
+                }
+        for holder in (src_obj, pay_obj):
             found = _from(holder.get('cs31_provenance') if isinstance(holder, dict) else None)
             if found:
                 return {'provenance': found, 'source': 'recorded'}
@@ -4968,6 +5267,11 @@ class DeepSeekAnalyzer:
         既不会被当成市均，也不会被算进市短/市热（那是拿竞彩比竞彩）。
         """
         src = source if isinstance(source, dict) else {}
+        # 本场已用 API-Football：市均只留波胆里有赔率的项。缺项不进这张表，
+        # 也不从后面的市均页把别的公司赔率补进来。
+        af_quotes = api_football_cs31_market_quotes(src)
+        if af_quotes is not None:
+            return dict(af_quotes)
         odds: dict[str, float] = {}
         for key in DeepSeekAnalyzer.MARKET_ODDS_SOURCE_KEYS:
             val = src.get(key)
@@ -5583,11 +5887,12 @@ class DeepSeekAnalyzer:
         sources = {
             str(c.get('source') or '').strip() for c in rows if _has(c.get('market_odds'))
         }
-        market_label = (
-            '澳客手机'
-            if sources & {'desktop_cs', 'market_odds', 'okooo_cs'}
-            else '—'
-        )
+        if 'api_football' in sources and not (sources & {'desktop_cs', 'market_odds', 'okooo_cs'}):
+            market_label = '外盘'
+        elif sources & {'desktop_cs', 'market_odds', 'okooo_cs'}:
+            market_label = '澳客手机'
+        else:
+            market_label = '—'
         source_text = str(source_label or '').strip() or '—'
         channel_text = str(channel_label or '').strip() or '—'
         return (
@@ -8772,6 +9077,24 @@ class DeepSeekAnalyzer:
             pack = payload.get('theo_mkt_31_pack') or payload.get('pack')
         if not isinstance(pack, dict):
             pack = {}
+        # 已取到的波胆覆盖 31 表市均列。预先渲染好的旧行来自别的公司时不再沿用。
+        _af_cs_quotes = api_football_cs31_market_quotes(payload)
+        _af_market_fresh = _af_cs_quotes is not None
+        if _af_market_fresh:
+            _jc_side: dict[str, Any] = {}
+            for _jc_key in ('jc_score_odds', 'correct_score_jc_official'):
+                _jc_map = payload.get(_jc_key)
+                if isinstance(_jc_map, dict):
+                    _jc_side.update(_jc_map)
+            pack = cs31_pack_with_api_football_market(
+                pack,
+                _af_cs_quotes,
+                jc_score_odds=_jc_side,
+                home=str(kwargs.get('home') or ''),
+                away=str(kwargs.get('away') or ''),
+                lam_home=payload.get('lam_home') if payload.get('lam_home') is not None else payload.get('lam_h'),
+                lam_away=payload.get('lam_away') if payload.get('lam_away') is not None else payload.get('lam_a'),
+            )
 
         def _as_lines(value: Any) -> list[str]:
             if isinstance(value, str):
@@ -8868,7 +9191,8 @@ class DeepSeekAnalyzer:
             title_pending = False
 
         # 1) 31 项对比表：优先用调用方已渲染好的行，否则按 pack 现渲染。
-        _t31 = _as_lines(kwargs.get('theo_mkt_31_tg_lines'))
+        # 市均已改成外盘波胆时，旧行里的别家赔率不能再进这一段。
+        _t31 = [] if _af_market_fresh else _as_lines(kwargs.get('theo_mkt_31_tg_lines'))
         _append_matrix(
             _t31 or DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(
                 pack,
@@ -8878,6 +9202,10 @@ class DeepSeekAnalyzer:
             ),
             space_table=True,
         )
+        if _af_market_fresh:
+            _af_compare = format_api_football_odds_compare_tg_lines(payload)
+            if _af_compare:
+                sections.append('\n'.join(_af_compare))
 
         # 1b) 市均***竞彩对比表已按用户要求整段删除（不是隐藏开关）：报告里
         #     不再出现这一段，装配侧也不再读 `market_vs_jingcai_tg_lines`——
@@ -8909,8 +9237,8 @@ class DeepSeekAnalyzer:
         #    本体保留：引擎侧与多个测试仍直调它做口径校验。
 
         # 3b) 市热·胜平负比分矩阵：市热项（原始赔率差 > 0），比分列按市均升序。
-        _hot_wdl = _as_lines(kwargs.get('jingcai_hot_wdl_tg_lines'))
-        if not _hot_wdl and isinstance(payload, dict):
+        _hot_wdl = [] if _af_market_fresh else _as_lines(kwargs.get('jingcai_hot_wdl_tg_lines'))
+        if not _hot_wdl and not _af_market_fresh and isinstance(payload, dict):
             _hot_wdl = _as_lines(payload.get('jingcai_hot_wdl_tg_lines'))
         if not _hot_wdl:
             _hot_wdl = DeepSeekAnalyzer.format_jingcai_hot_wdl_matrix_tg_lines(
@@ -8920,8 +9248,8 @@ class DeepSeekAnalyzer:
 
         # 3d) 【市热·市短分布｜冷门窗口】：市热/市短两组、两个真差集、冷门候选。
         #     判据与市短比分矩阵、市热矩阵是同一份（`split_hot_short`），段与段之间不可能分叉。
-        _dist = _as_lines(kwargs.get('hot_short_distribution_tg_lines'))
-        if not _dist and isinstance(payload, dict):
+        _dist = [] if _af_market_fresh else _as_lines(kwargs.get('hot_short_distribution_tg_lines'))
+        if not _dist and not _af_market_fresh and isinstance(payload, dict):
             _dist = _as_lines(payload.get('hot_short_distribution_tg_lines'))
         if not _dist:
             _dist = DeepSeekAnalyzer.format_hot_short_distribution_tg_lines(
@@ -8948,8 +9276,8 @@ class DeepSeekAnalyzer:
         #     `score_direction_v3`，本段只渲染它的返回值；缺该模块时整段落成
         #     「未定」并点名缺件，**不静默降级成静态 9/4/9**，也不抛异常打断报告。
         #     渲染器 `score_discrimination_report` 自带等宽自检与中文口径行。
-        _disc = _as_lines(kwargs.get('discrimination_tg_lines'))
-        if not _disc and isinstance(payload, dict):
+        _disc = [] if _af_market_fresh else _as_lines(kwargs.get('discrimination_tg_lines'))
+        if not _disc and not _af_market_fresh and isinstance(payload, dict):
             _disc = _as_lines(payload.get('discrimination_tg_lines'))
         if _af_analysis_invalid:
             _disc = ['🧩【逐场拆解】', ' 本场分析无效，不出归属结论']
@@ -9201,6 +9529,8 @@ class DeepSeekAnalyzer:
         # 规则二、反推市热/市短、最终归属）。登记为**可选**段：它依赖外部
         # `score_direction_v3`，缺模块时整段写「未定」但段仍在，不得据此判残缺。
         '核心判别逻辑｜逐场拆解',
+        '胜平负赔率对比',
+        '总进球赔率对比',
     )
     REGISTERED_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
         REQUIRED_TG_SECTIONS + OPTIONAL_TG_SECTIONS
