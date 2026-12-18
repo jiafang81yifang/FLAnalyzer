@@ -506,7 +506,7 @@ def test_both_distributions_empty_under_v3_decides_by_deviation_not_by_counts() 
     但原始赔率差 Δ 不为 0（两家返奖率不同），v3 仍由偏离度项排出高低。
 
     这不是零信息：零信息短路要求三向 Δ/偏离度也全为 0。负向侧别两组都 0 项
-    → `likely_matrix='未定'` + degraded，方向照判。
+    → `likely_matrix='未定'`，但反推矩阵不把这场标成降级，方向照判。
     """
     pack = _pack([], [])
     parts = DSA.split_hot_short(DSA._raw_odds_rows(pack))
@@ -517,8 +517,8 @@ def test_both_distributions_empty_under_v3_decides_by_deviation_not_by_counts() 
     assert v3s['combined_sum'] == {'胜': 0, '平': 0, '负': 0}, v3s['combined_sum']
     assert v3s['scores'] == pytest.approx(_independent_scores(v3s), abs=1e-4), v3s['scores']
     assert v3s['likely_matrix'] == '未定', v3s['likely_matrix']
-    assert v3s['degraded'] is True, v3s
-    assert any('侧别不可判' in str(m) for m in v3s['missing']), v3s['missing']
+    assert v3s['degraded'] is False, v3s
+    assert not any('侧别不可判' in str(m) for m in (v3s['missing'] or [])), v3s['missing']
     assert rules['effective_direction'] == '负', rules
     assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, rules
     assert arb['final_direction'] == '胜', arb['final_direction']

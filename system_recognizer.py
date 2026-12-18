@@ -52,16 +52,16 @@ class ScoreEntry:
         整体乘以 k 后 `1/(k·o)` 与其余项同比例缩放，归一后完全抵消，所以 ΔP
         逐位不变（浮点噪声级）。
 
-        ## 兜底键为什么用市均去水占比而不是 jc 赔率
+        ## 兜底键为什么用市均去水占比，末键为什么是比分名
 
-        ΔP 相同时需要第二个键。原实现用 `jc_odds`（绝对值），同样量级相关。
-        这里用「市均去水后的份额」`1/market / Σ(1/market)`，也是归一量，等比
-        缩放下不变。缺市均时退到 `jc` 的去水份额，仍然不是绝对赔率。
+        ΔP 相同时需要第二个键。这里用市均去水份额 `1/market`，等比缩放下
+        只差一个正常数因子，次序不变。竞彩隐含概率（`1/jc_odds`）不是排序键：
+        反方向里竞彩隐含概率最高者不得锁定首选，缺市均时也不退到竞彩份额。
+        两个键都相同时用比分名收口。
         """
         dp = self.delta_p
         first = -(dp if dp is not None else 0.0)
-        return (first, -self._dejuiced_share(self.market_odds),
-                -self._dejuiced_share(self.jc_odds), self.score)
+        return (first, -self._dejuiced_share(self.market_odds), self.score)
 
     @staticmethod
     def _dejuiced_share(odds: Optional[float]) -> float:
@@ -335,6 +335,7 @@ class SystemRecognizer:
         applied_rules.append("pre_candidate_checks")
 
         # 5. 按方向筛选核心比分（兼顾零封/对攻互补与主胜防冷熔断）
+        # 首选按未舍入 ΔP。反方向里竞彩隐含概率最高者不得锁定首选。
         candidates = [e for e in clean_entries if e.side == base_dir and e.jc_odds is not None]
         candidates.sort(key=lambda e: e.rank_key)
 

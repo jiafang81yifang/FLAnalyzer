@@ -1506,11 +1506,7 @@ def format_arbitration_rules_lines(settled: dict[str, Any]) -> list[str]:
                 f'{tag} 平局保护 不可评估：{"、".join(dp.get("missing") or []) or "缺项"}'
                 '（平这一臂不参与三向比较）'
             )
-        if v3s.get('likely_matrix'):
-            lines.append(
-                f'{tag} 侧别反推={v3s["likely_matrix"]}（{v3s.get("matrix_reason") or "-"}），'
-                '只作下游读数，不回写方向'
-            )
+        # 反推矩阵不写入判别正文：不据此写首选、次选，也不进入逐场拆解结论。
     group = s.get('draw_group') or []
     draw = s.get('draw_tendency') if isinstance(s.get('draw_tendency'), dict) else {}
     if len(group) == 2:
