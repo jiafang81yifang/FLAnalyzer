@@ -188,7 +188,13 @@ try {
 #           + oddsData 的 SportteryNWDL 进入六盘口胜平负；亚盘/大小球 405 仍披露、不编造
 #           + 去水、识别器早退、0.70/0.50、反超、冷门票分位、ΔP 排序未改
 #           针指这次合并，不指功能提交 427f8d0，也不指改针提交
-$PinCommit = 'ad667566fb03d851d27704e6dad417965fbe675b'
+# 3b6014b = PR #178 的合并提交：反方向不再按竞彩隐含概率最高锁定首选
+#           + 识别器排序去掉竞彩隐含概率；缺市均不退到竞彩份额
+#           + 反推矩阵不标降级，不写入判别正文
+#           + 逐场拆解不印反推矩阵结论，已定方向内按未舍入去水概率差落比分
+#           + 去水阈值、识别器早退、0.70/0.50、反超、冷门票分位、未舍入 ΔP 排序未改
+#           针指这次合并，不指功能提交 b64aff8，也不指改针提交
+$PinCommit = '3b6014b821b73fb5dfb87de71eb72b703baf7856'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
