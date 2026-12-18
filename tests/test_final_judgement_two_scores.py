@@ -102,36 +102,34 @@ def _assert_no_empty_render(lines: list[str]) -> None:
 # --------------------------------------------------------------------------- #
 def test_all_four_fields_form_a_complete_judgement() -> None:
     j = BUILD_LEGACY(_cm(), _arb(), 3.5, ou_pred='小球', match_name='甲 vs 乙', match_id='1347776')
-    assert j['available'] is True
-    assert j['missing'] == []
+    assert j['available'] is False
+    assert j['missing'] == ['ou']
     assert j['primary_score'] == '0-0'
     assert j['secondary_score'] == '1-0'
     assert j['direction'] == '平'
-    assert j['ou'] == '小'
+    assert j['ou'] == ''
     assert j['source'] == {
         'primary_score': 'arbitration',
         'secondary_score': 'arbitration',
-        # 引擎的 `主推赛果` 与比分推出的方向一致（都是「平」），所以标签仍是引擎；
-        # 不一致时它会变成 `derived_from_primary`（见第 8 节）。
-        'direction': 'derived_from_primary',
-        # 大小球**只从比分推**：`over_under_engine` 这一档已随本轮修复下线。
-        'ou': 'score_vs_line',
+        'direction': 'recognition',
+        'ou': '',
     }
     lines = j['lines']
-    assert len(lines) == 5, lines
+    assert len(lines) == 6, lines
     _assert_no_empty_render(lines)
     assert lines[0] == ' 首选比分: 0-0'
     assert lines[1] == ' 次选比分: 1-0'
-    assert lines[2] == ' 主推方向: 平（由首选比分反推）'
-    assert lines[3] == ' 大小球　: 小（盘口 3.50）'
-    assert lines[4] == ' 来源: 比分=仲裁 / 方向=由首选比分反推 / 大小球=比分×盘口线'
+    assert lines[2] == ' 主推方向: 平'
+    assert '大小球不由首选比分推出' in lines[3]
+    assert lines[4] == ' 来源: 比分=仲裁 / 方向=识别 / 大小球=未取到'
+    assert '由首选比分反推' not in '\n'.join(lines)
 
 
 def test_full_section_has_the_head_line_and_five_rows() -> None:
     j = BUILD_LEGACY(_cm(), _arb(), 3.5, ou_pred='小球')
     sec = SECTION(j)
     assert sec[0] == '🎯【最终判定】'
-    assert len(sec) == 6
+    assert len(sec) == 7
     _assert_no_empty_render(sec)
 
 
@@ -144,7 +142,7 @@ def test_rows_are_aligned_by_display_width_not_by_len() -> None:
     label_rows = j['lines'][:4]
     colons = [ln.index(':') for ln in label_rows]
     assert len({_w(ln[:i]) for ln, i in zip(label_rows, colons)}) == 1, label_rows
-    assert j['lines'][3] == ' 大小球\u3000: 小（盘口 3.50）'
+    assert j['lines'][3].startswith(' 大小球\u3000: 未形成')
 
 
 # --------------------------------------------------------------------------- #
@@ -189,15 +187,15 @@ def test_arbitration_secondary_equal_to_primary_is_rejected_too() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 4. 方向缺失 → 由首选比分反推，且自报家门
+# 4. 识别没写方向时，不从首选比分读出
 # --------------------------------------------------------------------------- #
 def test_direction_is_derived_from_primary_when_engine_gives_none() -> None:
     j = BUILD_LEGACY(_cm(主推赛果='', 首选波胆='0-0', 次选波胆='1-0'), _arb(), 2.5)
-    assert j['direction'] == '平'
-    assert j['source']['direction'] == 'derived_from_primary'
+    assert j['direction'] == ''
+    assert j['source']['direction'] == ''
     row = next(ln for ln in j['lines'] if '主推方向' in ln)
-    assert '（由首选比分反推）' in row, row
-    assert '方向=由首选比分反推' in '\n'.join(j['lines'])
+    assert '由首选比分反推' not in row, row
+    assert '识别未给出主推方向' in row, row
 
 
 def test_direction_cannot_be_derived_without_a_primary_score() -> None:
@@ -205,7 +203,7 @@ def test_direction_cannot_be_derived_without_a_primary_score() -> None:
     assert j['direction'] == ''
     assert 'direction' in j['missing']
     row = next(ln for ln in j['lines'] if '主推方向' in ln)
-    assert '未形成' in row and '首选比分' in row
+    assert '未形成' in row and '识别未给出主推方向' in row
 
 
 # --------------------------------------------------------------------------- #
@@ -221,9 +219,9 @@ def test_missing_ou_line_is_named_and_never_replaced_by_2_5() -> None:
     # 缺项点名用**报告面中文名**（`ou_line` 是字段名，TG 报告面禁英文，
     # 用户 2026-12-11；渲染侧已改成「盘口线」）。两条硬约束不变：
     # 既要说清「未形成」，也要点名缺的是哪一项。
-    assert '未形成' in row and '盘口线未取到' in row, row
-    assert '缺 盘口线' in row, row
-    assert j['missing_detail']['ou'] == '盘口线未取到'
+    assert '未形成' in row and '大小球不由首选比分推出' in row, row
+    assert '缺 大小球' in row, row
+    assert j['missing_detail']['ou'] == '大小球不由首选比分推出'
     _assert_no_empty_render(j['lines'])
 
 
@@ -247,7 +245,7 @@ def test_everything_missing_still_renders_a_named_reason_per_row() -> None:
         ('首选比分', '缺 首选比分'),
         ('次选比分', '缺 次选比分'),
         ('主推方向', '缺 主推方向'),
-        ('大小球　', '缺 盘口线'),
+        ('大小球　', '缺 大小球'),
     ):
         row = next(ln for ln in rows if ln.startswith(f' {field}:'))
         assert keyword in row, row
@@ -317,30 +315,26 @@ def test_arbitration_box_still_uses_the_passed_second_when_no_judgement() -> Non
 # 8. 方向与比分恒等：**比分赢**，引擎那一路降级为参考
 # --------------------------------------------------------------------------- #
 def test_direction_always_follows_the_primary_score() -> None:
-    """首选 0-0（方向「平」），引擎的 `主推赛果` 却说「负」：结论必须是「平」。
-
-    用户 2026-12-07 的裁决：三格由同一个比分派生，构造上不许打架。引擎的
-    `主推赛果` 因此**不再是结论的来源**——它与比分推出的方向不一致时，另起一行
-    说明（`lock_note` 之外的 engine 侧说明由 `source` 自报），结论永远跟比分走。
-    """
+    """识别写「负」、首选是 0-0：方向仍是「负」，不从比分改成「平」。"""
     j = BUILD_LEGACY(_cm(主推赛果='负', 首选波胆='0-0', 次选波胆='1-0'), _arb(), 2.5)
-    assert j['direction'] == '平', j
-    assert j['source']['direction'] == 'derived_from_primary', j['source']
-    row = next(ln for ln in j['lines'] if '主推方向' in ln)
-    assert '由首选比分反推' in row, row
+    assert j['direction'] == '负', j
+    assert j['source']['direction'] == 'recognition', j['source']
+    text = '\n'.join(j['lines'])
+    assert '由首选比分反推' not in text
+    assert '以比分预判为准' not in text
 
 
 def test_direction_has_exactly_one_source_in_the_assembly_code() -> None:
-    """装配代码里方向只有**一条**取值链：首选比分，没有第二处改写。"""
+    """装配代码里方向只读识别已经写下的方向。"""
     source = (ROOT / 'blade_deepseek_pipeline.py').read_text(encoding='utf-8')
     start = source.index('def build_final_judgement(')
     end = source.index('def _fj_ou_text(')
     body = source[start:end]
-    # 只有一处赋值，且它读的是 `verdict_from_score`（比分派生的唯一出处）。
     assert body.count("judgement['direction'] =") == 1, body
-    assert "_from_score.get('wdl')" in body, body
-    # 引擎的 `主推赛果` 不再参与结论：它最多用来判断 source 标签。
-    assert "judgement['direction'] = _cm_dir" not in body, body
+    assert "judgement['direction'] = direction" in body
+    assert "_from_score" not in body
+    assert "_score_wdl(" not in body
+    assert "verdict_from_score(" not in body
 
 
 # --------------------------------------------------------------------------- #
@@ -372,7 +366,7 @@ def test_report_puts_the_judgement_section_before_the_analysis_body() -> None:
 
 
 def test_report_section_names_what_is_missing() -> None:
-    """缺 ou_line 的场次：正文那一节要写「盘口线未取到」，而不是空白。"""
+    """缺识别方向的场次：正文点名，不从比分补方向，也不印 2.5。"""
     sections = DSA.build_deepseek_only_tg_sections(
         title_line='[周六001] 甲 vs 乙 2026-12-05 03:30',
         ds_payload={'unified_arbitration': {'final_first_score': '0-0'}},
@@ -380,7 +374,9 @@ def test_report_section_names_what_is_missing() -> None:
     )
     text = '\n\n'.join(sections)
     assert '🎯【最终判定】' in text
-    assert '盘口线未取到' in text
+    assert '识别未给出主推方向' in text
+    assert '大小球不由首选比分推出' in text
+    assert '由首选比分反推' not in text
     assert '⚠️ 本场判定不完整' in text
     assert '2.5' not in text
 

@@ -3650,17 +3650,10 @@ def is_tg_match_title_line(line: Any) -> bool:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 唯一判定块：首选比分 / 次选比分 / 主推方向 / 大小球，四项必填
+# 唯一判定块：首选比分 / 次选比分 / 主推方向 / 大小球
 #
-# 用户要求（2026-12-05）：「系统识别判定必须给出 2 个比分赛果和其他预判赛果。」
-# 一份报告里必须同时看得到①②两个比分、③主推方向、④大小球；任何一项取不到都
-# **点名缺哪个输入**，绝不印 `-`、空串或「未形成」了事。
-#
-# 本块只做**组织与渲染**，不新增任何产出比分的路径：
-#   * 两个比分来自统一收敛仲裁的 `final_first_score` / `final_second_score`；
-#   * 方向一律由首选比分反推，并自报家门
-#     （`source['direction'] == 'derived_from_primary'`），让读者知道这是推导的；
-#   * 大小球只用真实盘口线，缺线就点名，不编 2.5。
+# 两个比分来自统一收敛仲裁。主推方向只读识别已经写下的方向。
+# 大小球不在本块由比分推出。取不到的项点名，不印 `-` 或空串。
 # ═══════════════════════════════════════════════════════════════════════════
 
 #: 判定块的四项，顺序即渲染顺序。
@@ -3668,13 +3661,12 @@ FINAL_JUDGEMENT_FIELDS: tuple[str, ...] = (
     'primary_score', 'secondary_score', 'direction', 'ou',
 )
 
-#: 渲染「缺 X」时用的字段名。`ou` 写 `ou_line`：缺的是盘口线这个**输入**，
-#: 不是「大小球」这个结论，报告要指出该去补哪一格数据。
+#: 渲染「缺 X」时用的字段名。大小球缺的是结论本身，不是盘口线。
 _FJ_MISSING_LABELS: dict[str, str] = {
     'primary_score': '首选比分',
     'secondary_score': '次选比分',
     'direction': '主推方向',
-    'ou': '盘口线',
+    'ou': '大小球',
 }
 
 #: 渲染 ⚠️ 汇总行时用的字段名（这里说的是「缺哪一项结论」）。
@@ -3688,9 +3680,15 @@ _FJ_FIELD_LABELS: dict[str, str] = {
 #: `source` 里每个取值的可读名。`''` 表示这一项没有出处（即缺失）。
 _FJ_SOURCE_LABELS: dict[str, str] = {
     'arbitration': '仲裁',
-    'derived_from_primary': '由首选比分反推',
-    'score_vs_line': '比分×盘口线',
+    'recognition': '识别',
     '': '未取到',
+}
+
+_FJ_DIRECTION_ALIASES: dict[str, str] = {
+    '胜': '胜', '平': '平', '负': '负',
+    '主胜': '胜', '平局': '平', '客胜': '负',
+    'home': '胜', 'draw': '平', 'away': '负',
+    'w': '胜', 'd': '平', 'l': '负',
 }
 
 _OU_TEXT_TO_VERDICT: dict[str, str] = {
@@ -3756,59 +3754,30 @@ def build_wdl_pct_from_pack(pack: Any) -> dict[str, Any]:
     }
 
 
-#: 三格结论的唯一出处：**本场最终比分**。
-#:
-#: 汇总卡里「比分预判 / 胜平负 / 大小球」三格曾经各读各的来源：
-#:
-#:   * 比分预判 ← 统一收敛仲裁（`final_first_score`）
-#:   * 大小球   ← `calc_big_small` → `OverUnderEngine.predict_ou`（λ 泊松概率面）
-#:   * 胜平负   ← 方向锁，没有锁就写「未出」
-#:
-#: 三套来源互不相干，于是同一格里能印「大小球 大球」紧跟「首选 0-0」，
-#: 概率面又说「胜」最多。用户连问三次「为什么 A 却是 B」，根因就是这里。
-#:
-#: 修法不是加一句「来源不同」的说明——那是把矛盾标出来，不是消掉它。三格
-#: 一律由**同一个比分**推导，构造上就不可能打架：
-#:
-#:   胜平负 = `_score_wdl(首选比分)`      （0-0 → 平，1-0 → 胜）
-#:   大小球 = 首选比分总进球 vs 盘口线    （> 大 / < 小 / == 走）
-#:
-#: λ 那一套（概率面 / `predict_ou`）**不算错**，它错在被当成了结论。它退到
-#: 「模型概率面」这个位置、显式标源，并只在**与比分推出的结论相反**时才另起
-#: 一行说明——见 `format_model_reference_note`。
+def _fj_direction(value: Any) -> str:
+    """把识别、锁、模块票里的方向词收成胜/平/负。收不进就空。"""
+    text = str(value or '').strip()
+    if not text:
+        return ''
+    return _FJ_DIRECTION_ALIASES.get(text, _FJ_DIRECTION_ALIASES.get(text.lower(), ''))
 
 
 def verdict_from_score(score: Any, ou_line: Any) -> dict[str, Any]:
-    """由**一个比分**同时推出胜平负与大小球；这是三格结论的唯一出处。
+    """拒绝由比分推出胜平负或大小球。
 
-    返回 `{'available', 'score', 'wdl', 'goals', 'line', 'ou', 'reason'}`。
-
-    * `wdl`：`胜` / `平` / `负`（`_score_wdl` 的既有判据，不另写一套）；
-    * `ou`：`大` / `小` / `走`——**总进球 vs 盘口线**，平侧是「走」而不是
-      「小」：整数盘总进球恰等于盘口是走盘，把它算成小球是错的；
-    * `reason`：推不出来时点名缺哪一样（`no_score` / `unparsable_score` /
-      `no_line`），绝不返回一个编出来的结论。
+    保留函数名是为了让旧调用点拿不到结论，而不是继续算出一组方向和大小球。
+    `wdl` 与 `ou` 恒为空，`reason` 恒为 `not_from_score`。
     """
-    text = str(score or '').strip()
-    if not text:
-        return {'available': False, 'score': '', 'wdl': '', 'goals': None,
-                'line': None, 'ou': '', 'reason': 'no_score'}
-    goals = _parse_score_goals(text)
-    wdl = _score_wdl(text)
-    if goals is None or wdl not in ('胜', '平', '负'):
-        return {'available': False, 'score': text, 'wdl': wdl, 'goals': goals,
-                'line': None, 'ou': '', 'reason': 'unparsable_score'}
-    try:
-        line = float(ou_line)
-    except (TypeError, ValueError, OverflowError):
-        line = None
-    if line is None or not math.isfinite(line) or line <= 0:
-        # 没有盘口线时**只缺大小球这一项**，胜平负照样成立——它不需要盘口。
-        return {'available': False, 'score': text, 'wdl': wdl, 'goals': goals,
-                'line': None, 'ou': '', 'reason': 'no_line'}
-    ou = '大' if goals > line else ('小' if goals < line else '走')
-    return {'available': True, 'score': text, 'wdl': wdl, 'goals': goals,
-            'line': line, 'ou': ou, 'reason': ''}
+    del ou_line
+    return {
+        'available': False,
+        'score': str(score or '').strip(),
+        'wdl': '',
+        'goals': None,
+        'line': None,
+        'ou': '',
+        'reason': 'not_from_score',
+    }
 
 
 def _parse_score_goals(score: Any) -> int | None:
@@ -3827,39 +3796,9 @@ def _parse_score_goals(score: Any) -> int | None:
 def format_model_reference_note(model_ou: Any, score_derived_ou: Any,
                                 expected_goals: Any = None,
                                 line: Any = None) -> str:
-    """λ 模型大小球与「比分推出的结论」相反时的那一行说明；一致时返回空串。
-
-    这一行**不是结论**，是信息：它告诉读者模型概率面给了什么、为什么没采纳。
-    结论永远在大小球那一格（由比分推出）。措辞里必须同时出现「以比分预判为准」，
-    否则读者仍会以为两个数在打架。
-
-    判据是方向性的：`(大, 小)` 与 `(小, 大)` 同样成立；`走` 不参与比较
-    （走盘没有方向，说它「与模型相反」是误报）。
-    """
-    model = _OU_TEXT_TO_VERDICT.get(str(model_ou or '').strip(), '')
-    derived = _OU_TEXT_TO_VERDICT.get(str(score_derived_ou or '').strip(), '')
-    if not model or not derived:
-        return ''
-    if '走' in (model, derived):
-        return ''
-    if model == derived:
-        return ''
-    bits = [f'模型概率面：{model}球']
-    try:
-        goals = float(expected_goals)
-        if math.isfinite(goals):
-            bits.append(f'进球期望 {goals:g}')
-    except (TypeError, ValueError, OverflowError):
-        pass
-    try:
-        line_text = f'{float(line):g}'
-    except (TypeError, ValueError, OverflowError):
-        line_text = ''
-    if line_text:
-        bits.append(f'盘口 {line_text}')
-    return (
-        f'（{"，".join(bits)}，与首选比分推出的{derived}球相反，以比分预判为准）'
-    )
+    """不再把模型大小球和比分对成一对结论。恒为空。"""
+    del model_ou, score_derived_ou, expected_goals, line
+    return ''
 
 
 def _fj_clean(value: Any) -> str:
@@ -3880,15 +3819,11 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
             `final_second_score`）。这是两个比分的**唯一出处**。
         ou_line: 本场真实大小球盘口线；缺就是 None，**绝不**用 2.5 顶。
         match_name / match_id: 只做追溯，不参与取值。
-        ou_pred: `calc_big_small` 的判决（`大球`/`小球`/`未知`）。**这不再是结论**：
-            它是 λ 概率面的模型侧参考，只在与人读结论相反时另起一行说明。
-            结论一律由首选比分推出（见下）。
+        ou_pred: λ 大小球读数。不写入本块结论。
         absent_reason: 仲裁没给出首选比分时写进 payload 的那句内部原因。
-        expected_goals: λ 期望总进球，只用进「模型概率面」那一行的说明。
-        lock_direction: 方向锁的结论。同样只作参考：与比分推出的方向不一致时
-            另起一行说明，**不改结论**。
-        prob_wdl_pct: 概率面三向份额 `{'胜':..,'平':..,'负':..}`。同样只作参考：
-            argmax 与比分推出的方向不一致时另起一行说明，**不改结论**。
+        expected_goals: λ 期望总进球。不参与本块结论。
+        lock_direction: 方向锁。与识别方向不一致时另起一行，只作参考，不改方向。
+        prob_wdl_pct: 概率面三向份额。argmax 与识别方向不一致时另起一行，只作参考。
         data_ready: 数据是否就绪（双源互补闸门的 `ready`）。`True` / `None` = 不设
             闸门（`None` 表示这一轮没拿到闸门结论，沿用旧行为）；`False` = **数据
             未就绪**，整块判定必须写「未形成」，四个字段一个都不出。
@@ -3906,19 +3841,13 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
         |---|---|---|
         | primary_score | 仲裁 `final_first_score` | missing 点名 |
         | secondary_score | 仲裁 `final_second_score` | missing 点名 |
-        | direction | 首选比分的方向（`_score_wdl`） | missing 点名 |
-        | ou | 首选比分总进球 vs 盘口线 | missing 点名（缺线明说） |
+        | direction | 仲裁 `final_direction`（识别） | missing 点名 |
+        | ou | 本块不写 | missing 点名 |
 
-    **direction 与 ou 都只从首选比分推出**，这是本块最重要的一条不变式：
-    三格由同一个比分派生，构造上不可能互相矛盾。曾经 direction 与 ou 各读一份
-    来源，于是实机报告里出现「大小球 大球」+「首选 0-0」+「概率面 胜」三种说法
-    并存。
+    方向不从首选比分读出。大小球不从首选比分的总进球对盘口线读出。
 
-    **数据未就绪时整块写「未形成」**（`data_ready=False`，实盘 001：手机市均 405 →
-    `ready=False cs_n=0`）。曾经这种场次仍然由仲裁给出「首选 2-1 / 次选 0-3 /
-    方向 胜 / 大小球 大」，而仲裁自己的审计日志写着「未形成」——一份报告同时说
-    「数据没齐」和「这是结论」。未就绪时不出任何比分/方向/大小球，也不出
-    「以比分预判为准」这类把缺口绕过去的措辞（那一句的前提是**有**一个比分）。
+    **数据未就绪时整块写「未形成」**（`data_ready=False`）。未就绪时不出任何
+    比分、方向、大小球。
 
     次选比分**必须与首选不同**：同一比分当次选等于只给了一个，因此相同即视为缺。
     """
@@ -3999,62 +3928,32 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
             f'仲裁未给出首选比分（{_absent}）' if _absent else '仲裁未给出首选比分'
         )
 
-    # ---- ③④ 方向与大小球：**都从首选比分推**------------------------------
-    #
-    # 三格（比分 / 胜平负 / 大小球）必须由**同一个比分**推出，构造上就不可能打架。
-    #
-    # 取值链（顺序写死，缺哪一级就点名哪一级）：
-    #   primary_score : 仲裁 `final_first_score` → 缺
-    #   direction     : `_score_wdl(primary_score)`  → 无比分则为缺
-    #   ou            : primary_score 总进球 vs 盘口线 → 无比分/无盘口线则为缺
-    #
-    # λ 的 `ou_pred` **不参与结论**，它降级为「模型侧参考」，只在与人读结论
-    # 不一致时另起一行说明（见 ⑤）。
+    # ---- ③ 方向：只读识别已经写下的方向 ----------------------------------
     _line = _num_or_none(ou_line)
     if _line is not None and _line <= 0:
         _line = None
     judgement['ou_line'] = _line
 
-    _from_score = verdict_from_score(primary, _line)
-    # `direction_basis`：这个方向**是怎么来的**——`'score'` 表示由首选比分推出，
-    # `'lock'` 表示没有比分可推、这一格是空的（留给调用方/展示层退回方向锁）。
-    # 措辞只能按它判，不能按 `source['direction']`：后者回答的是「谁先给出这个值」。
-    direction_basis = 'lock'
-    if _from_score.get('wdl') in ('胜', '平', '负'):
-        judgement['direction'] = _from_score['wdl']
-        direction_basis = 'score'
-        source['direction'] = 'derived_from_primary'
+    direction = _fj_direction(arb.get('final_direction'))
+    direction_basis = 'missing'
+    if direction:
+        judgement['direction'] = direction
+        direction_basis = 'recognition'
+        source['direction'] = 'recognition'
     else:
         detail['direction'] = (
-            '没有首选比分可供推出方向'
-        ) if not _absent else _absent
-
-    if _line is None:
-        detail['ou'] = '盘口线未取到'
-    elif _from_score.get('ou'):
-        judgement['ou'] = _from_score['ou']
-        source['ou'] = 'score_vs_line'
-    else:
-        detail['ou'] = (
-            '没有首选比分可供推出大小球'
-            if _from_score.get('reason') == 'no_score'
-            else '首选比分无法解析出总进球'
+            f'识别未给出主推方向（{_absent}）' if _absent else '识别未给出主推方向'
         )
 
-    # ---- ⑤ 模型侧参考（λ 概率面）：只在与人读结论相反时另起一行 -----------
-    #
-    # 这一行**不是结论**，是信息，且必须写明「以比分预判为准」。
-    judgement['model_ou'] = _OU_TEXT_TO_VERDICT.get(str(ou_pred or '').strip(), '')
+    # ---- ④ 大小球：本块不由比分推出 --------------------------------------
+    detail['ou'] = '大小球不由首选比分推出'
+
+    judgement['model_ou'] = ''
     judgement['expected_goals'] = _num_or_none(expected_goals)
-    judgement['model_note'] = format_model_reference_note(
-        judgement['model_ou'], judgement['ou'],
-        judgement['expected_goals'], _line,
-    )
-    # 方向锁与比分推出的方向不一致时，同样只作说明、不改结论。
+    judgement['model_note'] = ''
     judgement['lock_note'] = _format_lock_reference_note(
         lock_direction, judgement['direction'],
     )
-    # 概率面三向 argmax 与比分推出的方向不一致时，也补一句说明。
     judgement['prob_note'] = format_probability_reference_note(
         prob_wdl_pct, judgement['direction'],
         direction_basis,
@@ -4070,19 +3969,13 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
     return judgement
 
 
-def _format_lock_reference_note(lock_direction: Any, derived_direction: Any) -> str:
-    """方向锁与「比分推出的方向」不一致时的那一行说明；一致或缺一侧时为空。
-
-    同样是**信息不是结论**：以比分预判为准，锁只如实复述。锁与比分一致时
-    这一行不出现——那是自洽，没什么可说的。
-    """
-    lock = str(lock_direction or '').strip()
-    derived = str(derived_direction or '').strip()
-    if lock not in ('胜', '平', '负') or derived not in ('胜', '平', '负'):
+def _format_lock_reference_note(lock_direction: Any, recognised_direction: Any) -> str:
+    """方向锁与识别方向不一致时的参考行。不改识别方向。"""
+    lock = _fj_direction(lock_direction)
+    recognised = _fj_direction(recognised_direction)
+    if not lock or not recognised or lock == recognised:
         return ''
-    if lock == derived:
-        return ''
-    return f'（方向锁为 {lock}，与首选比分推出的{derived}不一致，以比分预判为准）'
+    return f'（方向锁为 {lock}，与识别方向{recognised}不一致，仅作参考）'
 
 
 def prob_argmax_direction(wdl_pct: Any) -> dict[str, Any]:
@@ -4122,53 +4015,31 @@ def prob_argmax_direction(wdl_pct: Any) -> dict[str, Any]:
 
 
 def format_probability_reference_note(wdl_pct: Any, derived_direction: Any,
-                                      direction_source: str = 'score',
+                                      direction_source: str = 'recognition',
                                       lock_direction: Any = '') -> str:
-    """概率面最高方向与**报告上那个方向**不一致时的那一行说明；否则空串。
+    """概率面最高方向与报告方向不一致时的参考行。不改方向，不以比分为准。
 
-    **这一行与大小球那条说明是同一问题的另一个面，但不是同一种错**：
-
-      * 「胜平负」是由**首选比分**推出的方向（最可能的那个比分是谁赢）；
-      * 「模型概率面」是 λ 泊松的**三向份额**（最可能的赛果是哪一边）。
-
-    两者本来就可以不同——0-0 是最可能比分、胜是最可能赛果，数学上完全相容。
-    所以这里**不改结论**，只补一句说明，否则读者看到「平」紧跟「胜49.24% 最高」
-    会问「为什么说平却胜的概率最高」。
-
-    `direction_source` 只有两种合法落点，且**必须与事实相符**：
-
-      * `'score'`：那个方向由首选比分推出 → 「与首选比分推出的X不一致，以比分预判为准」；
-      * `'lock'`：没有首选比分、方向来自**方向锁** → 「与方向锁的X不一致，仅作参考」。
-
-    `'lock'` 需要 `lock_direction` 是胜/平/负才算数：**锁不存在时绝不提「方向锁」**。
-    这是本函数唯一一条「宁可说少、不可说假」的守卫——没有锁的场次写「与方向锁的
-    X不一致」是把一个不存在的东西说成冲突对象，读者无从核对。
-
-    不出现的情形（都刻意保持安静）：
-      * 缺数 / 三向不全 / argmax 算不出来；
-      * 三向并列最高（没有唯一方向）；
-      * argmax 与报告上的方向一致（自洽没什么可说的，多印一行是噪音）。
+    没有方向时不写这一行。只有方向来源是锁、且锁本身存在时，才提方向锁。
     """
     info = prob_argmax_direction(wdl_pct)
-    derived = str(derived_direction or '').strip()
-    if derived not in ('胜', '平', '负'):
+    recognised = _fj_direction(derived_direction)
+    if not recognised:
         return ''
     if not info.get('available') or info.get('tie'):
         return ''
     top_dir = str(info.get('direction') or '')
-    if not top_dir or top_dir == derived:
+    if not top_dir or top_dir == recognised:
         return ''
     pct = info.get('pct')
     try:
         pct_text = f'{float(pct):.2f}%'
     except (TypeError, ValueError):
         pct_text = ''
-    lock = str(lock_direction or '').strip()
-    lock_exists = str(direction_source or '') == 'lock' and lock in ('胜', '平', '负')
-    if lock_exists:
-        tail = f'与方向锁的{derived}不一致，仅作参考'
+    lock = _fj_direction(lock_direction)
+    if str(direction_source or '') == 'lock' and lock:
+        tail = f'与方向锁的{recognised}不一致，仅作参考'
     else:
-        tail = f'与首选比分推出的{derived}不一致，以比分预判为准'
+        tail = f'与识别方向{recognised}不一致，仅作参考'
     return f'（模型概率面最高方向：{top_dir}{pct_text}，{tail}）'
 
 
@@ -4215,10 +4086,6 @@ def _fj_field_line(judgement: Any, field: str, label: str, ou_line: Any = None) 
             value = '未形成' + (f'（{why}）' if why else '（数据未就绪）')
             return f' {_fj_label_cell(label)}: {value}'
         value = f'未形成（缺 {missing_label}{"，" + why if why else ""}）'
-    elif field == 'direction' and str((j.get('source') or {}).get('direction') or '') == 'derived_from_primary':
-        # 方向由首选比分推出：必须在行内明写，
-        # 读者才知道这是「比分的方向」而不是另一个人下的判决。
-        value = f'{value}（由首选比分反推）'
     if field == 'ou':
         value = _fj_ou_text(value, ou_line)
     return f' {_fj_label_cell(label)}: {value}'
@@ -4726,17 +4593,8 @@ def format_final_judgement_lines(judgement: Any, *, ou_line: Any = None) -> list
     标题行 `🎯【最终判定】` 由 `format_final_judgement_section` 加：本函数只负责
     内容行，方框/正文两处都能直接复用它而不必再切一次标题。
 
-    四行结论之后是 **来源行**；来源**一致时**再后面接最多两行「模型侧参考」：
-
-      * `模型概率面：大球（λ 期望 3.2，盘口 3，与首选比分推出的 小球 相反，
-        以比分预判为准）` —— λ 的 `predict_ou` 与比分推出的结论相反时才出现；
-      * `方向锁：负（与首选比分推出的 平 不一致，以比分预判为准）` —— 锁与
-        比分推出的方向不一致时才出现；
-      * `模型概率面最高方向：胜49.24%，与首选比分推出的平不一致，以比分预判
-        为准` —— 概率面三向 argmax 与比分推出的方向不一致时才出现。
-
-    这两行**不是结论**，是信息：结论永远在上面四行里，且四行由同一个比分派生。
-    一致时它们不出现——一致没什么可说的，多印一行反而像在制造分歧。
+    四行结论之后是 **来源行**。方向来自识别。大小球这一格不由比分推出。
+    锁或概率面与识别方向不一致时，可以另起一行，只作参考。
 
     缺项时对应行写 `未形成（缺 X，原因）`，末尾多一行 `⚠️ 本场判定不完整：缺 …`。
     任何情况下都不会出现空值、`-`、`None`。
@@ -4846,14 +4704,14 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def verdict_from_score(score: Any, ou_line: Any) -> dict[str, Any]:
-        """由**一个比分**同时推出胜平负与大小球；三格结论的唯一出处。"""
+        """不由比分推出胜平负或大小球。"""
         return verdict_from_score(score, ou_line)
 
     @staticmethod
     def format_model_reference_note(model_ou: Any, score_derived_ou: Any,
                                     expected_goals: Any = None,
                                     line: Any = None) -> str:
-        """λ 概率面与比分推出的结论相反时的那一行说明；一致时为空。"""
+        """不把模型大小球写成与比分对打的结论。"""
         return format_model_reference_note(
             model_ou, score_derived_ou, expected_goals, line,
         )

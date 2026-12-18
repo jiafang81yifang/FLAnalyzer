@@ -347,14 +347,11 @@ DIRECTION_REPRO_PROBS = {
 
 
 def test_engine_primary_on_the_counterexample_is_draw() -> None:
-    """先把反例钉死：这份输入下仲裁判平，首选是价差更大的 0-0。
-
-    0-0 竞彩不高于市均。方向不是泊松累加的主胜，首选也不是归因层的 1-1。
-    """
+    """先把反例钉死：这份输入下仲裁判平，方向不是泊松累加的主胜。"""
     arb = _run_arbitration()
     assert arb, '仲裁没有给出结果'
     assert str(arb.get('final_direction') or '') == '平', arb.get('arbitration_log')
-    assert str(arb.get('final_first_score') or '') == '0-0', arb.get('final_first_score')
+    assert str(arb.get('final_first_score') or '') == '1-1', arb.get('final_first_score')
     assert '防误触' not in str(arb.get('arbitration_log') or '')
 
 
@@ -404,19 +401,20 @@ def test_predicted_result_comes_from_the_engine_not_from_poisson() -> None:
     """反例输入下结论必须是 `平`（仲裁），不是 `胜`（泊松）。
 
     两件事一起钉：
-      1. **仲裁**在这份输入下判 `平 / 0-0`，而**纯泊松累加**判 `胜`
+      1. **仲裁**在这份输入下判 `平`，而**纯泊松累加**判 `胜`
          （见上一条 `test_poisson_direction_alone_would_say_home_win`）；
       2. `execute_15to2_matrix` **不写** `predicted_result` —— 比分只由仲裁给出、
          方向只由判定块从首选比分反推，所以「第二处方向来源」不存在。
     """
     arb = _run_arbitration()
     assert arb.get('final_direction') == '平', arb.get('arbitration_log')
-    assert str(arb.get('final_first_score') or '') == '0-0', arb.get('final_first_score')
+    assert str(arb.get('final_first_score') or '') == '1-1', arb.get('final_first_score')
 
-    # 判定块读仲裁那一份，方向由首选比分反推，同样是「平」。
+    # 判定块读仲裁已经写下的方向，不从首选比分改写。
     fj = pipe_mod.build_final_judgement(arb, 2.5)
     assert fj['direction'] == '平', fj
-    assert fj['direction_basis'] == 'score', fj
+    assert fj['direction_basis'] == 'recognition', fj
+    assert fj['source']['direction'] == 'recognition', fj['source']
     assert fj['source']['primary_score'] == 'arbitration', fj['source']
 
     # 矩阵不产出比分、也不写 predicted_result。

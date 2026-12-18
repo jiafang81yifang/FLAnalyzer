@@ -424,8 +424,7 @@ def _split_from_probability(p_hot: float | None, res: Any) -> tuple[dict[str, An
     会出现两个分流结论。
 
     比分池同样只读模块（`draw_score_sets()`）：高平/低平两组比分**不在本层存**。
-    概率与判定都缺失时**不猜**：模块给了 `draw_sub_pool` 就转述并标明「概率未形成」，
-    两者都没有写未定。
+    概率与判定都缺失时写未定，不转述反推矩阵的比分池。
     """
     hints = getattr(res, 'hints', None)
     block = hints.get('draw_protection') if isinstance(hints, dict) else {}
@@ -433,8 +432,6 @@ def _split_from_probability(p_hot: float | None, res: Any) -> tuple[dict[str, An
     split_block = split_block if isinstance(split_block, dict) else {}
     prefer = str(split_block.get('prefer') or '')
     high = split_block.get('high_draw')
-    pool = getattr(res, 'draw_sub_pool', None)
-    pool_list = [str(s) for s in pool] if isinstance(pool, (list, tuple)) else []
     drawset = draw_score_sets()
 
     if p_hot is not None and isinstance(high, bool):
@@ -450,27 +447,12 @@ def _split_from_probability(p_hot: float | None, res: Any) -> tuple[dict[str, An
             f'倾市热高平概率={p_hot:.2f} → {"≥" if high else "<"} 0.50'
             f'（判别模块分流判定：{prefer or label}）'
         )
-        if pool_list and set(pool_list) != set(scores):
-            basis += f'｜注意：模块比分池={pool_list} 与分流判定不一致'
         return {'pool': scores, 'label': label}, basis
-    if pool_list:
-        if drawset is None:
-            return (
-                {'pool': pool_list, 'label': '未定'},
-                f'倾市热高平概率未形成，按模块比分池={pool_list} 转述｜{DRAW_SOURCE_MISSING}',
-            )
-        low = set(pool_list) == set(drawset['low'])
-        high_pool = set(pool_list) == set(drawset['high'])
-        label = '市短低平' if low else ('市热高平' if high_pool else '未定')
-        return (
-            {'pool': pool_list, 'label': label},
-            f'倾市热高平概率未形成，按模块比分池={pool_list} 转述',
-        )
     gap = '、'.join(
         str(m) for m in (block.get('split_missing') or []) if str(m or '').strip()
     )
     reason = f'（缺 {gap}）' if gap else ''
-    return {'pool': [], 'label': '未定'}, f'倾市热高平概率未形成{reason}，模块也未给比分池'
+    return {'pool': [], 'label': '未定'}, f'倾市热高平概率未形成{reason}，分流未定'
 
 
 def match_facts(pack: Any = None, *, lam_home: Any = None, lam_away: Any = None) -> dict[str, Any]:

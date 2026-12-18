@@ -155,79 +155,62 @@ def _card(rec=None, **kwargs):
 # A 三格由同一个比分派生 —— 本文件的核心不变式
 # --------------------------------------------------------------------------- #
 def test_verdict_from_score_maps_score_to_wdl_and_ou() -> None:
-    """`verdict_from_score` 是唯一出处：比分 → (胜平负, 大小球)。"""
-    assert DERIVE is not None, (
-        'blade_deepseek_pipeline.verdict_from_score 不存在：三格结论没有唯一出处'
-    )
-    cases = [
-        # score, line, wdl, ou
-        ('0-0', 3.0, '平', '小'),
-        ('1-0', 2.5, '胜', '小'),
-        ('2-1', 2.5, '胜', '大'),
-        ('0-1', 2.5, '负', '小'),
-        ('3-3', 4.5, '平', '大'),
-        ('1-1', 2.0, '平', '走'),   # 整数盘恰等于盘口 = 走盘，不是小球
-        ('胜其它', 2.5, '胜', '大'),
-    ]
-    for score, line, wdl, ou in cases:
+    """`verdict_from_score` 不再由比分推出胜平负或大小球。"""
+    assert DERIVE is not None
+    for score, line in (('0-0', 3.0), ('1-0', 2.5), ('2-1', 2.5), ('胜其它', 2.5)):
         got = DERIVE(score, line)
-        assert got['available'] is True, (score, got)
-        assert got['wdl'] == wdl, (score, got)
-        assert got['ou'] == ou, (score, got)
+        assert got['available'] is False, (score, got)
+        assert got['wdl'] == '', (score, got)
+        assert got['ou'] == '', (score, got)
+        assert got['reason'] == 'not_from_score', got
 
 
 def test_verdict_from_score_names_what_is_missing() -> None:
-    """推不出来时点名缺哪一样，绝不返回一个编出来的结论。"""
+    """无论缺的是比分、盘口还是乱码，都不编一个方向或大小球。"""
     assert DERIVE is not None
-    assert DERIVE('', 2.5)['reason'] == 'no_score'
-    assert DERIVE('乱码', 2.5)['reason'] == 'unparsable_score'
-    assert DERIVE('1-0', None)['reason'] == 'no_line'
-    # 缺盘口线时**胜平负照样成立**——它不需要盘口。
-    assert DERIVE('1-0', None)['wdl'] == '胜'
+    for score, line in (('', 2.5), ('乱码', 2.5), ('1-0', None)):
+        got = DERIVE(score, line)
+        assert got['wdl'] == '' and got['ou'] == '', got
+        assert got['reason'] == 'not_from_score', got
 
 
 def _assert_three_way_consistent(card: dict) -> None:
-    """首选比分 → 胜平负 / 大小球 必须与卡上的两格逐字一致。
-
-    这是用户要的那条硬约束的首选比分方向 == 胜平负、首选总进球 vs 盘口 == 大小球。
-    """
-    first = str(card.get('first') or '')
-    if first in ('', '未出'):
-        return
-    assert DERIVE is not None
-    line = card['derived'].get('line')
-    expected = DERIVE(first, line)
-    assert card['direction'] == expected['wdl'], (card, expected)
-    assert card['ou'] == expected['ou'], (card, expected)
+    """卡上的方向和大小球不得由首选比分推出。"""
+    blob = '\n'.join(str(card.get(k) or '') for k in (
+        'direction', 'ou', 'model_note', 'lock_note', 'prob_note',
+    ))
+    assert '由首选比分反推' not in blob
+    assert '以比分预判为准' not in blob
+    assert card['derived'].get('wdl') == ''
+    assert card['derived'].get('ou') == ''
+    assert '原因' in str(card.get('ou') or '')
 
 
 def test_003_shape_direction_and_ou_come_from_the_primary_score() -> None:
-    """003 同形：首选 0-0、盘口 3.0 → 胜平负必须是「平」、大小球必须是「小」。
-
-    修前这里是「胜平负 未出 / 大小球 大球」（λ 判的），与首选 0-0 相反。
-    """
+    """没有识别方向时，0-0 不得把胜平负写成「平」，大小球也不得写成「小」。"""
     card = _card()
     assert card['first'] == '0-0'
-    assert card['direction'] == '平', card
-    assert card['ou'] == '小', card
+    assert card['direction'].startswith('未出'), card
+    assert '识别未给出方向' in card['direction'], card
+    assert '大小球不由首选比分推出' in card['ou'], card
     _assert_three_way_consistent(card)
 
 
 def test_reverse_shape_also_derives_from_the_score() -> None:
-    """反向形态：首选 3-3、盘口 4.5 → 平 / 大。判据是方向性的，不是 003 单点。"""
+    """识别写了「负」时，3-3 不得把方向改成「平」，大小球也不从总进球推出。"""
     rec = _record(predicted_score='3-3', second_score='1-1', ou_line=4.5,
-                  lam_h=0.6, lam_a=0.35, predicted_ou='小球')
+                  lam_h=0.6, lam_a=0.35, predicted_ou='小球', predicted_result='负')
     card = _card(rec, first_score='3-3', second_score='1-1')
-    assert card['direction'] == '平', card
-    assert card['ou'] == '大', card
+    assert card['direction'] == '负', card
+    assert '大小球不由首选比分推出' in card['ou'], card
     _assert_three_way_consistent(card)
 
 
 def test_integer_line_push_is_not_reported_as_small() -> None:
-    """整数盘首选恰等于盘口 → 走盘。把它印成「小球」是错的。"""
+    """整数盘也不把大小球印成「走」或「小」。"""
     rec = _record(ou_line=2.0)
     card = _card(rec, first_score='1-1')
-    assert card['ou'] == '走', card
+    assert card['ou'] not in ('走', '小', '大'), card
 
 
 def test_no_score_falls_back_to_the_lock_then_to_a_reason_code() -> None:
@@ -247,68 +230,67 @@ def test_no_score_falls_back_to_the_lock_then_to_a_reason_code() -> None:
 # B λ 概率面降级为「参考」：不进结论格
 # --------------------------------------------------------------------------- #
 def test_model_note_replaces_the_in_cell_conflict() -> None:
-    """λ 判大球、比分推小球：结论格只写「小」，λ 另起一行并写明以谁为准。"""
+    """λ 判大球时，大小球格不采纳它，也不另起一行说以比分为准。"""
     card = _card()
-    assert card['ou'] == '小', card
-    note = card['model_note']
-    assert note, card
-    assert '模型概率面' in note and '大' in note, note
-    assert '以比分预判为准' in note, note
-    # 结论格里绝不许再出现「反向」「来源不同」这类把矛盾印进结论的写法。
+    assert '大小球不由首选比分推出' in card['ou'], card
+    assert card['model_note'] == '', card
     assert '反向' not in card['ou'], card['ou']
     assert '来源不同' not in card['ou'], card['ou']
+    assert '以比分预判为准' not in card['ou']
 
 
 def test_model_note_is_empty_when_the_two_agree() -> None:
-    """λ 与比分推出的结论一致时不出现——一致没什么可说的。"""
     rec = _record(predicted_ou='小球', ou_line=2.5, lam_h=1.0, lam_a=0.9)
     card = _card(rec, first_score='0-0')
-    assert card['ou'] == '小', card
     assert card['model_note'] == '', card
+    assert '大小球不由首选比分推出' in card['ou']
 
 
 def test_model_note_carries_the_lambda_expectation() -> None:
-    """说明行要给出 λ 期望与盘口两个数，读者才能自己核。"""
     card = _card()
-    note = card['model_note']
-    assert '3.2' in note, note      # 1.85 + 1.35
-    assert '3' in note, note
+    assert card['model_note'] == ''
+    assert '以比分预判为准' not in '\n'.join(str(card.get(k) or '') for k in card)
 
 
 def test_model_note_direction_is_symmetric() -> None:
-    """判小球而比分推大球：同一函数、同一形状（不是只处理一个方向）。"""
     rec = _record(predicted_ou='小球', ou_line=4.5, lam_h=0.6, lam_a=0.35)
     card = _card(rec, first_score='3-3')
-    assert card['ou'] == '大', card
-    note = card['model_note']
-    assert '模型概率面' in note and '小' in note, note
-    assert '以比分预判为准' in note, note
+    assert card['ou'] not in ('大', '小', '走'), card
+    assert card['model_note'] == ''
 
 
 def test_model_ou_never_lands_in_the_conclusion_cell() -> None:
-    """把 λ 判决翻成另一个值，结论格必须一个字都不变（它不参与结论）。"""
+    """λ 判决翻来翻去，大小球格不变，也不从比分读方向。"""
     rec_big = _record(predicted_ou='大球')
     rec_small = _record(predicted_ou='小球')
-    assert _card(rec_big)['ou'] == _card(rec_small)['ou'] == '小'
-    assert _card(rec_big)['direction'] == _card(rec_small)['direction'] == '平'
+    assert _card(rec_big)['ou'] == _card(rec_small)['ou']
+    assert '大小球不由首选比分推出' in _card(rec_big)['ou']
+    assert _card(rec_big)['direction'] == _card(rec_small)['direction']
 
 
 # --------------------------------------------------------------------------- #
 # C 方向锁：与比分不一致时只作说明，不改结论
 # --------------------------------------------------------------------------- #
 def test_lock_note_appears_when_the_lock_differs_from_the_score() -> None:
-    """首选 0-0（平）而锁是「负」：结论仍是「平」，锁另起一行说明。"""
-    rec = _record(direction_lock={'locked': True, 'direction': '负', 'scores': ['0-1']})
+    """识别方向是「平」、锁是「负」：方向仍是「平」，锁只作参考。"""
+    rec = _record(
+        predicted_result='平',
+        direction_lock={'locked': True, 'direction': '负', 'scores': ['0-1']},
+    )
     card = _card(rec, first_score='0-0')
     assert card['direction'] == '平', card
     note = card['lock_note']
     assert note, card
     assert '方向锁' in note and '负' in note and '平' in note, note
-    assert '以比分预判为准' in note, note
+    assert '仅作参考' in note, note
+    assert '以比分预判为准' not in note, note
 
 
 def test_lock_note_is_empty_when_the_lock_agrees() -> None:
-    rec = _record(direction_lock={'locked': True, 'direction': '平', 'scores': ['0-0']})
+    rec = _record(
+        predicted_result='平',
+        direction_lock={'locked': True, 'direction': '平', 'scores': ['0-0']},
+    )
     card = _card(rec, first_score='0-0')
     assert card['direction'] == '平'
     assert card['lock_note'] == '', card
@@ -355,7 +337,7 @@ def test_real_payload_shape_yields_direction_and_probability() -> None:
     rec = _record(direction_lock=dict(_LOCK))
     production_payload = {'theo_mkt_31_pack': _pack()}   # 刻意不给那两个键
     card = CARD(rec, production_payload, first_score='0-0', second_score='0-1')
-    assert card['direction'] == '平', card
+    assert card['direction'] == '胜', card
     assert '未出' not in card['prob'], card
     assert re.findall(r'(\d+\.\d+)%', card['prob']), card
 
@@ -363,8 +345,10 @@ def test_real_payload_shape_yields_direction_and_probability() -> None:
 def test_card_has_no_silent_missing_cells_when_data_is_present() -> None:
     rec = _record(direction_lock=dict(_LOCK))
     card = _card(rec, first_score='0-0', second_score='0-1')
-    for key in ('direction', 'ou', 'prob'):
+    for key in ('direction', 'prob'):
         assert '未出' not in str(card[key]), f'{key} = {card[key]!r} / {card}'
+    assert '原因' in str(card['ou'])
+    assert card['ou'] not in ('大', '小', '走')
 
 
 # --------------------------------------------------------------------------- #
@@ -398,8 +382,7 @@ def test_payload_line_is_used_when_the_record_has_none() -> None:
     card = CARD(rec, _line_payload(3.0), first_score='0-0')
     assert card['derived']['line'] == 3.0, card['derived']
     assert _printed_line(card) == '3', card          # `{line:g}` 的写法
-    assert card['ou'] == '小', card                  # 0 球 < 3.0
-    assert '未出' not in str(card['ou']), card
+    assert '大小球不由首选比分推出' in card['ou'], card
 
 
 def test_printed_line_equals_the_line_used_for_the_verdict() -> None:
@@ -413,8 +396,7 @@ def test_printed_line_equals_the_line_used_for_the_verdict() -> None:
     used = card['derived']['line']
     assert used == 3.0, card['derived']
     assert _printed_line(card) == f'{used:g}', (card['others'], used)
-    assert card['ou'] == '走', card                  # 3 球 == 3.0 是走盘
-    assert card['ou'] != '大'
+    assert card['ou'] not in ('大', '小', '走'), card
 
 
 def test_line_source_and_candidates_are_recorded_for_audit() -> None:
@@ -439,29 +421,29 @@ def test_printed_line_appears_even_when_six_lacks_it() -> None:
     card = CARD(rec, {'theo_mkt_31_pack': _pack()}, first_score='0-0')
     assert _printed_line(card) == '2.25', card['others']
     assert card['derived']['line'] == 2.25, card['derived']
-    assert card['ou'] == '小', card
+    assert '大小球不由首选比分推出' in card['ou'], card
 
 
 # --------------------------------------------------------------------------- #
 # F2 概率面最高方向与结论并排时必须有说明
 # --------------------------------------------------------------------------- #
 def test_prob_note_appears_when_argmax_differs_from_the_verdict() -> None:
-    """F2-a：概率面 argmax=胜、结论=平 → 必须有说明行且写明以谁为准。"""
-    rec = _record()
+    """识别方向是平、概率面最高是胜：说明行只作参考，不以比分为准。"""
+    rec = _record(predicted_result='平')
     card = _card(rec, first_score='0-0')
     assert card['direction'] == '平', card
-    # 31 表理论列在 1.85/1.35 下必然「胜」份额最高（与比分推出的「平」不同）
     note = card['prob_note']
     assert note, card
     assert '模型概率面最高方向' in note and '胜' in note, note
-    assert '以比分预判为准' in note, note
-    assert '49.24%' in note, note        # 给出具体份额，读者能自己核
+    assert '仅作参考' in note, note
+    assert '以比分预判为准' not in note, note
+    assert '49.24%' in note, note
 
 
 def test_prob_note_is_empty_when_argmax_matches_the_verdict() -> None:
     """F2-b：argmax 与结论一致 → 必须为空串（不制造噪音）。"""
-    rec = _record()
-    card = _card(rec, first_score='2-0')      # 2-0 → 胜，与 argmax「胜」一致
+    rec = _record(predicted_result='胜')
+    card = _card(rec, first_score='2-0')
     assert card['direction'] == '胜', card
     assert card['prob_note'] == '', card
 
@@ -507,40 +489,40 @@ def test_prob_note_never_mentions_a_lock_that_does_not_exist() -> None:
     「方向从哪来」这一层信息——修前的三元式因此恒走 else 分支，把一场**根本没有
     方向锁**的比赛说成「与方向锁的平不一致」。
     """
-    # 引擎主推赛果与比分推出的方向一致（都用「平」），且**不传任何锁**。
     j = BUILD_LEGACY(_cm(主推赛果='平'), {}, 3.0, prob_wdl_pct=PCT_003)
     assert j['direction'] == '平', j
-    assert j['source']['direction'] == 'derived_from_primary', j['source']
-    assert j['direction_basis'] == 'score', j        # 方向确实是比分推出来的
+    assert j['source']['direction'] == 'recognition', j['source']
+    assert j['direction_basis'] == 'recognition', j
     note = j['prob_note']
     assert note, j
     assert '方向锁' not in note, f'无锁场次却说「方向锁」：{note!r}'
-    assert '以比分预判为准' in note, note
+    assert '仅作参考' in note, note
+    assert '以比分预判为准' not in note, note
 
 
 def test_direction_basis_is_score_when_the_engine_matches_the_score() -> None:
     """`direction_basis` 与 `source['direction']` 回答两个不同问题，不许混用。"""
-    # 引擎主推赛果与比分推出的方向**相同**（都是「平」）→ source 记引擎，basis 仍是 score
     j = BUILD_LEGACY(_cm(主推赛果='平'), {}, 3.0)
-    assert j['source']['direction'] == 'derived_from_primary', j['source']
-    assert j['direction_basis'] == 'score', j
-    # 引擎主推赛果为空 → source 记 derived，basis 仍是 score
+    assert j['direction'] == '平', j
+    assert j['source']['direction'] == 'recognition', j['source']
+    assert j['direction_basis'] == 'recognition', j
     j2 = BUILD_LEGACY(_cm(主推赛果=''), {}, 3.0)
-    assert j2['source']['direction'] == 'derived_from_primary', j2['source']
-    assert j2['direction_basis'] == 'score', j2
-    # 引擎主推赛果与比分方向不同 → source 记 derived；**这正是修前让三元式走错的形状**
-    j3 = BUILD_LEGACY(_cm(主推赛果='胜'), {}, 3.0)
-    assert j3['source']['direction'] == 'derived_from_primary', j3['source']
-    assert j3['direction_basis'] == 'score', j3
-    # 没有首选比分 → basis 是 lock（这一格根本没有方向可推）
-    j4 = BUILD_LEGACY(_cm(首选波胆='', 次选波胆=''), {}, 3.0)
+    assert j2['direction'] == '', j2
+    assert j2['source']['direction'] == '', j2['source']
+    assert j2['direction_basis'] == 'missing', j2
+    j3 = BUILD_LEGACY(_cm(主推赛果='胜', 首选波胆='0-0'), {}, 3.0)
+    assert j3['direction'] == '胜', j3
+    assert j3['source']['direction'] == 'recognition', j3['source']
+    assert j3['direction_basis'] == 'recognition', j3
+    j4 = BUILD_LEGACY(_cm(首选波胆='', 次选波胆='', 主推赛果=''), {}, 3.0)
     assert j4['direction'] == '', j4
-    assert j4['direction_basis'] == 'lock', j4
+    assert j4['direction_basis'] == 'missing', j4
 
 
 def test_lock_and_prob_notes_agree_on_which_direction_the_lock_is() -> None:
     """两句说明里提到的锁方向必须一致——修前出现「锁=胜」配「与方向锁的平」。"""
-    j = BUILD_LEGACY(_cm(), {}, 3.0, lock_direction='胜', prob_wdl_pct=PCT_003)
+    j = BUILD_LEGACY(_cm(主推赛果='平'), {}, 3.0, lock_direction='胜', prob_wdl_pct=PCT_003)
+    assert j['direction'] == '平', j
     assert j['lock_note'], j
     assert j['prob_note'], j
     # lock_note 说的是「方向锁为 胜」；prob_note 若提到方向锁，指的必须是同一个「胜」。
@@ -574,7 +556,7 @@ def test_prob_note_falls_back_to_score_wording_when_lock_is_unusable() -> None:
 def test_final_judgement_carries_the_prob_note_as_a_separate_line() -> None:
     """F2-d：【最终判定】走同一条判据，且说明**另起一行**。"""
     pct = {'胜': 49.24, '平': 22.68, '负': 28.08}
-    j = BUILD_LEGACY(_cm(), {}, 3.0, prob_wdl_pct=pct)
+    j = BUILD_LEGACY(_cm(主推赛果='平'), {}, 3.0, prob_wdl_pct=pct)
     assert j['direction'] == '平', j
     assert j['prob_note'], j
     assert '模型概率面最高方向' in j['prob_note'], j['prob_note']
@@ -604,40 +586,39 @@ def _cm(**extra) -> dict:
 
 
 def test_final_judgement_derives_direction_and_ou_from_the_score() -> None:
-    """引擎的主推赛果说「胜」，首选却是 0-0：判定块必须跟比分走（平 / 小）。"""
+    """识别写「胜」、首选是 0-0：方向保持「胜」，大小球不从比分推出。"""
     j = BUILD_LEGACY(_cm(), {}, 3.0, ou_pred='大球')
     assert j['primary_score'] == '0-0', j
-    assert j['direction'] == '平', j
-    assert j['ou'] == '小', j
-    assert j['source']['ou'] == 'score_vs_line', j['source']
+    assert j['direction'] == '胜', j
+    assert j['ou'] == '', j
+    assert j['source']['direction'] == 'recognition', j['source']
+    assert j['source']['ou'] == '', j['source']
+    assert '大小球不由首选比分推出' in '\n'.join(j['lines'])
 
 
 def test_final_judgement_model_note_is_a_separate_line() -> None:
-    """λ 判大球而比分推小球：说明必须**另起一行**，不许挂在结论里。"""
     j = BUILD_LEGACY(_cm(), {}, 3.0, ou_pred='大球', expected_goals=3.2)
     ou_row = next(ln for ln in j['lines'] if '大小球' in ln)
-    assert ou_row.rstrip().endswith('）'), ou_row       # 该行只有「小（盘口 3.00）」
+    assert '大小球不由首选比分推出' in ou_row, ou_row
     assert '模型概率面' not in ou_row, ou_row
-    note_rows = [ln for ln in j['lines'] if '模型概率面' in ln]
-    assert len(note_rows) == 1, j['lines']
-    assert '以比分预判为准' in note_rows[0], note_rows
-    assert '3.2' in note_rows[0], note_rows
+    assert j['model_note'] == ''
+    assert '以比分预判为准' not in '\n'.join(j['lines'])
 
 
 def test_final_judgement_lock_note_is_a_separate_line() -> None:
-    j = BUILD_LEGACY(_cm(), {}, 3.0, lock_direction='负')
+    j = BUILD_LEGACY(_cm(主推赛果='平'), {}, 3.0, lock_direction='负')
     assert j['direction'] == '平', j
     lock_rows = [ln for ln in j['lines'] if '方向锁' in ln]
     assert len(lock_rows) == 1, j['lines']
-    assert '以比分预判为准' in lock_rows[0], lock_rows
+    assert '仅作参考' in lock_rows[0], lock_rows
+    assert '以比分预判为准' not in lock_rows[0], lock_rows
 
 
 def test_final_judgement_consistent_case_has_no_note_rows() -> None:
-    """自洽时（引擎方向与比分一致、λ 也一致）两行参考都不出现。"""
     j = BUILD_LEGACY(_cm(首选波胆='2-0', 次选波胆='1-0', 主推赛果='胜'), {}, 1.5,
               ou_pred='大球', lock_direction='胜')
     assert j['direction'] == '胜', j
-    assert j['ou'] == '大', j
+    assert j['ou'] == '', j
     assert j['model_note'] == '', j
     assert j['lock_note'] == '', j
     assert not any('模型概率面' in ln or '方向锁' in ln for ln in j['lines']), j['lines']

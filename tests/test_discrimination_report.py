@@ -1248,7 +1248,7 @@ def test_split_conclusion_reads_v3_verdict_not_a_local_threshold(v3_real: Any) -
 
 
 def test_probability_and_module_pool_disagreement_is_disclosed(v3_real: Any) -> None:
-    """v3 的分流判定与模块 `draw_sub_pool` 冲突时，按判定出结论并**点名冲突**。"""
+    """反推矩阵的 `draw_sub_pool` 不进入分流结论。"""
     import copy
 
     res = _real_res(v3_real)
@@ -1259,7 +1259,8 @@ def test_probability_and_module_pool_disagreement_is_disclosed(v3_real: Any) -> 
     clone.draw_sub_pool = conflicting
     protection = SDR._draw_protection(clone)
     assert protection['split']['label'] == ('市热高平' if high else '市短低平')
-    assert '不一致' in protection['split_basis']
+    assert '模块比分池' not in protection['split_basis']
+    assert str(conflicting) not in protection['split_basis']
 
 
 def test_params_are_echoed_from_the_module_never_defined_here(v3_real: Any) -> None:

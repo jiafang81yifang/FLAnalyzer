@@ -474,10 +474,13 @@ def test_ready_true_still_yields_the_full_judgement() -> None:
     """反证：`data_ready=True` 时四项照常齐备——修的不是「什么都不给结论」。"""
     fj = app.build_final_judgement(_arb_with_scores(), 2.5, data_ready=True)
     assert fj['not_ready'] is False
-    assert fj['available'] is True
+    assert fj['direction'] == '胜'
+    assert fj['ou'] == ''
     text = '\n'.join(app.format_final_judgement_section(fj))
     assert '首选比分: 2-1' in text
-    assert '主推方向: 胜（由首选比分反推）' in text
+    assert '主推方向: 胜' in text
+    assert '由首选比分反推' not in text
+    assert '大小球不由首选比分推出' in text
 
 
 # --------------------------------------------------------------------------- #
