@@ -1178,14 +1178,10 @@ def identify_direction_and_matrix(
             calibration=calib,
         )
 
-    # 侧别标不出才降级。受保护得分缺不缺，不再拿来改方向或标降级。
-    side_undecided = likely_matrix == "未定" and chosen_dir != "平"
-    degraded = side_undecided
-    missing_out: list[str] = []
-    if side_undecided:
-        detail = '、'.join(str(x) for x in (side_thresholds.get('missing') or []))
-        missing_out.append(f"{chosen_dir}向侧别不可判（{detail or '两轴门槛均标不出'}）")
-
+    # 反推矩阵留在 likely_matrix / draw_sub_pool 里供对照。
+    # 不据此标 degraded，不据此改方向，也不据此写首选或逐场拆解结论。
+    # 平局分流缺项已在上面单独返回；侧别标不出不再把整场降级。
+    # 受保护得分缺不缺，也不再拿来改方向或标降级。
     return IdentificationResult(
         predicted_direction=chosen_dir,
         direction_reason=dir_reason,
@@ -1194,8 +1190,8 @@ def identify_direction_and_matrix(
         draw_sub_pool=draw_pool,
         direction_assessments={k: asdict(v) for k, v in assessments.items()},
         matrix_comparison=comparison,
-        degraded=degraded,
-        missing=missing_out,
+        degraded=False,
+        missing=[],
         hints={"draw_protection": draw_calc},
         calibration=calib,
     )
@@ -1650,9 +1646,10 @@ def to_attribution_contract(result: IdentificationResult) -> dict[str, Any]:
     1. `平` 且平局分流不可用（`G_attack` 缺）—— `_judge_matrix_from_direction`
        返回「未定」。此时 `direction='平'`、`from_counts=True`、`side=''`、
        `counts` 三键全 0。
-    2. 胜/负，但该方向上**市短与市热两组都 0 项** —— 侧别反推不出，同样
-       `side=''`、`counts` 三键全 0，且 `IdentificationResult.degraded=True`
-       并在 `missing` 里点名「{方向}向侧别不可判」。
+    2. 胜/负，但该方向上**市短与市热两组都 0 项** —— 侧别留在
+       `likely_matrix='未定'`，契约里同样 `side=''`、`counts` 三键全 0。
+       反推矩阵不参与判别：这种情况**不再**把 `degraded` 标成 True，
+       也不往 `missing` 里写「侧别不可判」。
 
     两种都不把 `combined_sum` 顶上来：那会凭空造出一个侧别。
 

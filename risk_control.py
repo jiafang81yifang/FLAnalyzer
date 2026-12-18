@@ -225,10 +225,11 @@ class SixMatchAuditUpgrader:
             it for it in cleaned
             if it.side == direction and it.jc_odds is not None
         ]
+        # 同差时按比分名。竞彩隐含概率更高（赔率更低）不得锁定首选。
         side_scores.sort(
             key=lambda it: (
                 -(it.diff if it.diff is not None else 0.0),
-                it.jc_odds if it.jc_odds is not None else 999.0,
+                it.score,
             )
         )
 

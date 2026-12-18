@@ -24,7 +24,7 @@
 - 空组不当选：判据倾向空侧时回落到另一侧
 - 两侧都空 → 未定
 - 门槛不可标定 → 未定，且点名缺什么
-- 端到端：侧别不可判时 `degraded=True` 且 `missing` 点名
+- 端到端：方向判得出时侧别也判得出；侧别为空不再把胜负方向标成 degraded
 """
 from __future__ import annotations
 

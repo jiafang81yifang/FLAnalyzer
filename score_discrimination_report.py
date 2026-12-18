@@ -19,9 +19,9 @@
 3. 规则一：每方向「市短项数 + 市热项数 = 同向数量和」+ 均差 + 偏离度/abs_diff，
    判定该方向是「偏离小、结构稳」还是「折让/偏离大、结构分化」；
 4. 规则二：三方向同向之和比对，联合规则一之后判成哪个方向；
-5. 由已定方向反推偏市热还是偏市短；
-6. 最终归属：一个比分一个本场归属，静态类型标层名（市短/市热），并单列
-   方向判定 / 矩阵覆盖率 / 全列命中率 / 比分精确命中率四项。
+5. 反推矩阵不参与本段：不印侧别结论，也不按它落比分；
+6. 最终归属：已定方向内按未舍入去水概率差取一个比分（平局整组并列），
+   静态目录层名与本场归属分列。不按竞彩隐含概率最高。
 
 ## 口径（两把尺子分名，不许互相顶替）
 
@@ -831,12 +831,34 @@ def _rule_two_lines(comparison: dict[str, Any], res: Any) -> list[str]:
 
 
 # --------------------------------------------------------------------------- #
-# 第 5 件：反推市热 / 市短
+# 第 5 件：反推矩阵不参与本段（不印侧别结论）
 # --------------------------------------------------------------------------- #
-def _reverse_lines(res: Any) -> list[str]:
-    matrix = str(getattr(res, 'likely_matrix', '') or '未定')
-    reason = str(getattr(res, 'matrix_reason', '') or '')
-    return [f' 反推矩阵：倾向 {matrix} 比分｜{reason or "判别模块未给出理由"}']
+
+
+def _static_directory_layers(scores: list[str]) -> str:
+    """落地比分在 31 项目录里的层名。这是静态目录，不是反推矩阵的侧别。"""
+    if not scores:
+        return '未定'
+    module = _maybe_v3()
+    if module is None:
+        return '未定'
+    short: set[str] = set()
+    hot: set[str] = set()
+    for bucket in (getattr(module, 'SHORT_SCORES', {}) or {}).values():
+        short.update(str(item) for item in (bucket or []))
+    for bucket in (getattr(module, 'HOT_SCORES', {}) or {}).values():
+        hot.update(str(item) for item in (bucket or []))
+    labels: list[str] = []
+    for score in scores:
+        if score in short and score not in hot:
+            label = '市短'
+        elif score in hot and score not in short:
+            label = '市热'
+        else:
+            label = '未定'
+        if label not in labels:
+            labels.append(label)
+    return '、'.join(labels) + '（静态目录层名）'
 
 
 # --------------------------------------------------------------------------- #
@@ -844,52 +866,40 @@ def _reverse_lines(res: Any) -> list[str]:
 # --------------------------------------------------------------------------- #
 def _land_score(direction: str, matrix: str, facts: dict[str, Any],
                 pool: list[str]) -> dict[str, Any]:
-    """方向与矩阵已定之后，在该组内落本场归属比分。
+    """已定方向之内落本场归属比分。`matrix` 不读。
 
-    定序是**多键**的（禁止只用「市均赔率最低」一个键），三个键依次是：
-
-    1. 组内**市均占比降序** —— 本场市场给这个比分的概率权重；
-    2. 组内 **Δ 与本矩阵方向的一致性降序** —— 市短取 Δ 最负（折让最深）、
-       市热取 Δ 最正（超理论最多），作为同占比档位的先后；
-    3. 展示序（总进球升序 → 净胜球升序 → 其它末位）。
-
-    第 2 键**不能**当第 1 键：市热组里 Δ 最正的常年是 5-0/5-1 这类长尾格，
-    让它当首位等于用「超理论最多」把归属锁死在冷门上。方向本身由规则一 +
-    规则二给出，不读这里的任何赔率键。
+    胜/负按未舍入去水概率差（ΔP）降序，缺 ΔP 的排在最后，同分按展示序。
+    不按竞彩隐含概率，也不按市均占比最高，也不按反推矩阵挑市热或市短那一组。
     平局不缩点：整组并列给出。
     """
+    del matrix
     if direction == '平':
         scores = [s for s in pool if s]
         if not scores:
             return {'scores': [], 'basis': '平局分组为空（判别模块未给出平局比分池）'}
         return {'scores': scores, 'basis': '平局按整组并列给出，不缩成单点'}
 
-    groups = facts['short_by_dir'] if matrix == '市短' else facts['hot_by_dir']
-    pool_set = {str(s) for s in groups.get(direction, [])}
+    short_set = {str(s) for s in (facts.get('short_by_dir') or {}).get(direction, [])}
+    hot_set = {str(s) for s in (facts.get('hot_by_dir') or {}).get(direction, [])}
+    pool_set = short_set | hot_set
     in_group = [
         row for row in facts['rows']
         if str(row.get('wdl') or '') == direction and str(row.get('score') or '') in pool_set
     ]
     if not in_group:
-        return {
-            'scores': [],
-            'basis': f'{matrix}·{direction} 组内无本场项（不改用另一矩阵的比分）',
-        }
+        return {'scores': [], 'basis': f'{direction}向无本场项'}
 
     import blade_deepseek_pipeline as pipe
 
-    sign = -1.0 if matrix == '市短' else 1.0
-
-    def _key(row: dict[str, Any]) -> tuple[float, float, tuple[int, int, int]]:
-        share = _finite(row.get('market_pct'))
-        delta = _finite(row.get('diff_exact'))
-        aligned = sign * delta if delta is not None else 0.0
-        return (-(share if share is not None else 0.0), -aligned, pipe.score_sort_key(row['score']))
+    def _key(row: dict[str, Any]) -> tuple[float, tuple[int, int, int]]:
+        delta = pipe.DeepSeekAnalyzer._row_prob_diff(row)
+        head = float('inf') if delta is None else -float(delta)
+        return (head, pipe.score_sort_key(row['score']))
 
     ordered = sorted(in_group, key=_key)
     return {
         'scores': [str(ordered[0].get('score') or '')],
-        'basis': f'{matrix}·{direction} 组内按市均占比→Δ 方向一致度→展示序取首位',
+        'basis': f'{direction}向按未舍入去水概率差降序，同分按展示序',
     }
 
 
@@ -897,8 +907,7 @@ def _final_lines(res: Any, facts: dict[str, Any], landed: dict[str, Any],
                  actual: str) -> list[str]:
     """最终归属 + 方向判定 / 矩阵覆盖率 / 全列命中率 / 比分精确命中率（四项并列）。"""
     direction = str(getattr(res, 'predicted_direction', '') or '未定')
-    matrix = str(getattr(res, 'likely_matrix', '') or '未定')
-    scores = landed.get('scores') or []
+    scores = [str(item) for item in (landed.get('scores') or []) if str(item or '')]
 
     covered = (
         len(facts['parts']['short']) + len(facts['parts']['hot'])
@@ -923,8 +932,7 @@ def _final_lines(res: Any, facts: dict[str, Any], landed: dict[str, Any],
 
     rows = [
         ['最终归属比分', _score_list(scores), landed.get('basis', '')],
-        ['静态基线层名',
-         f'{matrix}（本场归属矩阵）' if matrix in ('市短', '市热') else '未定',
+        ['静态基线层名', _static_directory_layers(scores),
          '静态目录归属，与本场归属分列'],
         # 方向理由已经在「联合规则一后定方向」那一行给过全文（同一信息只出现一次），
         # 这里只留结论本身——长句塞进表格会把整张表撑宽。
@@ -965,7 +973,6 @@ def _undetermined_lines(facts: dict[str, Any], actual: str,
     ))
     lines.append(' 规则二：未定（缺本场分组或本场指标，不回落静态计数）')
     lines.append(' 同向之和：未定、未定、未定')
-    lines.append(' 反推矩阵：未定（方向未定，反推不启动）')
     lines.extend(_final_lines(empty, facts, {'scores': [], 'basis': '未定'}, actual))
     return lines
 
@@ -1047,7 +1054,6 @@ def build_match_discrimination_block(
             dict(getattr(res, 'direction_assessments', None) or {}),
         ))
         body.extend(_rule_two_lines(comparison, res))
-        body.extend(_reverse_lines(res))
         if chosen == '平' and protection.get('split_available') is False and not landed['scores']:
             # v3 `120c85a` 的语义：方向=平成立，但分流项缺 → 比分池给不出。
             # 这不是「最终归属未定」，而是「方向已定、比分池缺分流项」。

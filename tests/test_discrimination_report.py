@@ -3,18 +3,18 @@
 本文件钉十件事，全部驱动**真实渲染入口**（`format_match_discrimination_tg_lines`
 与三处报告面的装配函数），判别用的是**真 `score_direction_v3`**（无替身）：
 
-  1. 六件事齐全（数量与层级、平局分流、规则一、规则二、反推、最终归属）；
+  1. 五段齐全（数量与层级、平局分流、规则一、规则二、最终归属），反推矩阵不进结论；
   2. 用户点名的市短 12 项 / 市热 10 项 清单逐字一致（写死比对）；
   3. 三方向同向之和来自本场矩阵，**不是恒定三元组**（≥200 场 sweep + 分布）；
   4. 等宽对齐（每行显示宽度相等且 `|` 逐行同列）；
   5. 缺赔 / 零有价场次输出「未定」+ `degraded` + `missing`，且报告不崩；
   6. 缺 `score_direction_v3` 时抛明确错误、**不静默降级**（生产路径）；
-  7. 禁止「先定方向再倒推比分」：落比分只在本场已判矩阵的组内取；
+  7. 反推矩阵不参与落比分：已定方向内按未舍入去水概率差取，传哪一侧都不改结果；
   8. 平局不缩点（`draw_sub_pool` 整组并列）；
   9. 三处报告面都真的接进了这一段；
  10. 一个比分只有一个本场归属，静态层名必须标出来。
 
-本文件证明的是**「接线 + 渲染」**：真模块算出的六段数字真的进了报告，缺项不静默、
+本文件证明的是**「接线 + 渲染」**：真模块算出的分段数字真的进了报告，缺项不静默、
 对齐不塌、单文件版也能跑出真数字。它**不证明「v3 判得对」**——那属于 #137 自己的
 等价性测试（`tests/test_direction_v3_equivalence.py` 等）与后续实盘对照。
 
@@ -213,7 +213,7 @@ def test_all_six_parts_present_in_one_match_block(v3_real: Any) -> None:
                      and '分流结论' in text and '平其它' in text),
         '规则一': '同向数量和' in text and '结构判定' in text,
         '规则二': '规则二：' in text and '同向之和：' in text,
-        '反推市热/市短': '反推矩阵：' in text,
+        '反推矩阵不进结论': '反推矩阵：' not in text,
         '最终归属': '最终归属比分' in text and '静态基线层名' in text,
     }
     missing = [name for name, ok in checks.items() if not ok]
@@ -226,15 +226,21 @@ def test_five_facts_are_asserted_per_match_not_globally() -> None:
     def audit(text: str) -> list[str]:
         required = (
             '市短（共 12 项）', '本场命中项', '平局项数', '平其它',
-            '同向数量和', '规则二：', '反推矩阵：', '最终归属比分',
+            '同向数量和', '规则二：', '最终归属比分',
         )
-        return [token for token in required if token not in text]
+        missing = [token for token in required if token not in text]
+        if '反推矩阵：' in text:
+            missing.append('出现了反推矩阵结论')
+        return missing
 
-    assert audit('市短（共 12 项） 本场命中项 平局项数 平其它 同向数量和 规则二： 反推矩阵： 最终归属比分') == []
+    assert audit(
+        '市短（共 12 项） 本场命中项 平局项数 平其它 同向数量和 规则二： 最终归属比分'
+    ) == []
     assert audit('市短（共 12 项）') == [
         '本场命中项', '平局项数', '平其它', '同向数量和', '规则二：',
-        '反推矩阵：', '最终归属比分',
+        '最终归属比分',
     ]
+    assert '出现了反推矩阵结论' in audit('规则二： 反推矩阵：倾向 市热 最终归属比分')
 
 
 # --------------------------------------------------------------------------- #
@@ -385,7 +391,7 @@ def test_zero_information_matches_are_the_all_edge_ones(v3_real: Any) -> None:
     text = _text(_lines(_pack('mixed', all_equal=True)))
     assert ' 未定：' in text
     assert '同向之和：未定' in text
-    assert '反推矩阵：未定' in text
+    assert '反推矩阵：' not in text
 
 
 def test_static_constant_sum_is_an_inference_not_an_observation() -> None:
@@ -533,7 +539,7 @@ def test_all_equal_table_renders_undetermined(v3_real: Any) -> None:
     text = _text(_lines(_pack('mixed', all_equal=True)))
     assert ' 未定：' in text
     assert '同向之和：未定' in text
-    assert '反推矩阵：未定' in text
+    assert '反推矩阵：' not in text
 
 
 def test_structure_label_reads_v3_profile_and_computes_nothing(v3_real: Any) -> None:
@@ -822,7 +828,7 @@ def test_missing_v3_turns_section_into_named_undetermined(v3_absent: None) -> No
     # 六件事的骨架仍在（缺的是数值，不是整段）
     assert '同向数量和' in text
     assert '规则二：未定' in text
-    assert '反推矩阵：未定' in text
+    assert '反推矩阵：' not in text
 
 
 def test_v3_failure_does_not_break_the_tg_assembly(v3_absent: None) -> None:
@@ -842,26 +848,28 @@ def test_v3_failure_does_not_break_the_tg_assembly(v3_absent: None) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 7. 禁止先定方向再倒推比分
+# 7. 反推矩阵不参与落比分
 # --------------------------------------------------------------------------- #
-def test_landed_score_belongs_to_the_judged_matrix_group(v3_real: Any) -> None:
-    """落比分只能在已判矩阵的**同方向**组内取，不许跨矩阵/跨方向。"""
+def test_landed_score_ignores_the_reverse_matrix(v3_real: Any) -> None:
+    """落比分只在已定方向内取。反推矩阵传市热、市短或未定，结果相同。"""
     pack = _pack('short_many')
     facts = SDR.match_facts(pack, lam_home=1.4, lam_away=1.1)
     empty: list[str] = []
-    for matrix, groups in (('市短', facts['short_by_dir']), ('市热', facts['hot_by_dir'])):
-        for direction in ('胜', '平', '负'):
-            landed = SDR._land_score(direction, matrix, facts, empty)
-            for score in landed['scores']:
-                if direction == '平':
-                    continue
-                assert score in set(groups[direction]), (
-                    f'{matrix}·{direction} 落了组外比分 {score}'
-                )
+    for direction in ('胜', '负'):
+        landed = [
+            SDR._land_score(direction, matrix, facts, empty)
+            for matrix in ('市短', '市热', '未定')
+        ]
+        assert landed[0] == landed[1] == landed[2]
+        allowed = set(facts['short_by_dir'][direction]) | set(facts['hot_by_dir'][direction])
+        for score in landed[0]['scores']:
+            assert score in allowed, f'{direction} 落了方向外比分 {score}'
+        assert '未舍入去水概率差' in landed[0]['basis']
+        assert '反推矩阵：' not in landed[0]['basis']
 
 
-def test_landed_score_never_comes_from_the_other_matrix(v3_real: Any) -> None:
-    """市短组为空时不许改用市热组补齐——那会给出第二个「本场归属」。"""
+def test_landed_score_stays_empty_when_the_direction_has_no_rows(v3_real: Any) -> None:
+    """该方向市热市短都没有本场项时不补另一个方向的比分。"""
     facts = {
         'rows': [], 'parts': {'short': [], 'hot': [], 'edge': [], 'missing': []},
         'short_by_dir': {'胜': [], '平': [], '负': []},
@@ -872,12 +880,13 @@ def test_landed_score_never_comes_from_the_other_matrix(v3_real: Any) -> None:
     assert '无本场项' in landed['basis']
 
 
-def test_landed_score_uses_multiple_keys_not_only_lowest_odds(v3_real: Any) -> None:
-    """定序依据写清是多键（Δ 一致度 → 市均占比 → 展示序），不是单一赔率键。"""
+def test_landed_score_sorts_by_unrounded_delta_p(v3_real: Any) -> None:
+    """定序依据是未舍入去水概率差，不是反推矩阵，也不是竞彩隐含概率。"""
     pack = _pack('short_many')
     facts = SDR.match_facts(pack, lam_home=1.4, lam_away=1.1)
     landed = SDR._land_score('负', '市短', facts, [])
-    assert 'Δ 方向一致度' in landed['basis']
+    assert '未舍入去水概率差' in landed['basis']
+    assert 'Δ 方向一致度' not in landed['basis']
 
 
 # --------------------------------------------------------------------------- #
