@@ -128,24 +128,26 @@ def test_source_defaults_when_the_payload_omits_it() -> None:
 # 3. 判定块：方向由首选比分推出，锁只作参考（不得改写结论）
 # --------------------------------------------------------------------------- #
 def test_judgement_direction_follows_the_primary_score_not_the_lock() -> None:
-    """首选 0-0（平）而锁说「负」时，结论仍是「平」。
-
-    这是本次删除后的不变式：三格由同一个比分派生，方向不可能与比分打架。
-    锁只进 `lock_note` 那一行参考说明，**不改 `direction`**。
-    """
+    """识别写「平」、锁说「负」、首选是 0-0：方向仍是「平」，锁只作参考。"""
     judgement = pipe.build_final_judgement(
-        {'final_first_score': '0-0'},
+        {'final_first_score': '0-0', 'final_direction': '平'},
         2.5,
         lock_direction='负',
     )
     assert judgement['direction'] == '平', judgement
-    assert judgement['source']['direction'] == 'derived_from_primary', judgement
-    assert '方向锁' in str(judgement.get('lock_note') or ''), judgement
+    assert judgement['source']['direction'] == 'recognition', judgement
+    note = str(judgement.get('lock_note') or '')
+    assert '方向锁' in note and '仅作参考' in note, judgement
+    assert '以比分预判为准' not in note
+    assert '由首选比分反推' not in '\n'.join(judgement['lines'])
 
 
 def test_judgement_without_a_primary_score_has_no_direction() -> None:
-    """没有首选比分就没有方向可推——不拿锁顶替，也不拿概率面顶替。"""
-    judgement = pipe.build_final_judgement({}, 2.5, lock_direction='负')
+    """没有识别方向时不拿锁顶替，也不从比分读出。"""
+    judgement = pipe.build_final_judgement(
+        {'final_first_score': '0-0'}, 2.5, lock_direction='负',
+    )
     assert judgement['direction'] == '', judgement
-    assert judgement['direction_basis'] == 'lock', judgement
+    assert judgement['direction_basis'] == 'missing', judgement
     assert 'direction' in judgement['missing'], judgement
+    assert '由首选比分反推' not in '\n'.join(judgement['lines'])

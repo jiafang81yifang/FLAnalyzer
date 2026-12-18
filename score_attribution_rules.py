@@ -11,8 +11,8 @@
    分类标签、缺赔标记。它**不定方向、不剔除候选、不参与定序**。
 2. `dynamic_hot_short(score, odds_ctx)` —— #133 的去水隐含概率差。只负责本场
    排序与归因计数，不改 §1 的类型。
-3. 方向判定 —— 有赔率时头向由第 2 层的归因计数得出（用户硬要求）；完全无赔率
-   时降级到第 1 层 + 规则 WL-2（按第一候选的胜平负反推），不搞隐式默认方向。
+3. 方向判定 —— 有赔率时头向由第 2 层的归因计数得出；没有归因头时方向留空，
+   不从候选比分读方向。
 
 ## 静态表为什么既不配定方向、也不配定序
 
@@ -33,7 +33,7 @@
 |---|---|---|
 | W-1 | 归因头为 胜 → 有效方向 胜，候选优先取胜向市热+市短双组 | `_direction_from_head` |
 | L-1 | 归因头为 负 → 有效方向 负，同上 | `_direction_from_head` |
-| WL-2 | 无归因头 → 按第一候选的胜平负反推，不隐式默认 | `_direction_from_first_candidate` |
+| WL-2 | 无归因头 → 方向留空，不从候选比分读方向 | `decide_attribution` |
 | D-1 | 归因头为 平 → 直接定平 | `_direction_from_head` |
 | D-2 | 胜负信号接近 → 平作为**并行方向**（不替换） | `_parallel_draw` |
 | D-3 | 定平后按低进球/对攻分流市短·平与市热·平 | `_draw_candidates` |
@@ -61,7 +61,7 @@ import score_matrix_attribution as _sma
 # ``STATIC_HEAD_DIRECTION = '负'`` 与一个 ``static_only_direction()``——后者把
 # 「静态表只数最多者」当无赔率模式的方向。三样都是「用静态 31 项目录定方向」：
 # 目录形状固定（13/5/13），所以头向每场恒为负。用户 2026-12-11 裁决整段删除；
-# 无赔率模式的唯一出口是 WL-2（按第一候选的胜平负反推）。
+# 无赔率、无归因头时方向留空，不从候选比分读方向。
 #
 # 同一轮裁决还删/改了两个同类的固定刻度：
 #   * ``D2_GAP_MAX = 1``  —— D-2 的「胜/负信号接近」阈值，改为本场三向只数的
@@ -264,40 +264,6 @@ def head_direction_from_attribution(attribution: Any) -> dict[str, Any]:
         'gap_diff': gap_diff,
         'available': True,
         'reason': reason,
-    }
-
-
-def _direction_from_first_candidate(scores: Sequence[Any],
-                                    odds_ctx: Any = None) -> dict[str, Any]:
-    """WL-2：没有归因头时，按**第一候选**的胜平负反推方向。
-
-    「第一候选」= 有赔率上下文时按池内理论概率最高者，没有时按调用方给的顺序
-    首位。刻意**没有**「默认取平」或「默认取胜」这一层：那正是用户点名禁止的
-    隐式默认。**也不再用静态表只数定方向**——静态表形状固定（13/5/13），拿它
-    定方向等于每场恒判同一个方向。
-    """
-    ordered = [str(s) for s in (scores or []) if str(s or '').strip()]
-    if not ordered:
-        return {'direction': '', 'rule': 'WL-2',
-                'reason': '无候选比分可反推方向（WL-2 不猜）', 'from_counts': False}
-    ctx = odds_ctx if isinstance(odds_ctx, dict) else {}
-    probs = ctx.get('probs') if isinstance(ctx.get('probs'), dict) else {}
-    if probs:
-        first = max(ordered, key=lambda s: (float(probs.get(s, 0.0) or 0.0),
-                                           -ordered.index(s)))
-    else:
-        first = ordered[0]
-    direction = static_direction(first)
-    if not direction:
-        return {'direction': '', 'rule': 'WL-2',
-                'reason': f'第一候选 {first} 推不出胜平负（WL-2 不猜）',
-                'from_counts': False, 'first_score': first}
-    return {
-        'direction': direction,
-        'rule': 'WL-2',
-        'reason': f'无归因头向，按第一候选 {first} 的胜平负反推为{direction}（WL-2）',
-        'from_counts': False,
-        'first_score': first,
     }
 
 
@@ -695,7 +661,7 @@ def decide_attribution(
                 'rule': 'ATTR-TIE',
                 'reason': (f'归因头向并列（{"、".join(signals["tied"])}）：'
                            f'{signals.get("reason") or ""}；不按书写次序取第一个，'
-                           '改用 WL-2（无唯一头向时显式降级）'),
+                           '方向留空，不由候选比分反推方向'),
             })
             head = ''
         decided = _direction_from_head(head, signals)
@@ -705,19 +671,13 @@ def decide_attribution(
             direction_rule = decided['rule']
             direction_reason = decided['reason']
         elif not head:
-            inferred = _direction_from_first_candidate(score_list, ctx)
-            rules.append({'rule': 'WL-2', 'reason': inferred['reason']})
-            effective = inferred['direction']
-            direction_rule = 'WL-2'
-            direction_reason = inferred['reason']
+            effective = ''
+            direction_rule = ''
+            direction_reason = '无归因头向，不由候选比分反推方向'
         else:
-            # head 给了但不在 胜/平/负：不猜，退回 WL-2。
-            inferred = _direction_from_first_candidate(score_list, ctx)
-            rules.append({'rule': 'WL-2',
-                          'reason': f'归因头={head} 不在胜平负内；{inferred["reason"]}'})
-            effective = inferred['direction']
-            direction_rule = 'WL-2'
-            direction_reason = inferred['reason']
+            effective = ''
+            direction_rule = ''
+            direction_reason = f'归因头={head} 不在胜平负内，不由候选比分反推方向'
 
     head_used = '' if (isinstance(ctx.get('attribution'), dict)
                        and head_direction_from_attribution(ctx.get('attribution')).get('tied')) \
@@ -1163,7 +1123,7 @@ ARBITRATION_EVIDENCE_RULES: frozenset[str] = frozenset({'O-1', 'W-1', 'L-1', 'D-
 V3_RULE_RELATION: dict[str, dict[str, Any]] = {
     'W-1': {'power': True, 'note': '头向改取 v3 三向得分最高者（C-1「归因侧只数最多」作废）；组序市热在前不变'},
     'L-1': {'power': True, 'note': '头向改取 v3 三向得分最高者（C-1 作废）；组序市短在前不变'},
-    'WL-2': {'power': True, 'note': 'v3 未判出方向且无人工锁时按第一候选反推；仲裁比分不改写'},
+    'WL-2': {'power': False, 'note': '不由候选比分反推方向，也不改写仲裁比分'},
     'D-1': {'power': True, 'note': '平头向只来自 v3：S_draw,prot 超过胜/负两臂'},
     'D-2': {'power': False, 'note': '只数差的本场分位判据在本链上作废，由 v3 的 '
                                    'W_balance=exp(−Δ_wl²/(2τ²)) 进入 S_draw,prot 取代；本链不产生并行平向'},
@@ -1285,7 +1245,7 @@ def arbitration_inputs(raw_score_odds_list: Any, *, lam_home: Any = None,
     本函数不另判方向，只把它的结论译成规则层的两个入参：
 
     * `head_direction`：v3 判出 胜/平/负 时取之；`未定` 或本场没有有价 31 表时为空，
-      规则层随即走 WL-2（不猜）；
+      规则层不从候选比分读方向；
     * `odds_ctx`：`rows`（第 2 层本场归属）、`lam_home/lam_away`、`v3_draw`
       （D-3 只认 v3 的分流）。**不放** `attribution`：那是 C-1 单侧只数的入口，
       放进去会让 `head_direction_from_attribution` 与 D-2 的旧判据重新生效。
@@ -1328,7 +1288,7 @@ def _source_codes() -> dict[str, str]:
 _SOURCE_LABELS: dict[str, str] = {
     'attribution': 'v3 三向得分（同向和 + 均差/偏离度 + 平局保护）',
     'operator': '人工锁（操作员 /方向）',
-    'fallback': '无归因头向，按第一候选反推（WL-2）',
+    'fallback': '无归因头向，方向留空',
     'unformed': '未形成（v3 未判出方向、无人工锁、无可反推的候选）',
 }
 
@@ -1364,8 +1324,7 @@ def settle_arbitration(ordered: dict[str, Any], inputs: dict[str, Any], *,
     evidence = rule in ARBITRATION_EVIDENCE_RULES
     applied = bool(evidence and primary)
     if not evidence:
-        reason = ('WL-2：v3 未判出方向且无人工锁，按第一候选反推即仲裁原首选；'
-                  '规则层不改写仲裁比分')
+        reason = '无方向证据，不由候选比分反推方向；规则层不改写仲裁比分'
     elif not primary:
         reason = (f'方向={effective}（{rule}），但仲裁候选 {len(ranked)} 项均在方向外；'
                   '规则层不改写仲裁比分，不拿方向外的项冒充方向内结论')
@@ -1399,7 +1358,7 @@ def settle_arbitration(ordered: dict[str, Any], inputs: dict[str, Any], *,
         downgraded = f'{lock_dir}→{effective}'
 
     v3_fields = {k: snapshot.get(k) for k in (
-        'scores', 'combined_sum', 'signed_diff', 'deviation', 'likely_matrix')}
+        'scores', 'combined_sum', 'signed_diff', 'deviation')}
     trace = [dict(entry) for entry in (ordered.get('decide_trace') or [])]
     for entry in trace:
         if entry.get('rule') == rule and rule in ('W-1', 'L-1', 'D-1'):

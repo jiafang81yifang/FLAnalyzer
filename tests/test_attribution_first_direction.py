@@ -455,14 +455,16 @@ def test_missing_source_does_not_guess_a_direction() -> None:
     rules = _rules(arb)
     assert rules['v3']['available'] is False, rules['v3']
     assert rules['v3']['predicted_direction'] == v3.DIRECTION_UNDECIDED, rules['v3']
-    assert rules['direction_rule'] == 'WL-2', rules
-    assert rules['source'] == DSA.DIRECTION_SOURCE_FALLBACK, rules
+    assert rules['direction_rule'] == '', rules
+    assert rules['effective_direction'] == '', rules
+    assert rules['source'] == DSA.DIRECTION_SOURCE_UNFORMED, rules
     assert rules['applied'] is False, rules
     assert arb['recognition']['primary_score'] is None
     assert (arb['final_first_score'], arb['final_second_score']) == ('', '')
     text = _report(arb)
     assert '缺源' in text and '不猜方向' in text, text
-    assert '未改写：WL-2' in text, text
+    assert '不由候选比分反推方向' in text, text
+    assert '未改写：WL-2' not in text, text
 
 
 # --------------------------------------------------------------------------- #
@@ -626,7 +628,8 @@ def test_decide_trace_carries_the_v3_snapshot() -> None:
     trace = rules['decide_trace']
     assert {t['rule'] for t in trace} <= sar.TRACE_RULE_IDS, trace
     head = next(t for t in trace if t['rule'] == 'L-1')
-    assert set(head['v3']) == {'scores', 'combined_sum', 'signed_diff', 'deviation', 'likely_matrix'}, head
+    assert set(head['v3']) == {'scores', 'combined_sum', 'signed_diff', 'deviation'}, head
+    assert 'likely_matrix' not in head['v3']
     assert head['v3']['scores'] == _rules(_arbitrate(_pack(HOT_A, SHORT_A)))['v3']['scores'], head
     assert head['v3']['combined_sum'] == {'胜': 4, '平': 1, '负': 5}, head
 

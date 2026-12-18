@@ -223,16 +223,18 @@ def test_wl2_infers_direction_from_the_first_candidate() -> None:
     out = R.decide_attribution(
         ['0-2', '1-0'], odds_ctx={'probs': {'0-2': 0.30, '1-0': 0.10}},
     )
-    assert out['direction_rule'] == 'WL-2'
-    assert out['effective_direction'] == '负', out['direction_reason']
+    assert out['direction_rule'] == ''
+    assert out['effective_direction'] == '', out
+    assert '不由候选比分反推方向' in out['direction_reason']
+    assert all(r.get('rule') != 'WL-2' for r in out['rules'])
 
 
 def test_wl2_never_defaults_when_there_is_nothing_to_infer_from() -> None:
     """没有候选可比分时不猜方向——空串，不是默认平、也不是默认胜。"""
     out = R.decide_attribution([])
     assert out['effective_direction'] == ''
-    assert out['direction_rule'] == 'WL-2'
-    assert '不猜' in out['direction_reason']
+    assert out['direction_rule'] == ''
+    assert '不由候选比分反推方向' in out['direction_reason']
 
 
 # --------------------------------------------------------------------------- #
@@ -639,7 +641,9 @@ def test_decide_attribution_degrades_explicitly_on_a_tied_head() -> None:
     out = R.decide_attribution(
         ['1-0', '0-1'], odds_ctx={'attribution': _attr_with_counts(5, 3, 5)},
     )
-    assert out['direction_rule'] == 'WL-2', out
+    assert out['direction_rule'] == '', out
+    assert out['effective_direction'] == '', out
+    assert '不由候选比分反推方向' in out['direction_reason']
     assert out['head_direction'] == '', out
     tie_rules = [r for r in out['rules'] if r['rule'] == 'ATTR-TIE']
     assert len(tie_rules) == 1, out['rules']
