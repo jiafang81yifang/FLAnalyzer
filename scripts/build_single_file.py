@@ -29,6 +29,8 @@ MODULES = [
     # 市热/市短唯一分类器。管道在函数里导入它，必须先于管道注册。
     'hot_short_dejuice',
     'daily_dejuice_review',
+    # 大小球张力：先去水再比同线水差。管道与风控都惰性导入它。
+    'ou_tension',
     'blade_deepseek_pipeline',
     'okooo_mobile_cs',
     'odds_index_math',

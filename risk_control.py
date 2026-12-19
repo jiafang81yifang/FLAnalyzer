@@ -504,6 +504,7 @@ def judge_rows(
     ah_line: Any = None,
     required_fields_present: bool = True,
     missing_fields: Any = None,
+    ou_inputs: Any = None,
 ) -> Dict[str, Any]:
     """仲裁每场都调用这里，这里每场都调用 `recognize()`。
 
@@ -548,6 +549,40 @@ def judge_rows(
     direction_cn = SIDE_TO_CN.get(str(direction or ""), "")
     primary = recognized.get("primary_score") or ""
     secondary = recognized.get("secondary_score") or ""
+    ou_tension_pack: Dict[str, Any] = {}
+    if isinstance(ou_inputs, dict) and ou_inputs:
+        from ou_tension import apply_score_pool_gate, judge_ou_tension
+        merged = dict(ou_inputs)
+        if merged.get("ah_line") is None and ah_line is not None:
+            merged["ah_line"] = ah_line
+        if not merged.get("model_probs"):
+            merged["model_probs"] = model_probs
+        ou_tension_pack = judge_ou_tension(
+            line=merged.get("line"),
+            over=merged.get("over"),
+            under=merged.get("under"),
+            open_line=merged.get("open_line"),
+            open_over=merged.get("open_over"),
+            open_under=merged.get("open_under"),
+            ah_line=merged.get("ah_line"),
+            odds_1x2=merged.get("odds_1x2"),
+            model_probs=merged.get("model_probs"),
+        )
+        gated = apply_score_pool_gate(
+            primary,
+            secondary,
+            recognized.get("candidate_scores") or [],
+            ou_tension_pack,
+        )
+        if gated.get("changed"):
+            primary = gated.get("primary_score") or ""
+            secondary = gated.get("secondary_score") or ""
+            recognized["primary_score"] = primary or None
+            recognized["secondary_score"] = secondary or None
+            rules = [str(item) for item in (recognized.get("applied_rules") or [])]
+            rules.append("ou_tension_score_pool")
+            recognized["applied_rules"] = rules
+        recognized["ou_tension"] = ou_tension_pack
     rules = [str(item) for item in (recognized.get("applied_rules") or [])]
     conflicts = [str(item) for item in (recognized.get("conflicts") or [])]
     notes = _chinese_rule_notes(rules, conflicts, recognized.get("direction_checks"))
@@ -587,6 +622,7 @@ def judge_rows(
         "applied_rules": rules,
         "conflicts": conflicts,
         "recognition": recognized,
+        "ou_tension": ou_tension_pack,
         "research": {},
     }
 
@@ -622,6 +658,8 @@ def _chinese_rule_notes(rules: List[str], conflicts: List[str], checks: Any = No
             notes.append("主胜防冷：次选拆出平局位")
         elif rule == "upset_risk_split":
             notes.append("方向有冷门风险，次选不与首选同押该极端方向")
+        elif rule == "ou_tension_score_pool":
+            notes.append("大小球张力改写了比分池，首选和次选按总量与冲突闸门重取")
     if isinstance(checks, dict):
         notes.append(
             "选比分前核对："

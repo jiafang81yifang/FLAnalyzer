@@ -102,26 +102,26 @@ def _assert_no_empty_render(lines: list[str]) -> None:
 # --------------------------------------------------------------------------- #
 def test_all_four_fields_form_a_complete_judgement() -> None:
     j = BUILD_LEGACY(_cm(), _arb(), 3.5, ou_pred='小球', match_name='甲 vs 乙', match_id='1347776')
-    assert j['available'] is False
-    assert j['missing'] == ['ou']
+    assert j['available'] is True
+    assert j['missing'] == []
     assert j['primary_score'] == '0-0'
     assert j['secondary_score'] == '1-0'
     assert j['direction'] == '平'
-    assert j['ou'] == ''
+    assert j['ou'] == '盘口 3.50'
     assert j['source'] == {
         'primary_score': 'arbitration',
         'secondary_score': 'arbitration',
         'direction': 'recognition',
-        'ou': '',
+        'ou': 'market',
     }
     lines = j['lines']
-    assert len(lines) == 6, lines
+    assert len(lines) == 5, lines
     _assert_no_empty_render(lines)
     assert lines[0] == ' 首选比分: 0-0'
     assert lines[1] == ' 次选比分: 1-0'
     assert lines[2] == ' 主推方向: 平'
-    assert '大小球不由首选比分推出' in lines[3]
-    assert lines[4] == ' 来源: 比分=仲裁 / 方向=识别 / 大小球=未取到'
+    assert lines[3] == ' 大小球\u3000: 盘口 3.50'
+    assert lines[4] == ' 来源: 比分=仲裁 / 方向=识别 / 大小球=盘口'
     assert '由首选比分反推' not in '\n'.join(lines)
 
 
@@ -129,7 +129,7 @@ def test_full_section_has_the_head_line_and_five_rows() -> None:
     j = BUILD_LEGACY(_cm(), _arb(), 3.5, ou_pred='小球')
     sec = SECTION(j)
     assert sec[0] == '🎯【最终判定】'
-    assert len(sec) == 7
+    assert len(sec) == 6
     _assert_no_empty_render(sec)
 
 
@@ -142,7 +142,7 @@ def test_rows_are_aligned_by_display_width_not_by_len() -> None:
     label_rows = j['lines'][:4]
     colons = [ln.index(':') for ln in label_rows]
     assert len({_w(ln[:i]) for ln, i in zip(label_rows, colons)}) == 1, label_rows
-    assert j['lines'][3].startswith(' 大小球\u3000: 未形成')
+    assert j['lines'][3].startswith(' 大小球\u3000: 盘口 3.50')
 
 
 # --------------------------------------------------------------------------- #
@@ -219,9 +219,9 @@ def test_missing_ou_line_is_named_and_never_replaced_by_2_5() -> None:
     # 缺项点名用**报告面中文名**（`ou_line` 是字段名，TG 报告面禁英文，
     # 用户 2026-12-11；渲染侧已改成「盘口线」）。两条硬约束不变：
     # 既要说清「未形成」，也要点名缺的是哪一项。
-    assert '未形成' in row and '大小球不由首选比分推出' in row, row
+    assert '未形成' in row and '盘口线未取到' in row, row
     assert '缺 大小球' in row, row
-    assert j['missing_detail']['ou'] == '大小球不由首选比分推出'
+    assert j['missing_detail']['ou'] == '盘口线未取到'
     _assert_no_empty_render(j['lines'])
 
 
@@ -375,7 +375,7 @@ def test_report_section_names_what_is_missing() -> None:
     text = '\n\n'.join(sections)
     assert '🎯【最终判定】' in text
     assert '识别未给出主推方向' in text
-    assert '大小球不由首选比分推出' in text
+    assert '盘口线未取到' in text
     assert '由首选比分反推' not in text
     assert '⚠️ 本场判定不完整' in text
     assert '2.5' not in text

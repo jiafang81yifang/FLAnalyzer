@@ -183,7 +183,9 @@ def _assert_three_way_consistent(card: dict) -> None:
     assert '以比分预判为准' not in blob
     assert card['derived'].get('wdl') == ''
     assert card['derived'].get('ou') == ''
-    assert '原因' in str(card.get('ou') or '')
+    ou_text = str(card.get('ou') or '')
+    assert ou_text not in ('大', '小', '走', '大球', '小球')
+    assert '盘口' in ou_text or '盘口线未取到' in ou_text
 
 
 def test_003_shape_direction_and_ou_come_from_the_primary_score() -> None:
@@ -192,7 +194,7 @@ def test_003_shape_direction_and_ou_come_from_the_primary_score() -> None:
     assert card['first'] == '0-0'
     assert card['direction'].startswith('未出'), card
     assert '识别未给出方向' in card['direction'], card
-    assert '大小球不由首选比分推出' in card['ou'], card
+    assert card['ou'].startswith('盘口 '), card
     _assert_three_way_consistent(card)
 
 
@@ -202,7 +204,7 @@ def test_reverse_shape_also_derives_from_the_score() -> None:
                   lam_h=0.6, lam_a=0.35, predicted_ou='小球', predicted_result='负')
     card = _card(rec, first_score='3-3', second_score='1-1')
     assert card['direction'] == '负', card
-    assert '大小球不由首选比分推出' in card['ou'], card
+    assert card['ou'].startswith('盘口 '), card
     _assert_three_way_consistent(card)
 
 
@@ -219,7 +221,7 @@ def test_no_score_falls_back_to_the_lock_then_to_a_reason_code() -> None:
     card = CARD(rec, {'theo_mkt_31_pack': _pack()})
     assert card['first'] == '未出', card
     assert card['direction'] == '胜', card        # 锁兜住了
-    assert '原因' in card['ou'], card             # 大小球没有盘口侧可推，必须点名
+    assert card['ou'].startswith('盘口 '), card
 
     bare = _record(predicted_score='', second_score='')
     card2 = CARD(bare, {'theo_mkt_31_pack': _pack()})
@@ -232,7 +234,7 @@ def test_no_score_falls_back_to_the_lock_then_to_a_reason_code() -> None:
 def test_model_note_replaces_the_in_cell_conflict() -> None:
     """λ 判大球时，大小球格不采纳它，也不另起一行说以比分为准。"""
     card = _card()
-    assert '大小球不由首选比分推出' in card['ou'], card
+    assert card['ou'].startswith('盘口 '), card
     assert card['model_note'] == '', card
     assert '反向' not in card['ou'], card['ou']
     assert '来源不同' not in card['ou'], card['ou']
@@ -243,7 +245,7 @@ def test_model_note_is_empty_when_the_two_agree() -> None:
     rec = _record(predicted_ou='小球', ou_line=2.5, lam_h=1.0, lam_a=0.9)
     card = _card(rec, first_score='0-0')
     assert card['model_note'] == '', card
-    assert '大小球不由首选比分推出' in card['ou']
+    assert card['ou'].startswith('盘口 '), card
 
 
 def test_model_note_carries_the_lambda_expectation() -> None:
@@ -264,7 +266,7 @@ def test_model_ou_never_lands_in_the_conclusion_cell() -> None:
     rec_big = _record(predicted_ou='大球')
     rec_small = _record(predicted_ou='小球')
     assert _card(rec_big)['ou'] == _card(rec_small)['ou']
-    assert '大小球不由首选比分推出' in _card(rec_big)['ou']
+    assert _card(rec_big)['ou'].startswith('盘口 ')
     assert _card(rec_big)['direction'] == _card(rec_small)['direction']
 
 
@@ -347,7 +349,7 @@ def test_card_has_no_silent_missing_cells_when_data_is_present() -> None:
     card = _card(rec, first_score='0-0', second_score='0-1')
     for key in ('direction', 'prob'):
         assert '未出' not in str(card[key]), f'{key} = {card[key]!r} / {card}'
-    assert '原因' in str(card['ou'])
+    assert str(card['ou']).startswith('盘口 ')
     assert card['ou'] not in ('大', '小', '走')
 
 
@@ -382,7 +384,7 @@ def test_payload_line_is_used_when_the_record_has_none() -> None:
     card = CARD(rec, _line_payload(3.0), first_score='0-0')
     assert card['derived']['line'] == 3.0, card['derived']
     assert _printed_line(card) == '3', card          # `{line:g}` 的写法
-    assert '大小球不由首选比分推出' in card['ou'], card
+    assert card['ou'].startswith('盘口 '), card
 
 
 def test_printed_line_equals_the_line_used_for_the_verdict() -> None:
@@ -421,7 +423,7 @@ def test_printed_line_appears_even_when_six_lacks_it() -> None:
     card = CARD(rec, {'theo_mkt_31_pack': _pack()}, first_score='0-0')
     assert _printed_line(card) == '2.25', card['others']
     assert card['derived']['line'] == 2.25, card['derived']
-    assert '大小球不由首选比分推出' in card['ou'], card
+    assert card['ou'].startswith('盘口 '), card
 
 
 # --------------------------------------------------------------------------- #
@@ -590,16 +592,18 @@ def test_final_judgement_derives_direction_and_ou_from_the_score() -> None:
     j = BUILD_LEGACY(_cm(), {}, 3.0, ou_pred='大球')
     assert j['primary_score'] == '0-0', j
     assert j['direction'] == '胜', j
-    assert j['ou'] == '', j
+    assert j['ou'] == '盘口 3.00', j
     assert j['source']['direction'] == 'recognition', j['source']
-    assert j['source']['ou'] == '', j['source']
-    assert '大小球不由首选比分推出' in '\n'.join(j['lines'])
+    assert j['source']['ou'] == 'market', j['source']
+    assert '由首选比分反推' not in '\n'.join(j['lines'])
 
 
 def test_final_judgement_model_note_is_a_separate_line() -> None:
     j = BUILD_LEGACY(_cm(), {}, 3.0, ou_pred='大球', expected_goals=3.2)
     ou_row = next(ln for ln in j['lines'] if '大小球' in ln)
-    assert '大小球不由首选比分推出' in ou_row, ou_row
+    ou_value = ou_row.split(':', 1)[-1]
+    assert '盘口 3.00' in ou_row, ou_row
+    assert '小球' not in ou_value and '大球' not in ou_value
     assert '模型概率面' not in ou_row, ou_row
     assert j['model_note'] == ''
     assert '以比分预判为准' not in '\n'.join(j['lines'])
@@ -618,7 +622,7 @@ def test_final_judgement_consistent_case_has_no_note_rows() -> None:
     j = BUILD_LEGACY(_cm(首选波胆='2-0', 次选波胆='1-0', 主推赛果='胜'), {}, 1.5,
               ou_pred='大球', lock_direction='胜')
     assert j['direction'] == '胜', j
-    assert j['ou'] == '', j
+    assert j['ou'] == '盘口 1.50', j
     assert j['model_note'] == '', j
     assert j['lock_note'] == '', j
     assert not any('模型概率面' in ln or '方向锁' in ln for ln in j['lines']), j['lines']

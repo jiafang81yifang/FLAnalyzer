@@ -3681,6 +3681,7 @@ _FJ_FIELD_LABELS: dict[str, str] = {
 _FJ_SOURCE_LABELS: dict[str, str] = {
     'arbitration': '仲裁',
     'recognition': '识别',
+    'market': '盘口',
     '': '未取到',
 }
 
@@ -3811,7 +3812,8 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
                           expected_goals: Any = None,
                           lock_direction: Any = '', prob_wdl_pct: Any = None,
                           data_ready: Any = None,
-                          data_ready_reason: Any = '') -> dict[str, Any]:
+                          data_ready_reason: Any = '',
+                          ou_tension: Any = None) -> dict[str, Any]:
     """组装**唯一判定块**：首选比分 / 次选比分 / 主推方向 / 大小球，四项必填。
 
     Args:
@@ -3842,9 +3844,10 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
         | primary_score | 仲裁 `final_first_score` | missing 点名 |
         | secondary_score | 仲裁 `final_second_score` | missing 点名 |
         | direction | 仲裁 `final_direction`（识别） | missing 点名 |
-        | ou | 本块不写 | missing 点名 |
+        | ou | 已取到的盘口线 | missing 点名盘口线未取到 |
 
     方向不从首选比分读出。大小球不从首选比分的总进球对盘口线读出。
+    有盘口线时这一格写盘口，不写大/小。
 
     **数据未就绪时整块写「未形成」**（`data_ready=False`）。未就绪时不出任何
     比分、方向、大小球。
@@ -3945,8 +3948,22 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
             f'识别未给出主推方向（{_absent}）' if _absent else '识别未给出主推方向'
         )
 
-    # ---- ④ 大小球：本块不由比分推出 --------------------------------------
-    detail['ou'] = '大小球不由首选比分推出'
+    # ---- ④ 大小球：盘口线 + 去水后的同线水差，不由首选比分的总进球对线 ----
+    _tension = ou_tension if isinstance(ou_tension, dict) else {}
+    if not _tension:
+        _tension = arb.get('ou_tension') if isinstance(arb.get('ou_tension'), dict) else {}
+    if _line is None and _tension.get('line') is not None:
+        _line = _num_or_none(_tension.get('line'))
+        judgement['ou_line'] = _line
+    if _tension.get('label'):
+        judgement['ou'] = str(_tension.get('label'))
+        source['ou'] = 'market'
+        judgement['ou_tension'] = _tension
+    elif _line is not None:
+        judgement['ou'] = f'盘口 {_line:.2f}'
+        source['ou'] = 'market'
+    else:
+        detail['ou'] = '盘口线未取到'
 
     judgement['model_ou'] = ''
     judgement['expected_goals'] = _num_or_none(expected_goals)
@@ -4049,6 +4066,8 @@ def _fj_ou_text(value: str, ou_line: Any) -> str:
     缺线时**不写任何数字**——报告里一旦出现 2.5，下游就会把它当成真实盘口。
     """
     if value.startswith('未形成'):
+        return value
+    if value.startswith(('盘口 ', '偏小', '偏大', '胶着', '真走', '强走', '待补全')):
         return value
     line = _num_or_none(ou_line)
     if line is None or line <= 0:
@@ -4363,7 +4382,24 @@ def _af_board_side(mapping: Any, item: str, *, goals: bool) -> float | None:
     return _af_pick_quote(mapping, _AF_1X2_KEY_ALIASES[item])
 
 
+def _af_list_board_odds(payload: Any, block_name: str, field: str) -> dict[str, Any]:
+    holder = payload if isinstance(payload, dict) else {}
+    six = holder.get('six_market_mobile') if isinstance(holder.get('six_market_mobile'), dict) else {}
+    for boards in (holder.get('jc_list_boards'), six.get('jc_list_boards')):
+        if not isinstance(boards, dict):
+            continue
+        blocks = boards.get('blocks') if isinstance(boards.get('blocks'), dict) else {}
+        block = blocks.get(block_name) if isinstance(blocks.get(block_name), dict) else {}
+        odds = block.get(field)
+        if isinstance(odds, dict) and odds:
+            return odds
+    return {}
+
+
 def _af_jingcai_1x2(payload: Any) -> dict[str, Any]:
+    listed = _af_list_board_odds(payload, '胜平负', 'odds_1x2')
+    if listed:
+        return listed
     holder = payload if isinstance(payload, dict) else {}
     six = holder.get('six_market_mobile')
     for source in (holder.get('odds_1x2'), six.get('odds_1x2') if isinstance(six, dict) else None):
@@ -4373,6 +4409,9 @@ def _af_jingcai_1x2(payload: Any) -> dict[str, Any]:
 
 
 def _af_jingcai_total_goals(payload: Any) -> dict[str, Any]:
+    listed = _af_list_board_odds(payload, '总进球', 'odds')
+    if listed:
+        return listed
     holder = payload if isinstance(payload, dict) else {}
     six = holder.get('six_market_mobile')
     for source in (
@@ -4395,7 +4434,7 @@ def compare_api_football_board(
 
     归一集合丢掉总进球 7+，以及任一侧赔率不低于 50 的项。这些项仍留在
     ``rows`` 里供展示，``in_norm`` 为假，不参与研判。
-    研判取归一集合里「市均隐含 − 竞彩隐含」最大的项。这不是首选比分。
+    研判取归一集合里「市均概率 − 竞彩概率」最大的项。这不是首选比分。
     """
     rows: list[dict[str, Any]] = []
     for item in items:
@@ -9196,15 +9235,49 @@ class DeepSeekAnalyzer:
         if _fj_has_input:
             if not isinstance(_fj_block, dict):
                 # 调用方没带判定块：就地带仲裁结果现装一份，不打印空节。
+                _fj_tension = None
+                if isinstance(payload, dict) and isinstance(payload.get('ou_tension'), dict):
+                    _fj_tension = payload.get('ou_tension')
+                elif isinstance(_fj_arb, dict) and isinstance(_fj_arb.get('ou_tension'), dict):
+                    _fj_tension = _fj_arb.get('ou_tension')
                 _fj_block = build_final_judgement(
                     _fj_arb, _fj_ou_line,
                     ou_pred=_fj_ou_pred,
                     absent_reason=_fj_absent,
+                    ou_tension=_fj_tension,
                 )
             _fj_lines = _as_lines(kwargs.get('final_judgement_tg_lines'))
             if not _fj_lines:
                 _fj_lines = format_final_judgement_section(_fj_block)
             sections.append('\n'.join(_fj_lines))
+            if not _af_analysis_invalid:
+                try:
+                    from ou_tension import collect_ou_inputs, format_ou_tension_tg_lines, judge_ou_tension
+                    _tg_tension = None
+                    if isinstance(payload, dict) and isinstance(payload.get('ou_tension'), dict):
+                        _tg_tension = payload.get('ou_tension')
+                    elif isinstance(_fj_block, dict) and isinstance(_fj_block.get('ou_tension'), dict):
+                        _tg_tension = _fj_block.get('ou_tension')
+                    else:
+                        _tg_in = collect_ou_inputs(payload, payload)
+                        if _fj_ou_line is not None and _tg_in.get('line') is None:
+                            _tg_in['line'] = _fj_ou_line
+                        _tg_tension = judge_ou_tension(
+                            line=_tg_in.get('line'),
+                            over=_tg_in.get('over'),
+                            under=_tg_in.get('under'),
+                            open_line=_tg_in.get('open_line'),
+                            open_over=_tg_in.get('open_over'),
+                            open_under=_tg_in.get('open_under'),
+                            ah_line=_tg_in.get('ah_line'),
+                            odds_1x2=_tg_in.get('odds_1x2'),
+                            model_probs=_tg_in.get('model_probs'),
+                        )
+                    _tg_lines = format_ou_tension_tg_lines(_tg_tension)
+                    if _tg_lines:
+                        sections.append('\n'.join(_tg_lines))
+                except Exception:
+                    pass
 
         # 4) 市热超理论专表（生产传 mkt_over_theo_tg_lines；以前没读，整段消失）
         _pos_lines = _as_lines(kwargs.get('mkt_over_theo_tg_lines'))

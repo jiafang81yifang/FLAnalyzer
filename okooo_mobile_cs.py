@@ -2215,6 +2215,7 @@ def _mobile_ou_line(html: Any) -> dict[str, Any]:
     out: dict[str, Any] = {
         'ou_line': None, 'line_text': '', 'stage': 'ok',
         'start_line': None, 'over_water': None, 'under_water': None,
+        'start_over_water': None, 'start_under_water': None,
         'company_rows': 0, 'line_source': '',
     }
     text = str(html or '')
@@ -2258,6 +2259,8 @@ def _mobile_ou_line(html: Any) -> dict[str, Any]:
             out['under_water'] = _num_of(latest.get('sort-xin-xiaoqiu'))
             start = _tag_text(row, None, ['sort-chu-daqiu', 'filter-chu', 'sort-chu-xiaoqiu'])
             out['start_line'] = _num_of(start.get('filter-chu'))
+            out['start_over_water'] = _num_of(start.get('sort-chu-daqiu'))
+            out['start_under_water'] = _num_of(start.get('sort-chu-xiaoqiu'))
             break
     out['ou_line'] = mode_line
     out['line_text'] = f'{mode_line:g}'
@@ -2508,6 +2511,8 @@ def scrape_okooo_mobile_six_markets(match_id: Any, proxies: Any = None, session:
                     pack['ou_start_line'] = parsed.get('start_line')
                     pack['ou_over_water'] = parsed.get('over_water')
                     pack['ou_under_water'] = parsed.get('under_water')
+                    pack['ou_start_over_water'] = parsed.get('start_over_water')
+                    pack['ou_start_under_water'] = parsed.get('start_under_water')
                     pack['ou_line_source'] = parsed.get('line_source') or ''
                     pack['boards_hit'][board] = True
             else:
@@ -3256,7 +3261,8 @@ def parse_jczq_score_odds(html: Any, match_id: Any) -> dict[str, Any]:
 # apply_mobile_books_lines 要搬的字段：三块水位 + 它们的来源与水位值。
 # odds_1x2 漏搬过一次，导致「抓到了但记录还是空的」，进而触发重复抓取。
 _MOBILE_BOOKS_FIELDS = (
-    'ou_line', 'ou_line_text', 'ou_start_line', 'ou_over_water', 'ou_under_water', 'ou_line_source',
+    'ou_line', 'ou_line_text', 'ou_start_line', 'ou_over_water', 'ou_under_water',
+    'ou_start_over_water', 'ou_start_under_water', 'ou_line_source',
     'asian_handicap', 'asian_handicap_text', 'ah_start_line', 'ah_start_text',
     'ah_home_water', 'ah_away_water', 'ah_line_source',
     'odds_1x2', 'odds_1x2_company',
