@@ -519,7 +519,7 @@ def resolve_team_alias(cn_name: Any, team_map: dict[str, list[str]] | None = Non
     `斯特拉斯`（已在表里）与 `斯特拉斯堡`，两者共享 `Strasbourg`，这是同队。
     """
     table = team_map if isinstance(team_map, dict) else load_team_name_map()
-    text = str(cn_name or '').strip()
+    text = plain_team_name(cn_name)
     if not text or text in table:
         return ''
     candidates = _short_name_candidates(text, table)
@@ -575,6 +575,16 @@ def _has_team_map_entry(cn_name: str, team_map: dict[str, list[str]]) -> bool:
 _LOTTERY_TAG = re.compile(r'^(?:\[[^\]]+\]\s*)+')
 _LOTTERY_HEADER = re.compile(r'^周[一二三四五六日]\d{3}\s*')
 _SALE_STATUS = re.compile(r'(?:未开售|已开售|停售)')
+#: 竞彩页偶发繁体队名。只折对照表里会出现的字形，不猜队。
+_TRADITIONAL_TEAM_CHARS = str.maketrans({
+    '紐': '纽', '聯': '联', '隊': '队', '爾': '尔', '頓': '顿', '維': '维',
+    '蘭': '兰', '亞': '亚', '國': '国', '際': '际', '馬': '马', '羅': '罗',
+    '貝': '贝', '盧': '卢', '達': '达', '華': '华', '門': '门', '興': '兴',
+    '聖': '圣', '熱': '热', '約': '约', '倫': '伦', '賓': '宾', '島': '岛',
+    '東': '东', '車': '车', '來': '来', '會': '会', '長': '长', '濱': '滨',
+    '橫': '横', '澤': '泽', '戶': '户', '廣': '广', '實': '实',
+    '業': '业', '運': '运', '動': '动', '員': '员', '縣': '县', '區': '区',
+})
 
 
 def plain_team_name(name: Any) -> str:
@@ -584,10 +594,12 @@ def plain_team_name(name: Any) -> str:
     （`[周四012 未开售]`）和粘在队名上的「未开售 / 已开售 / 停售」也要剥掉：
     `红色小鬼 未开售`、`库普斯 未开售` 对表时用的是 `红色小鬼`、`库普斯`。
     销售状态是场次属性，不是队名的一部分，写入对照表时也不能带这个后缀。
+    繁体字形折成简体后再对表：`紐卡斯托` 与 `纽卡斯托` 是同一支队。
     """
     text = _LOTTERY_TAG.sub('', str(name or '').strip())
     text = _LOTTERY_HEADER.sub('', text.strip())
     text = _SALE_STATUS.sub('', text)
+    text = text.translate(_TRADITIONAL_TEAM_CHARS)
     return re.sub(r'\s+', ' ', text).strip()
 
 
@@ -651,7 +663,7 @@ def team_candidate_keys(cn_name: Any, team_map: dict[str, list[str]] | None = No
     窗口里只剩一场才算对上。
     """
     table = team_map if isinstance(team_map, dict) else load_team_name_map()
-    text = str(cn_name or '').strip()
+    text = plain_team_name(cn_name)
     if not text:
         return []
     if text in table:
@@ -2184,6 +2196,7 @@ EMBEDDED_TEAM_NAME_MAP: dict[str, Any] = {
         "AC米兰": ["AC Milan"],
         "FC安养": ["FC Anyang"],
         "FC达拉斯": ["FC Dallas"],
+        "SBV精英": ["Excelsior"],
         "上海海港": ["SHANGHAI SIPG"],
         "上海申花": ["Shanghai Shenhua"],
         "不伦瑞克": ["Eintracht Braunschweig"],
@@ -2292,6 +2305,7 @@ EMBEDDED_TEAM_NAME_MAP: dict[str, Any] = {
         "埃尔切": ["Elche"],
         "埃尔弗斯贝格": ["SV Elversberg"],
         "埃弗顿": ["Everton"],
+        "埃沃斯堡": ["SV Elversberg"],
         "埃斯托里尔": ["Estoril"],
         "埃瓦尔": ["Eibar"],
         "埃门": ["Emmen"],
@@ -2552,6 +2566,7 @@ EMBEDDED_TEAM_NAME_MAP: dict[str, Any] = {
         "纽伦堡": ["1. FC Nürnberg"],
         "纽卡斯尔": ["Newcastle"],
         "纽卡斯尔喷气机": ["Newcastle Jets"],
+        "纽卡斯托": ["Newcastle Jets"],
         "纽波特": ["Newport County"],
         "纽约城": ["New York City FC"],
         "纽约红牛": ["New York Red Bulls"],
@@ -2559,6 +2574,7 @@ EMBEDDED_TEAM_NAME_MAP: dict[str, Any] = {
         "维冈": ["Wigan"],
         "维多利亚": ["Vitoria"],
         "维尔港": ["Port Vale"],
+        "维拉": ["Aston Villa"],
         "维特斯": ["Vitesse"],
         "维罗纳": ["Hellas Verona"],
         "罗德兹": ["Rodez"],
@@ -2603,6 +2619,7 @@ EMBEDDED_TEAM_NAME_MAP: dict[str, Any] = {
         "诺维奇": ["Norwich"],
         "谢周三": ["Sheffield Wednesday"],
         "谢菲尔德联": ["Sheffield Utd"],
+        "谢菲联": ["Sheffield Utd"],
         "贝内文托": ["Benevento"],
         "贝弗伦": ["SK Beveren"],
         "贝蒂斯": ["Real Betis"],
@@ -2633,6 +2650,7 @@ EMBEDDED_TEAM_NAME_MAP: dict[str, Any] = {
         "釜山偶像": ["Busan I Park"],
         "锡塔德幸运": ["Fortuna Sittard"],
         "长崎成功丸": ["V-varen Nagasaki"],
+        "长崎航海": ["V-varen Nagasaki"],
         "长春亚泰": ["Changchun Yatai"],
         "门兴": ["Borussia Mönchengladbach"],
         "门兴格拉德巴赫": ["Borussia Mönchengladbach"],
