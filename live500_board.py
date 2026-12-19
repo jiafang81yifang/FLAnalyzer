@@ -53,8 +53,10 @@ join key：盘面行上的 `order="5001"` 就是澳客 `oddsData` 的键（同�
 from __future__ import annotations
 
 import re
+import socket
 import time
 from typing import Any
+from urllib.parse import urlparse, urlunparse
 
 from okooo_mobile_cs import _fetch_detail, _num_of, decode_okooo_html
 
@@ -109,6 +111,115 @@ ODDS_TABS_UNAVAILABLE: tuple[dict[str, str], ...] = (
 
 #: 500 需要一个同站 Referer 才给正文，否则回 988 字节的 EdgeOne 挑战页。
 FENXI_REFERER = 'https://live.500.com/'
+
+#: 部分解析器把 `odds.500.com` 指到 127.0.0.1（2026-11-29 抓包已记录）。
+#: 这时改连 EdgeOne CNAME 的真实地址，Host/SNI 仍用 odds.500.com。
+_ODDS500_CNAME = 'odds.500.com.eo.dnse2.com'
+
+
+def _host_resolves_loopback(host: str) -> bool:
+    try:
+        infos = socket.getaddrinfo(host, 443)
+    except OSError:
+        return False
+    ips = {item[4][0] for item in infos if item and item[4]}
+    return bool(ips) and ips <= {'127.0.0.1', '::1'}
+
+
+def _odds500_edge_ips() -> list[str]:
+    try:
+        infos = socket.getaddrinfo(_ODDS500_CNAME, 443)
+    except OSError:
+        return []
+    out: list[str] = []
+    for item in infos:
+        ip = item[4][0] if item and item[4] else ''
+        if ip and ip not in out and ip not in {'127.0.0.1', '::1'}:
+            out.append(ip)
+    return out
+
+
+def _fetch_odds500_pinned(url: str, *, referer: str, timeout: int = 20) -> dict[str, Any]:
+    """`odds.500.com` 被解析到本机回环时，按 CNAME 地址取同一张页。"""
+    import requests
+    from requests.adapters import HTTPAdapter
+    from urllib3.poolmanager import PoolManager
+
+    parsed = urlparse(url)
+    host = (parsed.hostname or '').lower()
+    if host != 'odds.500.com':
+        return {'ok': False, 'status': 0, 'bytes': 0, 'html': '', 'error': 'not_odds500'}
+    ips = _odds500_edge_ips()
+    if not ips:
+        return {'ok': False, 'status': 0, 'bytes': 0, 'html': '', 'error': 'odds500_cname_unresolved'}
+
+    class _PinnedAdapter(HTTPAdapter):
+        def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+            pool_kwargs['server_hostname'] = host
+            pool_kwargs['assert_hostname'] = host
+            self.poolmanager = PoolManager(
+                num_pools=connections, maxsize=maxsize, block=block, **pool_kwargs,
+            )
+
+    last_error = 'odds500_pinned_failed'
+    for ip in ips[:3]:
+        session = requests.Session()
+        session.mount('https://', _PinnedAdapter())
+        ip_url = urlunparse(parsed._replace(netloc=ip))
+        try:
+            resp = session.get(
+                ip_url,
+                headers={
+                    'Host': host,
+                    'User-Agent': (
+                        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                        'AppleWebKit/537.36 (KHTML, like Gecko) '
+                        'Chrome/120.0.0.0 Safari/537.36'
+                    ),
+                    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                    'Accept-Language': 'zh-CN,zh;q=0.9',
+                    'Referer': referer,
+                },
+                timeout=timeout,
+                allow_redirects=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - 换下一个边缘地址
+            last_error = f'{type(exc).__name__}: {str(exc)[:100]}'
+            continue
+        raw = bytes(resp.content or b'')
+        html = decode_500_html(raw) if raw else ''
+        ok = bool(resp.status_code == 200 and html)
+        return {
+            'ok': ok,
+            'status': int(resp.status_code),
+            'bytes': len(raw),
+            'html': html,
+            'content': raw,
+            'error': '' if ok else f'HTTP {resp.status_code}',
+            'pinned_ip': ip,
+        }
+    return {'ok': False, 'status': 0, 'bytes': 0, 'html': '', 'error': last_error}
+
+
+def _fetch_500_detail(url: str, *, proxies: Any = None, session: Any = None,
+                      timeout: int = 20, referer: Any = None) -> dict[str, Any]:
+    """500 抓取入口：常规 `_fetch_detail` 失败且 odds 主机落到回环时改走钉扎地址。"""
+    page = _fetch_detail(
+        url, proxies=proxies, session=session, retries=1, timeout=timeout,
+        referer=referer,
+    )
+    if page.get('ok'):
+        return page
+    host = (urlparse(url).hostname or '').lower()
+    if host == 'odds.500.com' and _host_resolves_loopback(host):
+        pinned = _fetch_odds500_pinned(
+            url, referer=str(referer or FENXI_REFERER), timeout=timeout,
+        )
+        if pinned.get('ok'):
+            return pinned
+        page = dict(page)
+        page['error'] = str(page.get('error') or '') + f"; pinned={pinned.get('error')}"
+    return page
 
 
 def normalize_order(value: Any) -> str:
@@ -1019,6 +1130,8 @@ def scrape_500_fenxi(
         'fixture_id_500': key, 'stage': 'ok' if key else 'no_fid',
         'books': {}, 'book_stages': {}, 'pages': {}, 'elapsed_ms': 0,
         'ah_line': None, 'ou_line': None, 'euro_1x2': {},
+        'ah_home_water': None, 'ah_away_water': None,
+        'ou_over_water': None, 'ou_under_water': None,
         'jc_score_odds': {}, 'jc_score_count': 0, 'jc_score_channel': '',
         'goal_trend': {}, 'sources': {}, 'notes': [],
         'writes_first_score': False, 'changes_direction': False,
@@ -1029,8 +1142,8 @@ def scrape_500_fenxi(
 
     started = time.perf_counter()
     fetcher = fetch or (
-        lambda url: _fetch_detail(
-            url, proxies=proxies, session=session, retries=1, timeout=20,
+        lambda url: _fetch_500_detail(
+            url, proxies=proxies, session=session, timeout=20,
             referer=FENXI_REFERER,
         )
     )
@@ -1104,10 +1217,14 @@ def scrape_500_fenxi(
     asian = out['books'].get('yazhi') or {}
     if asian.get('available') and asian.get('live_line') is not None:
         out['ah_line'] = asian.get('live_line')
+        out['ah_home_water'] = asian.get('live_home_water')
+        out['ah_away_water'] = asian.get('live_away_water')
         out['sources']['ah_line'] = 'fallback_500_yazhi'
     ou = out['books'].get('daxiao') or {}
     if ou.get('available') and ou.get('live_line') is not None:
         out['ou_line'] = ou.get('live_line')
+        out['ou_over_water'] = ou.get('live_over_water')
+        out['ou_under_water'] = ou.get('live_under_water')
         out['sources']['ou_line'] = 'fallback_500_daxiao'
     euro = out['books'].get('ouzhi') or {}
     if euro.get('available') and euro.get('home') is not None:

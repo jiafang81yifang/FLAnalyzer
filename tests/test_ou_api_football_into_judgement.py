@@ -47,6 +47,55 @@ def test_parser_pairs_the_same_ou_line_and_prefers_two_five() -> None:
     assert markets['ou_under'] == 1.85
 
 
+def test_parser_reads_home_away_asian_handicap_and_picks_the_main_line() -> None:
+    payload = _odds_payload([
+        {'id': 4, 'name': 'Asian Handicap', 'values': [
+            {'value': 'Home -1', 'odd': '2.40'},
+            {'value': 'Away -1', 'odd': '1.55'},
+            {'value': 'Home -0.5', 'odd': '1.95'},
+            {'value': 'Away -0.5', 'odd': '1.90'},
+            {'value': 'Home +0.5', 'odd': '1.40'},
+            {'value': 'Away +0.5', 'odd': '2.80'},
+        ]},
+    ])
+    markets = app.parse_api_football_markets(payload)
+    assert markets['asian_handicap'] == -0.5
+    assert markets['asian_handicap_odds'] == {'home': 1.95, 'away': 1.90}
+
+
+def test_parser_fills_ah_ou_from_another_bookmaker_when_preferred_lacks_them() -> None:
+    payload = {
+        'response': [{
+            'bookmakers': [
+                {'id': 4, 'name': 'Pinnacle', 'bets': [
+                    {'id': 1, 'name': 'Match Winner', 'values': [
+                        {'value': 'Home', 'odd': '2.10'},
+                        {'value': 'Draw', 'odd': '3.40'},
+                        {'value': 'Away', 'odd': '3.60'},
+                    ]},
+                ]},
+                {'id': 8, 'name': 'Bet365', 'bets': [
+                    {'id': 4, 'name': 'Asian Handicap', 'values': [
+                        {'value': 'Home -0.5', 'odd': '1.93'},
+                        {'value': 'Away -0.5', 'odd': '1.91'},
+                    ]},
+                    {'id': 5, 'name': 'Goals Over/Under', 'values': [
+                        {'value': 'Over 2.5', 'odd': '1.88'},
+                        {'value': 'Under 2.5', 'odd': '1.96'},
+                    ]},
+                ]},
+            ],
+        }],
+    }
+    markets = app.parse_api_football_markets(payload)
+    assert markets['bookmaker'] == 'Pinnacle'
+    assert markets['match_winner']['Home'] == 2.1
+    assert markets['asian_handicap'] == -0.5
+    assert markets['ou_line'] == 2.5
+    assert markets['ou_over'] == 1.88
+    assert markets['ou_under'] == 1.96
+
+
 def test_parser_does_not_invent_a_line_from_one_sided_quotes() -> None:
     payload = _odds_payload([
         {'id': 5, 'name': 'Goals Over/Under', 'values': [
@@ -89,6 +138,35 @@ def test_api_football_fills_empty_analysis_slots_without_overwriting_okooo() -> 
     assert kept_ou == 3.0
     assert kept_ah == 0.5
     assert kept_one['Home'] == 2.1
+    assert kept_filled == []
+
+
+def test_500_lines_restore_into_analysis_locals_without_marking_six_market() -> None:
+    rec = {
+        'ou_line': 2.94,
+        'ou_channel': 'fallback_500',
+        'asian_handicap': -0.5,
+        'ah_channel': 'fallback_500',
+        'odds_1x2': {'Home': 2.1, 'Draw': 3.4, 'Away': 3.6},
+        'odds_1x2_channel': 'fallback_500',
+        'six_market_mobile': {
+            'ou_line': None,
+            'boards_hit': {'大小球': False},
+            'missing': ['大小球'],
+        },
+    }
+    ou, ah, one, filled = app.restore_analysis_lines_from_rec(None, None, {}, rec)
+    assert ou == 2.94
+    assert ah == -0.5
+    assert one['Home'] == 2.1
+    assert filled == ['大小球', '亚盘', '胜平负']
+    assert rec['six_market_mobile']['ou_line'] is None
+    kept_ou, kept_ah, kept_one, kept_filled = app.restore_analysis_lines_from_rec(
+        3.0, 0.5, {'Home': 2.2, 'Draw': 3.1, 'Away': 3.5}, rec,
+    )
+    assert kept_ou == 3.0
+    assert kept_ah == 0.5
+    assert kept_one['Home'] == 2.2
     assert kept_filled == []
 
 

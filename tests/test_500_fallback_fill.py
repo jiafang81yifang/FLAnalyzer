@@ -11,7 +11,7 @@
   3. 500 也失败 → 如实不可用且不抛异常
   4. 页面结构变更 → 不崩且打明确日志
 
-另附三条口径守卫：竞彩/市场不得混用、0.0 是真实盘口、500 不许写主源键。
+另附三条口径守卫：竞彩/市场不得混用、0.0 是真实盘口、澳客空槽时 500 写入研判键。
 """
 from __future__ import annotations
 
@@ -188,12 +188,18 @@ def test_okooo_zero_rows_are_filled_from_500(recorder: _Recorder, capsys) -> Non
     assert fields['euro_1x2']['source'] == 'fallback_500_ouzhi'
     assert fields['correct_score_jc_official']['standard'] == '竞彩31'
 
-    # 500 的值落在对照槽，**不落**主源键（否则闸门会被 500 放行）。
-    assert 'asian_handicap' not in rec
-    assert 'ou_line' not in rec
-    assert 'odds_1x2' not in rec
+    # 对照槽仍在；澳客空槽时研判键也要接上 500 的真值。
+    assert rec['asian_handicap'] == -0.25
+    assert rec['ah_line'] == -0.25
+    assert rec['ou_line'] == pytest.approx(3.25)
+    assert rec['odds_1x2']['Home'] == pytest.approx(2.16)
+    assert rec['ah_channel'] == 'fallback_500'
+    assert rec['ou_channel'] == 'fallback_500'
     assert rec['fallback_500_ah'] == -0.25
     assert rec['fallback_500_ou'] == pytest.approx(3.25)
+    # 香港盘水位转成欧洲盘，张力闸门才能读到 > 1 的双边水位。
+    assert rec['ou_over'] == pytest.approx(1.92)
+    assert rec['ou_under'] == pytest.approx(1.91)
 
     # trade 页按日期分页：只试了开球那天，且命中了。
     trade_urls = [u for u in recorder.urls if 'playid=271' in u]
@@ -202,7 +208,7 @@ def test_okooo_zero_rows_are_filled_from_500(recorder: _Recorder, capsys) -> Non
 
 
 def test_filled_slots_reach_the_judgment_gate_as_audit_facts(recorder: _Recorder) -> None:
-    """补齐后闸门必须**如实**说「500 有值、但主源仍缺」，而不是把 ready 翻成 True。"""
+    """500 补进研判键后，没有手机市均仍不得把 ready 翻成 True。"""
     rec: dict[str, Any] = {'okooo_match_id': '1341682'}
     fallback.apply_fallback_cs_to_rec(
         rec, m_obj={'fixture_id_500': '1430592', 'match_time': '2026-11-27 22:00'},
@@ -211,12 +217,11 @@ def test_filled_slots_reach_the_judgment_gate_as_audit_facts(recorder: _Recorder
     gate = fallback.ensure_dual_source_before_judgment(rec)
     assert gate['filled_from_500'] == ['ah_line', 'ou_line', 'euro_1x2']
     assert gate['field_sources']['ah_line'] == 'fallback_500_yazhi'
-    # 澳客仍是主源：500 补了盘口线也不能让一场没有手机市均的比赛通过闸门。
+    # 没有手机市均时，500 补了盘口线也不能让这场通过闸门。
     assert gate['ready'] is False
     assert gate['mobile_cs_entered'] is False
     assert '手机市均未进入整合包' in gate['reason']
-    # 但「水位缺」这条不该再因为 500 补过就消失——主源键确实仍然空着。
-    assert 'asian_handicap' in gate['water_gaps']
+    assert gate['water_gaps'] == []
 
 
 # --------------------------------------------------------------------------- #
@@ -474,6 +479,8 @@ def test_zero_line_counts_as_a_real_handicap() -> None:
     assert 'ah_line' in filled['filled']
     assert 'ou_line' in filled['filled']
     assert rec['fallback_500_ah'] == 0.0
+    assert rec['asian_handicap'] == 0.0
+    assert rec['ou_line'] == 0.0
     assert rec['fallback_fields']['ah_line']['value'] == 0.0
 
 
@@ -664,3 +671,49 @@ def test_500_jc31_lands_in_the_jingcai_column_not_the_market_one(
     assert '15.00' in row_10, row_10              # 竞彩赔率在
     assert row_10.split()[2] == '—', row_10       # 市均赔率是「—」
     assert row_10.split()[3] == '—', row_10       # 市均占比也是「—」
+
+
+def test_500_fill_lets_settlement_form_when_okooo_lines_are_missing(recorder: _Recorder) -> None:
+    """澳客亚盘/大小球缺失时，500 真值写入研判槽后六盘口清算可以形成。"""
+    from odds_index_math import apply_six_cs_settlement_v2_to_rec
+
+    rec: dict[str, Any] = {
+        'okooo_match_id': '1331920',
+        'correct_score_books_avg': {'1-0': 8.0, '2-1': 9.5},
+        'correct_score_channel': 'mobile',
+        'six_market_mobile': {
+            'ou_line': None, 'asian_handicap': None,
+            'boards_hit': {'大小球': False, '亚盘': False},
+            'missing': ['大小球', '亚盘'],
+        },
+    }
+    fallback.apply_fallback_cs_to_rec(
+        rec, m_obj={'fixture_id_500': '1430592', 'match_time': '2026-11-27 22:00'},
+        fetch=recorder, enabled=True,
+    )
+    board = apply_six_cs_settlement_v2_to_rec(rec)
+    assert board['available'] is True
+    assert rec['asian_handicap'] == -0.25
+    assert rec['ou_line'] == pytest.approx(3.25)
+    six = rec['six_market_mobile']
+    assert six['boards_hit']['大小球'] is False
+    assert '大小球' in six['missing']
+
+
+def test_500_board_label_fills_ah_when_fenxi_has_no_line() -> None:
+    rec: dict[str, Any] = {'live500_match': {'handicap_label': '半球'}}
+    assert fallback.fill_ah_from_500_board(rec) is True
+    assert rec['asian_handicap'] == -0.5
+    assert rec['ah_channel'] == 'fallback_500_board'
+    kept = {'asian_handicap': -0.75, 'live500_match': {'handicap_label': '半球'}}
+    assert fallback.fill_ah_from_500_board(kept) is False
+    assert kept['asian_handicap'] == -0.75
+
+
+def test_500_does_not_invent_lines_when_fenxi_and_board_are_empty() -> None:
+    rec: dict[str, Any] = {}
+    filled = fallback.fill_from_500(rec, {'available': False, 'ah_line': None, 'ou_line': None})
+    assert filled['filled'] == []
+    assert rec.get('asian_handicap') is None
+    assert rec.get('ou_line') is None
+    assert fallback.fill_ah_from_500_board(rec) is False
