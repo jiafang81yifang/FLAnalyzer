@@ -226,7 +226,13 @@ try {
 #           + 未用 API-Football 的场次仍标分析无效，不出首选、次选、方向、大小球
 #           + 去水阈值、识别器早退、0.70/0.50、反超、冷门票分位、未舍入 ΔP 排序未改
 #           针指这次合并，不指功能提交 73b0016，也不指改针提交
-$PinCommit = '98c7a4ddd0518995ac32e22383828e9c54134c78'
+# 4763364 = PR #186 的合并提交：澳客缺亚盘、大小球时从 500 和 API-Football 补进研判
+#           + 500 析页真值写入空槽，盘面让球标签可补亚盘
+#           + API-Football 按 Home/Away 解析亚盘，首选公司缺盘时扫其余公司
+#           + 六盘口命中与公司页 405 仍按原样披露，缺项不编造
+#           + 大小球仍不由首选比分反推；去水、识别器、0.70/0.50、反超未改
+#           针指这次合并，不指功能提交 ee43dcb，也不指改针提交
+$PinCommit = '4763364056d9dfd6f044da9d26e57073c0094458'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
