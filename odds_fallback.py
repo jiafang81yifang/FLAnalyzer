@@ -11,29 +11,37 @@
    `fallback_500_*`，报告据此把「澳客」「500」分开印。
 3. **抓不到就如实说没有。** 失败时返回 `available=False` + `reason` + 分项 stage，
    绝不用占位值、也绝不拿上一轮的缓存冒充。
+
+澳客公司页没给出亚盘/大小球时，500 的真值写入本场研判槽（`asian_handicap` /
+`ou_line` / `odds_1x2`），对照槽 `fallback_500_*` 仍保留。六盘口 `boards_hit`
+不因 500 补线而改写。手机市均仍是闸门前提：没有手机市均时，500 补线也不能
+把 `ready` 翻成 True。
 """
 from __future__ import annotations
 
+import math
 import os
 from typing import Any
 
-#: 500 能补的三个盘口槽位 → (`rec` 里的落点键, `live500_board.scrape_500_fenxi` 输出键)。
-#: 落点刻意**不写** `asian_handicap` / `ou_line` / `odds_1x2` 这三个主源键：
-#: 它们正是研判闸门（`ensure_dual_source_before_judgment`）与六盘口读的键，
-#: 用 500 的值写进去，等于让一场没拿到手机盘口的比赛通过闸门。
-#: 500 的值一律落进 `fallback_500_*` 对照槽（app 的 `_extra_dual` 读的就是这几个名字），
-#: 由报告按「来源=500」单独印出来。
+#: 500 能补的三个盘口槽位 → (`rec` 里的对照槽, `live500_board.scrape_500_fenxi` 输出键)。
+#: 对照槽始终写入；研判槽只在澳客空着时补上。
 FENXI_SLOTS: tuple[tuple[str, str, str], ...] = (
     ('ah_line', 'fallback_500_ah', 'ah_line'),
     ('ou_line', 'fallback_500_ou', 'ou_line'),
     ('euro_1x2', 'fallback_500_euro', 'euro_1x2'),
 )
 
-#: 闸门读的三个主源键：500 的值**永远不许**写进它们。
+#: 闸门与六盘口清算读的研判键。澳客有值时 500 不覆盖。
 PRIMARY_LINE_KEYS: dict[str, tuple[str, ...]] = {
     'ah_line': ('ah_line', 'asian_handicap'),
     'ou_line': ('ou_line',),
     'euro_1x2': ('odds_1x2',),
+}
+
+_PRIMARY_CHANNEL = {
+    'ah_line': 'ah_channel',
+    'ou_line': 'ou_channel',
+    'euro_1x2': 'odds_1x2_channel',
 }
 
 
@@ -129,16 +137,121 @@ def scrape_500_detail(
     return pack
 
 
+def hk_water_to_decimal(value: Any) -> float | None:
+    """500 平均值行是香港盘水位，可大于 1（如 1.034）。张力闸门要欧洲盘（> 1）。
+
+    香港盘水位通常落在 0.4～1.4；欧洲盘亚盘/大小球水位几乎都 ≥ 1.5。
+    小于 1.5 的按香港盘加 1，已经是欧洲盘的原样留下。缺值返回 None，不补。
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or number <= 0:
+        return None
+    if number < 1.5:
+        number = number + 1.0
+    if number <= 1.0:
+        return None
+    return number
+
+
+def _euro_as_1x2(value: Any) -> dict[str, float] | None:
+    if not isinstance(value, dict):
+        return None
+    sides = {}
+    for canon, keys in (
+        ('Home', ('Home', 'home')),
+        ('Draw', ('Draw', 'draw')),
+        ('Away', ('Away', 'away')),
+    ):
+        raw = None
+        for key in keys:
+            if value.get(key) is not None:
+                raw = value.get(key)
+                break
+        try:
+            odd = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(odd) or odd <= 1.0:
+            return None
+        sides[canon] = odd
+        sides[canon.lower()] = odd
+    return sides
+
+
+def _write_primary_from_500(rec: dict[str, Any], slot: str, stored: Any, pack: dict[str, Any]) -> None:
+    """澳客空槽才写入研判键。不改六盘口命中，不编造缺项。"""
+    if slot == 'ah_line':
+        rec['asian_handicap'] = stored
+        rec['ah_line'] = stored
+        rec['ah_channel'] = 'fallback_500'
+        home = hk_water_to_decimal(pack.get('ah_home_water'))
+        away = hk_water_to_decimal(pack.get('ah_away_water'))
+        if home is not None and rec.get('ah_home_water') is None:
+            rec['ah_home_water'] = home
+        if away is not None and rec.get('ah_away_water') is None:
+            rec['ah_away_water'] = away
+        return
+    if slot == 'ou_line':
+        rec['ou_line'] = stored
+        rec['ou_channel'] = 'fallback_500'
+        over = hk_water_to_decimal(pack.get('ou_over_water'))
+        under = hk_water_to_decimal(pack.get('ou_under_water'))
+        if over is not None and rec.get('ou_over') is None and rec.get('ou_over_water') is None:
+            rec['ou_over'] = over
+            rec['ou_over_water'] = over
+        if under is not None and rec.get('ou_under') is None and rec.get('ou_under_water') is None:
+            rec['ou_under'] = under
+            rec['ou_under_water'] = under
+        return
+    if slot == 'euro_1x2':
+        mapped = _euro_as_1x2(stored)
+        if mapped is None:
+            return
+        rec['odds_1x2'] = mapped
+        rec['odds_1x2_channel'] = 'fallback_500'
+
+
+def fill_ah_from_500_board(rec: dict[str, Any]) -> bool:
+    """析页没有亚盘线时，用 live.500.com 盘面让球标签补空槽。盘面没有大小球。"""
+    if not isinstance(rec, dict):
+        return False
+    if _line_present(rec.get('asian_handicap')) or _line_present(rec.get('ah_line')):
+        return False
+    match = rec.get('live500_match') if isinstance(rec.get('live500_match'), dict) else {}
+    label = match.get('handicap_label') or match.get('handicap') or ''
+    try:
+        from okooo_mobile_cs import ah_text_to_line
+        line = ah_text_to_line(label)
+    except Exception:  # noqa: BLE001 - 标签认不出就保持缺口
+        return False
+    if line is None:
+        return False
+    rec['asian_handicap'] = line
+    rec['ah_line'] = line
+    rec['ah_channel'] = 'fallback_500_board'
+    fields = rec.get('fallback_fields')
+    if not isinstance(fields, dict):
+        fields = {}
+        rec['fallback_fields'] = fields
+    fields['ah_line'] = {
+        'value': line, 'source': 'fallback_500_board',
+        'channel': 'fallback_500', 'applied': True, 'label': str(label),
+    }
+    return True
+
+
 def fill_from_500(rec: dict[str, Any], pack: Any) -> dict[str, Any]:
-    """把 500 抓到的盘口放进 `rec` 的 `fallback_500_*` 对照槽，逐槽记来源。
+    """把 500 抓到的盘口放进对照槽，并在澳客空槽时写入本场研判盘口。
 
     判「空」用 `_line_present`，不用 `not value`：0.0 是平手盘，是真实盘口。
 
-    **不写主源键。** `asian_handicap` / `ou_line` / `odds_1x2` 是研判闸门与六盘口
-    读的键，500 的值写进去就等于让一场没拿到手机盘口的比赛通过闸门。500 只往
-    `fallback_500_ah` / `fallback_500_ou` / `fallback_500_euro` 里放，报告按
-    「来源=500」单独印。澳客已有值时这些对照槽照样填，只是标 `okooo_primary`，
-    让读者看到「500 有值，但本场用的是澳客」。
+    对照槽 `fallback_500_ah` / `fallback_500_ou` / `fallback_500_euro` 始终写入。
+    澳客没给出 `asian_handicap` / `ou_line` / `odds_1x2` 时，把 500 的真值补进
+    这些研判键，六盘口清算和 λ 才能读到线。澳客已有值时对照槽照样填，标
+    `okooo_primary`，一条都不覆盖。不改六盘口 `boards_hit`。
 
     返回 `{'filled', 'kept', 'missing'}`：`filled` = 500 补上的，
     `kept` = 澳客已占住、500 没覆盖的，`missing` = 500 也没有的。
@@ -163,14 +276,16 @@ def fill_from_500(rec: dict[str, Any], pack: Any) -> dict[str, Any]:
             continue
         stored = dict(value) if isinstance(value, dict) else value
         source = str(sources.get(slot) or 'fallback_500')
+        primary_empty = not any(_line_present(rec.get(k)) for k in PRIMARY_LINE_KEYS[slot])
         rec[rec_key] = stored
         book_fields[slot] = {
             'value': dict(value) if isinstance(value, dict) else value,
             'source': source,
             'channel': 'fallback_500',
-            'applied': not any(_line_present(rec.get(k)) for k in PRIMARY_LINE_KEYS[slot]),
+            'applied': primary_empty,
         }
-        if book_fields[slot]['applied']:
+        if primary_empty:
+            _write_primary_from_500(rec, slot, stored, pack)
             out['filled'].append(slot)
         else:
             out['kept'].append(slot)
@@ -253,6 +368,11 @@ def apply_fallback_cs_to_rec(rec: dict[str, Any], m_obj: Any = None, **kwargs: A
     filled = fill_from_500(rec, pack) if isinstance(rec, dict) else {
         'filled': [], 'kept': [], 'missing': [],
     }
+    if isinstance(rec, dict) and fill_ah_from_500_board(rec):
+        if 'ah_line' not in filled['filled']:
+            filled['filled'].append('ah_line')
+        if 'ah_line' in filled['missing']:
+            filled['missing'] = [slot for slot in filled['missing'] if slot != 'ah_line']
     if isinstance(rec, dict):
         rec['fallback_500_fenxi'] = pack
         rec['fallback_500_filled'] = list(filled['filled'])
@@ -404,19 +524,21 @@ def ensure_dual_source_before_judgment(rec: dict[str, Any], extra_sources: Any =
     # 报告要能逐字段说清来源，不能只有一个笼统的「已补」。
     field_sources: dict[str, str] = {}
     if isinstance(fallback_500, dict) and fallback_500.get('available'):
-        # `filled_from_500` 是**审计事实**：500 有值、而主源缺的那几个槽。
-        # 它只进报告，绝不写主源键——写进去就等于让一场没拿到手机盘口的比赛
-        # 通过这个闸门。实际落点永远是 `fallback_500_*` 对照槽。
+        # `filled_from_500` 是**审计事实**：500 有值、而澳客当时缺的那几个槽。
+        # 补进研判键之后，来源仍按通道记 500，不能因为键上有值就改标澳客。
         # 判「有」一律走 `_line_present`：`not value` 会把平手盘 0.0 当成缺。
         for slot, keys in PRIMARY_LINE_KEYS.items():
             if not _line_present(fallback_500.get(slot)):
                 continue
-            if any(_line_present(rec.get(k)) for k in keys):
+            channel = str(rec.get(_PRIMARY_CHANNEL[slot]) or '')
+            from_500 = channel.startswith('fallback_500')
+            rec_has = any(_line_present(rec.get(k)) for k in keys)
+            if rec_has and not from_500:
                 field_sources[slot] = 'okooo_primary'
                 continue
             filled_from_500.append(slot)
             field_sources[slot] = str(
-                (fallback_500.get('sources') or {}).get(slot) or 'fallback_500'
+                (fallback_500.get('sources') or {}).get(slot) or channel or 'fallback_500'
             )
     if not field_sources:
         for slot, keys in PRIMARY_LINE_KEYS.items():

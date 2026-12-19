@@ -219,12 +219,12 @@ def test_removing_the_scope_note_turns_the_guard_red(
 
 
 def test_scope_note_has_one_literal_and_two_call_sites() -> None:
-    """说明只写一处，两个调用点都复用它；字面量不许在别处再抄一份。"""
+    """说明只写一处，三个调用点都复用它；字面量不许在别处再抄一份。"""
     note = app.SETTLEMENT_V2_SCOPE_NOTE
     assert note.strip(), '说明常量是空的'
     assert APP_SOURCE.count(repr(note)) == 1, '说明字面量出现了不止一处（会漂移）'
-    assert APP_SOURCE.count('status=可用{SETTLEMENT_V2_SCOPE_NOTE}') == 2, (
-        '两个清算v2 成功行（抓取末 / 分析段）都该带上同一份说明'
+    assert APP_SOURCE.count('status=可用{SETTLEMENT_V2_SCOPE_NOTE}') == 3, (
+        '三个清算v2 成功行（抓取末 / 补盘后 / 分析段落盘）都该带上同一份说明'
     )
     # 未形成分支不该蹭这份说明：它写的是缺哪几项，不需要覆盖面。
     index = APP_SOURCE.index("⚠️ [六盘口×市均清算v2] 未形成")
