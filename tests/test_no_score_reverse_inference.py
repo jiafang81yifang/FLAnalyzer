@@ -18,7 +18,7 @@ with contextlib.redirect_stdout(_boot), contextlib.redirect_stderr(_boot):
 
 
 def test_primary_draw_does_not_set_direction_or_ou() -> None:
-    """首选 0-0、盘口 3.5、识别方向为负：方向保持负，大小球留空。"""
+    """首选 0-0、盘口 3.5、识别方向为负：方向保持负，大小球只印盘口。"""
     judgement = pipe.build_final_judgement(
         {
             'final_first_score': '0-0',
@@ -33,14 +33,16 @@ def test_primary_draw_does_not_set_direction_or_ou() -> None:
     assert judgement['direction'] == '负'
     assert judgement['source']['direction'] == 'recognition'
     assert judgement['direction_basis'] == 'recognition'
-    assert judgement['ou'] == ''
-    assert judgement['source']['ou'] == ''
-    assert judgement['missing_detail']['ou'] == '大小球不由首选比分推出'
+    assert judgement['ou'] == '盘口 3.50'
+    assert judgement['source']['ou'] == 'market'
+    assert 'ou' not in judgement['missing']
     text = '\n'.join(judgement['lines'])
     assert '由首选比分反推' not in text
     assert '以比分预判为准' not in text
     assert '主推方向: 负' in text
-    assert '大小球不由首选比分推出' in text
+    assert '盘口 3.50' in text
+    assert '大小球　: 小' not in text
+    assert '大小球　: 大' not in text
     assert '仅作参考' in judgement['lock_note']
     assert '以比分预判为准' not in judgement['prob_note']
 
@@ -82,4 +84,5 @@ def test_judgement_source_does_not_call_the_score() -> None:
     assert 'verdict_from_score(' not in body
     assert '_score_wdl(' not in body
     assert "source['direction'] = 'recognition'" in body
-    assert "detail['ou'] = '大小球不由首选比分推出'" in body
+    assert "detail['ou'] = '盘口线未取到'" in body
+    assert "judgement['ou'] = f'盘口 {_line:.2f}'" in body
