@@ -751,14 +751,58 @@ def build_score_distribution(
     }
 
 
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _first_present(*values: Any) -> Any:
+    for value in values:
+        if value is not None and value != "":
+            return value
+    return None
+
+
 def collect_gate_inputs(match_context: Any, extra: Any = None) -> dict[str, Any]:
     ctx = dict(match_context) if isinstance(match_context, dict) else {}
     if isinstance(extra, dict):
         for key, value in extra.items():
             ctx.setdefault(key, value)
-    ou_line = ctx.get("ou_line")
-    if ou_line is None:
-        ou_line = ctx.get("line")
+    # 澳客六盘口、500、API-Football 已补上的盘口要进门控。缺了才记缺口，不编盘口。
+    six = _as_dict(ctx.get("six_market_mobile"))
+    boards = _as_dict(ctx.get("cross_market_board"))
+    board_six = _as_dict(boards.get("six_market_mobile"))
+    api_market = _as_dict(ctx.get("api_football_market"))
+    api_boards = _as_dict(six.get("api_football_boards")) or _as_dict(board_six.get("api_football_boards"))
+    ou_line = _first_present(
+        ctx.get("ou_line"),
+        ctx.get("line"),
+        six.get("ou_line"),
+        board_six.get("ou_line"),
+        api_market.get("ou_line"),
+        api_boards.get("ou_line"),
+    )
+    ah_line = _first_present(
+        ctx.get("ah_line"),
+        ctx.get("asian_handicap"),
+        six.get("asian_handicap"),
+        six.get("ah_line"),
+        board_six.get("asian_handicap"),
+        board_six.get("ah_line"),
+        api_market.get("asian_handicap"),
+        api_market.get("ah_line"),
+        api_boards.get("asian_handicap"),
+        api_boards.get("ah_line"),
+    )
+    open_ou_line = _first_present(
+        ctx.get("open_ou_line"),
+        ctx.get("ou_start_line"),
+        ctx.get("open_line"),
+        six.get("ou_start_line"),
+        board_six.get("ou_start_line"),
+    )
+    odds_1x2 = ctx.get("odds_1x2")
+    if not isinstance(odds_1x2, dict) or not odds_1x2:
+        odds_1x2 = six.get("odds_1x2") or board_six.get("odds_1x2") or odds_1x2
     return {
         "match_id": ctx.get("match_id") or ctx.get("fixture_id") or "",
         "league": ctx.get("league") or ctx.get("league_name") or "",
@@ -768,10 +812,10 @@ def collect_gate_inputs(match_context: Any, extra: Any = None) -> dict[str, Any]
             or ctx.get("odds_snapshot_time_curr")
             or ctx.get("odds_snapshot_time")
         ),
-        "ah_line": ctx.get("ah_line") if ctx.get("ah_line") is not None else ctx.get("asian_handicap"),
+        "ah_line": ah_line,
         "ou_line": ou_line,
-        "open_ou_line": ctx.get("open_ou_line") or ctx.get("ou_start_line") or ctx.get("open_line"),
-        "odds_1x2": ctx.get("odds_1x2"),
+        "open_ou_line": open_ou_line,
+        "odds_1x2": odds_1x2,
         "model_probs": ctx.get("model_probs"),
         "lam_home": ctx.get("lam_home") if ctx.get("lam_home") is not None else ctx.get("lam_h"),
         "lam_away": ctx.get("lam_away") if ctx.get("lam_away") is not None else ctx.get("lam_a"),
@@ -1006,6 +1050,19 @@ def _flag_cn(flag: Any) -> str:
     return text
 
 
+def _wdl_side_text(value: Any) -> str:
+    """胜平负期望一侧：有数写两位，缺了写 —，真零仍写 0.00。"""
+    if value is None or value == "":
+        return "—"
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return "—"
+    if not math.isfinite(number):
+        return "—"
+    return f"{number:.2f}"
+
+
 def format_trap_gate_tg_lines(gate: Any) -> list[str]:
     pack = gate if isinstance(gate, dict) else {}
     if not pack:
@@ -1030,9 +1087,9 @@ def format_trap_gate_tg_lines(gate: Any) -> list[str]:
     wdl_text = "—"
     if wdl:
         wdl_text = (
-            f"胜 {float(wdl.get('W') or 0):.2f} "
-            f"平 {float(wdl.get('D') or 0):.2f} "
-            f"负 {float(wdl.get('L') or 0):.2f}"
+            f"胜 {_wdl_side_text(wdl.get('W'))} "
+            f"平 {_wdl_side_text(wdl.get('D'))} "
+            f"负 {_wdl_side_text(wdl.get('L'))}"
         )
     conflict = ""
     alignment = pack.get("alignment") if isinstance(pack.get("alignment"), dict) else {}

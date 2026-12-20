@@ -36,9 +36,48 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, ClassVar
 
 DIRECTIONS: tuple[str, str, str] = ('胜', '平', '负')
+
+#: 内部缺项键仍用英文，便于测试定位。报告面只印中文。
+_MISSING_FIELD_CN = {
+    'signed_diff': '均差',
+    'deviation': '偏离度',
+    'counted': '有价项数',
+    'combined_sum/deviation': '同向数量和与偏离度',
+    'deviation/项数': '偏离度与项数',
+}
+_DIR_FIELD_RE = re.compile(
+    r'(胜|平|负)\.(signed_diff|deviation|counted|combined_sum/deviation|deviation/项数)'
+)
+
+
+def render_gap_text(text: Any) -> str:
+    """把判别缺项里的内部键译成中文。不改判别模块的内部键。"""
+    raw = str(text or '')
+
+    def _dir_field(match: re.Match[str]) -> str:
+        direction, field = match.group(1), match.group(2)
+        return f'{direction}向{_MISSING_FIELD_CN.get(field, field)}'
+
+    raw = _DIR_FIELD_RE.sub(_dir_field, raw)
+    replacements = (
+        ('全部31项落edge(市均==竞彩,diff全零)', '全部31项落在中性（市均等于竞彩，差值全零）'),
+        ('全部落在 edge（市均 == 竞彩，diff 全零）', '全部落在中性（市均等于竞彩，差值全零）'),
+        ('按规范 B 节', '按规范第二节'),
+        ('v3 split_available=False', '分流项不可用'),
+        ('split_available=False', '分流项不可用'),
+        ('v3 拒绝本场输入', '判别模块拒绝本场输入'),
+        ('v3 标注未参与项', '未参与项'),
+    )
+    for old, new in replacements:
+        raw = raw.replace(old, new)
+    raw = raw.replace('edge', '中性').replace('diff', '差值').replace('Δ', '差值')
+    # 例外类型名是英文。报告面只保留中文句。
+    raw = re.sub(r'：(KeyError|TypeError|ValueError)\b.*$', '', raw)
+    return raw
 
 #: 平局比分清单**不在本模块存**（用户 2026-12-11：渲染层不许再存一份比分清单）。
 #: 唯一来源是判别模块 `score_direction_v3` 的 `DRAW_SPECIFIC_SCORES` /
@@ -981,7 +1020,7 @@ def build_match_discrimination_block(
         v3 = _load_v3()
     except ScoreDirectionV3Unavailable as exc:
         v3 = None
-        degraded.append(str(exc))
+        degraded.append(render_gap_text(exc))
 
     res: Any = None
     if v3 is not None and not facts['missing']:
@@ -998,25 +1037,25 @@ def build_match_discrimination_block(
                 facts['lam_home'],
                 facts['lam_away'],
             )
-        except (KeyError, TypeError, ValueError) as exc:  # v3 显式拒绝这组输入
-            degraded.append(f'v3 拒绝本场输入：{type(exc).__name__}: {exc}')
+        except (KeyError, TypeError, ValueError):  # 判别模块显式拒绝这组输入
+            degraded.append('判别模块拒绝本场输入')
             res = None
         else:
             if str(getattr(res, 'predicted_direction', '') or '') not in DIRECTIONS:
-                # v3 给了明确理由（指标缺失 / 零信息短路），逐条转述，不自己编一句。
+                # 判别模块给了明确理由（指标缺失 / 零信息短路），逐条转述，不自己编一句。
                 reason = str(getattr(res, 'direction_reason', '') or '').strip()
                 if reason:
-                    degraded.append(reason)
+                    degraded.append(render_gap_text(reason))
                 for item in (getattr(res, 'missing', None) or []):
-                    degraded.append(str(item))
+                    degraded.append(render_gap_text(item))
                 res = None
             elif getattr(res, 'degraded', False):
                 # 方向给出来了，但侧别或平局比分池给不出。照样出数，并带上缺项。
                 for item in (getattr(res, 'missing', None) or []):
-                    degraded.append(str(item))
+                    degraded.append(render_gap_text(item))
 
     if res is None:
-        degraded.extend(facts['missing'])
+        degraded.extend(render_gap_text(item) for item in facts['missing'])
         body = [' 未定：' + '；'.join(dict.fromkeys(degraded))]
         body.extend(_undetermined_lines(facts, actual, degraded))
     else:
@@ -1041,12 +1080,12 @@ def build_match_discrimination_block(
             # 这不是「最终归属未定」，而是「方向已定、比分池缺分流项」。
             landed = {
                 'scores': [],
-                'basis': '方向已定（平），比分池给不出（v3 split_available=False）',
+                'basis': '方向已定（平），比分池给不出（分流项不可用）',
             }
         body.extend(_final_lines(res, facts, landed, actual))
         if degraded:
-            # v3 判出的方向可用，但它的 missing 必须如实到段（不许静默吞掉）。
-            body.append(' v3 标注未参与项：' + '；'.join(dict.fromkeys(degraded)))
+            # 判别模块判出的方向可用，但它的 missing 必须如实到段（不许静默吞掉）。
+            body.append(' 未参与项：' + '；'.join(dict.fromkeys(render_gap_text(item) for item in degraded)))
 
     lines.extend(body)
     if indent:
