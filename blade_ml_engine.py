@@ -360,17 +360,18 @@ def predict_match_ml(match_info: Any = None, *args: Any, **kwargs: Any) -> dict[
     matrix = calc_bivariate_poisson_matrix(lam_h, lam_a, max_goals=7)
     if lam_h is None or lam_a is None or not matrix:
         return _ml_unavailable('poisson_matrix_empty', [], lam_h, lam_a)
-    preferred = max(matrix, key=lambda score: matrix[score])
+    # 单一泊松只出分布，不得直接定首选。执行资格由陷阱门控裁决。
     sorted_scores = sorted(matrix.items(), key=lambda kv: kv[1], reverse=True)[:8]
     return {
         'enabled': True,
         'used': True,
         'available': True,
         'reason': 'trained_bundle' if bundle else 'local_poisson',
-        'preferred_score': preferred,
+        'preferred_score': '',
         'top_scores': sorted_scores,
         'poisson_lambda': {'home': lam_h, 'away': lam_a},
         'expected_total_goals': round(lam_h + lam_a, 4),
+        'score_interval': [score for score, _prob in sorted_scores[:5]],
     }
 
 

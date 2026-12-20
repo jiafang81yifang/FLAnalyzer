@@ -1,7 +1,8 @@
-"""终裁入口。每场方向、首选、次选只走 `SystemRecognizer.recognize()`。
+"""终裁入口。每场先识别，再过陷阱门控，最后按状态路由写出比分。
 
 连续四式若仍在归因层计算，只能作对照，不能从这里覆盖识别结果。
 缺字段不补零。缺市均保持为空，日志写「—」，不用竞彩报价填市均。
+执行资格由陷阱门控单独裁决：拒判或高波动时不出可执行首选、次选。
 """
 from __future__ import annotations
 
@@ -505,13 +506,14 @@ def judge_rows(
     required_fields_present: bool = True,
     missing_fields: Any = None,
     ou_inputs: Any = None,
+    gate_inputs: Any = None,
 ) -> Dict[str, Any]:
     """仲裁每场都调用这里，这里每场都调用 `recognize()`。
 
     `raw_direction` 与 `static_direction` 不再决定方向。连续四式的建议留在
     调用方的对照日志里。方向锁只从 `lock_dir` 进识别器，概率面可以覆盖它。
     """
-    del raw_direction, static_direction, lam_home, lam_away
+    del raw_direction, static_direction
     scores = scores_from_rows(rows)
     missing = [str(item) for item in (missing_fields or []) if str(item or "").strip()]
     present = bool(required_fields_present) and not missing
@@ -583,6 +585,30 @@ def judge_rows(
             rules.append("ou_tension_score_pool")
             recognized["applied_rules"] = rules
         recognized["ou_tension"] = ou_tension_pack
+    from trap_gate_score_engine import (
+        apply_regime_route,
+        collect_gate_inputs,
+        run_trap_gate,
+    )
+    gate_payload = collect_gate_inputs(gate_inputs if isinstance(gate_inputs, dict) else {})
+    if gate_payload.get("ah_line") is None and ah_line is not None:
+        gate_payload["ah_line"] = ah_line
+    if gate_payload.get("lam_home") is None and lam_home is not None:
+        gate_payload["lam_home"] = lam_home
+    if gate_payload.get("lam_away") is None and lam_away is not None:
+        gate_payload["lam_away"] = lam_away
+    if gate_payload.get("model_probs") is None and model_probs is not None:
+        gate_payload["model_probs"] = model_probs
+    if isinstance(ou_inputs, dict):
+        if gate_payload.get("ou_line") is None and ou_inputs.get("line") is not None:
+            gate_payload["ou_line"] = ou_inputs.get("line")
+        if gate_payload.get("odds_1x2") is None and ou_inputs.get("odds_1x2") is not None:
+            gate_payload["odds_1x2"] = ou_inputs.get("odds_1x2")
+        if gate_payload.get("open_ou_line") is None and ou_inputs.get("open_line") is not None:
+            gate_payload["open_ou_line"] = ou_inputs.get("open_line")
+    if not gate_payload.get("match_id"):
+        gate_payload["match_id"] = match_id
+    trap_gate = run_trap_gate(gate_payload, score_rows=rows)
     rules = [str(item) for item in (recognized.get("applied_rules") or [])]
     conflicts = [str(item) for item in (recognized.get("conflicts") or [])]
     notes = _chinese_rule_notes(rules, conflicts, recognized.get("direction_checks"))
@@ -601,7 +627,7 @@ def judge_rows(
         secondary=str(secondary or ""),
         status=status,
     )
-    return {
+    result = {
         "available": bool(scores) or status == "blocked_missing_fields",
         "override_direction": bool(direction_cn) or status == "blocked_missing_fields",
         "override_scores": status in ("ok", "blocked_missing_fields"),
@@ -624,7 +650,15 @@ def judge_rows(
         "recognition": recognized,
         "ou_tension": ou_tension_pack,
         "research": {},
+        "trap_gate": trap_gate,
+        "trap_risk": trap_gate.get("trap_risk"),
+        "regime": trap_gate.get("regime"),
+        "explain_snapshot": trap_gate.get("snapshot") or {},
+        "score_interval": trap_gate.get("interval") or "",
     }
+    routed = apply_regime_route(result, trap_gate)
+    routed["steps"] = list(routed.get("log_lines") or [])
+    return routed
 
 
 def _removed_scores(scores: List[MatchScore]) -> List[str]:

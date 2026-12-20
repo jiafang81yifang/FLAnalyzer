@@ -102,7 +102,8 @@ def test_frozen_lambda_reaches_ml(no_bundle: None) -> None:
     assert out['available'] is True
     assert out['poisson_lambda'] == {'home': FROZEN_H, 'away': FROZEN_A}
     assert out['expected_total_goals'] == pytest.approx(FROZEN_H + FROZEN_A)
-    assert out['preferred_score']
+    assert out['preferred_score'] == ''
+    assert out['top_scores']
 
 
 def test_frozen_lambda_feeds_the_gradient_model_with_all_four_columns(monkeypatch: pytest.MonkeyPatch) -> None:
