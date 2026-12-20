@@ -69,7 +69,8 @@ def check_ml_train() -> None:
 
 
 def check_ml_predict() -> None:
-    require_dict(ml.predict_match_ml({'lam_h': 1.2, 'lam_a': 0.8}), 'preferred_score')
+    predicted = require_dict(ml.predict_match_ml({'lam_h': 1.2, 'lam_a': 0.8}), 'top_scores')
+    require(predicted.get('preferred_score') == '', 'poisson must not emit a first pick')
 
 
 def check_okooo_zuizhi() -> None:

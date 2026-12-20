@@ -31,6 +31,8 @@ MODULES = [
     'daily_dejuice_review',
     # 大小球张力：先去水再比同线水差。管道与风控都惰性导入它。
     'ou_tension',
+    # 归一化、陷阱门控、状态路由。risk_control.judge_rows 每场调用，须先于 risk_control。
+    'trap_gate_score_engine',
     'blade_deepseek_pipeline',
     'okooo_mobile_cs',
     'odds_index_math',

@@ -3965,6 +3965,41 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
     else:
         detail['ou'] = '盘口线未取到'
 
+    _gate = {}
+    if isinstance(arb.get('trap_gate'), dict):
+        _gate = arb.get('trap_gate') or {}
+    _regime = str(arb.get('regime') or _gate.get('regime') or '')
+    judgement['trap_gate'] = _gate
+    judgement['regime'] = _regime
+    judgement['trap_risk'] = arb.get('trap_risk', _gate.get('trap_risk'))
+    judgement['score_interval'] = str(arb.get('score_interval') or _gate.get('interval') or '')
+    judgement['explain_snapshot'] = arb.get('explain_snapshot') or _gate.get('snapshot') or {}
+    if _regime == '拒判观望':
+        judgement.update({
+            'primary_score': '',
+            'secondary_score': '',
+            'direction': '',
+            'trap_hold': True,
+            'trap_hold_reason': '拒判观望',
+        })
+        source['primary_score'] = ''
+        source['secondary_score'] = ''
+        source['direction'] = ''
+        detail['primary_score'] = '陷阱门控拒判观望'
+        detail['secondary_score'] = '陷阱门控拒判观望'
+        detail['direction'] = '陷阱门控拒判观望'
+    elif _regime == '高波动需校准':
+        judgement.update({
+            'primary_score': '',
+            'secondary_score': '',
+            'trap_hold': True,
+            'trap_hold_reason': '高波动需校准',
+        })
+        source['primary_score'] = ''
+        source['secondary_score'] = ''
+        detail['primary_score'] = '高波动需校准，只给区间'
+        detail['secondary_score'] = '高波动需校准，只给区间'
+
     judgement['model_ou'] = ''
     judgement['expected_goals'] = _num_or_none(expected_goals)
     judgement['model_note'] = ''
@@ -4648,6 +4683,18 @@ def format_final_judgement_lines(judgement: Any, *, ou_line: Any = None) -> list
             f' 本场分析无效（{why}）' if why else ' 本场分析无效',
             ' 本场不出首选比分、次选比分、主推方向与大小球',
         ]
+
+    if j.get('trap_hold'):
+        reason = str(j.get('trap_hold_reason') or j.get('regime') or '拒判观望')
+        interval = str(j.get('score_interval') or '').strip()
+        lines = [
+            f' 本场{reason}，不出可执行的首选比分与次选比分',
+        ]
+        if reason == '高波动需校准' and interval:
+            lines.append(f' 比分区间 {interval}')
+        elif reason == '高波动需校准':
+            lines.append(' 比分区间 —')
+        return lines
 
     if j.get('not_ready'):
         # 数据未就绪：四行一律「未形成」，**不写来源行**（没有结论就没有出处），
@@ -9278,6 +9325,26 @@ class DeepSeekAnalyzer:
                         sections.append('\n'.join(_tg_lines))
                 except Exception:
                     pass
+            if not _af_analysis_invalid:
+                try:
+                    from trap_gate_score_engine import (
+                        format_trap_gate_tg_lines,
+                        run_trap_gate,
+                    )
+                    _tg_gate = None
+                    if isinstance(payload, dict) and isinstance(payload.get('trap_gate'), dict):
+                        _tg_gate = payload.get('trap_gate')
+                    elif isinstance(_fj_arb, dict) and isinstance(_fj_arb.get('trap_gate'), dict):
+                        _tg_gate = _fj_arb.get('trap_gate')
+                    elif isinstance(_fj_block, dict) and isinstance(_fj_block.get('trap_gate'), dict):
+                        _tg_gate = _fj_block.get('trap_gate')
+                    if not _tg_gate:
+                        _tg_gate = run_trap_gate(payload if isinstance(payload, dict) else {})
+                    _gate_lines = format_trap_gate_tg_lines(_tg_gate)
+                    if _gate_lines:
+                        sections.append('\n'.join(_gate_lines))
+                except Exception:
+                    pass
 
         # 4) 市热超理论专表（生产传 mkt_over_theo_tg_lines；以前没读，整段消失）
         _pos_lines = _as_lines(kwargs.get('mkt_over_theo_tg_lines'))
@@ -11503,6 +11570,26 @@ class DeepSeekAnalyzer:
         summary['lines'] = list(review['report_lines'])
         summary['per_match'] = list(review['per_match'])
         summary['excluded_or_missing'] = list(review['excluded_or_missing'])
+        try:
+            from trap_gate_score_engine import audit_buckets, audit_records_from_history
+            audit_rows = audit_records_from_history(items)
+            audit = audit_buckets(audit_rows)
+            summary['trap_audit'] = audit
+            if not audit.get('available'):
+                summary['lines'].append('陷阱门控分桶审计：无历史样本，不编回测数字')
+            else:
+                loss = audit.get('log_loss')
+                brier = audit.get('brier')
+                mae = audit.get('goals_mae')
+                summary['lines'].append(
+                    '陷阱门控分桶审计：'
+                    f"样本 {audit.get('sample_n') or 0}；"
+                    f"对数损失 {'—' if loss is None else f'{float(loss):.2f}'}；"
+                    f"概率校准分数 {'—' if brier is None else f'{float(brier):.2f}'}；"
+                    f"总进球误差 {'—' if mae is None else f'{float(mae):.2f}'}"
+                )
+        except Exception:
+            summary['lines'].append('陷阱门控分桶审计：本轮未形成')
         return summary
 
     @staticmethod
