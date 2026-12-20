@@ -7979,11 +7979,17 @@ class DeepSeekAnalyzer:
         lines.append(
             f" ① 分布项数：市短 {len(research['short_rows'])} 项，市热 {len(research['hot_rows'])} 项"
         )
+        def _share_text(lead: dict[str, Any], share: Any) -> str:
+            # 没有头向时占比无定义，写 —，不把缺头向写成 0.00%。
+            if not lead.get('direction'):
+                return '—'
+            return f'{float(share):.2f}%'
+
         lines.append(
             f" ② 方向占比：市短 {_counts(short_lead)}（头向{short_lead.get('direction') or '无'}"
-            f" {research['short_direction_share']:.2f}%）；"
+            f" {_share_text(short_lead, research['short_direction_share'])}）；"
             f"市热 {_counts(hot_lead)}（头向{hot_lead.get('direction') or '无'}"
-            f" {research['hot_direction_share']:.2f}%）"
+            f" {_share_text(hot_lead, research['hot_direction_share'])}）"
         )
         lines.append(
             ' ③ 差集：热而非短 ' + ('/'.join(research['only_hot']) or '无')
