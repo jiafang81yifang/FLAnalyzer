@@ -238,7 +238,12 @@ try {
 #           + 缺字段显式标记，禁止均值或零冒充实测
 #           + 市短市热、大小球去水、API-Football 必用、0.70/0.50 接到这三段流程
 #           针指这次合并，不指功能提交 a7025d9，也不指改针提交
-$PinCommit = '8d47211aa3e22747a8c58bbf11f57775489a1385'
+# 3a6f60c = PR #190 的合并提交：报告缺值与门控盘口按正文收口
+#           + 逐场拆解缺项改印中文
+#           + 陷阱门控缺侧、头向占比、合并表缺市均写 —
+#           + 六盘口已有的让球和大小球进入门控，缺了才记缺口
+#           针指这次合并，不指功能提交 d68df27，也不指改针提交
+$PinCommit = '3a6f60c9a187f2c75fc658b3340381181d09b879'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
