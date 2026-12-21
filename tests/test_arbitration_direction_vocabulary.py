@@ -45,7 +45,20 @@ def _arbitrate(direction: str, payload: dict | None = None) -> dict:
             '名单过滤模块', direction=direction, first_score=first,
             second_score=second, confidence=0.8,
         ))
-        ctx = {'direction_lock_payload': payload} if payload else {}
+        winner = {
+            'home': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80},
+            'draw': {'Home': 2.40, 'Draw': 2.10, 'Away': 3.50},
+            'away': {'Home': 3.80, 'Draw': 3.40, 'Away': 1.85},
+        }[direction]
+        ctx = {
+            'api_football_market': {
+                'match_winner': winner,
+                'total_goals': {'2球': 3.20},
+                'asian_handicap': -0.25,
+            },
+        }
+        if payload:
+            ctx['direction_lock_payload'] = payload
         return app.UnifiedConvergenceArbitrator.arbitrate(collector, ctx)
 
 
@@ -101,12 +114,12 @@ def test_lock_branch_writes_chinese_final_direction_and_english_code() -> None:
     lock = app.DeepSeekAnalyzer.matrix_direction_lock(payload)
     assert lock['direction'] == '负'
     result = _arbitrate('home', payload)
-    assert app.apply_arbitration_direction(result, lock['direction']) is True
-    assert result['final_direction'] == '负'
-    assert result['direction_code'] == 'away'
-    assert _macro(result) == ('客胜', '')
+    # 锁说「负」，API 胜平负最短赔是主胜。方向只读 API，锁不回写。
+    assert result['final_direction'] == '胜'
+    assert result['direction_code'] == 'home'
+    assert _macro(result) == ('主胜', '')
     box = '\n'.join(app.format_arbitration_box(result, 1, 50.0, '0-1', '1-2'))
-    assert '方向: 负' in box and 'away' not in box
+    assert '方向: 胜' in box and 'home' not in box
 
 
 def test_lock_branch_no_longer_overwrites_final_direction_with_english() -> None:
@@ -119,10 +132,9 @@ def test_lock_branch_no_longer_overwrites_final_direction_with_english() -> None
     已经不允许参与方向。
     """
     assert "_arbitration_result['final_direction'] = _arb_dir" not in SOURCE
-    assert 'apply_arbitration_direction(_arbitration_result, _arb_dir)' in SOURCE
-    # 方向必须来自 operator 判据，不能直接读台账锁的 `direction`。
+    assert 'apply_arbitration_direction(_arbitration_result, _arb_dir)' not in SOURCE
     assert "apply_arbitration_direction(_arbitration_result, _arb_lock.get(" not in SOURCE
-    assert '_arb_dir = operator_locked_direction(_arb_lp)[0]' in SOURCE
+    assert '方向锁不回写胜平负' in SOURCE
 
 
 def test_non_operator_lock_does_not_move_the_arbitration_direction() -> None:

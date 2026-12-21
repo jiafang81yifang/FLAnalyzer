@@ -38,16 +38,17 @@ def _rows():
 
 
 def test_handicap_buckets_and_missing_are_explicit() -> None:
-    shallow = gate.handicap_bucket(-0.25, 2.25)
-    deep = gate.handicap_bucket(-1.75, 2.5)
-    ultra = gate.handicap_bucket(-0.5, 3.75)
+    shallow = gate.handicap_bucket(-0.25, 2.25, {"2球": 3.2})
+    deep = gate.handicap_bucket(-1.75, 2.5, {"2球": 3.2})
+    ultra = gate.handicap_bucket(-0.5, 3.75, {"2球": 3.2})
     missing = gate.handicap_bucket(None, None)
     assert shallow["bucket"] == "浅盘"
     assert deep["bucket"] == "深盘"
-    assert ultra["bucket"] == "超高球"
+    assert ultra["bucket"] == "浅盘"
     assert missing["bucket"] == ""
     assert "ah_line" in missing["missing"]
-    assert "ou_line" in missing["missing"]
+    assert "total_goals" in missing["missing"]
+    assert "ou_line" not in missing["missing"]
 
 
 def test_league_baseline_does_not_fill_mean_or_zero() -> None:
@@ -156,6 +157,11 @@ def test_probability_max_is_not_execution_eligibility() -> None:
             "kickoff": "2026-12-20T12:00:00+00:00",
             "ah_line": -0.5,
             "ou_line": 2.5,
+            "api_football_market": {
+                "match_winner": {"Home": 1.70, "Draw": 3.60, "Away": 4.80},
+                "asian_handicap": -0.5,
+                "total_goals": {"2球": 3.20},
+            },
         },
     )
     assert judged["regime"] == "拒判观望"
@@ -177,7 +183,16 @@ def test_normal_regime_keeps_recognizer_picks() -> None:
         ah_line=-0.5,
         lam_home=1.6,
         lam_away=0.9,
-        gate_inputs={"ah_line": -0.5, "ou_line": 2.5, "league_name": "英超"},
+        gate_inputs={
+            "ah_line": -0.5,
+            "ou_line": 2.5,
+            "league_name": "英超",
+            "api_football_market": {
+                "match_winner": {"Home": 1.70, "Draw": 3.60, "Away": 4.80},
+                "asian_handicap": -0.5,
+                "total_goals": {"2球": 3.20},
+            },
+        },
     )
     assert judged["regime"] == "常规可算"
     assert judged["primary_score"]

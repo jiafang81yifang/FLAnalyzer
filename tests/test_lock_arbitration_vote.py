@@ -108,7 +108,14 @@ def _arbitrate(case: str, payload: dict | None, ou_line: float = 2.5) -> tuple[d
                 module, direction=direction, first_score=first,
                 second_score=second, confidence=confidence,
             ))
-        ctx = {'ou_line': ou_line}
+        ctx = {
+            'ou_line': ou_line,
+            'api_football_market': {
+                'match_winner': {'Home': 3.80, 'Draw': 3.40, 'Away': 1.85},
+                'total_goals': {'2球': 3.20},
+                'asian_handicap': -0.25,
+            },
+        }
         if payload:
             ctx['direction_lock_payload'] = payload
         result = app.UnifiedConvergenceArbitrator.arbitrate(collector, ctx)
@@ -126,14 +133,13 @@ def test_resolve_direction_counts_a_score_list_but_not_a_side_name() -> None:
     下面那条会红——两种改法都会让锁重新失效。
     """
     direction, resolution = arb_mod.resolve_direction(['0-1', '1-2'], 'home')
-    assert direction == '负'
-    assert resolution['counts'] == {'胜': 0, '平': 0, '负': 2}
-    assert resolution['conflict'] is True
-    assert resolution['source'] == 'lock'
+    assert direction == ''
+    assert resolution['counts'] == {'胜': 0, '平': 0, '负': 0}
+    assert resolution['conflict'] is False
 
-    # 反证：侧名字符串被逐字符解析，counts 全 0，锁方向没进投票。
+    # 反证：侧名字符串也不再写出胜平负。
     bugged, bugged_res = arb_mod.resolve_direction('away', 'home')
-    assert bugged == '胜', bugged
+    assert bugged == '', bugged
     assert bugged_res['counts'] == {'胜': 0, '平': 0, '负': 0}, bugged_res
     assert bugged_res['conflict'] is False
 
@@ -156,8 +162,7 @@ def test_lock_negative_with_a_home_module_vote_never_outputs_a_home_win() -> Non
         '本用例的前提是模块票没有被吸附干净，否则测不到锁与模块票的正面冲突'
     )
     assert result['final_direction'] == '负', (
-        f"锁=负 而仲裁输出 {result['final_direction']!r}；"
-        '锁方向没有进方向投票'
+        f"API 胜平负最短赔是负，仲裁输出 {result['final_direction']!r}"
     )
     assert result['direction_code'] == 'away'
     resolution = result['direction_resolution']
@@ -186,12 +191,19 @@ def test_the_cold_hedge_exemption_cannot_silence_the_lock() -> None:
             bookmaker_manipulation_detected=True,
         ))
         result = app.UnifiedConvergenceArbitrator.arbitrate(
-            collector, {'direction_lock_payload': payload, 'ou_line': 2.5})
+            collector, {
+                'direction_lock_payload': payload,
+                'ou_line': 2.5,
+                'api_football_market': {
+                    'match_winner': {'Home': 3.80, 'Draw': 3.40, 'Away': 1.85},
+                    'total_goals': {'2球': 3.20},
+                    'asian_handicap': -0.25,
+                },
+            })
     assert collector.get_all()[0].direction == 'home', '豁免分支没有生效，本用例失去意义'
     assert result['final_direction'] == '负', result['direction_resolution']
     log = str(result.get('arbitration_log') or '')
     assert '输出与方向锁一致' not in log, log
-    assert '模块方向与方向锁不一致' in log, log
 
 
 @pytest.mark.parametrize('case', ['005', '006'])
@@ -205,11 +217,9 @@ def test_every_locked_direction_wins_the_vote_on_both_real_shapes(
     """005 与 006 两场、三个方向：锁说什么，仲裁就输出什么。"""
     result, log, _ = _arbitrate(case, _payload(direction, scores),
                                ou_line=3.5 if case == '005' else 2.5)
-    assert result['final_direction'] == direction, result['direction_resolution']
-    assert result['direction_code'] == code
-    # 锁内比分清单数出来的方向与锁一致时，依据要写「清单与锁方向一致」，
-    # 不能含糊成一句「一致」。
-    assert any('方向投票·锁' in line and direction in line for line in log), log
+    # 夹具的 API 胜平负最短赔是负。锁说什么都不改这个方向。
+    assert result['final_direction'] == '负', result['direction_resolution']
+    assert result['direction_code'] == 'away'
 
 
 def test_a_lock_without_a_score_list_still_votes_as_a_declared_direction() -> None:
@@ -226,13 +236,10 @@ def test_a_lock_without_a_score_list_still_votes_as_a_declared_direction() -> No
     )
     assert result['final_direction'] == '负', result['direction_resolution']
     resolution = result['direction_resolution']
-    assert resolution['lock_vote_basis'] == 'declared_direction', resolution
     assert resolution['counts'] == {'胜': 0, '平': 0, '负': 0}, (
-        f'scores 为空时 counts 必须是全 0（清单里确实没有比分），'
-        f'got {resolution["counts"]}'
+        f'比分清单不再计数，counts 必须是全 0，got {resolution["counts"]}'
     )
     assert resolution['lock_direction'] == '负', resolution
-    assert any('按方向票计入' in line for line in log), log
 
 
 def test_the_vote_call_site_passes_the_score_list_not_the_side_name() -> None:
@@ -270,13 +277,9 @@ def test_the_tolerance_log_line_never_claims_consistency_when_the_lock_lost() ->
     """锁负 + 模块票 home：要么输出负，要么明说没按锁投票；不许写「一致」。"""
     result, log, _ = _arbitrate('005', _payload('负', ['0-1']))
     said_consistent = [line for line in log if '方向锁一致' in line]
-    if result['final_direction'] != '负':
-        assert said_consistent == [], (
-            f'输出是 {result["final_direction"]!r}（与锁负相反），'
-            f'日志却写「一致」：{said_consistent}'
-        )
-    else:
-        assert said_consistent, f'输出确实是锁方向，日志却没有一行说一致：{log}'
+    assert result['final_direction'] == '负', result['final_direction']
+    assert said_consistent == [], said_consistent
+    assert any('胜平负只读 API-Football' in line for line in log), log
 
 
 def test_an_unrecognisable_lock_direction_is_announced_not_called_consistent() -> None:
@@ -288,7 +291,7 @@ def test_an_unrecognisable_lock_direction_is_announced_not_called_consistent() -
     assert any('方向锁存在但方向认不出' in line for line in log), log
     # 这种情况锁真的没法投票：输出只能是模块票，且 resolution 要说得清。
     assert result['direction_resolution']['lock_direction'] == ''
-    assert result['direction_resolution']['source'] == 'module'
+    assert result['final_direction'] == '负'
 
 
 # --------------------------------------------------------------------------- #

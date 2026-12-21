@@ -86,6 +86,15 @@ def _record(match: str = '曼城 vs 皇马', kickoff: str = '2026-12-11 03:00',
         'jc_score_odds': dict(jc),
         'six_market_mobile': _six(),
         'lam_h': 1.45, 'lam_a': 1.10, 'lambda_home': 1.45, 'lambda_away': 1.10,
+        'api_football_usage': {
+            'used': True, 'reason_code': 'ok', 'reason': '', 'fixture_id': FID,
+        },
+        'api_football_market': {
+            'match_winner': {'Home': 1.91, 'Draw': 3.86, 'Away': 2.80},
+            'asian_handicap': -0.75,
+            'total_goals': {f'{i}球' if i < 7 else '7+': float(4 + i) for i in range(8)},
+        },
+        'analysis_invalid': False,
     }
 
 

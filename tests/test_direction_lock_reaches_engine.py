@@ -130,12 +130,19 @@ def test_source_defaults_when_the_payload_omits_it() -> None:
 def test_judgement_direction_follows_the_primary_score_not_the_lock() -> None:
     """识别写「平」、锁说「负」、首选是 0-0：方向仍是「平」，锁只作参考。"""
     judgement = pipe.build_final_judgement(
-        {'final_first_score': '0-0', 'final_direction': '平'},
+        {
+            'final_first_score': '0-0',
+            'final_direction': '平',
+            'api_football_market': {
+                'match_winner': {'Home': 2.40, 'Draw': 2.10, 'Away': 3.50},
+                'total_goals': {'0球': 8.00, '2球': 3.20},
+            },
+        },
         2.5,
         lock_direction='负',
     )
     assert judgement['direction'] == '平', judgement
-    assert judgement['source']['direction'] == 'recognition', judgement
+    assert judgement['source']['direction'] == 'api_football', judgement
     note = str(judgement.get('lock_note') or '')
     assert '方向锁' in note and '仅作参考' in note, judgement
     assert '以比分预判为准' not in note

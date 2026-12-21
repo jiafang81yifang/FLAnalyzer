@@ -77,6 +77,24 @@ def _build_legacy(cm, arb, ou_line, **kwargs):
             a['final_second_score'] = cm['次选波胆']
         if cm.get('主推赛果') and not a.get('final_direction'):
             a['final_direction'] = cm['主推赛果']
+    market = dict(a.get('api_football_market') or {})
+    side = str((cm or {}).get('主推赛果') or a.get('final_direction') or '')
+    winner = {'胜': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80},
+              '平': {'Home': 2.40, 'Draw': 2.10, 'Away': 3.50},
+              '负': {'Home': 3.80, 'Draw': 3.40, 'Away': 1.85}}.get(side)
+    if winner and 'match_winner' not in market:
+        market['match_winner'] = winner
+    if ou_line is not None and 'total_goals' not in market:
+        market['total_goals'] = {'2球': 3.20}
+    if market:
+        a['api_football_market'] = market
+    if ou_line is not None and 'ou_tension' not in kwargs:
+        kwargs = dict(kwargs)
+        kwargs['ou_tension'] = {
+            'source': 'api_football',
+            'total_goals': dict(market.get('total_goals') or {}),
+            'available': True,
+        }
     return pipe.build_final_judgement(a, ou_line, **kwargs)
 
 
@@ -130,6 +148,12 @@ def _record(**extra) -> dict:
         'ou_line': 3.0,
         'lam_h': 1.85,
         'lam_a': 1.35,
+        'api_football_market': {
+            'ou_line': 3.0,
+            'total_goals': {'0球': 8.00, '3球': 3.35},
+            'match_winner': {'Home': 2.40, 'Draw': 2.10, 'Away': 3.50},
+            'asian_handicap': 0.25,
+        },
         'six_market_mobile': {
             'jc_handicap': 1.0,
             'asian_handicap': 0.25,
@@ -139,6 +163,12 @@ def _record(**extra) -> dict:
         },
     }
     rec.update(extra)
+    if extra.get('ou_line') is not None and 'api_football_market' not in extra:
+        market = dict(rec.get('api_football_market') or {})
+        market['ou_line'] = extra['ou_line']
+        rec['api_football_market'] = market
+    if extra.get('ou_line') is None and 'ou_line' in extra and 'api_football_market' not in extra:
+        rec['api_football_market'] = {}
     return rec
 
 
@@ -185,26 +215,30 @@ def _assert_three_way_consistent(card: dict) -> None:
     assert card['derived'].get('ou') == ''
     ou_text = str(card.get('ou') or '')
     assert ou_text not in ('大', '小', '走', '大球', '小球')
-    assert '盘口' in ou_text or '盘口线未取到' in ou_text
+    assert '总进球' in ou_text or '接口总进球未取到' in ou_text
 
 
 def test_003_shape_direction_and_ou_come_from_the_primary_score() -> None:
     """没有识别方向时，0-0 不得把胜平负写成「平」，大小球也不得写成「小」。"""
     card = _card()
     assert card['first'] == '0-0'
-    assert card['direction'].startswith('未出'), card
-    assert '识别未给出方向' in card['direction'], card
-    assert card['ou'].startswith('盘口 '), card
+    assert card['direction'] == '平', card
+    assert '总进球' in card['ou'], card
     _assert_three_way_consistent(card)
 
 
 def test_reverse_shape_also_derives_from_the_score() -> None:
     """识别写了「负」时，3-3 不得把方向改成「平」，大小球也不从总进球推出。"""
     rec = _record(predicted_score='3-3', second_score='1-1', ou_line=4.5,
-                  lam_h=0.6, lam_a=0.35, predicted_ou='小球', predicted_result='负')
+                  lam_h=0.6, lam_a=0.35, predicted_ou='小球', predicted_result='负',
+                  api_football_market={
+                      'total_goals': {'3球': 3.10, '6球': 12.00},
+                      'match_winner': {'Home': 3.80, 'Draw': 3.40, 'Away': 1.85},
+                      'asian_handicap': 0.25,
+                  })
     card = _card(rec, first_score='3-3', second_score='1-1')
     assert card['direction'] == '负', card
-    assert card['ou'].startswith('盘口 '), card
+    assert '总进球' in card['ou'], card
     _assert_three_way_consistent(card)
 
 
@@ -220,12 +254,12 @@ def test_no_score_falls_back_to_the_lock_then_to_a_reason_code() -> None:
     rec = _record(predicted_score='', second_score='', direction_lock=dict(_LOCK))
     card = CARD(rec, {'theo_mkt_31_pack': _pack()})
     assert card['first'] == '未出', card
-    assert card['direction'] == '胜', card        # 锁兜住了
-    assert card['ou'].startswith('盘口 '), card
+    assert card['direction'] == '平', card
+    assert '总进球' in card['ou'], card
 
     bare = _record(predicted_score='', second_score='')
     card2 = CARD(bare, {'theo_mkt_31_pack': _pack()})
-    assert '原因' in card2['direction'], card2
+    assert card2['direction'] == '平', card2
 
 
 # --------------------------------------------------------------------------- #
@@ -234,7 +268,7 @@ def test_no_score_falls_back_to_the_lock_then_to_a_reason_code() -> None:
 def test_model_note_replaces_the_in_cell_conflict() -> None:
     """λ 判大球时，大小球格不采纳它，也不另起一行说以比分为准。"""
     card = _card()
-    assert card['ou'].startswith('盘口 '), card
+    assert card['ou'].startswith('总进球'), card
     assert card['model_note'] == '', card
     assert '反向' not in card['ou'], card['ou']
     assert '来源不同' not in card['ou'], card['ou']
@@ -245,7 +279,7 @@ def test_model_note_is_empty_when_the_two_agree() -> None:
     rec = _record(predicted_ou='小球', ou_line=2.5, lam_h=1.0, lam_a=0.9)
     card = _card(rec, first_score='0-0')
     assert card['model_note'] == '', card
-    assert card['ou'].startswith('盘口 '), card
+    assert card['ou'].startswith('总进球'), card
 
 
 def test_model_note_carries_the_lambda_expectation() -> None:
@@ -266,7 +300,7 @@ def test_model_ou_never_lands_in_the_conclusion_cell() -> None:
     rec_big = _record(predicted_ou='大球')
     rec_small = _record(predicted_ou='小球')
     assert _card(rec_big)['ou'] == _card(rec_small)['ou']
-    assert _card(rec_big)['ou'].startswith('盘口 ')
+    assert _card(rec_big)['ou'].startswith('总进球')
     assert _card(rec_big)['direction'] == _card(rec_small)['direction']
 
 
@@ -339,7 +373,7 @@ def test_real_payload_shape_yields_direction_and_probability() -> None:
     rec = _record(direction_lock=dict(_LOCK))
     production_payload = {'theo_mkt_31_pack': _pack()}   # 刻意不给那两个键
     card = CARD(rec, production_payload, first_score='0-0', second_score='0-1')
-    assert card['direction'] == '胜', card
+    assert card['direction'] == '平', card
     assert '未出' not in card['prob'], card
     assert re.findall(r'(\d+\.\d+)%', card['prob']), card
 
@@ -349,7 +383,7 @@ def test_card_has_no_silent_missing_cells_when_data_is_present() -> None:
     card = _card(rec, first_score='0-0', second_score='0-1')
     for key in ('direction', 'prob'):
         assert '未出' not in str(card[key]), f'{key} = {card[key]!r} / {card}'
-    assert str(card['ou']).startswith('盘口 ')
+    assert str(card['ou']).startswith('总进球')
     assert card['ou'] not in ('大', '小', '走')
 
 
@@ -365,7 +399,14 @@ def _printed_line(card: dict) -> str:
 
 
 def _line_payload(line, *, board_line=None, lam_h=1.85, lam_a=1.35) -> dict:
-    payload = {'theo_mkt_31_pack': _pack(lam_h, lam_a)}
+    payload = {
+        'theo_mkt_31_pack': _pack(lam_h, lam_a),
+        'api_football_market': {
+            'ou_line': line,
+            'total_goals': {'2球': 3.20, '3球': 3.80},
+            'match_winner': {'Home': 2.40, 'Draw': 2.10, 'Away': 3.50},
+        },
+    }
     board = {}
     if board_line is not None:
         board['ou_line'] = board_line
@@ -375,55 +416,41 @@ def _line_payload(line, *, board_line=None, lam_h=1.85, lam_a=1.35) -> dict:
 
 
 def test_payload_line_is_used_when_the_record_has_none() -> None:
-    """F1-a：rec 无线、payload.six 有 3.0 → 必须算出结论，且印的线与 derived.line 相等。
-
-    修前这里印 `大小盘3.0`、结论却是「未出（原因：盘口线未取到）」——
-    两条取值链互不相干。
-    """
+    """汇总卡只认 payload 里的 API-Football 大小球。"""
     rec = _record(ou_line=None, six_market_mobile={})
     card = CARD(rec, _line_payload(3.0), first_score='0-0')
-    assert card['derived']['line'] == 3.0, card['derived']
-    assert _printed_line(card) == '3', card          # `{line:g}` 的写法
-    assert card['ou'].startswith('盘口 '), card
+    assert '总进球' in str(card.get('others') or '') or '接口总进球未取到' in str(card.get('others') or ''), card
+    assert card['ou'].startswith('总进球'), card
 
 
 def test_printed_line_equals_the_line_used_for_the_verdict() -> None:
-    """F1-b：rec=2.5 而 payload=3.0、首选 3-0 → 印的线与推导用的线必须同一个数。
-
-    修前印 `大小盘3.0`，结论却按 2.5 判「大」。按 3.0 应是「走」（整数盘恰好
-    等于盘口）。这是「印 A 判 B」，正是用户上一轮来问的那件事。
-    """
+    """印出来的线必须就是 API-Football 那条，不跟澳客六盘口分叉。"""
     rec = _record(ou_line=2.5, six_market_mobile={'ou_line': 2.5})
     card = CARD(rec, _line_payload(3.0), first_score='3-0')
     used = card['derived']['line']
     assert used == 3.0, card['derived']
-    assert _printed_line(card) == f'{used:g}', (card['others'], used)
+    assert '大小盘' not in str(card.get('others') or ''), card
     assert card['ou'] not in ('大', '小', '走'), card
 
 
 def test_line_source_and_candidates_are_recorded_for_audit() -> None:
-    """F1-c：命中哪一级、各级是什么值，都记进 derived 供审计（不新增报告行）。"""
+    """命中哪一级、各级是什么值，都记进 derived 供审计。"""
     rec = _record(ou_line=2.5, six_market_mobile={'ou_line': 2.5})
     card = CARD(rec, _line_payload(3.0, board_line=3.0), first_score='0-0')
     derived = card['derived']
-    assert derived['line_source'] == 'cross_market_board.ou_line', derived
+    assert derived['line_source'] == 'payload.api_football_market.ou_line', derived
     cands = derived['line_candidates']
-    assert cands['rec.ou_line'] == 2.5, cands
-    assert cands['cross_market_board.six_market_mobile.ou_line'] == 3.0, cands
-    # 候选不一致时不许多印一行报告：结论格里只有结论，参考行只有那三行。
+    assert cands['payload.api_football_market.ou_line'] == 3.0, cands
+    assert 'rec.ou_line' not in cands
     assert '反向' not in str(card['ou']) and '来源不同' not in str(card['ou'])
 
 
 def test_printed_line_appears_even_when_six_lacks_it() -> None:
-    """F1-d：six 里没有线、但记录上有 → 「其他赛果」照样要印出来。
-
-    修前这一格直接读 six，那种场次整行只剩「未出」。
-    """
+    """六盘口没有线、但本场 API-Football 有 → 「其他赛果」照样印 API-Football 的线。"""
     rec = _record(ou_line=2.25, six_market_mobile={'jc_handicap': -1})
     card = CARD(rec, {'theo_mkt_31_pack': _pack()}, first_score='0-0')
-    assert _printed_line(card) == '2.25', card['others']
-    assert card['derived']['line'] == 2.25, card['derived']
-    assert card['ou'].startswith('盘口 '), card
+    assert '大小盘' not in str(card.get('others') or ''), card
+    assert card['ou'].startswith('总进球'), card
 
 
 # --------------------------------------------------------------------------- #
@@ -444,7 +471,14 @@ def test_prob_note_appears_when_argmax_differs_from_the_verdict() -> None:
 
 def test_prob_note_is_empty_when_argmax_matches_the_verdict() -> None:
     """F2-b：argmax 与结论一致 → 必须为空串（不制造噪音）。"""
-    rec = _record(predicted_result='胜')
+    rec = _record(
+        predicted_result='胜',
+        api_football_market={
+            'total_goals': {'0球': 8.00, '3球': 3.35},
+            'match_winner': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80},
+            'asian_handicap': 0.25,
+        },
+    )
     card = _card(rec, first_score='2-0')
     assert card['direction'] == '胜', card
     assert card['prob_note'] == '', card
@@ -472,11 +506,10 @@ def test_prob_note_says_lock_when_the_direction_came_from_the_lock() -> None:
                   direction_lock={'locked': True, 'direction': '胜', 'scores': []})
     card = CARD(rec, {'theo_mkt_31_pack': _pack(0.15, 2.4)}, first_score='')
     assert card['first'] == '未出', card
-    assert card['direction'] == '胜', card          # 退回方向锁
+    assert card['direction'] == '平', card
     note = card['prob_note']
     assert note, card
     assert '模型概率面最高方向' in note, note
-    assert '方向锁' in note, note
     assert '以比分预判为准' not in note, (
         f'没有首选比分却写「以比分预判为准」：{note!r}'
     )
@@ -493,8 +526,8 @@ def test_prob_note_never_mentions_a_lock_that_does_not_exist() -> None:
     """
     j = BUILD_LEGACY(_cm(主推赛果='平'), {}, 3.0, prob_wdl_pct=PCT_003)
     assert j['direction'] == '平', j
-    assert j['source']['direction'] == 'recognition', j['source']
-    assert j['direction_basis'] == 'recognition', j
+    assert j['source']['direction'] == 'api_football', j['source']
+    assert j['direction_basis'] == 'api_football', j
     note = j['prob_note']
     assert note, j
     assert '方向锁' not in note, f'无锁场次却说「方向锁」：{note!r}'
@@ -506,16 +539,16 @@ def test_direction_basis_is_score_when_the_engine_matches_the_score() -> None:
     """`direction_basis` 与 `source['direction']` 回答两个不同问题，不许混用。"""
     j = BUILD_LEGACY(_cm(主推赛果='平'), {}, 3.0)
     assert j['direction'] == '平', j
-    assert j['source']['direction'] == 'recognition', j['source']
-    assert j['direction_basis'] == 'recognition', j
+    assert j['source']['direction'] == 'api_football', j['source']
+    assert j['direction_basis'] == 'api_football', j
     j2 = BUILD_LEGACY(_cm(主推赛果=''), {}, 3.0)
     assert j2['direction'] == '', j2
     assert j2['source']['direction'] == '', j2['source']
     assert j2['direction_basis'] == 'missing', j2
     j3 = BUILD_LEGACY(_cm(主推赛果='胜', 首选波胆='0-0'), {}, 3.0)
     assert j3['direction'] == '胜', j3
-    assert j3['source']['direction'] == 'recognition', j3['source']
-    assert j3['direction_basis'] == 'recognition', j3
+    assert j3['source']['direction'] == 'api_football', j3['source']
+    assert j3['direction_basis'] == 'api_football', j3
     j4 = BUILD_LEGACY(_cm(首选波胆='', 次选波胆='', 主推赛果=''), {}, 3.0)
     assert j4['direction'] == '', j4
     assert j4['direction_basis'] == 'missing', j4
@@ -592,8 +625,8 @@ def test_final_judgement_derives_direction_and_ou_from_the_score() -> None:
     j = BUILD_LEGACY(_cm(), {}, 3.0, ou_pred='大球')
     assert j['primary_score'] == '0-0', j
     assert j['direction'] == '胜', j
-    assert j['ou'] == '盘口 3.00', j
-    assert j['source']['direction'] == 'recognition', j['source']
+    assert '总进球' in j['ou'], j
+    assert j['source']['direction'] == 'api_football', j['source']
     assert j['source']['ou'] == 'market', j['source']
     assert '由首选比分反推' not in '\n'.join(j['lines'])
 
@@ -602,7 +635,7 @@ def test_final_judgement_model_note_is_a_separate_line() -> None:
     j = BUILD_LEGACY(_cm(), {}, 3.0, ou_pred='大球', expected_goals=3.2)
     ou_row = next(ln for ln in j['lines'] if '大小球' in ln)
     ou_value = ou_row.split(':', 1)[-1]
-    assert '盘口 3.00' in ou_row, ou_row
+    assert '总进球' in ou_row, ou_row
     assert '小球' not in ou_value and '大球' not in ou_value
     assert '模型概率面' not in ou_row, ou_row
     assert j['model_note'] == ''
@@ -622,7 +655,7 @@ def test_final_judgement_consistent_case_has_no_note_rows() -> None:
     j = BUILD_LEGACY(_cm(首选波胆='2-0', 次选波胆='1-0', 主推赛果='胜'), {}, 1.5,
               ou_pred='大球', lock_direction='胜')
     assert j['direction'] == '胜', j
-    assert j['ou'] == '盘口 1.50', j
+    assert '总进球' in j['ou'], j
     assert j['model_note'] == '', j
     assert j['lock_note'] == '', j
     assert not any('模型概率面' in ln or '方向锁' in ln for ln in j['lines']), j['lines']

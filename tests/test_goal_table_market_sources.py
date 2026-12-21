@@ -147,19 +147,15 @@ def test_goal_table_payload_uses_market_8_columns_from_the_reference_fixture() -
 
 
 def test_jc_official_fills_8_columns_when_market_is_absent() -> None:
-    """无 key 安装（市场拿不到）：竞比那一路必须照样出 8 档。"""
+    """没有 API-Football 总进球时不改用竞比。"""
     built = app.goal_table_payload(
         rec={'six_market_mobile': {'total_goals_odds': {
             '0': 9.0, '1': 4.4, '2': 3.3, '3': 3.6, '4': 5.6, '5': 9.8, '6': 17.0, '7+': 26.0,
         }}},
         payload={},
     )
-    assert built['available'] is True
-    assert built['avg_columns'] == 8
-    for col, expected in EXPECTED_JC_AVG.items():
-        assert built['data']['avg'][col] == f'{expected:.2f}', col
-    assert set(built['avg_provenance'].values()) == {'jc'}
-    assert built['avg_source_counts'] == {'market': 0, 'jc': 8, 'tg_avg': 0}
+    assert built['available'] is False
+    assert built['avg_columns'] == 0
 
 
 def test_market_beats_jc_per_column_and_the_labels_say_which_is_which() -> None:
@@ -174,16 +170,13 @@ def test_market_beats_jc_per_column_and_the_labels_say_which_is_which() -> None:
         payload={},
     )
     assert built['available'] is True
-    assert built['avg_columns'] == 8
-    # 市场有的两档用市场价，其余六档用竞比价——数值与来源同时可核对。
+    assert built['avg_columns'] == 2
     assert built['data']['avg']['0球'] == '15.00'
     assert built['data']['avg']['1球'] == '6.50'
-    assert built['data']['avg']['2球'] == '3.30'
+    assert built['data']['avg']['2球'] == '-'
     assert built['avg_provenance']['0球'] == 'market'
     assert built['avg_provenance']['1球'] == 'market'
-    for col in ('2球', '3球', '4球', '5球', '6球', '7+'):
-        assert built['avg_provenance'][col] == 'jc', col
-    assert built['avg_source_counts'] == {'market': 2, 'jc': 6, 'tg_avg': 0}
+    assert built['avg_source_counts'] == {'market': 2, 'jc': 0, 'tg_avg': 0}
 
 
 def test_tg_avg_odds_is_only_the_third_choice() -> None:
@@ -196,12 +189,10 @@ def test_tg_avg_odds_is_only_the_third_choice() -> None:
         },
         payload={},
     )
-    assert built['avg_provenance'] == {
-        '0球': 'market', '1球': 'jc', '2球': 'tg_avg', '7+': 'tg_avg',
-    }
-    assert built['avg_source_counts'] == {'market': 1, 'jc': 1, 'tg_avg': 2}
-    assert built['data']['avg']['2球'] == '13.66'
-    assert built['data']['avg']['7+'] == '40.00'
+    assert built['avg_provenance'] == {'0球': 'market'}
+    assert built['avg_source_counts'] == {'market': 1, 'jc': 0, 'tg_avg': 0}
+    assert built['data']['avg']['2球'] == '-'
+    assert built['data']['avg']['7+'] == '-'
 
 
 def test_source_note_names_the_source_of_every_column() -> None:
@@ -215,19 +206,18 @@ def test_source_note_names_the_source_of_every_column() -> None:
     )
     note = app.goal_table_source_note(built)
     assert '0球市场' in note
-    assert '1球竞比' in note
+    assert '1球竞比' not in note
     assert '2球缺' in note
-    assert '合计 市场 1 档、竞比 1 档、500均 0 档' in note
+    assert '合计 市场 1 档、竞比 0 档、500均 0 档' in note
 
 
 def test_unavailable_reason_names_how_many_columns_each_source_gave() -> None:
     """0/8 时 reason 必须点名三个来源各给了几档，而不是一句「均赔缺」。"""
     built = app.goal_table_payload(rec={}, payload={'tg_avg_odds': {'avg_0': 18.0}})
-    # 500均给了一档 → 表其实是可用的；换成完全空的三源才走不可用分支。
-    assert built['available'] is True
+    assert built['available'] is False
     built = app.goal_table_payload(rec={}, payload={})
     assert built['available'] is False
-    assert '市场 0 档、竞比 0 档、500均 0 档' in built['reason']
+    assert '接口总进球未取到' in built['reason']
 
 
 # --------------------------------------------------------------------------- #
@@ -306,7 +296,7 @@ def test_embedded_goal_table_block_matches_the_sibling_module() -> None:
 # 5. 无 key 安装：零 API 请求、不报错、竞比 8 档照出
 # --------------------------------------------------------------------------- #
 def test_no_key_install_still_produces_eight_columns_from_jc(monkeypatch) -> None:
-    """没有 API-Football key：0 次请求，竞比那一路 8 档照出，且不抛异常。"""
+    """没有 API-Football key：0 次请求，不改用竞比总进球，且不抛异常。"""
     monkeypatch.setattr(app, 'API_FOOTBALL_KEY', '')
     calls: list[str] = []
 
@@ -321,6 +311,5 @@ def test_no_key_install_still_produces_eight_columns_from_jc(monkeypatch) -> Non
         payload={},
     )
     assert calls == []
-    assert built['available'] is True
-    assert built['avg_columns'] == 8
-    assert app.goal_table_source_note(built).count('竞比') >= 2
+    assert built['available'] is False
+    assert built['avg_columns'] == 0

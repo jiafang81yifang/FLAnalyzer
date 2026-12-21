@@ -54,6 +54,29 @@ def _build_legacy(cm, arb, ou_line, **kwargs):
             a['final_second_score'] = cm['次选波胆']
         if cm.get('主推赛果') and not a.get('final_direction'):
             a['final_direction'] = cm['主推赛果']
+    market = dict(a.get('api_football_market') or {})
+    side = str(a.get('final_direction') or '')
+    winner = {'胜': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80},
+              '平': {'Home': 2.40, 'Draw': 2.10, 'Away': 3.50},
+              '负': {'Home': 3.80, 'Draw': 3.40, 'Away': 1.85}}.get(side)
+    if winner and 'match_winner' not in market:
+        market['match_winner'] = winner
+    usable_goals = False
+    try:
+        usable_goals = ou_line is not None and float(ou_line) > 0
+    except (TypeError, ValueError):
+        usable_goals = False
+    if usable_goals and 'total_goals' not in market:
+        market['total_goals'] = {'2球': 3.20, '3球': 3.80}
+    if market:
+        a['api_football_market'] = market
+    if usable_goals and 'ou_tension' not in kwargs:
+        kwargs = dict(kwargs)
+        kwargs['ou_tension'] = {
+            'source': 'api_football',
+            'total_goals': dict(market.get('total_goals') or {}),
+            'available': True,
+        }
     return pipe.build_final_judgement(a, ou_line, **kwargs)
 
 
@@ -107,11 +130,11 @@ def test_all_four_fields_form_a_complete_judgement() -> None:
     assert j['primary_score'] == '0-0'
     assert j['secondary_score'] == '1-0'
     assert j['direction'] == '平'
-    assert j['ou'] == '盘口 3.50'
+    assert '总进球' in j['ou']
     assert j['source'] == {
         'primary_score': 'arbitration',
         'secondary_score': 'arbitration',
-        'direction': 'recognition',
+        'direction': 'api_football',
         'ou': 'market',
     }
     lines = j['lines']
@@ -120,8 +143,8 @@ def test_all_four_fields_form_a_complete_judgement() -> None:
     assert lines[0] == ' 首选比分: 0-0'
     assert lines[1] == ' 次选比分: 1-0'
     assert lines[2] == ' 主推方向: 平'
-    assert lines[3] == ' 大小球\u3000: 盘口 3.50'
-    assert lines[4] == ' 来源: 比分=仲裁 / 方向=识别 / 大小球=盘口'
+    assert lines[3].startswith(' 大小球\u3000: 总进球')
+    assert lines[4] == ' 来源: 比分=仲裁 / 方向=接口数据 / 大小球=盘口'
     assert '由首选比分反推' not in '\n'.join(lines)
 
 
@@ -142,7 +165,7 @@ def test_rows_are_aligned_by_display_width_not_by_len() -> None:
     label_rows = j['lines'][:4]
     colons = [ln.index(':') for ln in label_rows]
     assert len({_w(ln[:i]) for ln, i in zip(label_rows, colons)}) == 1, label_rows
-    assert j['lines'][3].startswith(' 大小球\u3000: 盘口 3.50')
+    assert j['lines'][3].startswith(' 大小球\u3000: 总进球')
 
 
 # --------------------------------------------------------------------------- #
@@ -195,7 +218,7 @@ def test_direction_is_derived_from_primary_when_engine_gives_none() -> None:
     assert j['source']['direction'] == ''
     row = next(ln for ln in j['lines'] if '主推方向' in ln)
     assert '由首选比分反推' not in row, row
-    assert '识别未给出主推方向' in row, row
+    assert '接口胜平负未取到' in row, row
 
 
 def test_direction_cannot_be_derived_without_a_primary_score() -> None:
@@ -203,7 +226,7 @@ def test_direction_cannot_be_derived_without_a_primary_score() -> None:
     assert j['direction'] == ''
     assert 'direction' in j['missing']
     row = next(ln for ln in j['lines'] if '主推方向' in ln)
-    assert '未形成' in row and '识别未给出主推方向' in row
+    assert '未形成' in row and '接口胜平负未取到' in row
 
 
 # --------------------------------------------------------------------------- #
@@ -219,9 +242,9 @@ def test_missing_ou_line_is_named_and_never_replaced_by_2_5() -> None:
     # 缺项点名用**报告面中文名**（`ou_line` 是字段名，TG 报告面禁英文，
     # 用户 2026-12-11；渲染侧已改成「盘口线」）。两条硬约束不变：
     # 既要说清「未形成」，也要点名缺的是哪一项。
-    assert '未形成' in row and '盘口线未取到' in row, row
+    assert '未形成' in row and '接口总进球未取到' in row, row
     assert '缺 大小球' in row, row
-    assert j['missing_detail']['ou'] == '盘口线未取到'
+    assert j['missing_detail']['ou'] == '接口总进球未取到'
     _assert_no_empty_render(j['lines'])
 
 
@@ -260,8 +283,8 @@ def test_absent_reason_from_payload_reaches_the_report() -> None:
     """`predicted_result_absent_reason` 以前只躺在 payload 里，现在要出现在报告上。"""
     why = '仲裁未给出主推赛果（engine_unavailable）'
     j = BUILD_LEGACY({'available': False, 'reason': 'engine_unavailable'}, {}, None, absent_reason=why)
-    assert why in j['missing_detail']['direction']
-    assert why in '\n'.join(j['lines'])
+    assert '接口胜平负未取到' in j['missing_detail']['direction']
+    assert '接口胜平负未取到' in '\n'.join(j['lines'])
 
 
 # --------------------------------------------------------------------------- #
@@ -318,7 +341,7 @@ def test_direction_always_follows_the_primary_score() -> None:
     """识别写「负」、首选是 0-0：方向仍是「负」，不从比分改成「平」。"""
     j = BUILD_LEGACY(_cm(主推赛果='负', 首选波胆='0-0', 次选波胆='1-0'), _arb(), 2.5)
     assert j['direction'] == '负', j
-    assert j['source']['direction'] == 'recognition', j['source']
+    assert j['source']['direction'] == 'api_football', j['source']
     text = '\n'.join(j['lines'])
     assert '由首选比分反推' not in text
     assert '以比分预判为准' not in text
@@ -374,8 +397,8 @@ def test_report_section_names_what_is_missing() -> None:
     )
     text = '\n\n'.join(sections)
     assert '🎯【最终判定】' in text
-    assert '识别未给出主推方向' in text
-    assert '盘口线未取到' in text
+    assert '接口胜平负未取到' in text
+    assert '接口总进球未取到' in text
     assert '由首选比分反推' not in text
     assert '⚠️ 本场判定不完整' in text
     assert '2.5' not in text

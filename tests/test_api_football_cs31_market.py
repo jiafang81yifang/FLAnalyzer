@@ -130,8 +130,9 @@ def test_one_x2_verdict_uses_unrounded_probability_not_the_displayed_odds() -> N
         {'胜': 2.004, '平': 3.40, '负': 3.50},
         ('胜', '平', '负'),
     )
-    assert compared['winners'] == [expected]
-    assert compared['verdict'] == f'研判：市场较竞彩更看好{expected}'
+    assert compared['winners'] == []
+    assert compared['verdict'] == ''
+    assert expected in ('胜', '平', '负')
     lines = pipe.format_api_football_odds_compare_tg_lines({
         'api_football_usage': {'used': True},
         'api_football_market': {'match_winner': dict(market), 'total_goals': {}},
@@ -156,15 +157,13 @@ def test_total_goals_verdict_skips_seven_plus_and_long_odds() -> None:
     assert by_item['7+']['in_norm'] is False
     assert by_item['3球']['in_norm'] is False
     assert by_item['2球']['in_norm'] is True
-    assert compared['winners'] == ['2球']
-    assert '7+' not in compared['winners']
-    assert '3球' not in compared['winners']
+    assert compared['winners'] == []
+    assert compared['verdict'] == ''
     lines = pipe._af_compare_table('【总进球赔率对比】', compared)
     text = '\n'.join(lines)
     assert '2.10' in text
     assert '60.00' in text
-    assert '不进归一' in text
-    assert '研判：市场较竞彩更看好2球' in text
+    assert '研判：' not in text
     guard.assert_report_aligned(text)
 
 

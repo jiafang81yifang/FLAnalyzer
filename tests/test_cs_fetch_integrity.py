@@ -417,6 +417,11 @@ def _arb_with_scores() -> dict[str, Any]:
     return {
         'final_first_score': '2-1', 'final_second_score': '0-3', 'scores': ['2-1', '0-3'],
         'final_direction': '胜', 'final_ou': '大',
+        'api_football_market': {
+            'match_winner': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80},
+            'total_goals': {'2球': 3.40, '3球': 3.80},
+            'asian_handicap': -0.25,
+        },
         'lock_type': '', 'mean_gap_ratio_audit': {}, 'manipulation_stripped': True,
         'convergence_score': 0.545,
         'logic_consistency': {'direction_unanimous': True, 'direction_margin': 0.64},
@@ -475,12 +480,13 @@ def test_ready_true_still_yields_the_full_judgement() -> None:
     fj = app.build_final_judgement(_arb_with_scores(), 2.5, data_ready=True)
     assert fj['not_ready'] is False
     assert fj['direction'] == '胜'
-    assert fj['ou'] == '盘口 2.50'
+    assert fj['ou'].startswith('总进球')
     text = '\n'.join(app.format_final_judgement_section(fj))
     assert '首选比分: 2-1' in text
     assert '主推方向: 胜' in text
     assert '由首选比分反推' not in text
-    assert '盘口 2.50' in text
+    assert '2球 3.40' in text
+    assert '盘口 2.50' not in text
 
 
 # --------------------------------------------------------------------------- #

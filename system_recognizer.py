@@ -1,6 +1,6 @@
-"""2026-12-14 系统识别器。终裁每场的方向、首选、次选都走 `recognize()`。
+"""系统识别器。首选、次选走 `recognize()`；胜平负只读调用方传入的 API-Football 方向。
 
-阈值、早退顺序和返回字段按行为合同，不在这里改。
+锁、概率面、0 球均赔和博弈面不再另判胜平负。缺 API 方向时不补方向、不默认主胜。
 """
 from __future__ import annotations
 
@@ -113,8 +113,9 @@ class ScoreEntry:
 class MatchPacket:
     match_id: str
     entries: List[ScoreEntry]
-    lock_dir: Optional[str] = None          # 方向锁：'W' / 'D' / 'L'
-    game_dir: Optional[str] = None          # 博弈面主导方向
+    lock_dir: Optional[str] = None          # 方向锁：'W' / 'D' / 'L'，只作参考
+    game_dir: Optional[str] = None          # 博弈面主导方向，只作参考
+    api_dir: Optional[str] = None           # API-Football 胜平负：'W' / 'D' / 'L'
     model_probs: Dict[str, float] = field(default_factory=dict)
     goal_avg_odds: Dict[str, float] = field(default_factory=dict)
     short_head_side: Optional[str] = None
@@ -244,16 +245,22 @@ class SystemRecognizer:
         others.sort(key=lambda entry: entry.rank_key)
         return others[0].score if others else None
 
+    def _api_side(self) -> Optional[str]:
+        """胜平负只认调用方写入的 API-Football 方向。"""
+        side = str(self.packet.api_dir or "").strip().upper()
+        return side if side in ("W", "D", "L") else None
+
     def recognize(self) -> Dict[str, Any]:
         applied_rules: List[str] = []
+        api_side = self._api_side()
 
-        # 1. 缺字段隔离：不补零、不改方向锁、不进权重学习
+        # 1. 缺字段隔离：不补零、不进权重学习。方向不从锁回填。
         if not self.packet.required_fields_present or self.packet.missing_fields:
             return {
                 "match_id": self.packet.match_id,
                 "status": "blocked_missing_fields",
                 "missing_fields": list(self.packet.missing_fields),
-                "direction": self.packet.lock_dir,
+                "direction": api_side,
                 "primary_score": None,
                 "secondary_score": None,
                 "allow_weight_learning": False,
@@ -273,70 +280,22 @@ class SystemRecognizer:
                 explosive_scores.append(e.score)
         applied_rules.append("noise_filter_50_or_7goals")
 
-        # 3. 0球低均赔闷平防线检查
-        avg_map = self.packet.goal_avg_odds or {}
-        zero_avg = avg_map.get("0球")
+        # 3. 胜平负只读 API-Football。锁、概率面、0 球均赔都不改方向。
         s00 = next((e for e in clean_entries if e.score == "0-0"), None)
         s11 = next((e for e in clean_entries if e.score == "1-1"), None)
-
-        if (
-            zero_avg is not None
-            and avg_map
-            and abs(zero_avg - min(avg_map.values())) < 1e-6
-            and s00
-            and s00.market_odds is not None
-            and s00.jc_odds is not None
-            and s00.jc_odds <= s00.market_odds
-        ):
-            applied_rules.append("zero_goal_low_avg_alert")
-            final_dir = "D"
-            return {
-                "match_id": self.packet.match_id,
-                "status": "ok",
-                "direction": final_dir,
-                "primary_score": "0-0",
-                "secondary_score": "1-1" if s11 else None,
-                "explosive_scores": explosive_scores,
-                "attributions": self._attributions(),
-                "conflicts": self._detect_conflicts(final_dir),
-                "allow_weight_learning": True,
-                "applied_rules": applied_rules,
-            }
-
-        # 4. 确定初始方向并执行概率面保护与平局防误触
-        base_dir = self.packet.lock_dir or self.packet.game_dir or "W"
+        base_dir = api_side
         probs = self.packet.model_probs or {}
-        if probs:
-            top_side, top_prob = max(probs.items(), key=lambda kv: kv[1])
-            short_cnt = sum(1 for e in clean_entries if e.in_short)
-            hot_cnt = sum(1 for e in clean_entries if e.in_hot)
-            if top_prob >= 0.70 or (top_prob >= 0.50 and short_cnt <= hot_cnt + 3):
-                if base_dir != top_side:
-                    base_dir = top_side
-                    applied_rules.append(f"prob_surface_protection({top_prob:.1%})")
-
-        # 平局防误触：若判平但 0-0 与 1-1 均被竞彩抬赔放任，回退到概率面更高的胜/负方向
-        if base_dir == "D" and s00 and s11:
-            both_lifted = (
-                s00.jc_odds is not None and s00.market_odds is not None and s00.jc_odds > s00.market_odds
-                and s11.jc_odds is not None and s11.market_odds is not None and s11.jc_odds > s11.market_odds
-            )
-            if both_lifted:
-                base_dir = max(
-                    (k for k in ("W", "L") if k in probs),
-                    key=lambda k: probs[k],
-                    default="W",
-                )
-                applied_rules.append("block_false_draw_upset")
 
         # 方向已经定完。生成首选、次选之前核对概率面、让球、去噪压差。
-        # 核对只记冷门风险，不改方向，也不改 0.70 / 0.50。
-        checks = self._direction_checks(clean_entries, base_dir)
+        # 核对只记冷门风险，不改方向。
+        checks = self._direction_checks(clean_entries, base_dir or "")
         applied_rules.append("pre_candidate_checks")
 
-        # 5. 按方向筛选核心比分（兼顾零封/对攻互补与主胜防冷熔断）
-        # 首选按未舍入 ΔP。反方向里竞彩隐含概率最高者不得锁定首选。
-        candidates = [e for e in clean_entries if e.side == base_dir and e.jc_odds is not None]
+        # 4. 只在 API 方向内筛选比分。没有 API 方向就不选首选、次选。
+        candidates = (
+            [e for e in clean_entries if e.side == base_dir and e.jc_odds is not None]
+            if base_dir else []
+        )
         candidates.sort(key=lambda e: e.rank_key)
 
         primary = candidates[0].score if candidates else None
@@ -349,13 +308,13 @@ class SystemRecognizer:
             )
             secondary = comp.score
 
-        if checks["upset_risk"] and primary and secondary:
+        if checks["upset_risk"] and primary and secondary and base_dir:
             secondary_entry = next((entry for entry in clean_entries if entry.score == secondary), None)
             if secondary_entry is not None and secondary_entry.side == base_dir:
                 secondary = self._hedge_score(clean_entries, base_dir)
                 applied_rules.append("upset_risk_split")
 
-        # 主胜防冷熔断：W 概率在 50%~60% 且市短 > 市热且市短头向为 D/L 时，次选拆出平局位
+        # 主胜防冷熔断：只改次选，不改 API 方向。
         win_prob = probs.get("W", 0.0)
         short_cnt = sum(1 for e in clean_entries if e.in_short)
         hot_cnt = sum(1 for e in clean_entries if e.in_hot)

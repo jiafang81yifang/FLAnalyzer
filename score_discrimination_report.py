@@ -494,7 +494,19 @@ def _split_from_probability(p_hot: float | None, res: Any) -> tuple[dict[str, An
     return {'pool': [], 'label': '未定'}, f'倾市热高平概率未形成{reason}，分流未定'
 
 
-def match_facts(pack: Any = None, *, lam_home: Any = None, lam_away: Any = None) -> dict[str, Any]:
+def _api_direction(market: Any) -> str:
+    """胜平负只读接口数据。缺数据或最短赔并列时不另定方向。"""
+    try:
+        from ou_tension import read_api_football_wdl
+        holder = market if isinstance(market, dict) else {}
+        pack = read_api_football_wdl(holder, holder)
+    except Exception:  # noqa: BLE001 - 读不到就保持缺口
+        return ''
+    return str(pack.get('direction') or '')
+
+
+def match_facts(pack: Any = None, *, lam_home: Any = None, lam_away: Any = None,
+                market: Any = None) -> dict[str, Any]:
     """一场比赛的全部输入事实。**只读**，不改任何判别口径。"""
     analyzer = _analyzer()
     rows = analyzer._raw_odds_rows(pack if isinstance(pack, dict) else {})
@@ -519,6 +531,7 @@ def match_facts(pack: Any = None, *, lam_home: Any = None, lam_away: Any = None)
         'metrics': metrics_info['metrics'],
         'priced': metrics_info['priced'],
         'unpriced': metrics_info['unpriced'],
+        'api_direction': _api_direction(market if market is not None else pack),
         'draw_rows': _draw_rows(rows, draw_score_sets()),
         'missing': list(dict.fromkeys(missing)),
         'lam_home': _finite(lam_home),
@@ -842,12 +855,11 @@ def _rule_two_lines(comparison: dict[str, Any], res: Any) -> list[str]:
         hot_n = int(row.get('hot_count', 0) or 0)
         terms.append(f'{direction}={short_n}+{hot_n}')
         totals.append(f'{direction}{short_n + hot_n}')
-    chosen = str(getattr(res, 'predicted_direction', '') or '未定')
-    reason = str(getattr(res, 'direction_reason', '') or '')
+    del res
     return [
         ' 规则二：' + '、'.join(terms),
         ' 同向之和：' + '、'.join(totals),
-        f' 联合规则一后定方向：{chosen}｜{reason or "判别模块未给出理由"}',
+        ' 胜平负只读接口数据，本段项数只作对照，不另定方向',
     ]
 
 
@@ -927,7 +939,7 @@ def _land_score(direction: str, matrix: str, facts: dict[str, Any],
 def _final_lines(res: Any, facts: dict[str, Any], landed: dict[str, Any],
                  actual: str) -> list[str]:
     """最终归属 + 方向判定 / 矩阵覆盖率 / 全列命中率 / 比分精确命中率（四项并列）。"""
-    direction = str(getattr(res, 'predicted_direction', '') or '未定')
+    direction = str(facts.get('api_direction') or '接口胜平负未取到')
     scores = [str(item) for item in (landed.get('scores') or []) if str(item or '')]
 
     covered = (
@@ -957,7 +969,7 @@ def _final_lines(res: Any, facts: dict[str, Any], landed: dict[str, Any],
          '静态目录归属，与本场归属分列'],
         # 方向理由已经在「联合规则一后定方向」那一行给过全文（同一信息只出现一次），
         # 这里只留结论本身——长句塞进表格会把整张表撑宽。
-        ['方向判定', direction, '见上「联合规则一后定方向」'],
+        ['方向判定', direction, '只读接口胜平负'],
         ['矩阵覆盖率', f'{covered}/{TOTAL_DIRECTORY_SCORES} = {coverage:.2f}',
          '市短{}/市热{}/同价{}/缺赔{}'.format(
              len(short_set), len(hot_set), len(facts['parts']['edge']), missing_n)],
@@ -1007,11 +1019,12 @@ def build_match_discrimination_block(
     lam_away: Any = None,
     actual_score: Any = '',
     indent: str = '',
+    market: Any = None,
 ) -> list[str]:
     """一场比赛的完整逐场拆解段（不含段标题）。缺源时输出未定 + degraded。"""
     analyzer = _analyzer()
     actual = str(actual_score or '').replace('：', '-').replace(':', '-').strip()
-    facts = match_facts(pack, lam_home=lam_home, lam_away=lam_away)
+    facts = match_facts(pack, lam_home=lam_home, lam_away=lam_away, market=market)
 
     lines: list[str] = list(analyzer._team_pair_lines(home, away, match_id))
     degraded: list[str] = []
@@ -1061,7 +1074,7 @@ def build_match_discrimination_block(
     else:
         comparison = dict(getattr(res, 'matrix_comparison', None) or {})
         protection = _draw_protection(res)
-        chosen = str(getattr(res, 'predicted_direction', '') or '')
+        chosen = str(facts.get('api_direction') or '')
         landed = _land_score(
             chosen,
             str(getattr(res, 'likely_matrix', '') or ''),
@@ -1102,6 +1115,7 @@ def format_match_discrimination_tg_lines(
     lam_away: Any = None,
     actual_score: Any = '',
     indent: str = '',
+    market: Any = None,
 ) -> list[str]:
     """段标题 + 逐场拆解。**永不抛异常**：缺模块/缺数据都落成可读的未定段。"""
     head = f'{indent}{SECTION_HEAD}'
@@ -1109,7 +1123,7 @@ def format_match_discrimination_tg_lines(
         body = build_match_discrimination_block(
             pack, home=home, away=away, match_id=match_id,
             lam_home=lam_home, lam_away=lam_away,
-            actual_score=actual_score, indent=indent,
+            actual_score=actual_score, indent=indent, market=market,
         )
     except Exception as exc:  # noqa: BLE001 - 报告段不许把整份报告打崩
         body = [f'{indent} 未定：逐场拆解段渲染异常（{type(exc).__name__}: {exc}）']

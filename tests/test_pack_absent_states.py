@@ -252,13 +252,17 @@ OU_SIX = {'ou_line': 3.25, 'asian_handicap': -0.25,
 
 def _ou_line_of(body: str) -> str:
     for line in body.splitlines():
-        if line.strip().startswith('大小球盘口：'):
+        if line.strip().startswith('大小球：') or line.strip().startswith('大小球盘口：'):
             return line.strip()
     return ''
 
 
 def _rec_with_ou_only(**over):
-    rec = _base_rec(six_market_mobile=dict(OU_SIX), predicted_score='2-1')
+    rec = _base_rec(
+        six_market_mobile=dict(OU_SIX),
+        predicted_score='2-1',
+        api_football_market={'total_goals': {'2球': 3.25, '3球': 3.40}},
+    )
     rec.update(over)
     return rec
 
@@ -274,8 +278,9 @@ def test_d_rebuild_failed_reads_ou_line_from_the_record(
     monkeypatch.setattr(app, 'rebuild_pipeline_bundle_from_history', _boom)
     body = '\n'.join(t for t in _emit(rec, monkeypatch, tmp_path) if t)
     line = _ou_line_of(body)
-    assert '无数据' not in line, f'the record carries ou_line=3.25: {line!r}'
+    assert '未取到' not in line, f'the record carries API total goals: {line!r}'
     assert '3.25' in line, line
+    assert '大小球盘口' not in line, line
 
 
 def test_d_payload_broken_reads_ou_line_from_the_record(
@@ -286,7 +291,7 @@ def test_d_payload_broken_reads_ou_line_from_the_record(
                         lambda *a, **k: {'ds_payload': 'still-broken'})
     body = '\n'.join(t for t in _emit(rec, monkeypatch, tmp_path) if t)
     line = _ou_line_of(body)
-    assert '无数据' not in line, f'the record carries ou_line=3.25: {line!r}'
+    assert '未取到' not in line, f'the record carries API total goals: {line!r}'
     assert '3.25' in line, line
 
 
@@ -298,7 +303,7 @@ def test_d_no_scrape_facts_reads_ou_line_from_the_record(
         rec.pop(key, None)
     body = '\n'.join(t for t in _emit(rec, monkeypatch, tmp_path) if t)
     line = _ou_line_of(body)
-    assert '无数据' not in line, f'the record carries ou_line=3.25: {line!r}'
+    assert '未取到' not in line, f'the record carries API total goals: {line!r}'
     assert '3.25' in line, line
 
 
@@ -310,7 +315,7 @@ def test_d_a_missing_ou_line_is_still_reported_as_missing(
     Revert tested: making the fallback invent a default -> this fails, because
     the line would carry a number the record never had.
     """
-    rec = _base_rec(six_market_mobile={'asian_handicap': -0.25, 'jc_handicap': -1.0},
+    rec = _base_rec(six_market_mobile={'asian_handicap': -0.25, 'ou_line': 3.25, 'jc_handicap': -1.0},
                     predicted_score='2-1')
 
     def _boom(*a, **k):
@@ -319,5 +324,5 @@ def test_d_a_missing_ou_line_is_still_reported_as_missing(
     monkeypatch.setattr(app, 'rebuild_pipeline_bundle_from_history', _boom)
     body = '\n'.join(t for t in _emit(rec, monkeypatch, tmp_path) if t)
     line = _ou_line_of(body)
-    assert '无数据' in line, f'no source has ou_line; must say so: {line!r}'
-    assert '原因' in line, line
+    assert '接口总进球未取到' in line, f'six-market ou_line must not fill 大小球: {line!r}'
+    assert '3.25' not in line, line

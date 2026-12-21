@@ -58,8 +58,7 @@ def test_goal_payload_reports_unavailable_when_no_average_column_was_computed() 
     assert built['avg_columns'] == 0
     assert built['score_options'] == 2
     assert built['reason'] == (
-        '总进球均赔一档都没算出（0/8），表的核心列全空；'
-        '三个来源各给了（市场 0 档、竞比 0 档、500均 0 档）；'
+        '接口总进球未取到，表的核心列全空；'
         '比分赔率虽有 2 项，均赔仍缺'
     )
 
@@ -69,8 +68,7 @@ def test_goal_payload_reports_unavailable_when_nothing_at_all() -> None:
     built = app.goal_table_payload(rec={}, payload={})
     assert built['available'] is False
     assert built['reason'] == (
-        '缺总进球均赔且无比分赔率，本场 0球~7+ 分布未形成'
-        '（三个来源各给了：市场 0 档、竞比 0 档、500均 0 档）'
+        '接口总进球未取到且无比分赔率，本场 0球~7+ 分布未形成'
     )
 
 
@@ -78,7 +76,7 @@ def test_goal_payload_is_available_once_any_average_column_exists() -> None:
     """只要算出至少一档均赔，表就成立（不要求 8 档全齐）。"""
     built = app.goal_table_payload(
         rec={},
-        payload={'tg_avg_odds': {'avg_0': 18.05, 'avg_1': 13.70}},
+        payload={'api_football_market': {'total_goals': {'0球': 18.05, '1球': 13.70}}},
     )
     assert built['available'] is True
     assert built['avg_columns'] == 2
@@ -92,7 +90,7 @@ def test_goal_payload_dedupes_colon_and_dash_scores_from_record_and_payload() ->
     built = app.goal_table_payload(
         rec={'correct_score_page_avg': {'1:0': 7.65, '2:1': 9.12}},
         payload={
-            'tg_avg_odds': {'avg_0': 18.05},
+            'api_football_market': {'total_goals': {'0球': 18.05}},
             'jc_score_odds': {'1-0': 7.10, '2-1': 9.40, '3-1': 12.00},
         },
     )

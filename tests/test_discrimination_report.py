@@ -599,7 +599,11 @@ def test_draw_split_is_marked_unused_when_direction_is_not_draw(v3_real: Any) ->
     # `hot_many` 形状在真 v3 上判胜（不是平），用它验证「方向非平」的分支。
     res = _call_v3(v3_real, _pack('hot_many'))
     assert res.predicted_direction != '平', res.direction_reason
-    text = _text(_lines(_pack('hot_many'), actual='2-1'))
+    text = _text(SDR.format_match_discrimination_tg_lines(
+        _pack('hot_many'), home='甲队', away='乙队', match_id='9001',
+        lam_home=1.45, lam_away=1.10, actual_score='2-1',
+        market={'api_football_market': {'match_winner': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80}}},
+    ))
     assert '本场方向=' in text
     assert '不用于落比分' in text
     assert '倾市热高平概率' in text
@@ -1544,7 +1548,11 @@ def test_split_unavailable_keeps_direction_and_names_the_gap(v3_real: Any) -> No
     assert res.degraded is False
     assert not any('G_attack' in str(m) for m in (res.missing or [])), res.missing
 
-    text = _text(_lines(_pack('short_many'), lam=(None, None)))
+    text = _text(SDR.format_match_discrimination_tg_lines(
+        _pack('short_many'), home='甲队', away='乙队', match_id='9001',
+        lam_home=None, lam_away=None,
+        market={'api_football_market': {'match_winner': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80}}},
+    ))
     assert '方向已定（平）' not in text
     assert '反超判定' not in text
     assert '由平局保护项定' not in text

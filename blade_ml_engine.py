@@ -1592,43 +1592,12 @@ def _goals_of(score: Any) -> int | None:
 
 def ou_verdict_guarded(over_prob: Any = None, line: Any = None,
                        top_region_mass: Any = None) -> dict[str, Any]:
-    """由**盘口线 + 总进球分布**推大/小，禁止无条件默认大球（用户 2026-12-09 §5）。
-
-    规则（可审计，逐条有判据）：
-      1. 盘口线与分布都缺 → `available=False` + 原因码，**不给默认值**；
-      2. `P(over) >= 0.5` 才判大；
-      3. **保护条件**：盘口线 ≤ `OU_SMALL_PROTECT_MAX_LINE` 且上沿质量不占优
-         （`top_region_mass <= 0.5`）时，即便 `P(over) >= 0.5` 也判小 ——
-         这正是本批七场全押大的病根所在（0/1/1/2/2 的实际总球分布明显偏小）；
-      4. 其余情况判小。
-
-    返回 `{available, verdict, reason, over_prob, line, top_region_mass, protected}`。
-    """
-    try:
-        prob = float(over_prob) if over_prob is not None and not isinstance(over_prob, bool) else None
-    except (TypeError, ValueError, OverflowError):
-        prob = None
-    try:
-        ln = float(line) if line is not None and not isinstance(line, bool) else None
-    except (TypeError, ValueError, OverflowError):
-        ln = None
-    try:
-        mass = float(top_region_mass) if top_region_mass is not None else None
-    except (TypeError, ValueError, OverflowError):
-        mass = None
-    if prob is None:
-        return {'available': False, 'verdict': '', 'reason': 'over_prob_missing',
-                'over_prob': None, 'line': ln, 'top_region_mass': mass, 'protected': False}
-    if ln is None:
-        return {'available': False, 'verdict': '', 'reason': 'ou_line_missing',
-                'over_prob': prob, 'line': None, 'top_region_mass': mass, 'protected': False}
-    protected = bool(ln <= OU_SMALL_PROTECT_MAX_LINE and (mass is None or mass <= 0.5))
-    if prob >= 0.5 and not protected:
-        return {'available': True, 'verdict': '大', 'reason': '',
-                'over_prob': prob, 'line': ln, 'top_region_mass': mass, 'protected': False}
-    return {'available': True, 'verdict': '小',
-            'reason': 'small_protection' if protected else 'over_prob_below_half',
-            'over_prob': prob, 'line': ln, 'top_region_mass': mass, 'protected': protected}
+    """大小球不由盘口线或分布另判。调用方改读接口总进球。"""
+    del over_prob, line, top_region_mass
+    return {
+        'available': False, 'verdict': '', 'reason': '接口总进球未取到',
+        'over_prob': None, 'line': None, 'top_region_mass': None, 'protected': False,
+    }
 
 
 def build_ou_audit(matches: Any) -> dict[str, Any]:

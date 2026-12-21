@@ -170,10 +170,22 @@ def _run(shape: dict, market: dict, hot, short, *, jc: dict | None = None,
         odds_rows = app.ScoreOddsAnalyzer.frame_from_odds(
             dict(market), dict(market_jc),
         ).to_dict(orient='records')
+        ah = float(shape['ah'])
+        if ah <= -0.5:
+            winner = {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80}
+        elif ah >= 0.5:
+            winner = {'Home': 4.80, 'Draw': 3.60, 'Away': 1.70}
+        else:
+            winner = {'Home': 2.40, 'Draw': 2.10, 'Away': 3.50}
         ctx = {
             'ou_line': shape['ou'], 'ah_line': shape['ah'],
             'asian_handicap': shape['ah'], 'match_name': shape['name'],
             'home_team': '', 'away_team': '',
+            'api_football_market': {
+                'match_winner': winner,
+                'asian_handicap': shape['ah'],
+                'total_goals': {'2球': 3.20, '3球': 3.80},
+            },
         }
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             arb = app.run_match_analysis_pipeline('MKT', ctx, odds_rows) or {}

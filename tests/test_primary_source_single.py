@@ -242,9 +242,14 @@ def test_fake_scores_in_model_body_never_reach_the_record(monkeypatch, tmp_path)
     rec = _record(attribution_head='负')
     # 记录里带一份仲裁结果：阶段1 的比分唯一出处就是它（原引擎结果已删）。
     # 重建路径只读这一份、不重算，所以「落盘 = 记录里那份」才是可观察对象。
+    rec['api_football_market'] = {
+        'match_winner': {'Home': 2.40, 'Draw': 2.10, 'Away': 3.50},
+        'total_goals': {'0球': 8.00, '2球': 3.20},
+    }
     rec['unified_arbitration'] = {
         'final_first_score': '0-0', 'final_second_score': '0-1',
         'final_direction': '平', 'writes_first_score': False,
+        'api_football_market': dict(rec['api_football_market']),
     }
     rec['predicted_score'] = '0-0'
     rec['second_score'] = '0-1'
@@ -391,6 +396,11 @@ def _run_arbitration(market=None, jc=None) -> dict[str, Any]:
     ).to_dict(orient='records')
     ctx = {
         'ou_line': 2.5, 'ah_line': -0.5, 'asian_handicap': -0.5,
+        'api_football_market': {
+            'match_winner': {'Home': 2.40, 'Draw': 2.10, 'Away': 3.50},
+            'total_goals': {'0球': 8.00, '2球': 3.20},
+            'asian_handicap': -0.5,
+        },
         'match_name': '甲 vs 乙', 'home_team': '', 'away_team': '',
     }
     with _ctx.redirect_stdout(_io.StringIO()), _ctx.redirect_stderr(_io.StringIO()):
@@ -413,8 +423,8 @@ def test_predicted_result_comes_from_the_engine_not_from_poisson() -> None:
     # 判定块读仲裁已经写下的方向，不从首选比分改写。
     fj = pipe_mod.build_final_judgement(arb, 2.5)
     assert fj['direction'] == '平', fj
-    assert fj['direction_basis'] == 'recognition', fj
-    assert fj['source']['direction'] == 'recognition', fj['source']
+    assert fj['direction_basis'] == 'api_football', fj
+    assert fj['source']['direction'] == 'api_football', fj['source']
     assert fj['source']['primary_score'] == 'arbitration', fj['source']
 
     # 矩阵不产出比分、也不写 predicted_result。
@@ -453,7 +463,12 @@ def test_emit_writes_predicted_result_from_the_engine(monkeypatch, tmp_path) -> 
     rec['unified_arbitration'] = {
         'final_first_score': '0-0', 'final_second_score': '1-1',
         'final_direction': '平', 'writes_first_score': False,
+        'api_football_market': {
+            'match_winner': {'Home': 2.40, 'Draw': 2.10, 'Away': 3.50},
+            'total_goals': {'0球': 8.00, '2球': 3.20},
+        },
     }
+    rec['api_football_market'] = dict(rec['unified_arbitration']['api_football_market'])
     rec['predicted_score'] = '0-0'
     rec['second_score'] = '1-1'
     saved, lines, sent = _run_emit(monkeypatch, tmp_path, rec, POISONED_BODY)
@@ -585,9 +600,14 @@ def test_rebuild_bundle_passes_the_direction_lock_into_the_engine() -> None:
     `final_judgement`，与比分不一致时如实披露（不静默改方向）。
     """
     rec = _record()
+    rec['api_football_market'] = {
+        'match_winner': {'Home': 3.80, 'Draw': 3.40, 'Away': 1.85},
+        'total_goals': {'1球': 4.10, '2球': 3.20},
+    }
     rec['unified_arbitration'] = {
         'final_first_score': '0-1', 'final_second_score': '1-2',
         'final_direction': '负', 'writes_first_score': False,
+        'api_football_market': dict(rec['api_football_market']),
     }
     rec['predicted_score'] = '0-1'
     rec['second_score'] = '1-2'
@@ -612,9 +632,14 @@ def test_rebuild_bundle_passes_the_direction_lock_into_the_engine() -> None:
 def test_rebuild_bundle_without_a_lock_does_not_narrow_the_pool() -> None:
     """没有锁时判定块照常成型，且不出现任何「方向锁」措辞。"""
     rec = _record()
+    rec['api_football_market'] = {
+        'match_winner': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80},
+        'total_goals': {'1球': 4.10, '2球': 3.20},
+    }
     rec['unified_arbitration'] = {
         'final_first_score': '1-0', 'final_second_score': '2-1',
         'final_direction': '胜', 'writes_first_score': False,
+        'api_football_market': dict(rec['api_football_market']),
     }
     rec['predicted_score'] = '1-0'
     rec['second_score'] = '2-1'

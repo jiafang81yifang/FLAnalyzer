@@ -351,13 +351,14 @@ def test_ou_verdict_reports_missing_line_instead_of_assuming_2_5() -> None:
     assert arb.ou_from_scores(['1-1', '2-1']) == ''
     missing = arb.ou_verdict(['1-1', '2-1'], None)
     assert missing['available'] is False
-    assert 'ou_line' in missing['missing']
+    assert 'total_goals' in missing['missing']
     assert missing['verdict'] == ''
+    assert missing['reason'] == '接口总进球未取到'
 
-    # with a real line the verdict is still produced
-    assert arb.ou_verdict(['1-1', '2-1'], 2.5)['verdict'] == '走'
-    assert arb.ou_verdict(['1-1', '2-1'], 2.0)['verdict'] == '大'
-    assert arb.ou_verdict(['1-1', '2-1'], 3.0)['verdict'] == '小'
+    # 有盘口线也不另判大/小/走
+    assert arb.ou_verdict(['1-1', '2-1'], 2.5)['verdict'] == ''
+    assert arb.ou_verdict(['1-1', '2-1'], 2.0)['verdict'] == ''
+    assert arb.ou_verdict(['1-1', '2-1'], 3.0)['verdict'] == ''
 
 
 def test_missing_line_yields_a_missing_conclusion_not_a_2_5_verdict() -> None:
@@ -372,7 +373,7 @@ def test_missing_line_yields_a_missing_conclusion_not_a_2_5_verdict() -> None:
         detail = arb.ou_verdict(['1-1', '2-1'], missing_line)
         assert detail['available'] is False, f'line={missing_line!r} produced a verdict'
         assert detail['verdict'] == '', detail
-        assert 'ou_line' in detail['missing'], detail
+        assert 'total_goals' in detail['missing'], detail
         assert detail['line'] is None
 
     # the compatible entry point must not invent the verdict either
@@ -389,13 +390,13 @@ def test_resolve_cores_reports_missing_line_instead_of_assuming_2_5() -> None:
     without_line = arb.resolve_cores(['1-1', '2-1'])
     assert without_line['ou'] == ''
     assert without_line['ou_available'] is False
-    assert without_line['ou_missing'] == ['ou_line']
+    assert without_line['ou_missing'] == ['total_goals']
     assert without_line['ou_line'] is None
 
     with_line = arb.resolve_cores(['1-1', '2-1'], ou_line=2.5)
-    assert with_line['ou'] == '走'
-    assert with_line['ou_available'] is True
-    assert with_line['ou_missing'] == []
+    assert with_line['ou'] == ''
+    assert with_line['ou_available'] is False
+    assert with_line['ou_missing'] == ['total_goals']
 
 
 def test_missing_value_yields_missing_state_not_2_5() -> None:
@@ -412,7 +413,7 @@ def test_ou_verdict_rejects_a_non_positive_line() -> None:
     arb = _module('convergence_arbitrator')
     zero = arb.ou_verdict(['1-1'], 0)
     assert zero['available'] is False and zero['verdict'] == ''
-    assert 'ou_line' in zero['missing']
+    assert 'total_goals' in zero['missing']
 
 
 def test_ml_engine_refuses_to_invent_lambdas() -> None:
@@ -522,23 +523,22 @@ def test_direction_vote_tie_is_unresolved_not_draw() -> None:
     arb = _module('convergence_arbitrator')
     direction, resolution = arb.resolve_direction(['1-1', '2-1'])
     assert direction == ''
-    assert resolution['tie'] is True
-    assert set(resolution['tied_directions']) == {'胜', '平'}
-    assert resolution['counts'] == {'胜': 1, '平': 1, '负': 0}
+    assert resolution['tie'] is False
+    assert resolution['counts'] == {'胜': 0, '平': 0, '负': 0}
 
 
 def test_three_way_tie_is_unresolved_not_draw() -> None:
     arb = _module('convergence_arbitrator')
     direction, resolution = arb.resolve_direction(['2-1', '1-1', '0-1'])
     assert direction == ''
-    assert resolution['tie'] is True
-    assert set(resolution['tied_directions']) == {'胜', '平', '负'}
+    assert resolution['tie'] is False
+    assert resolution['counts'] == {'胜': 0, '平': 0, '负': 0}
 
 
 def test_clear_majority_is_still_a_direction() -> None:
     arb = _module('convergence_arbitrator')
     direction, resolution = arb.resolve_direction(['2-1', '3-0', '1-1'])
-    assert direction == '胜'
+    assert direction == ''
     assert resolution['tie'] is False
 
 

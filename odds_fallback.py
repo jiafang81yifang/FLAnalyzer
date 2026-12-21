@@ -12,10 +12,9 @@
 3. **抓不到就如实说没有。** 失败时返回 `available=False` + `reason` + 分项 stage，
    绝不用占位值、也绝不拿上一轮的缓存冒充。
 
-澳客公司页没给出亚盘/大小球时，500 的真值写入本场研判槽（`asian_handicap` /
-`ou_line` / `odds_1x2`），对照槽 `fallback_500_*` 仍保留。六盘口 `boards_hit`
-不因 500 补线而改写。手机市均仍是闸门前提：没有手机市均时，500 补线也不能
-把 `ready` 翻成 True。
+胜平负、亚盘、大小球研判只认 API-Football。500 的亚盘、胜平负和大小球
+只进对照槽，不写研判槽。六盘口 `boards_hit` 不因 500 对照而改写。
+手机市均仍是闸门前提：没有手机市均时，500 对照也不能把 `ready` 翻成 True。
 """
 from __future__ import annotations
 
@@ -183,64 +182,15 @@ def _euro_as_1x2(value: Any) -> dict[str, float] | None:
 
 def _write_primary_from_500(rec: dict[str, Any], slot: str, stored: Any, pack: dict[str, Any]) -> None:
     """澳客空槽才写入研判键。不改六盘口命中，不编造缺项。"""
-    if slot == 'ah_line':
-        rec['asian_handicap'] = stored
-        rec['ah_line'] = stored
-        rec['ah_channel'] = 'fallback_500'
-        home = hk_water_to_decimal(pack.get('ah_home_water'))
-        away = hk_water_to_decimal(pack.get('ah_away_water'))
-        if home is not None and rec.get('ah_home_water') is None:
-            rec['ah_home_water'] = home
-        if away is not None and rec.get('ah_away_water') is None:
-            rec['ah_away_water'] = away
+    if slot in {'ah_line', 'ou_line', 'euro_1x2'}:
+        # 胜平负、亚盘、大小球研判只认 API-Football。500 留在对照槽。
         return
-    if slot == 'ou_line':
-        rec['ou_line'] = stored
-        rec['ou_channel'] = 'fallback_500'
-        over = hk_water_to_decimal(pack.get('ou_over_water'))
-        under = hk_water_to_decimal(pack.get('ou_under_water'))
-        if over is not None and rec.get('ou_over') is None and rec.get('ou_over_water') is None:
-            rec['ou_over'] = over
-            rec['ou_over_water'] = over
-        if under is not None and rec.get('ou_under') is None and rec.get('ou_under_water') is None:
-            rec['ou_under'] = under
-            rec['ou_under_water'] = under
-        return
-    if slot == 'euro_1x2':
-        mapped = _euro_as_1x2(stored)
-        if mapped is None:
-            return
-        rec['odds_1x2'] = mapped
-        rec['odds_1x2_channel'] = 'fallback_500'
 
 
 def fill_ah_from_500_board(rec: dict[str, Any]) -> bool:
-    """析页没有亚盘线时，用 live.500.com 盘面让球标签补空槽。盘面没有大小球。"""
-    if not isinstance(rec, dict):
-        return False
-    if _line_present(rec.get('asian_handicap')) or _line_present(rec.get('ah_line')):
-        return False
-    match = rec.get('live500_match') if isinstance(rec.get('live500_match'), dict) else {}
-    label = match.get('handicap_label') or match.get('handicap') or ''
-    try:
-        from okooo_mobile_cs import ah_text_to_line
-        line = ah_text_to_line(label)
-    except Exception:  # noqa: BLE001 - 标签认不出就保持缺口
-        return False
-    if line is None:
-        return False
-    rec['asian_handicap'] = line
-    rec['ah_line'] = line
-    rec['ah_channel'] = 'fallback_500_board'
-    fields = rec.get('fallback_fields')
-    if not isinstance(fields, dict):
-        fields = {}
-        rec['fallback_fields'] = fields
-    fields['ah_line'] = {
-        'value': line, 'source': 'fallback_500_board',
-        'channel': 'fallback_500', 'applied': True, 'label': str(label),
-    }
-    return True
+    """亚盘研判不采用 500 盘面让球标签。"""
+    del rec
+    return False
 
 
 def fill_from_500(rec: dict[str, Any], pack: Any) -> dict[str, Any]:
@@ -249,8 +199,8 @@ def fill_from_500(rec: dict[str, Any], pack: Any) -> dict[str, Any]:
     判「空」用 `_line_present`，不用 `not value`：0.0 是平手盘，是真实盘口。
 
     对照槽 `fallback_500_ah` / `fallback_500_ou` / `fallback_500_euro` 始终写入。
-    澳客没给出 `asian_handicap` / `ou_line` / `odds_1x2` 时，把 500 的真值补进
-    这些研判键，六盘口清算和 λ 才能读到线。澳客已有值时对照槽照样填，标
+    澳客没给出 `asian_handicap` / `odds_1x2` 时，把 500 的真值补进这些研判键。
+    大小球只写对照槽，不补研判 `ou_line`。澳客已有值时对照槽照样填，标
     `okooo_primary`，一条都不覆盖。不改六盘口 `boards_hit`。
 
     返回 `{'filled', 'kept', 'missing'}`：`filled` = 500 补上的，
@@ -284,7 +234,11 @@ def fill_from_500(rec: dict[str, Any], pack: Any) -> dict[str, Any]:
             'channel': 'fallback_500',
             'applied': primary_empty,
         }
-        if primary_empty:
+        if slot in {'ou_line', 'ah_line', 'euro_1x2'}:
+            # 对照槽已写入。三盘研判不把 500 补进研判键。
+            out['kept'].append(slot)
+            book_fields[slot]['applied'] = False
+        elif primary_empty:
             _write_primary_from_500(rec, slot, stored, pack)
             out['filled'].append(slot)
         else:
@@ -428,7 +382,32 @@ def _local_water_gaps(rec: Any) -> list[str]:
     """
     if not isinstance(rec, dict):
         return ['invalid_record']
-    return [key for key in ('asian_handicap', 'ou_line', 'odds_1x2') if not _line_present(rec.get(key))]
+    # 三盘缺口按 API-Football 现算，只作披露。双源就绪仍看手机市均。
+    # 澳客或 500 写上的研判槽不能把这三项缺口补上。
+    af = rec.get('api_football_market') if isinstance(rec.get('api_football_market'), dict) else {}
+    six = rec.get('six_market_mobile') if isinstance(rec.get('six_market_mobile'), dict) else {}
+    boards = six.get('api_football_boards') if isinstance(six.get('api_football_boards'), dict) else {}
+    winner = af.get('match_winner') if isinstance(af.get('match_winner'), dict) else {}
+    if not winner:
+        winner = boards.get('match_winner') if isinstance(boards.get('match_winner'), dict) else {}
+    if not winner and str(rec.get('odds_1x2_channel') or '') == 'api_football':
+        winner = rec.get('odds_1x2') if isinstance(rec.get('odds_1x2'), dict) else {}
+    goals = af.get('total_goals') if isinstance(af.get('total_goals'), dict) else {}
+    if not goals:
+        goals = boards.get('total_goals') if isinstance(boards.get('total_goals'), dict) else {}
+    ah = af.get('asian_handicap')
+    if ah is None:
+        ah = boards.get('asian_handicap')
+    if ah is None and str(rec.get('ah_channel') or '') == 'api_football':
+        ah = rec.get('asian_handicap')
+    gaps = []
+    if ah is None:
+        gaps.append('asian_handicap')
+    if not all((winner.get(side) or winner.get(str(side).lower())) for side in ('Home', 'Draw', 'Away')):
+        gaps.append('odds_1x2')
+    if not goals:
+        gaps.append('ou_line')
+    return gaps
 
 
 def _ready_reason_cn(cs_books_n: int, mobile_channel: str, cs_block: str,
@@ -448,7 +427,7 @@ def _ready_reason_cn(cs_books_n: int, mobile_channel: str, cs_block: str,
     }
     _cn_slot = {
         'asian_handicap': '亚盘',
-        'ou_line': '大小球盘口',
+        'ou_line': '总进球',
         'odds_1x2': '胜平负',
         'ah_line': '亚盘',
     }
@@ -530,6 +509,10 @@ def ensure_dual_source_before_judgment(rec: dict[str, Any], extra_sources: Any =
         for slot, keys in PRIMARY_LINE_KEYS.items():
             if not _line_present(fallback_500.get(slot)):
                 continue
+            if slot in {'ou_line', 'ah_line', 'euro_1x2'}:
+                # 三盘研判不采用 500。对照槽仍在，但不记成研判补盘。
+                field_sources[slot] = 'fallback_500_contrast_only'
+                continue
             channel = str(rec.get(_PRIMARY_CHANNEL[slot]) or '')
             from_500 = channel.startswith('fallback_500')
             rec_has = any(_line_present(rec.get(k)) for k in keys)
@@ -566,9 +549,9 @@ def ensure_dual_source_before_judgment(rec: dict[str, Any], extra_sources: Any =
         reasons.append(f'手机市均未进入整合包(cs_n={cs_books_n}, channel={mobile_channel or "-"})')
         if cs_block:
             reasons.append(f'cs_block={cs_block}')
-    if water_gaps:
-        reasons.append('水位缺' + '/'.join(str(g) for g in water_gaps))
-    ready = bool(mobile_entered) and not water_gaps
+    # 水位缺口只记在 water_gaps。未就绪原因只写手机市均，三盘缺口由各盘自己披露。
+    # 31 项市均闸门仍只看手机市均。缺 API 三盘时各盘自己披露，不把整场判定打成未形成。
+    ready = bool(mobile_entered)
     facts['judgment_ready'] = ready
     # 未就绪原因同时落在整合包里：判定块要把它原文写进「未形成（…）」。
     # 只在没就绪时写，就绪时留空串（不是 "None"）。

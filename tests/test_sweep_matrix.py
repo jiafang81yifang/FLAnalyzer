@@ -165,7 +165,7 @@ def _check_case(pool_size, water, channel, source, stub_shape, gap_state) -> lis
     }
     if gap_state == 'stale':
         rec['water_gaps'] = ['asian_handicap', 'ou_line', 'odds_1x2']
-    expected_gaps = okooo.missing_six_market_waters(rec)
+    expected_gaps = fallback._local_water_gaps(rec)
     # Pass the SAME object: the gate is supposed to write the fresh list back.
     gate = fallback.ensure_dual_source_before_judgment(rec)
     if sorted(gate.get('water_gaps') or []) != sorted(expected_gaps):
@@ -175,7 +175,7 @@ def _check_case(pool_size, water, channel, source, stub_shape, gap_state) -> lis
     # ready requires BOTH: no water gaps AND a mobile/desktop-CS market average
     # that actually entered the pack. A fallback-only rec can have zero gaps and
     # still be correctly not-ready.
-    should_be_ready = (not expected_gaps) and bool(gate.get('mobile_cs_entered'))
+    should_be_ready = bool(gate.get('mobile_cs_entered'))
     if bool(gate.get('ready')) is not should_be_ready:
         fails.append(
             f'(ii) ready={gate.get("ready")} but gaps={expected_gaps} '

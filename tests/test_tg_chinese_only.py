@@ -116,6 +116,11 @@ def _record() -> dict[str, Any]:
         'api_football_usage': {
             'used': True, 'reason_code': 'ok', 'reason': '', 'fixture_id': FID,
         },
+        'api_football_market': {
+            'match_winner': {'Home': 1.91, 'Draw': 3.86, 'Away': 2.80},
+            'asian_handicap': -0.75,
+            'total_goals': {'2球': 2.75, '3球': 3.10},
+        },
         'analysis_invalid': False,
     }
 
@@ -278,6 +283,7 @@ def test_model_english_reply_is_replaced_by_a_chinese_body(
     # 确定性正文的真实值仍在，且比分/盘口数字原样。
     for value in ('2-1', '1-0', '-0.75', '2.75'):
         assert value in body, f'确定性正文丢了真实值 {value}'
+    assert '大小球盘口：2.75' not in body
 
 
 def test_english_headings_are_converted_not_dropped() -> None:

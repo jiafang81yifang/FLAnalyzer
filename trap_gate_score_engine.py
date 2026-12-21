@@ -187,26 +187,25 @@ def dixon_coles_matrix(
     return {key: value / total for key, value in cells.items()}
 
 
-def handicap_bucket(ah_line: Any, ou_line: Any) -> dict[str, Any]:
-    """盘口深度分桶。让球与大小球都缺时桶名为空，不猜浅盘。"""
+def handicap_bucket(ah_line: Any, ou_line: Any = None, total_goals: Any = None) -> dict[str, Any]:
+    """盘口深度只按 API-Football 亚盘线分桶。大小球看总进球是否取到，不读盘口线。"""
+    del ou_line
     ah = _num(ah_line)
-    ou = _num(ou_line)
+    goals = total_goals if isinstance(total_goals, dict) else {}
     missing: list[str] = []
     if ah is None:
         missing.append("ah_line")
-    if ou is None:
-        missing.append("ou_line")
+    if not goals:
+        missing.append("total_goals")
     bucket = ""
-    if ou is not None and ou >= 3.5:
-        bucket = BUCKET_ULTRA
-    elif (ah is not None and abs(ah) >= 1.5) or (ou is not None and ou >= 3.0):
+    if ah is not None and abs(ah) >= 1.5:
         bucket = BUCKET_DEEP
-    elif (ah is not None and abs(ah) >= 0.75) or (ou is not None and ou >= 2.5):
+    elif ah is not None and abs(ah) >= 0.75:
         bucket = BUCKET_MID
-    elif ah is not None or ou is not None:
+    elif ah is not None:
         bucket = BUCKET_SHALLOW
     focus = ""
-    if bucket in (BUCKET_DEEP, BUCKET_ULTRA):
+    if bucket == BUCKET_DEEP:
         focus = "穿盘尾部"
     elif bucket in (BUCKET_SHALLOW, BUCKET_MID):
         focus = "低比分中心"
@@ -214,7 +213,8 @@ def handicap_bucket(ah_line: Any, ou_line: Any) -> dict[str, Any]:
         "bucket": bucket,
         "focus": focus,
         "ah_line": ah,
-        "ou_line": ou,
+        "ou_line": None,
+        "total_goals": dict(goals),
         "missing": missing,
     }
 
@@ -349,7 +349,7 @@ def align_directions(
     ah_side = _ah_side(ah_line)
     lam_h = _num(lam_home)
     lam_a = _num(lam_away)
-    ou = _num(ou_line)
+    del ou_line
     expected_total = None
     if lam_h is not None and lam_a is not None and lam_h > 0 and lam_a > 0:
         expected_total = lam_h + lam_a
@@ -358,14 +358,11 @@ def align_directions(
         missing.append("wdl_probs")
     if ah_side is None:
         missing.append("ah_line")
-    if ou is None:
-        missing.append("ou_line")
     if expected_total is None:
         missing.append("lambda")
     strength_mismatch = bool(wdl_side and ah_side and wdl_side != ah_side and "D" not in (wdl_side, ah_side))
+    # 大小球不再拿盘口线和期望总进球比节奏。
     tempo_mismatch = False
-    if expected_total is not None and ou is not None:
-        tempo_mismatch = abs(expected_total - ou) >= 0.60
     conflict = ""
     if strength_mismatch and tempo_mismatch:
         conflict = "强弱预期错位且攻防节奏错位"
@@ -379,7 +376,7 @@ def align_directions(
         "market_probs": market,
         "model_probs": model,
         "expected_total": expected_total,
-        "ou_line": ou,
+        "ou_line": None,
         "strength_mismatch": strength_mismatch,
         "tempo_mismatch": tempo_mismatch,
         "conflict": conflict,
@@ -547,25 +544,7 @@ def detect_traps(payload: dict[str, Any], normalized: dict[str, Any], aligned: d
             calibrate = True
             if abs((market_probs.get(market_side) or 0.0) - (market_probs.get(xg_side) or 0.0)) >= XG_ODDS_DIVERGE:
                 refuse = True
-    open_line = _num(payload.get("open_ou_line") or payload.get("ou_start_line"))
-    live_line = _num(payload.get("ou_line"))
-    injury_explained = bool(payload.get("injury_news") or payload.get("lineup_shock"))
-    if (
-        open_line is not None
-        and live_line is not None
-        and abs(live_line - open_line) >= LINE_MOVE_SHARP
-        and not injury_explained
-    ):
-            triggered.append({
-                "trap": TRAP_STRUCTURE,
-                "action": "临场剧烈变盘且无公开伤停解释，切为观望或校准",
-                "detail": f"盘线位移 {live_line - open_line:.2f}",
-            })
-            risk += 0.30
-            calibrate = True
-            if abs(live_line - open_line) >= 1.0:
-                refuse = True
-
+    # 大小球盘线位移不再作为陷阱门控判定。盘口仍只读 API-Football。
     bucket = (normalized.get("handicap") or {}).get("bucket")
     congested = bool(payload.get("congested_schedule") or payload.get("motivation_decay"))
     mismatch = bool(aligned.get("strength_mismatch") or (
@@ -767,42 +746,25 @@ def collect_gate_inputs(match_context: Any, extra: Any = None) -> dict[str, Any]
     if isinstance(extra, dict):
         for key, value in extra.items():
             ctx.setdefault(key, value)
-    # 澳客六盘口、500、API-Football 已补上的盘口要进门控。缺了才记缺口，不编盘口。
+    # 胜平负、亚盘、大小球只读本场 API-Football。大小球看总进球，不看盘口线。
     six = _as_dict(ctx.get("six_market_mobile"))
     boards = _as_dict(ctx.get("cross_market_board"))
     board_six = _as_dict(boards.get("six_market_mobile"))
     api_market = _as_dict(ctx.get("api_football_market"))
     api_boards = _as_dict(six.get("api_football_boards")) or _as_dict(board_six.get("api_football_boards"))
-    ou_line = _first_present(
-        ctx.get("ou_line"),
-        ctx.get("line"),
-        six.get("ou_line"),
-        board_six.get("ou_line"),
-        api_market.get("ou_line"),
-        api_boards.get("ou_line"),
-    )
-    ah_line = _first_present(
-        ctx.get("ah_line"),
-        ctx.get("asian_handicap"),
-        six.get("asian_handicap"),
-        six.get("ah_line"),
-        board_six.get("asian_handicap"),
-        board_six.get("ah_line"),
-        api_market.get("asian_handicap"),
-        api_market.get("ah_line"),
-        api_boards.get("asian_handicap"),
-        api_boards.get("ah_line"),
-    )
-    open_ou_line = _first_present(
-        ctx.get("open_ou_line"),
-        ctx.get("ou_start_line"),
-        ctx.get("open_line"),
-        six.get("ou_start_line"),
-        board_six.get("ou_start_line"),
-    )
-    odds_1x2 = ctx.get("odds_1x2")
-    if not isinstance(odds_1x2, dict) or not odds_1x2:
-        odds_1x2 = six.get("odds_1x2") or board_six.get("odds_1x2") or odds_1x2
+    try:
+        from ou_tension import read_api_football_ah, read_api_football_ou, read_api_football_wdl
+        ou_pack = read_api_football_ou(ctx, ctx)
+        ah_pack = read_api_football_ah(ctx, ctx)
+        wdl_pack = read_api_football_wdl(ctx, ctx)
+    except Exception:  # noqa: BLE001 - 读不到就保持缺口
+        ou_pack, ah_pack, wdl_pack = {}, {}, {}
+    goals = ou_pack.get("total_goals") if isinstance(ou_pack.get("total_goals"), dict) else {}
+    ou_line = None
+    ah_line = ah_pack.get("line") if ah_pack.get("available") else None
+    open_ou_line = None
+    winner = wdl_pack.get("odds") if isinstance(wdl_pack.get("odds"), dict) else {}
+    odds_1x2 = dict(winner) if winner else {}
     return {
         "match_id": ctx.get("match_id") or ctx.get("fixture_id") or "",
         "league": ctx.get("league") or ctx.get("league_name") or "",
@@ -816,6 +778,8 @@ def collect_gate_inputs(match_context: Any, extra: Any = None) -> dict[str, Any]
         "ou_line": ou_line,
         "open_ou_line": open_ou_line,
         "odds_1x2": odds_1x2,
+        "total_goals": dict(goals),
+        "api_football_ou": {"total_goals": dict(goals), "source": "api_football" if goals else ""},
         "model_probs": ctx.get("model_probs"),
         "lam_home": ctx.get("lam_home") if ctx.get("lam_home") is not None else ctx.get("lam_h"),
         "lam_away": ctx.get("lam_away") if ctx.get("lam_away") is not None else ctx.get("lam_a"),
@@ -847,7 +811,11 @@ def collect_gate_inputs(match_context: Any, extra: Any = None) -> dict[str, Any]
 
 
 def normalize_match(payload: dict[str, Any]) -> dict[str, Any]:
-    handicap = handicap_bucket(payload.get("ah_line"), payload.get("ou_line"))
+    handicap = handicap_bucket(
+        payload.get("ah_line"),
+        None,
+        payload.get("total_goals"),
+    )
     league = league_relative_strength(
         team_attack=payload.get("team_attack"),
         team_defense=payload.get("team_defense"),
@@ -1021,6 +989,7 @@ def apply_regime_route(
 _FLAG_CN = {
     "missing:ah_line": "缺让球盘",
     "missing:ou_line": "缺大小球盘",
+    "missing:total_goals": "接口总进球未取到",
     "missing:team_attack": "缺进攻系数",
     "missing:team_defense": "缺防守系数",
     "missing:league_baseline": "缺联赛基线",

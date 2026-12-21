@@ -108,36 +108,34 @@ def test_parser_does_not_invent_a_line_from_one_sided_quotes() -> None:
     assert markets['ou_under'] is None
 
 
-def test_api_football_fills_empty_analysis_slots_without_overwriting_okooo() -> None:
+def test_api_football_replaces_okooo_for_all_three_markets() -> None:
     rec: dict = {}
     ou, ah, one, filled = app.apply_api_football_analysis_lines(
-        None, None, {},
+        3.0, 0.5, {'Home': 2.1, 'Draw': 3.2, 'Away': 3.6},
         {
             'ou_line': 2.5,
+            'total_goals': {'0球': 8.0, '2球': 3.2},
             'asian_handicap': -0.25,
             'match_winner': {'Home': 1.9, 'Draw': 3.4, 'Away': 4.1},
         },
         rec,
     )
-    assert ou == 2.5
+    assert ou is None
     assert ah == -0.25
     assert one['Home'] == 1.9
-    assert filled == ['大小球', '亚盘', '胜平负']
-    assert rec['ou_line'] == 2.5
-    assert rec['ou_channel'] == 'api_football'
+    assert '总进球' in filled
+    assert rec['ou_line'] is None
+    assert rec['ah_channel'] == 'api_football'
+    assert rec['odds_1x2_channel'] == 'api_football'
 
     kept_ou, kept_ah, kept_one, kept_filled = app.apply_api_football_analysis_lines(
         3.0, 0.5, {'Home': 2.1, 'Draw': 3.2, 'Away': 3.6},
-        {
-            'ou_line': 2.5,
-            'asian_handicap': -0.25,
-            'match_winner': {'Home': 1.9, 'Draw': 3.4, 'Away': 4.1},
-        },
+        {'ou_line': 2.5},
         {},
     )
-    assert kept_ou == 3.0
-    assert kept_ah == 0.5
-    assert kept_one['Home'] == 2.1
+    assert kept_ou is None
+    assert kept_ah is None
+    assert kept_one == {}
     assert kept_filled == []
 
 
@@ -156,17 +154,17 @@ def test_500_lines_restore_into_analysis_locals_without_marking_six_market() -> 
         },
     }
     ou, ah, one, filled = app.restore_analysis_lines_from_rec(None, None, {}, rec)
-    assert ou == 2.94
-    assert ah == -0.5
-    assert one['Home'] == 2.1
-    assert filled == ['大小球', '亚盘', '胜平负']
+    assert ou is None
+    assert ah is None
+    assert one == {}
+    assert filled == []
     assert rec['six_market_mobile']['ou_line'] is None
     kept_ou, kept_ah, kept_one, kept_filled = app.restore_analysis_lines_from_rec(
         3.0, 0.5, {'Home': 2.2, 'Draw': 3.1, 'Away': 3.5}, rec,
     )
-    assert kept_ou == 3.0
-    assert kept_ah == 0.5
-    assert kept_one['Home'] == 2.2
+    assert kept_ou is None
+    assert kept_ah is None
+    assert kept_one == {}
     assert kept_filled == []
 
 
@@ -189,14 +187,14 @@ def test_api_football_fill_does_not_mark_six_market_hit() -> None:
         },
     }
     app.apply_api_football_analysis_lines(
-        None, None, {}, {'ou_line': 2.5}, rec,
+        None, None, {}, {'total_goals': {'2球': 3.2}}, rec,
     )
     six = rec['six_market_mobile']
     assert six['ou_line'] is None
     assert six['boards_hit']['大小球'] is False
     assert '大小球' in six['missing']
-    assert rec['ou_line'] == 2.5
-    assert rec['ou_channel'] == 'api_football'
+    assert rec['ou_line'] is None
+    assert rec['api_football_ou']['total_goals']['2球'] == 3.2
     assert app._mobile_ou_line(rec) is None
 
 
@@ -217,24 +215,42 @@ def test_unused_match_card_stays_invalid_even_if_a_line_exists() -> None:
     assert card['direction'] == '无效'
 
 
-def test_summary_card_reads_api_football_line_when_okooo_board_is_empty() -> None:
+def test_summary_card_reads_api_football_total_goals_when_okooo_board_is_empty() -> None:
     rec = {
         'predicted_score': '1-0',
         'second_score': '2-0',
         'six_market_mobile': {'ou_line': None},
-        'api_football_market': {'ou_line': 2.75},
+        'api_football_market': {
+            'total_goals': {'1球': 4.10, '2球': 3.20},
+            'match_winner': {'Home': 1.80, 'Draw': 3.40, 'Away': 4.20},
+            'asian_handicap': -0.25,
+        },
     }
     card = app._batch_result_card_from_payload(rec, {}, first_score='1-0', second_score='2-0')
-    assert card['derived']['line'] == 2.75
-    assert card['ou'] == '盘口 2.75'
+    assert '总进球' in card['ou']
+    assert '1球 4.10' in card['ou']
+    assert card['direction'] == '胜'
     assert card['ou'] not in ('大', '小', '走')
+
+
+def test_summary_card_does_not_use_okooo_line_when_api_football_has_none() -> None:
+    rec = {
+        'predicted_score': '1-0',
+        'second_score': '2-0',
+        'ou_line': 3.0,
+        'ou_channel': 'mobile',
+        'six_market_mobile': {'ou_line': 3.0},
+    }
+    card = app._batch_result_card_from_payload(rec, {}, first_score='1-0', second_score='2-0')
+    assert card['derived']['line'] is None
+    assert card['ou'] == '未出（原因：接口总进球未取到）'
 
 
 def test_summary_card_names_missing_line_instead_of_the_ban_leftover() -> None:
     rec = {'predicted_score': '0-0', 'six_market_mobile': {}}
     card = app._batch_result_card_from_payload(rec, {}, first_score='0-0')
     assert card['derived']['line'] is None
-    assert card['ou'] == '未出（原因：盘口线未取到）'
+    assert card['ou'] == '未出（原因：接口总进球未取到）'
 
 
 def test_compare_prefers_jingcai_list_boards_over_market_one_x_two() -> None:
@@ -255,7 +271,7 @@ def test_compare_prefers_jingcai_list_boards_over_market_one_x_two() -> None:
     text = '\n'.join(pipe.format_api_football_odds_compare_tg_lines(payload))
     assert '2.10' in text
     assert '3.50' in text
-    assert '研判：' in text
+    assert '研判：' not in text
     unused = dict(payload)
     unused['api_football_usage'] = {'used': False}
     unused['analysis_invalid'] = True

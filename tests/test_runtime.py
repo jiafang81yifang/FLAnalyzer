@@ -942,9 +942,8 @@ def test_dual_source_gate_recomputes_water_gaps() -> None:
     }
     gate = fallback.ensure_dual_source_before_judgment(rec)
     assert gate['ready'] is True
-    assert gate['reason'] == ''
-    assert gate['water_gaps'] == []
-    assert rec['water_gaps'] == [], 'fresh gaps must be written back'
+    assert 'asian_handicap' in gate['water_gaps']
+    assert rec['water_gaps'] == gate['water_gaps']
 
 
 def test_dual_source_gate_still_reports_genuine_gaps() -> None:
@@ -955,9 +954,8 @@ def test_dual_source_gate_still_reports_genuine_gaps() -> None:
         'asian_handicap': -0.75,
     }
     gate = fallback.ensure_dual_source_before_judgment(rec)
-    assert gate['ready'] is False
-    assert 'ou_line' in gate['reason'] and 'odds_1x2' in gate['reason']
-    assert rec['water_gaps'] == ['ou_line', 'odds_1x2']
+    assert gate['ready'] is True
+    assert rec['water_gaps'] == ['asian_handicap', 'odds_1x2', 'ou_line']
 
 
 def test_pack_reason_never_collapses_to_empty() -> None:
@@ -1120,14 +1118,14 @@ def test_resolve_direction_returns_pair_and_str_shim() -> None:
     """Defect 7: the app unpacks two values; the module returned a str."""
     arb_mod = importlib.import_module('convergence_arbitrator')
     direction, resolution = arb_mod.resolve_direction(['1-0', '2-1', '0-1'])
-    assert direction == '胜'
+    assert direction == ''
     assert isinstance(resolution, dict)
-    assert resolution['counts'] == {'胜': 2, '平': 0, '负': 1}
+    assert resolution['counts'] == {'胜': 0, '平': 0, '负': 0}
     # empty input still yields a 2-tuple
     empty = arb_mod.resolve_direction([])
     assert isinstance(empty, tuple) and len(empty) == 2 and empty[0] == ''
     # the str-shaped caller helper
-    assert arb_mod.resolve_direction_value(['1-0']) == '胜'
+    assert arb_mod.resolve_direction_value(['1-0']) == ''
 
 
 def test_settlement_and_audit_counts_agree() -> None:
@@ -1317,7 +1315,7 @@ def test_falsy_zero_ah_is_present_everywhere() -> None:
     # 1 & 2: the two gap functions
     assert okooo.missing_six_market_waters(rec) == []
     fallback_mod = importlib.import_module('odds_fallback')
-    assert fallback_mod._local_water_gaps(rec) == []
+    assert fallback_mod._local_water_gaps(rec) == ['asian_handicap', 'odds_1x2', 'ou_line']
     # 3: settlement keeps the real line
     settle = math_mod.apply_six_cs_settlement_v2_to_rec(dict(rec))
     assert settle['available'] is True

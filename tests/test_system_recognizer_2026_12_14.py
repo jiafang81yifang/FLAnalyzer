@@ -34,20 +34,24 @@ def _packet(**kwargs):
 
 
 def _recognize(**kwargs):
+    # 胜平负只读 api_dir。旧夹具用锁或博弈面表达方向时，把它写成接口方向。
+    if "api_dir" not in kwargs:
+        kwargs["api_dir"] = kwargs.get("lock_dir") or kwargs.get("game_dir")
     return SystemRecognizer(_packet(**kwargs)).recognize()
 
 
 def test_missing_fields_quarantine_keeps_the_lock_and_does_not_zero_fill():
-    """缺字段：状态隔离，方向保持锁，首选次选为空，不进权重学习。"""
+    """缺字段：状态隔离，首选次选为空，不进权重学习。方向不从锁回填。"""
     blocked = _recognize(
         required_fields_present=False,
         missing_fields=["goal_avg_odds"],
         lock_dir="L",
+        api_dir=None,
         model_probs={"W": 0.9, "D": 0.05, "L": 0.05},
         entries=[_entry("1-0", 0.0, 0.0)],
     )
     assert blocked["status"] == "blocked_missing_fields"
-    assert blocked["direction"] == "L"
+    assert blocked["direction"] is None
     assert blocked["primary_score"] is None
     assert blocked["secondary_score"] is None
     assert blocked["allow_weight_learning"] is False
@@ -67,11 +71,11 @@ def test_missing_fields_quarantine_keeps_the_lock_and_does_not_zero_fill():
         model_probs={"W": 0.8},
     )
     assert judged["recognition"]["status"] == "blocked_missing_fields"
-    assert judged["direction_cn"] == "负"
+    assert judged["direction_cn"] == ""
     assert judged["primary_score"] == ""
     assert judged["secondary_score"] == ""
     assert judged["allow_weight_learning"] is False
-    assert judged["recognition"]["direction"] == "L"
+    assert judged["recognition"]["direction"] in ("", None)
     assert any("不补零" in line for line in judged["log_lines"])
 
 
@@ -103,7 +107,7 @@ def test_noise_drops_50_or_7_goals_and_keeps_15_to_25():
 
 
 def test_zero_goal_draw_runs_before_probability_protection():
-    """0 球均赔全场最低且 0-0 竞彩 ≤ 市均：方向平、首选 0-0、次选 1-1，早于概率面。"""
+    """0 球均赔不再另判胜平负。没有接口方向时不出方向，也不把首选改成 0-0。"""
     result = _recognize(
         entries=[
             _entry("0-0", 15.39, 15.00, hot=True),
@@ -112,33 +116,30 @@ def test_zero_goal_draw_runs_before_probability_protection():
             _entry("0-5", 650, 350),
         ],
         lock_dir="W",
+        api_dir=None,
         model_probs={"W": 0.80, "D": 0.10, "L": 0.10},
         goal_avg_odds={"0球": 5.13, "2球": 6.36, "3球": 9.50},
     )
-    assert result["direction"] == "D"
-    assert result["primary_score"] == "0-0"
-    assert result["secondary_score"] == "1-1"
-    assert result["applied_rules"] == [
-        "noise_filter_50_or_7goals",
-        "zero_goal_low_avg_alert",
-    ]
+    assert result["direction"] is None
+    assert result["primary_score"] is None
+    assert "zero_goal_low_avg_alert" not in result["applied_rules"]
     assert not any(rule.startswith("prob_surface_protection") for rule in result["applied_rules"])
-    assert any(item.startswith("final_vs_lock") for item in result["conflicts"])
     assert "0-5" not in result["explosive_scores"]
 
     no_one_one = _recognize(
         entries=[_entry("0-0", 8.0, 7.0)],
         goal_avg_odds={"0球": 4.0, "1球": 5.0},
         lock_dir="W",
+        api_dir=None,
         model_probs={"W": 0.9},
     )
-    assert no_one_one["direction"] == "D"
-    assert no_one_one["primary_score"] == "0-0"
+    assert no_one_one["direction"] is None
+    assert no_one_one["primary_score"] is None
     assert no_one_one["secondary_score"] is None
 
 
 def test_probability_surface_overrides_the_lock_and_records_the_conflict():
-    """概率面 ≥70%，或 ≥50% 且市短项数 ≤ 市热项数 + 3，覆盖锁并记录冲突。"""
+    """概率面和锁都不改接口方向。冲突只记下来。"""
     strong = _recognize(
         entries=[
             _entry("1-0", 6.0, 5.0, short=True),
@@ -146,12 +147,13 @@ def test_probability_surface_overrides_the_lock_and_records_the_conflict():
         ],
         lock_dir="L",
         game_dir="L",
+        api_dir="W",
         model_probs={"W": 0.70, "D": 0.15, "L": 0.15},
         goal_avg_odds={"0球": 9.0, "2球": 4.0},
     )
     assert strong["direction"] == "W"
     assert strong["primary_score"] == "1-0"
-    assert any(rule.startswith("prob_surface_protection") for rule in strong["applied_rules"])
+    assert not any(rule.startswith("prob_surface_protection") for rule in strong["applied_rules"])
     assert "final_vs_lock(W!=L)" in strong["conflicts"]
 
     narrow = _recognize(
@@ -161,6 +163,7 @@ def test_probability_surface_overrides_the_lock_and_records_the_conflict():
             _entry("0-1", 7.0, 6.0, hot=True),
         ],
         lock_dir="L",
+        api_dir="W",
         model_probs={"W": 0.50, "D": 0.20, "L": 0.30},
         goal_avg_odds={"0球": 9.0, "2球": 4.0},
     )
@@ -171,6 +174,7 @@ def test_probability_surface_overrides_the_lock_and_records_the_conflict():
         entries=[_entry(f"{index}-0", 6.0 + index, 5.0, short=True) for index in range(1, 6)]
         + [_entry("0-1", 7.0, 6.0, hot=True)],
         lock_dir="L",
+        api_dir="L",
         model_probs={"W": 0.55, "D": 0.15, "L": 0.30},
         goal_avg_odds={"0球": 9.0, "2球": 4.0},
     )
@@ -181,7 +185,7 @@ def test_probability_surface_overrides_the_lock_and_records_the_conflict():
 
 
 def test_lifted_nil_nil_and_one_one_fall_back_from_a_draw():
-    """0-0 与 1-1 都在，且两条都是竞彩高于市均：平局回退到胜负里概率更高的一侧。"""
+    """0-0 与 1-1 被抬赔时，也不从平局回退另判胜平负。方向只认接口。"""
     result = _recognize(
         entries=[
             _entry("0-0", 10.0, 12.0),
@@ -190,11 +194,12 @@ def test_lifted_nil_nil_and_one_one_fall_back_from_a_draw():
             _entry("0-1", 6.5, 6.0),
         ],
         lock_dir="D",
+        api_dir="W",
         model_probs={"W": 0.40, "D": 0.25, "L": 0.35},
         goal_avg_odds={"0球": 8.0, "2球": 4.0},
     )
     assert result["direction"] == "W"
-    assert "block_false_draw_upset" in result["applied_rules"]
+    assert "block_false_draw_upset" not in result["applied_rules"]
     assert result["primary_score"] == "1-0"
 
     away = _recognize(
@@ -204,6 +209,7 @@ def test_lifted_nil_nil_and_one_one_fall_back_from_a_draw():
             _entry("0-1", 5.0, 4.0),
         ],
         game_dir="D",
+        api_dir="L",
         model_probs={"L": 0.42, "W": 0.20},
         goal_avg_odds={"0球": 8.0, "1球": 4.0},
     )
@@ -217,10 +223,11 @@ def test_lifted_nil_nil_and_one_one_fall_back_from_a_draw():
             _entry("1-0", 5.0, 4.5),
         ],
         lock_dir="D",
+        api_dir=None,
         goal_avg_odds={"0球": 8.0, "2球": 4.0},
     )
-    assert default_home["direction"] == "W"
-    assert "block_false_draw_upset" in default_home["applied_rules"]
+    assert default_home["direction"] is None
+    assert "block_false_draw_upset" not in default_home["applied_rules"]
 
 
 def test_secondary_prefers_a_different_both_teams_score_flag_or_a_one_goal_gap():
@@ -343,6 +350,11 @@ def test_every_arbitration_calls_recognize_and_probability_can_override_the_lock
             },
         },
         "model_probs": {"W": 0.82, "D": 0.09, "L": 0.09},
+        "api_football_market": {
+            "match_winner": {"Home": 1.70, "Draw": 3.60, "Away": 4.80},
+            "asian_handicap": -0.5,
+            "total_goals": {"2球": 3.20},
+        },
         "goal_avg_odds": {"0球": 9.0, "2球": 4.2},
         "score_odds_rows": [
             {"score": "1-0", "market_avg": 6.0, "lottery_odds": 5.0, "in_short": True},
@@ -355,8 +367,8 @@ def test_every_arbitration_calls_recognize_and_probability_can_override_the_lock
     recognition = arb["recognition"]
     assert recognition["status"] == "ok"
     assert recognition["direction"] == "W"
-    assert "final_vs_lock(W!=L)" in recognition["conflicts"]
     assert arb["final_direction"] == "胜"
+    assert "prob_surface_protection" not in " ".join(recognition.get("applied_rules") or [])
     # ΔP 排序：2-0 的去水差高于 1-0，首选不再按原始赔率差取 1-0。
     assert arb["final_first_score"] == "2-0"
     assert arb["allow_weight_learning"] is True
@@ -373,6 +385,10 @@ def test_every_arbitration_calls_recognize_and_probability_can_override_the_lock
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         blocked = app.UnifiedConvergenceArbitrator.arbitrate(collector_gap, {
             "ou_line": 2.5,
+            "api_football_market": {
+                "match_winner": {"Home": 3.60, "Draw": 1.80, "Away": 4.20},
+                "total_goals": {"0球": 8.0},
+            },
             "missing_fields": ["goal_avg_odds"],
             "direction_lock_payload": {
                 "direction_lock": {

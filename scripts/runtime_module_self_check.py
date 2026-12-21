@@ -102,7 +102,10 @@ def check_jc_table() -> None:
 
 def check_arbitration() -> None:
     direction, resolution = arb.resolve_direction(['1-0', '2-1'])
-    require(direction == '胜' and isinstance(resolution, dict), 'arbitration direction failed')
+    require(direction == '' and isinstance(resolution, dict), 'arbitration direction failed')
+    ou = arb.ou_verdict(['1-1', '2-1'], 2.5)
+    require(isinstance(ou, dict) and ou.get('verdict') == '' and ou.get('available') is False,
+            'arbitration ou failed')
 
 
 def check_bridge() -> None:
@@ -214,8 +217,8 @@ DEFECTS: dict[str, tuple[str, Any, str, Any]] = {
         'build_merged_market_heat_jc_table 返回空 dict', jc,
         'build_merged_market_heat_jc_table', lambda *a, **k: {}),
     'arbitration': (
-        'resolve_direction 返回空方向', arb, 'resolve_direction',
-        lambda *a, **k: ('', {})),
+        'resolve_direction 又从比分写出方向', arb, 'resolve_direction',
+        lambda *a, **k: ('胜', {})),
     'bridge': (
         'attach_engine_clearing 返回空 dict', sys.modules[__name__], 'attach_engine_clearing',
         lambda *a, **k: {}),
