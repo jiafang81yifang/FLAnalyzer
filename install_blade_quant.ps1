@@ -243,7 +243,11 @@ try {
 #           + 陷阱门控缺侧、头向占比、合并表缺市均写 —
 #           + 六盘口已有的让球和大小球进入门控，缺了才记缺口
 #           针指这次合并，不指功能提交 d68df27，也不指改针提交
-$PinCommit = '3a6f60c9a187f2c75fc658b3340381181d09b879'
+# 71ea32d = PR #192 的合并提交：胜平负、亚盘、大小球只读接口数据
+#           + 大小球读接口总进球，不读大小球盘口线
+#           + 缺对应接口数据时披露缺口，不改用澳客、500 或本地旧判定
+#           针指这次合并，不指功能提交 04ddbe7，也不指改针提交
+$PinCommit = '71ea32da013b3c8b5b5179aa83e843355d05934e'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
