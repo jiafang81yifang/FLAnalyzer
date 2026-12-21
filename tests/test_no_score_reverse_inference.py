@@ -24,23 +24,32 @@ def test_primary_draw_does_not_set_direction_or_ou() -> None:
             'final_first_score': '0-0',
             'final_second_score': '1-0',
             'final_direction': '负',
+            'api_football_market': {
+                'match_winner': {'Home': 3.80, 'Draw': 3.40, 'Away': 1.85},
+                'total_goals': {'0球': 8.00, '3球': 3.50},
+            },
         },
         3.5,
         ou_pred='大球',
         lock_direction='胜',
         prob_wdl_pct={'胜': 49.24, '平': 22.68, '负': 28.08},
+        ou_tension={
+            'source': 'api_football',
+            'total_goals': {'0球': 8.00, '3球': 3.50},
+            'available': True,
+        },
     )
     assert judgement['direction'] == '负'
-    assert judgement['source']['direction'] == 'recognition'
-    assert judgement['direction_basis'] == 'recognition'
-    assert judgement['ou'] == '盘口 3.50'
+    assert judgement['source']['direction'] == 'api_football'
+    assert judgement['direction_basis'] == 'api_football'
+    assert '总进球' in judgement['ou']
     assert judgement['source']['ou'] == 'market'
     assert 'ou' not in judgement['missing']
     text = '\n'.join(judgement['lines'])
     assert '由首选比分反推' not in text
     assert '以比分预判为准' not in text
     assert '主推方向: 负' in text
-    assert '盘口 3.50' in text
+    assert '总进球' in text
     assert '大小球　: 小' not in text
     assert '大小球　: 大' not in text
     assert '仅作参考' in judgement['lock_note']
@@ -61,7 +70,7 @@ def test_missing_direction_is_not_filled_from_the_score() -> None:
         2.5,
     )
     assert judgement['direction'] == ''
-    assert '识别未给出主推方向' in judgement['missing_detail']['direction']
+    assert '接口胜平负未取到' in judgement['missing_detail']['direction']
     assert '由首选比分反推' not in '\n'.join(judgement['lines'])
 
 
@@ -83,6 +92,6 @@ def test_judgement_source_does_not_call_the_score() -> None:
     body = source[start:end]
     assert 'verdict_from_score(' not in body
     assert '_score_wdl(' not in body
-    assert "source['direction'] = 'recognition'" in body
-    assert "detail['ou'] = '盘口线未取到'" in body
-    assert "judgement['ou'] = f'盘口 {_line:.2f}'" in body
+    assert "source['direction'] = 'api_football'" in body
+    assert "detail['ou'] = '接口总进球未取到'" in body
+    assert 'read_api_football_wdl' in body

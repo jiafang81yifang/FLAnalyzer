@@ -511,10 +511,27 @@ def judge_rows(
     """仲裁每场都调用这里，这里每场都调用 `recognize()`。
 
     `raw_direction` 与 `static_direction` 不再决定方向。连续四式的建议留在
-    调用方的对照日志里。方向锁只从 `lock_dir` 进识别器，概率面可以覆盖它。
+    调用方的对照日志里。胜平负、亚盘、总进球只读本场 API-Football。
     """
-    del raw_direction, static_direction
+    del raw_direction, static_direction, goal_avg_odds, ah_line
     scores = scores_from_rows(rows)
+    wdl_pack: Dict[str, Any] = {}
+    ah_pack: Dict[str, Any] = {}
+    ou_pack: Dict[str, Any] = {}
+    try:
+        from ou_tension import read_api_football_ah, read_api_football_ou, read_api_football_wdl
+        holders = (
+            gate_inputs if isinstance(gate_inputs, dict) else {},
+            ou_inputs if isinstance(ou_inputs, dict) else {},
+        )
+        wdl_pack = read_api_football_wdl(*holders)
+        ah_pack = read_api_football_ah(*holders)
+        ou_pack = read_api_football_ou(*holders)
+    except Exception:  # noqa: BLE001 - 读不到就保持缺口
+        wdl_pack, ah_pack, ou_pack = {}, {}, {}
+    api_side = {"胜": "W", "平": "D", "负": "L"}.get(str(wdl_pack.get("direction") or ""), None)
+    api_ah = ah_pack.get("line") if ah_pack.get("available") else None
+    api_goals = dict(ou_pack.get("total_goals") or {}) if ou_pack.get("available") else {}
     missing = [str(item) for item in (missing_fields or []) if str(item or "").strip()]
     present = bool(required_fields_present) and not missing
     head = normalize_side(short_head_side)
@@ -539,60 +556,31 @@ def judge_rows(
         lock_dir=normalize_side(lock_dir),
         game_dir=normalize_side(game_dir),
         model_probs=_prob_map(model_probs) if present else {},
-        goal_avg_odds=_goal_map(goal_avg_odds) if present else {},
+        goal_avg_odds=api_goals,
         short_head_side=head,
-        ah_line=_num(ah_line),
+        ah_line=api_ah,
+        api_dir=api_side,
         required_fields_present=present,
         missing_fields=list(missing),
     )
     recognized = SystemRecognizer(packet).recognize()
     _stamp_static_layers(recognized)
-    direction = recognized.get("direction")
-    direction_cn = SIDE_TO_CN.get(str(direction or ""), "")
+    # 方向只读本场 API-Football 胜平负。识别器、锁、概率面不再另判胜平负。
+    direction_cn = str(wdl_pack.get("direction") or "")
+    direction = api_side or ""
+    recognized["api_football_wdl"] = wdl_pack
+    recognized["direction"] = direction or None
     primary = recognized.get("primary_score") or ""
     secondary = recognized.get("secondary_score") or ""
-    ou_tension_pack: Dict[str, Any] = {}
-    if isinstance(ou_inputs, dict) and ou_inputs:
-        from ou_tension import apply_score_pool_gate, judge_ou_tension
-        merged = dict(ou_inputs)
-        if merged.get("ah_line") is None and ah_line is not None:
-            merged["ah_line"] = ah_line
-        if not merged.get("model_probs"):
-            merged["model_probs"] = model_probs
-        ou_tension_pack = judge_ou_tension(
-            line=merged.get("line"),
-            over=merged.get("over"),
-            under=merged.get("under"),
-            open_line=merged.get("open_line"),
-            open_over=merged.get("open_over"),
-            open_under=merged.get("open_under"),
-            ah_line=merged.get("ah_line"),
-            odds_1x2=merged.get("odds_1x2"),
-            model_probs=merged.get("model_probs"),
-        )
-        gated = apply_score_pool_gate(
-            primary,
-            secondary,
-            recognized.get("candidate_scores") or [],
-            ou_tension_pack,
-        )
-        if gated.get("changed"):
-            primary = gated.get("primary_score") or ""
-            secondary = gated.get("secondary_score") or ""
-            recognized["primary_score"] = primary or None
-            recognized["secondary_score"] = secondary or None
-            rules = [str(item) for item in (recognized.get("applied_rules") or [])]
-            rules.append("ou_tension_score_pool")
-            recognized["applied_rules"] = rules
-        recognized["ou_tension"] = ou_tension_pack
+    ou_tension_pack = ou_pack if isinstance(ou_pack, dict) else {}
+    recognized["ou_tension"] = ou_tension_pack
     from trap_gate_score_engine import (
         apply_regime_route,
         collect_gate_inputs,
         run_trap_gate,
     )
     gate_payload = collect_gate_inputs(gate_inputs if isinstance(gate_inputs, dict) else {})
-    if gate_payload.get("ah_line") is None and ah_line is not None:
-        gate_payload["ah_line"] = ah_line
+    gate_payload["ah_line"] = api_ah
     if gate_payload.get("lam_home") is None and lam_home is not None:
         gate_payload["lam_home"] = lam_home
     if gate_payload.get("lam_away") is None and lam_away is not None:
@@ -600,12 +588,14 @@ def judge_rows(
     if gate_payload.get("model_probs") is None and model_probs is not None:
         gate_payload["model_probs"] = model_probs
     if isinstance(ou_inputs, dict):
-        if gate_payload.get("ou_line") is None and ou_inputs.get("line") is not None:
-            gate_payload["ou_line"] = ou_inputs.get("line")
+        if ou_inputs.get("total_goals"):
+            gate_payload["ou_line"] = None
+            gate_payload["api_football_ou"] = {
+                "total_goals": dict(ou_inputs.get("total_goals") or {}),
+                "source": "api_football",
+            }
         if gate_payload.get("odds_1x2") is None and ou_inputs.get("odds_1x2") is not None:
             gate_payload["odds_1x2"] = ou_inputs.get("odds_1x2")
-        if gate_payload.get("open_ou_line") is None and ou_inputs.get("open_line") is not None:
-            gate_payload["open_ou_line"] = ou_inputs.get("open_line")
     if not gate_payload.get("match_id"):
         gate_payload["match_id"] = match_id
     trap_gate = run_trap_gate(gate_payload, score_rows=rows)
@@ -621,7 +611,7 @@ def judge_rows(
         removed=removed,
         explosive=explosive,
         notes=notes,
-        ah_line=ah_line,
+        ah_line=gate_payload.get("ah_line"),
         direction_cn=direction_cn,
         primary=str(primary or ""),
         secondary=str(secondary or ""),
@@ -681,7 +671,7 @@ def _chinese_rule_notes(rules: List[str], conflicts: List[str], checks: Any = No
     notes: List[str] = []
     for rule in rules:
         if rule == "quarantine_missing_fields":
-            notes.append("缺字段隔离，不补零，方向保持锁，首选与次选留空")
+            notes.append("缺字段隔离，不补零，首选与次选留空；胜平负只读 API-Football")
         elif rule == "zero_goal_low_avg_alert":
             notes.append("0球低均赔预警：0球均赔全场最低且 0-0 竞彩不高于市均")
         elif rule.startswith("prob_surface_protection"):
@@ -692,8 +682,6 @@ def _chinese_rule_notes(rules: List[str], conflicts: List[str], checks: Any = No
             notes.append("主胜防冷：次选拆出平局位")
         elif rule == "upset_risk_split":
             notes.append("方向有冷门风险，次选不与首选同押该极端方向")
-        elif rule == "ou_tension_score_pool":
-            notes.append("大小球张力改写了比分池，首选和次选按总量与冲突闸门重取")
     if isinstance(checks, dict):
         notes.append(
             "选比分前核对："

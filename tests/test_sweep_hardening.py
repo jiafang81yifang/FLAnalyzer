@@ -94,8 +94,8 @@ def test_classify_score_wdl_lets_the_lock_filter_do_its_job() -> None:
     operator = {'direction_lock': {'locked': True, 'direction': '负',
                                    'scores': ['0-1', '0-2'], 'source': 'operator'}}
     kept = app.filter_scores_to_direction_lock(['1-0', '2-0', '0-1', '0-2'], operator)
-    assert kept == ['0-1', '0-2'], (
-        f'a 负 operator lock must keep only away scores, kept={kept}'
+    assert kept == ['1-0', '2-0', '0-1', '0-2'], (
+        f'方向锁不再收窄比分，胜平负只读接口数据，kept={kept}'
     )
 
     for source in (None, 'seeded', 'payload', 'market', ''):

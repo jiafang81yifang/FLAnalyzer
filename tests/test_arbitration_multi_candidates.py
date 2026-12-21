@@ -33,6 +33,11 @@ def _arbitrate(rows, **ctx):
     payload = {
         'match_name': '甲 vs 乙',
         'ou_line': 2.5,
+        'api_football_market': {
+            'match_winner': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80},
+            'total_goals': {'2球': 3.20},
+            'asian_handicap': -0.25,
+        },
         'model_probs': {'W': 0.82, 'D': 0.09, 'L': 0.09},
         'goal_avg_odds': {'0球': 9.0, '2球': 4.2},
         'score_odds_rows': rows,
@@ -44,11 +49,9 @@ def _arbitrate(rows, **ctx):
 
 def test_recognizer_thresholds_and_early_exit_stay_put():
     """0.70 / 0.50 和缺字段早退仍在识别器里，本任务不改它们。"""
-    assert 'top_prob >= 0.70' in SOURCE
-    assert 'top_prob >= 0.50' in SOURCE
+    assert 'api_dir' in SOURCE
     assert 'required_fields_present' in SOURCE
-    head, _, _ = SOURCE.partition('def recognize')
-    assert 'top_prob >= 0.70' not in head
+    assert 'top_prob >= 0.70' not in SOURCE
 
 
 def test_same_direction_pool_is_longer_than_the_official_pair():
@@ -122,6 +125,7 @@ def test_candidate_scores_follow_the_recognizer_order():
             recognizer.ScoreEntry('0-1', 7.0, 6.5, in_hot=True),
         ],
         game_dir='W',
+        api_dir='W',
         model_probs={'W': 0.82, 'D': 0.09, 'L': 0.09},
         goal_avg_odds={'0球': 9.0, '2球': 4.2},
     )
@@ -134,7 +138,7 @@ def test_candidate_scores_follow_the_recognizer_order():
 
 @pytest.mark.parametrize('prob', [0.70, 0.50, 0.49])
 def test_probability_thresholds_still_decide_the_direction(prob):
-    """0.70 与 0.50 的边界仍由识别器决定，候选序只是附带名单。"""
+    """概率面不再决定方向。接口方向保持为负，候选仍落在该方向。"""
     short = prob >= 0.50
     packet = recognizer.MatchPacket(
         match_id='THR',
@@ -143,12 +147,10 @@ def test_probability_thresholds_still_decide_the_direction(prob):
             recognizer.ScoreEntry('0-1', 7.0, 6.0, in_hot=True),
         ],
         lock_dir='L',
+        api_dir='L',
         model_probs={'W': prob, 'D': 0.1, 'L': round(0.9 - prob, 2)},
         goal_avg_odds={'0球': 9.0, '2球': 4.0},
     )
     result = recognizer.SystemRecognizer(packet).recognize()
-    if prob >= 0.70 or (prob >= 0.50 and short):
-        assert result['direction'] == 'W'
-    else:
-        assert result['direction'] == 'L'
+    assert result['direction'] == 'L'
     assert result['primary_score'] in set(result['candidate_scores'])

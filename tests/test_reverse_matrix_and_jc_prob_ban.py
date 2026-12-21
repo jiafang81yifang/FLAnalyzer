@@ -24,6 +24,8 @@ SystemRecognizer = recognizer.SystemRecognizer
 def _recognize(**kwargs):
     kwargs.setdefault('match_id', 'BAN1')
     kwargs.setdefault('entries', [])
+    if 'api_dir' not in kwargs:
+        kwargs['api_dir'] = 'L' if (kwargs.get('model_probs') or {}).get('L', 0) >= 0.5 else 'W'
     return SystemRecognizer(MatchPacket(**kwargs)).recognize()
 
 
@@ -71,6 +73,10 @@ def test_judge_rows_does_not_fill_a_missing_market_with_jingcai_probability():
         lock_dir='胜',
         model_probs={'L': 0.80, 'W': 0.10, 'D': 0.10},
         goal_avg_odds={'0球': 9.0, '2球': 4.0},
+        gate_inputs={'api_football_market': {
+            'match_winner': {'Home': 4.20, 'Draw': 3.50, 'Away': 1.80},
+            'total_goals': {'2球': 3.2},
+        }},
     )
     recognition = judged['recognition']
     assert recognition['direction'] == 'L'

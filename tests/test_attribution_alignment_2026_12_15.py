@@ -67,6 +67,7 @@ def test_candidate_generation_reads_probability_handicap_and_denoised_press():
             _entry("2-0", 8.0, 7.0),
         ],
         lock_dir="W",
+        api_dir="W",
         model_probs={"W": 0.80, "D": 0.10, "L": 0.10},
         ah_line=-1.0,
         goal_avg_odds={"0球": 9.0, "2球": 4.0},
@@ -99,6 +100,7 @@ def test_upset_risk_does_not_put_both_picks_on_the_same_extreme_direction():
         match_id="T-upset",
         entries=entries,
         lock_dir="W",
+        api_dir="W",
         model_probs={"L": 0.62, "W": 0.22, "D": 0.16},
         ah_line=1.0,
         goal_avg_odds={"0球": 9.0, "2球": 4.0},
@@ -129,6 +131,11 @@ def test_upset_risk_does_not_put_both_picks_on_the_same_extreme_direction():
         model_probs={"L": 0.62, "W": 0.22, "D": 0.16},
         ah_line=1.0,
         goal_avg_odds={"0球": 9.0, "2球": 4.0},
+        gate_inputs={"api_football_market": {
+            "match_winner": {"Home": 1.70, "Draw": 3.60, "Away": 4.80},
+            "asian_handicap": 1.0,
+            "total_goals": {"2球": 3.2},
+        }},
     )
     text = "\n".join(judged["log_lines"])
     assert "选比分前核对：概率面 负，让球 负，去噪压差 负" in text
@@ -147,12 +154,13 @@ def test_probability_threshold_still_overrides_the_lock():
             _entry("0-1", 7.0, 6.0, hot=True),
         ],
         lock_dir="L",
+        api_dir="W",
         model_probs={"W": 0.70, "D": 0.15, "L": 0.15},
         ah_line=1.0,
         goal_avg_odds={"0球": 9.0, "2球": 4.0},
     )).recognize()
     assert result["direction"] == "W"
-    assert any(rule.startswith("prob_surface_protection") for rule in result["applied_rules"])
+    assert not any(rule.startswith("prob_surface_protection") for rule in result["applied_rules"])
     assert "0.05" not in " ".join(result["applied_rules"])
     assert "0.95" not in " ".join(result["applied_rules"])
 
@@ -171,6 +179,7 @@ def test_home_win_fuse_still_runs_after_the_upset_split():
             _entry("0-3", 15.0, 7.0, short=True),
         ],
         game_dir="W",
+        api_dir="W",
         model_probs={"W": 0.55, "D": 0.15, "L": 0.30},
         ah_line=1.0,
         short_head_side="L",

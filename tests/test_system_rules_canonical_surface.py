@@ -77,17 +77,36 @@ def test_trap_gate_missing_wdl_side_is_dash_and_true_zero_stays() -> None:
 def test_gate_reads_asian_handicap_already_on_six_market() -> None:
     collected = gate.collect_gate_inputs({
         'six_market_mobile': {'asian_handicap': -0.75, 'ou_line': 2.75},
+        'api_football_market': {
+            'asian_handicap': -0.25,
+            'total_goals': {'2球': 3.2},
+            'match_winner': {'Home': 1.9, 'Draw': 3.4, 'Away': 4.1},
+        },
     })
-    assert collected['ah_line'] == -0.75
-    assert collected['ou_line'] == 2.75
+    assert collected['ah_line'] == -0.25
+    assert collected['ou_line'] is None
     pack = gate.run_trap_gate({
         'six_market_mobile': {'asian_handicap': -0.75, 'ou_line': 2.75},
+        'api_football_market': {
+            'asian_handicap': -0.25,
+            'total_goals': {'2球': 3.2},
+            'match_winner': {'Home': 1.9, 'Draw': 3.4, 'Away': 4.1},
+        },
         'lam_home': 1.45,
         'lam_away': 1.10,
     })
     flags = pack.get('quality_flags') or []
     assert 'missing:ah_line' not in flags
-    assert 'missing:ou_line' not in flags
+
+
+def test_gate_does_not_read_okooo_ou_when_api_football_has_none() -> None:
+    collected = gate.collect_gate_inputs({
+        'six_market_mobile': {'asian_handicap': -0.75, 'ou_line': 2.75},
+        'ou_line': 2.75,
+        'asian_handicap': -0.75,
+    })
+    assert collected['ah_line'] is None
+    assert collected['ou_line'] is None
 
 
 def test_merged_table_missing_market_uses_em_dash() -> None:

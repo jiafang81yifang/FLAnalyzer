@@ -1320,7 +1320,7 @@ def audit_odds(audit: Audit, root: Path) -> None:
     audit.check('odds:heat-empty', lambda: fallback.build_heat_from_odds_map({}), lambda v: isinstance(v, dict))
     audit.check('odds:jc-get-missing', lambda: jc.get('nope', 'd'), lambda v: v == 'd')
     audit.check('odds:ou-from-list', lambda: arb.ou_from_scores(['1-1', '2-1'], 2.5),
-                lambda v: v in ('大', '小', '走'))
+                lambda v: v == '')
     audit.check('odds:ou-empty', lambda: arb.ou_from_scores([], 2.5), lambda v: isinstance(v, str))
     audit.check('odds:ou-garbage', lambda: arb.ou_from_scores([None, 'x', {}], 2.5),
                 lambda v: isinstance(v, str))

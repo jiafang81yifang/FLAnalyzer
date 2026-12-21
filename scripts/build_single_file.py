@@ -29,7 +29,7 @@ MODULES = [
     # 市热/市短唯一分类器。管道在函数里导入它，必须先于管道注册。
     'hot_short_dejuice',
     'daily_dejuice_review',
-    # 大小球张力：先去水再比同线水差。管道与风控都惰性导入它。
+    # 大小球只读本场 API-Football。管道与风控都惰性导入它。
     'ou_tension',
     # 归一化、陷阱门控、状态路由。risk_control.judge_rows 每场调用，须先于 risk_control。
     'trap_gate_score_engine',

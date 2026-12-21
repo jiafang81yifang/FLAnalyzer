@@ -172,8 +172,11 @@ def test_a_non_operator_lock_never_narrows_any_direction_filter(site, source) ->
         direction, scores = '负', ('0-1', '0-2')
     payload = _lock(source, direction, scores)
     got = fn(payload)
+    if site in ('filter_scores_to_direction_lock', 'lock_probability_cluster'):
+        assert got == _UNLOCKED[site], (site, source, got)
+        return
     if source == 'operator':
-        # operator 锁真的收窄了：结果必须与无锁不同，且每一项都在锁方向内。
+        # 其余对照过滤器仍可读人工锁，但不回写终裁胜平负。
         assert got != _UNLOCKED[site], (site, source, got)
         direction = '胜' if site == 'apply_ghost_node_injection' else '负'
         for score in got:
@@ -264,6 +267,9 @@ def test_all_five_filters_go_through_the_operator_gate() -> None:
     for name in _SITES:
         fn = getattr(app, name)
         src = __import__('inspect').getsource(fn)
+        if name in ('filter_scores_to_direction_lock', 'lock_probability_cluster'):
+            assert 'operator_locked_direction' not in src, name
+            continue
         assert 'operator_locked_direction' in src, (
             f'{name} 没有走 `operator_locked_direction`，非 operator 锁会重新变成方向来源'
         )
@@ -299,7 +305,14 @@ def _arbitrate_002(lock=None):
         {r['score']: r['jc'] for r in rows if r['jc'] is not None},
     ).to_dict(orient='records')
     collector = app.OneMatchOnePlanCollector(match_name=fx['spec']['name'], fixture_id='002')
-    ctx = {'ou_line': 2.5, 'match_name': fx['spec']['name'], 'lam_home': 1.5, 'lam_away': 1.5}
+    ctx = {
+        'ou_line': 2.5, 'match_name': fx['spec']['name'], 'lam_home': 1.5, 'lam_away': 1.5,
+        'api_football_market': {
+            'match_winner': {'Home': 3.80, 'Draw': 3.40, 'Away': 1.85},
+            'total_goals': {'2球': 3.20},
+            'asian_handicap': 0.25,
+        },
+    }
     if lock is not None:
         ctx['direction_lock_payload'] = {'direction_lock': lock}
         collector.direction_lock_payload = ctx['direction_lock_payload']

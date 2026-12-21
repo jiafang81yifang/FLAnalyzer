@@ -564,10 +564,10 @@ def test_ou_guard_refuses_to_default_to_over() -> None:
     """禁止无条件默认大球：缺分布或缺线时不给结论。"""
     assert ml.ou_verdict_guarded(None, 2.5)['verdict'] == ''
     assert ml.ou_verdict_guarded(0.6, None)['verdict'] == ''
-    # 低盘口 + 上沿不占优 → 即便 P(over)≥0.5 也回落小球（保护条件）
     guarded = ml.ou_verdict_guarded(0.55, 2.5, top_region_mass=0.4)
-    assert guarded['verdict'] == '小'
-    assert guarded['protected'] is True
+    assert guarded['verdict'] == ''
+    assert guarded['available'] is False
+    assert guarded['reason'] == '接口总进球未取到'
 
 
 # --------------------------------------------------------------------------- #

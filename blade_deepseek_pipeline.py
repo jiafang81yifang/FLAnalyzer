@@ -3682,6 +3682,7 @@ _FJ_SOURCE_LABELS: dict[str, str] = {
     'arbitration': '仲裁',
     'recognition': '识别',
     'market': '盘口',
+    'api_football': '接口数据',
     '': '未取到',
 }
 
@@ -3843,11 +3844,10 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
         |---|---|---|
         | primary_score | 仲裁 `final_first_score` | missing 点名 |
         | secondary_score | 仲裁 `final_second_score` | missing 点名 |
-        | direction | 仲裁 `final_direction`（识别） | missing 点名 |
-        | ou | 已取到的盘口线 | missing 点名盘口线未取到 |
+        | direction | 本场 API-Football 胜平负 | missing 点名 接口胜平负未取到 |
+        | ou | 本场 API-Football 总进球 | missing 点名 接口总进球未取到 |
 
-    方向不从首选比分读出。大小球不从首选比分的总进球对盘口线读出。
-    有盘口线时这一格写盘口，不写大/小。
+    方向不从首选比分读出。大小球不从大小球盘口线或首选比分读出。
 
     **数据未就绪时整块写「未形成」**（`data_ready=False`）。未就绪时不出任何
     比分、方向、大小球。
@@ -3931,39 +3931,58 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
             f'仲裁未给出首选比分（{_absent}）' if _absent else '仲裁未给出首选比分'
         )
 
-    # ---- ③ 方向：只读识别已经写下的方向 ----------------------------------
-    _line = _num_or_none(ou_line)
-    if _line is not None and _line <= 0:
-        _line = None
-    judgement['ou_line'] = _line
-
-    direction = _fj_direction(arb.get('final_direction'))
+    # ---- ③ 方向：只读本场 API-Football 胜平负 ----------------------------------
+    judgement['ou_line'] = None
+    direction = ''
     direction_basis = 'missing'
-    if direction:
-        judgement['direction'] = direction
-        direction_basis = 'recognition'
-        source['direction'] = 'recognition'
-    else:
-        detail['direction'] = (
-            f'识别未给出主推方向（{_absent}）' if _absent else '识别未给出主推方向'
-        )
+    try:
+        from ou_tension import read_api_football_wdl
+        _wdl = {}
+        if isinstance(arb.get('api_football_wdl'), dict):
+            _wdl = arb.get('api_football_wdl') or {}
+        if not _wdl.get('available'):
+            _wdl = read_api_football_wdl(arb, arb)
+        if not _wdl.get('available') and isinstance(arb.get('api_football_market'), dict):
+            _wdl = read_api_football_wdl(
+                {'api_football_market': arb.get('api_football_market')},
+                arb,
+            )
+        direction = _fj_direction(_wdl.get('direction'))
+        if direction:
+            judgement['direction'] = direction
+            direction_basis = 'api_football'
+            source['direction'] = 'api_football'
+        elif _wdl.get('available'):
+            detail['direction'] = str(_wdl.get('label') or '接口胜平负最短赔并列')
+        else:
+            detail['direction'] = '接口胜平负未取到'
+    except Exception:  # noqa: BLE001 - 读不到就披露缺口
+        detail['direction'] = '接口胜平负未取到'
 
-    # ---- ④ 大小球：盘口线 + 去水后的同线水差，不由首选比分的总进球对线 ----
+    # ---- ④ 大小球：只读本场 API-Football 总进球 ----
     _tension = ou_tension if isinstance(ou_tension, dict) else {}
     if not _tension:
         _tension = arb.get('ou_tension') if isinstance(arb.get('ou_tension'), dict) else {}
-    if _line is None and _tension.get('line') is not None:
-        _line = _num_or_none(_tension.get('line'))
-        judgement['ou_line'] = _line
-    if _tension.get('label'):
-        judgement['ou'] = str(_tension.get('label'))
-        source['ou'] = 'market'
-        judgement['ou_tension'] = _tension
-    elif _line is not None:
-        judgement['ou'] = f'盘口 {_line:.2f}'
-        source['ou'] = 'market'
+    if not _tension or _tension.get('source') != 'api_football' or not _tension.get('total_goals'):
+        try:
+            from ou_tension import read_api_football_ou
+            _tension = read_api_football_ou(arb, arb)
+        except Exception:  # noqa: BLE001 - 读不到就披露缺口
+            _tension = {}
+    if _tension.get('source') == 'api_football' and _tension.get('total_goals'):
+        try:
+            from ou_tension import judgement_ou_text
+            judgement['ou'] = judgement_ou_text(_tension)
+        except Exception:  # noqa: BLE001 - 模块缺失时只披露缺口
+            judgement['ou'] = ''
+        if judgement['ou']:
+            source['ou'] = 'market'
+            judgement['ou_tension'] = _tension
+        else:
+            detail['ou'] = '接口总进球未取到'
     else:
-        detail['ou'] = '盘口线未取到'
+        detail['ou'] = '接口总进球未取到'
+        judgement['ou_line'] = None
 
     _gate = {}
     if isinstance(arb.get('trap_gate'), dict):
@@ -4017,7 +4036,7 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
     # ---- 汇总 ------------------------------------------------------------
     judgement['missing'] = [f for f in FINAL_JUDGEMENT_FIELDS if not judgement.get(f)]
     judgement['available'] = not judgement['missing']
-    judgement['lines'] = format_final_judgement_lines(judgement, ou_line=_line)
+    judgement['lines'] = format_final_judgement_lines(judgement, ou_line=None)
     return judgement
 
 
@@ -4102,11 +4121,11 @@ def _fj_ou_text(value: str, ou_line: Any) -> str:
     """
     if value.startswith('未形成'):
         return value
-    if value.startswith(('盘口 ', '偏小', '偏大', '胶着', '真走', '强走', '待补全')):
+    if value.startswith(('盘口 ', '总进球 ', '接口')):
         return value
     line = _num_or_none(ou_line)
     if line is None or line <= 0:
-        return f'{value}（盘口线未取到）'
+        return f'{value}（接口总进球未取到）'
     return f'{value}（盘口 {float(line):.2f}）'
 
 
@@ -4499,20 +4518,11 @@ def compare_api_football_board(
             )
     for row in rows:
         row['delta_p'] = deltas.get(row['item'])
-    winners: list[str] = []
-    if deltas:
-        best = max(deltas.values())
-        winners = [item for item in items if deltas.get(item) == best]
-    if not winners:
-        verdict = '研判：未形成（没有可归一的对照项）'
-    elif all(abs(value) == 0.0 for value in deltas.values()):
-        verdict = '研判：市均与竞彩隐含概率一致'
-    else:
-        verdict = '研判：市场较竞彩更看好' + '、'.join(winners)
+    # 只保留对照数字。胜平负和总进球不再另出研判。
     return {
         'rows': rows,
-        'winners': winners,
-        'verdict': verdict,
+        'winners': [],
+        'verdict': '',
         'excluded_any': any(row['excluded'] for row in rows),
     }
 
@@ -4544,9 +4554,6 @@ def _af_compare_table(title: str, compared: dict[str, Any]) -> list[str]:
 
     lines = [title, _row(headers)]
     lines.extend(_row(cells) for cells in body)
-    lines.append(' ' + str(compared['verdict']))
-    if compared.get('excluded_any'):
-        lines.append(' 不进归一：7+ 与赔率不低于 50 的项只展示，不参与研判')
     return lines
 
 
@@ -8557,6 +8564,7 @@ class DeepSeekAnalyzer:
             lam_home=lam_home, lam_away=lam_away,
             actual_score=score if score is not None else holder.get('actual_score'),
             indent='  ',
+            market=holder,
         )
 
     @staticmethod
@@ -9247,6 +9255,7 @@ class DeepSeekAnalyzer:
                 home=kwargs.get('home'), away=kwargs.get('away'),
                 match_id=kwargs.get('match_id'),
                 lam_home=_lam_h, lam_away=_lam_a,
+                market=payload if isinstance(payload, dict) else None,
             )
         sections.append('\n'.join(_disc))
 
@@ -9269,8 +9278,16 @@ class DeepSeekAnalyzer:
         if not isinstance(_fj_arb, dict) and isinstance(payload, dict):
             _fj_arb = payload.get('unified_arbitration')
         _fj_ou_line = kwargs.get('ou_line')
-        if _fj_ou_line is None and isinstance(payload, dict):
-            _fj_ou_line = payload.get('ou_line')
+        if isinstance(payload, dict):
+            try:
+                from ou_tension import collect_ou_inputs
+                _af_ou = collect_ou_inputs(payload, payload)
+                if _af_ou.get('line') is not None:
+                    _fj_ou_line = _af_ou.get('line')
+                elif payload.get('api_football_market') or payload.get('api_football_ou'):
+                    _fj_ou_line = None
+            except Exception:
+                pass
         _fj_ou_pred = kwargs.get('ou_pred')
         if _fj_ou_pred in (None, '') and isinstance(payload, dict):
             _fj_ou_pred = payload.get('big_small') or payload.get('predicted_ou')
@@ -9289,9 +9306,13 @@ class DeepSeekAnalyzer:
             if not isinstance(_fj_block, dict):
                 # 调用方没带判定块：就地带仲裁结果现装一份，不打印空节。
                 _fj_tension = None
-                if isinstance(payload, dict) and isinstance(payload.get('ou_tension'), dict):
-                    _fj_tension = payload.get('ou_tension')
-                elif isinstance(_fj_arb, dict) and isinstance(_fj_arb.get('ou_tension'), dict):
+                if isinstance(payload, dict):
+                    try:
+                        from ou_tension import read_api_football_ou
+                        _fj_tension = read_api_football_ou(payload, payload)
+                    except Exception:
+                        _fj_tension = None
+                if not _fj_tension and isinstance(_fj_arb, dict) and isinstance(_fj_arb.get('ou_tension'), dict):
                     _fj_tension = _fj_arb.get('ou_tension')
                 _fj_block = build_final_judgement(
                     _fj_arb, _fj_ou_line,
@@ -9305,28 +9326,13 @@ class DeepSeekAnalyzer:
             sections.append('\n'.join(_fj_lines))
             if not _af_analysis_invalid:
                 try:
-                    from ou_tension import collect_ou_inputs, format_ou_tension_tg_lines, judge_ou_tension
+                    from ou_tension import format_ou_tg_lines, read_api_football_ou
                     _tg_tension = None
-                    if isinstance(payload, dict) and isinstance(payload.get('ou_tension'), dict):
-                        _tg_tension = payload.get('ou_tension')
+                    if isinstance(payload, dict):
+                        _tg_tension = read_api_football_ou(payload, payload)
                     elif isinstance(_fj_block, dict) and isinstance(_fj_block.get('ou_tension'), dict):
                         _tg_tension = _fj_block.get('ou_tension')
-                    else:
-                        _tg_in = collect_ou_inputs(payload, payload)
-                        if _fj_ou_line is not None and _tg_in.get('line') is None:
-                            _tg_in['line'] = _fj_ou_line
-                        _tg_tension = judge_ou_tension(
-                            line=_tg_in.get('line'),
-                            over=_tg_in.get('over'),
-                            under=_tg_in.get('under'),
-                            open_line=_tg_in.get('open_line'),
-                            open_over=_tg_in.get('open_over'),
-                            open_under=_tg_in.get('open_under'),
-                            ah_line=_tg_in.get('ah_line'),
-                            odds_1x2=_tg_in.get('odds_1x2'),
-                            model_probs=_tg_in.get('model_probs'),
-                        )
-                    _tg_lines = format_ou_tension_tg_lines(_tg_tension)
+                    _tg_lines = format_ou_tg_lines(_tg_tension)
                     if _tg_lines:
                         sections.append('\n'.join(_tg_lines))
                 except Exception:

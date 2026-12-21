@@ -229,7 +229,12 @@ def _arbitrate(pack: dict[str, Any], *, lock: dict[str, Any] | None = None,
     """按生产形状跑一场 `run_match_analysis_pipeline`（统一收敛仲裁的唯一入口）。"""
     collector = app.OneMatchOnePlanCollector(match_name='甲 vs 乙', fixture_id='TAF')
     ctx: dict[str, Any] = {'ou_line': 2.5, 'match_name': '甲 vs 乙',
-                           'lam_home': lam[0], 'lam_away': lam[1]}
+                           'lam_home': lam[0], 'lam_away': lam[1],
+                           'api_football_market': {
+                               'match_winner': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80},
+                               'total_goals': {'2球': 3.20},
+                               'asian_handicap': -0.25,
+                           }}
     if lock is not None:
         ctx['direction_lock_payload'] = {'direction_lock': lock}
         collector.direction_lock_payload = ctx['direction_lock_payload']
@@ -722,6 +727,11 @@ def test_when_no_candidate_is_in_the_direction_the_arbitration_is_left_alone() -
         arb = app.UnifiedConvergenceArbitrator.arbitrate(collector, {
             'ou_line': 2.5, 'lam_home': 1.45, 'lam_away': 1.10,
             'score_odds_rows': _odds_rows(_pack(HOT_A, SHORT_A)),
+            'api_football_market': {
+                'match_winner': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80},
+                'total_goals': {'2球': 3.20},
+                'asian_handicap': -0.25,
+            },
         })
     rules = _rules(arb)
     assert rules['effective_direction'] == '负', rules

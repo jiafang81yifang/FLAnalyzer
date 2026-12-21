@@ -79,6 +79,11 @@ def _record(six: dict[str, Any] | None, *, lam: bool = True) -> dict[str, Any]:
         'api_football_usage': {
             'used': True, 'reason_code': 'ok', 'reason': '', 'fixture_id': FID,
         },
+        'api_football_market': {
+            'match_winner': {'Home': 1.91, 'Draw': 3.86, 'Away': 2.80},
+            'asian_handicap': -0.75,
+            'total_goals': {'2球': 2.75, '3球': 3.10},
+        },
         'analysis_invalid': False,
     }
     if lam:
@@ -329,8 +334,9 @@ def test_model_failure_sends_deterministic_body_with_real_values(
     # 真实计算值必须还在：亚盘 -0.75、大小球 2.75 以「真实值行」出现，
     # 已落盘比分也必须在。六盘口事实板已整段删除，但研判需要的这两条盘口
     # （与竞彩让球）仍在确定性正文里，且不补造。
-    assert '亚盘让球：-0.75' in body, body[:2500]
-    assert '大小球盘口：2.75' in body, body[:2500]
+    assert '亚盘：盘口 -0.75' in body, body[:2500]
+    assert '总进球' in body and '2.75' in body, body[:2500]
+    assert '大小球盘口：2.75' not in body, body[:2500]
     assert '1-0' in body
     # 没有拒发。
     for banned in ('质量门拒发', '暂不分析', '未发研判正文'):

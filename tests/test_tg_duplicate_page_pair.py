@@ -204,8 +204,11 @@ def _real_goal_payload() -> dict:
         'cn_name': '清水鼓动 vs 神户胜利',
         'jc_score_odds': {k: {'odds': v} for k, v in jc.items()},
         'correct_score_jc_official': dict(jc),
+        'api_football_market': {
+            'total_goals': {f'{i}球' if i < 7 else '7+': round(3.5 + i, 2) for i in range(8)},
+        },
         'six_market_mobile': {
-            'total_goals_odds': {str(i): round(3.5 + i, 2) for i in range(8)},
+            'total_goals_odds': {str(i): round(9.5 + i, 2) for i in range(8)},
         },
     }
     return app.goal_table_payload(rec, {})

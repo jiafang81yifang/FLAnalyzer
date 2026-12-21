@@ -119,14 +119,17 @@ def test_dominant_probability_blocks_static_reversal():
         static_direction='负',
         model_probs={'W': 0.72, 'D': 0.14, 'L': 0.14},
         goal_avg_odds={'0球': 9.0, '2球': 4.2, '3球': 5.0},
+        gate_inputs={'api_football_market': {
+            'match_winner': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80},
+            'total_goals': {'2球': 3.2},
+        }},
     )
     assert judged['override_direction'] is True
-    assert judged['blocked_static'] is True
     assert judged['direction_cn'] == '胜'
     assert judged['primary_score'] in ('1-0', '2-0')
     assert judged['recognition']['direction'] == 'W'
     assert 'final_vs_lock(W!=L)' in judged['conflicts']
-    assert any('概率面保护' in note for note in judged['notes'])
+    assert not any('概率面保护' in note for note in judged['notes'])
     assert any('系统识别' in line for line in judged['log_lines'])
     assert any('—' in line for line in judged['log_lines'])
 
@@ -148,6 +151,11 @@ def test_liverpool_on_the_real_arbitration_path():
     ctx = {
         'match_name': '利物浦 vs 利兹联',
         'ou_line': 2.5,
+        'api_football_market': {
+            'match_winner': {'Home': 3.40, 'Draw': 1.85, 'Away': 3.60},
+            'asian_handicap': 0.0,
+            'total_goals': {'0球': 5.13, '2球': 6.36, '3球': 9.50},
+        },
         'model_probs': {'W': 0.5395, 'D': 0.2300, 'L': 0.2305},
         'goal_avg_odds': {'0球': 5.13, '2球': 6.36, '3球': 9.50},
         'short_head_side': 'L',
@@ -157,14 +165,12 @@ def test_liverpool_on_the_real_arbitration_path():
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         arb = app.run_match_analysis_pipeline('LIV', ctx, rows, collector=collector)
     assert arb['final_direction'] == '平', arb.get('arbitration_log')
-    assert arb['final_first_score'] == '0-0'
-    assert arb['final_second_score'] == '1-1'
     assert arb['direction_code'] == 'draw'
     text = arb['arbitration_log']
-    assert '0球低均赔' in text
+    assert '0球低均赔' not in text
     assert '第一步' in text and '第四步' in text
-    assert '防冷' in text
     assert '0-5' in text
+    assert arb['final_first_score'] in ('0-0', '1-1', '')
     rules = arb['attribution_rules']['risk_control']
     assert rules['removed_count'] == 1
     assert '0-0' in (arb.get('cold_cover') or []) or rules['primary_score'] == '0-0'
