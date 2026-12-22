@@ -157,8 +157,8 @@ def test_b3_settlement_readings_come_from_the_returned_pack() -> None:
     """修前读 `_set_v2['ledger']`（从未存在的键），成功行打出来全是 None。"""
     assert "_led.get('data_status')" not in APP_SOURCE
     assert "_sv2.get('ledger'" not in APP_SOURCE
-    assert "_set_v2.get('asian_handicap')" in APP_SOURCE
-    assert "_sv2.get('asian_handicap')" in APP_SOURCE
+    assert "board.get('asian_handicap')" in APP_SOURCE
+    assert 'def _print_settlement_v2_if_available' in APP_SOURCE
 
 
 def test_b3_settlement_reports_the_real_values() -> None:

@@ -43,62 +43,20 @@ CS_BOOKS_KEYS = tuple(f'{i}-{i % 3}' for i in range(25))
 CS_MERGED_KEYS = tuple(f'{i}-{i % 3}' for i in range(31))
 
 
-def _stub_scrape(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """把抓取全部短路成「三项都在」，只留下真实的分支与打印。
-
-    这里给的是**合并后**（`correct_score_page_avg`，31 键）与**原始市均**
-    （`correct_score_books_avg`，25 键）两套键集，形状与用户那场一致。
-    """
-    monkeypatch.setenv('OKOOO_CACHE_DIR', str(tmp_path / 'cache'))
-    monkeypatch.setattr(
-        app, 'scrape_okooo_mobile_cs_zuizhi',
-        lambda *a, **k: {
-            'available': True,
-            'correct_score_channel': 'okooo_cs',
-            # merge_cs31 的产物：市均 25 + 竞彩补位 6。
-            'correct_score_page_avg': {k: 8.0 for k in CS_MERGED_KEYS},
-            # 原始市均键集，只覆盖 25 项。
-            'correct_score_books_avg': {k: 8.0 for k in CS_BOOKS_KEYS},
-        },
-    )
-    monkeypatch.setattr(
-        app, 'scrape_okooo_mobile_six_markets',
-        lambda *a, **k: {
-            'available': True, 'channel': 'mobile',
-            'asian_handicap': -0.5, 'ou_line': 2.5,
-            'odds_1x2': {'home': 2.0, 'draw': 3.0, 'away': 4.0},
-            'boards_hit': {'亚盘让球': True, '大小球': True, '胜平负': True},
-            'missing': [], 'source_report': {},
-        },
-    )
-    monkeypatch.setattr(
-        app, 'scrape_okooo_mobile_lineup',
-        lambda *a, **k: {'available': False},
-    )
-    monkeypatch.setattr(app, '_WATER_FULL_SCRAPE_IDS', set())
-    monkeypatch.setattr(app, '_WATER_GAP_LOGGED', set())
-    # 抓取阶段不再从澳客写入亚盘/大小球。成功行文案仍用接口已取到的线来钉。
-    import odds_index_math
-    _real_settle = odds_index_math.apply_six_cs_settlement_v2_to_rec
-
-    def _settle_with_api_lines(rec):
-        if isinstance(rec, dict):
-            rec.setdefault('ou_line', 2.5)
-            rec.setdefault('asian_handicap', -0.5)
-        return _real_settle(rec)
-
-    monkeypatch.setattr(odds_index_math, 'apply_six_cs_settlement_v2_to_rec', _settle_with_api_lines)
-
-
 def _success_line(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
                   capsys: pytest.CaptureFixture[str]) -> str:
-    """真跑 `scrape_okooo_detail`，返回清算v2 的那条成功行。
+    """接口三项齐了才打成功行。抓取阶段不再清算，避免缺盘口刷屏。
 
     不用「在源码里找字符串」代替：源码里出现说明 ≠ 打印出来的那一行带着说明，
     中间还隔着分支与 f-string。断言打在真实输出上才有意义。
     """
-    _stub_scrape(monkeypatch, tmp_path)
-    app.scrape_okooo_detail('1347776')
+    del monkeypatch, tmp_path
+    rec = {
+        'ou_line': 2.5, 'asian_handicap': -0.5,
+        'correct_score_page_avg': {k: 8.0 for k in CS_MERGED_KEYS},
+        'correct_score_books_avg': {k: 8.0 for k in CS_BOOKS_KEYS},
+    }
+    app._print_settlement_v2_if_available(rec)
     out = capsys.readouterr().out
     hits = [ln for ln in out.splitlines() if '六盘口×市均清算v2' in ln and 'status=可用' in ln]
     assert len(hits) == 1, f'成功行应当恰好一行，实际 {len(hits)} 行：{hits}'
@@ -178,7 +136,7 @@ def test_missing_raw_books_are_not_papered_over(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """市均原始键集没落盘时写「未落盘」，绝不拿合并数顶替市均值。"""
-    _stub_scrape(monkeypatch, tmp_path)
+    del monkeypatch, tmp_path, capsys
     text = app._settlement_v2_cs_text(
         {'correct_score_page_avg': {k: 8.0 for k in CS_MERGED_KEYS}},
         {'cs_market_count': len(CS_MERGED_KEYS)},
@@ -226,10 +184,8 @@ def test_scope_note_has_one_literal_and_two_call_sites() -> None:
     note = app.SETTLEMENT_V2_SCOPE_NOTE
     assert note.strip(), '说明常量是空的'
     assert APP_SOURCE.count(repr(note)) == 1, '说明字面量出现了不止一处（会漂移）'
-    assert APP_SOURCE.count('status=可用{SETTLEMENT_V2_SCOPE_NOTE}') == 3, (
-        '三个清算v2 成功行（抓取末 / 补盘后 / 分析段落盘）都该带上同一份说明'
+    assert APP_SOURCE.count('status=可用{SETTLEMENT_V2_SCOPE_NOTE}') == 1, (
+        '清算v2 成功行只在一处打印，补盘后与分析段落盘都复用它'
     )
-    # 未形成分支不该蹭这份说明：它写的是缺哪几项，不需要覆盖面。
-    index = APP_SOURCE.index("⚠️ [六盘口×市均清算v2] 未形成")
-    window = APP_SOURCE[max(0, index - 200): index + 400]
-    assert 'SETTLEMENT_V2_SCOPE_NOTE' not in window
+    assert '⚠️ [六盘口×市均清算v2] 未形成' not in APP_SOURCE
+    assert APP_SOURCE.count('_print_settlement_v2_if_available(rec)') == 3

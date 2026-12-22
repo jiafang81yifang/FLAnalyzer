@@ -31443,8 +31443,23 @@ def _six_market_contradiction_line(status):
 # 「六盘口×市均清算v2」的成功行只说清它自己覆盖了哪三项。它判的是记录上的
 # ou / ah / 比分盘三项；六盘口六项齐不齐是缺口清单（进提示词的那一份）的事，
 # 两者可以同时成立。
-# 不写这一句，读者会把「可用」读成「六盘口全齐」。说明只此一处，两个调用点共用。
+# 不写这一句，读者会把「可用」读成「六盘口全齐」。说明只此一处，调用点共用。
+# 缺大小球或亚盘时不打印「未形成」：澳客抓取阶段接口盘口尚未写入，
+# 水位重抓会把同一句缺盘日志再打一遍。缺口改由接口大小球/亚盘披露。
 SETTLEMENT_V2_SCOPE_NOTE = '（仅覆盖大小球/亚盘/比分盘三项，其余见提示词的缺口清单）'
+
+
+def _print_settlement_v2_if_available(rec):
+    """清算三项齐了才打成功行。缺盘口时保持沉默，不刷 missing_inputs。"""
+    from odds_index_math import apply_six_cs_settlement_v2_to_rec
+    board = apply_six_cs_settlement_v2_to_rec(rec)
+    if isinstance(board, dict) and board.get('available'):
+        print(
+            f"      ✅ [六盘口×市均清算v2] status=可用{SETTLEMENT_V2_SCOPE_NOTE} "
+            f"ah={board.get('asian_handicap')} ou={board.get('ou_line')} "
+            f"{_settlement_v2_cs_text(rec, board)}"
+        )
+    return board
 
 
 def _settlement_v2_cs_text(rec, board=None):
@@ -31637,27 +31652,8 @@ def scrape_okooo_detail(match_id, proxies=None, jc_handicap=None, _water_attempt
         result['six_market_contradiction_status'] = _cons_status
         _print_six_market_contradiction_line(_cons_status)
         _attach_mobile_lineup(result, match_id, proxies=_proxies)
-        # 六盘口 × 波胆市均对比清算 v2（返还率/即时概率/凯利/主盘；不写 first_score）
-        try:
-            from odds_index_math import apply_six_cs_settlement_v2_to_rec
-            _set_v2 = apply_six_cs_settlement_v2_to_rec(result)
-            if isinstance(_set_v2, dict) and _set_v2.get('available'):
-                # 读数从 `_set_v2` 本身取。历史实现读的是 `_set_v2['ledger']`，
-                # 而 `apply_six_cs_settlement_v2_to_rec` 从来没有 `ledger` 键，
-                # 于是 available=True 时打出来的仍是
-                # `status=None ah=None ou=None cs=None cos=None` —— 成功行里全是 None。
-                print(
-                    f"      ✅ [六盘口×市均清算v2] status=可用{SETTLEMENT_V2_SCOPE_NOTE} "
-                    f"ah={_set_v2.get('asian_handicap')} ou={_set_v2.get('ou_line')} "
-                    f"{_settlement_v2_cs_text(result, _set_v2)}"
-                )
-            else:
-                print(
-                    "      ⚠️ [六盘口×市均清算v2] 未形成 "
-                    f"reason={(_set_v2 or {}).get('block_reason') or 'missing_inputs'}"
-                )
-        except Exception as _set_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
-            print(f"      ⚠️ [六盘口×市均清算v2] {_set_err}")
+        # 清算 v2 等到接口写入大小球/亚盘之后再算。这里还没有接口盘口，
+        # 再跑一遍只会得到缺 ou_line/asian_handicap，水位重抓还会重复一次。
     except Exception as _six_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
         print(f"      ⚠️ [澳客手机·六盘口] 挂接异常: {_six_err}")
         result['six_market_mobile'] = {'available': False, 'channel': 'mobile', 'block_reason': 'attach_error'}
@@ -39743,19 +39739,7 @@ def analyze_match(m_obj, i=0, total=0, first_leg_score=None, all_first_scores=No
             )
         if isinstance(rec, dict):
             try:
-                from odds_index_math import apply_six_cs_settlement_v2_to_rec as _set_after_fill
-                _set_filled = _set_after_fill(rec)
-                if isinstance(_set_filled, dict) and _set_filled.get('available'):
-                    print(
-                        f"      ✅ [六盘口×市均清算v2] status=可用{SETTLEMENT_V2_SCOPE_NOTE} "
-                        f"ah={_set_filled.get('asian_handicap')} ou={_set_filled.get('ou_line')} "
-                        f"{_settlement_v2_cs_text(rec, _set_filled)}"
-                    )
-                elif rec.get('ou_line') is None or rec.get('asian_handicap') is None:
-                    print(
-                        "      ⚠️ [六盘口×市均清算v2] 未形成 "
-                        f"reason={(_set_filled or {}).get('block_reason') or 'missing_inputs'}"
-                    )
+                _print_settlement_v2_if_available(rec)
             except Exception as _set_fill_err:  # noqa: BLE001 - 清算失败不中断研判
                 print(f"      ⚠️ [六盘口×市均清算v2] {_set_fill_err}")
         if isinstance(rec, dict):
@@ -43011,22 +42995,7 @@ Top5比分及概率：
                 if _db:
                     print(f"         · {_db[:160]}")
                 try:
-                    from odds_index_math import (
-                        apply_six_cs_settlement_v2_to_rec as _set_v2_fn,
-                    )
-                    _sv2 = _set_v2_fn(rec)
-                    if isinstance(_sv2, dict) and _sv2.get('available'):
-                        # 同上一处：读数从返回值本身取（`ledger` 键从未存在过）。
-                        print(
-                            f"      ✅ [六盘口×市均清算v2] status=可用{SETTLEMENT_V2_SCOPE_NOTE} "
-                            f"ah={_sv2.get('asian_handicap')} ou={_sv2.get('ou_line')} "
-                            f"{_settlement_v2_cs_text(rec, _sv2)}"
-                        )
-                    else:
-                        print(
-                            "      ⚠️ [六盘口×市均清算v2] 未形成 "
-                            f"reason={(_sv2 or {}).get('block_reason') or 'missing_inputs'}"
-                        )
+                    _print_settlement_v2_if_available(rec)
                 except Exception as _sv2_e:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
                     print(f"      ⚠️ [六盘口×市均清算v2] {_sv2_e}")
         except Exception as _dual_e:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
