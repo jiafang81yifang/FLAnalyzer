@@ -271,7 +271,11 @@ try {
 #           + 删除亚盘、大小球「只认手机通道」准入
 #           + 亚盘、大小球研判仍只读 API-Football
 #           针指这次合并，不指功能提交 80999e9，也不指改针提交
-$PinCommit = '66a309ae97e29950f5b82a8a61af6235592ab4a9'
+# 2d58198 = PR #206 的合并提交：汇总明确给出亚盘和大小球赛果
+#           + 亚盘按接口主、客报价写主赢盘或客赢盘
+#           + 大小球按接口大、小报价写大球或小球，不再停在偏大
+#           针指这次合并，不指功能提交 d74ae3c，也不指改针提交
+$PinCommit = '2d5819895e01b59fb368c6dc37d91dd09dd4b614'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
