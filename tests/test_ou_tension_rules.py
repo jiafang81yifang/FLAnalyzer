@@ -47,6 +47,7 @@ def test_collect_reads_api_football_ou_quotes_not_total_goals() -> None:
     assert pack['total_goals']['2球'] == 3.2
     assert pack['source'] == 'api_football'
     label = ou.judgement_ou_text(ou.read_api_football_ou(rec, rec))
+    assert label.startswith('大球')
     assert '盘口 2.50' in label
     assert '大 1.85' in label
     assert '小 2.02' in label
@@ -83,6 +84,7 @@ def test_report_prints_api_football_ou_quotes() -> None:
             'total_goals': {'0球': 8.0, '2球': 3.2},
         },
     })
+    assert pack['label'].startswith('大球')
     assert '盘口 2.50' in pack['label']
     assert '大 1.85' in pack['label']
     assert '小 2.02' in pack['label']

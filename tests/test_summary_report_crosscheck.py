@@ -281,7 +281,7 @@ def test_no_score_falls_back_to_the_lock_then_to_a_reason_code() -> None:
 def test_model_note_replaces_the_in_cell_conflict() -> None:
     """λ 判大球时，大小球格不采纳它，也不另起一行说以比分为准。"""
     card = _card()
-    assert card['ou'].startswith(('偏大', '偏小', '胶着')), card
+    assert card['ou'].startswith(('大球', '小球', '胶着')), card
     assert card['model_note'] == '', card
     assert '反向' not in card['ou'], card['ou']
     assert '来源不同' not in card['ou'], card['ou']
@@ -292,7 +292,7 @@ def test_model_note_is_empty_when_the_two_agree() -> None:
     rec = _record(predicted_ou='小球', ou_line=2.5, lam_h=1.0, lam_a=0.9)
     card = _card(rec, first_score='0-0')
     assert card['model_note'] == '', card
-    assert card['ou'].startswith(('偏大', '偏小', '胶着')), card
+    assert card['ou'].startswith(('大球', '小球', '胶着')), card
 
 
 def test_model_note_carries_the_lambda_expectation() -> None:
@@ -313,7 +313,7 @@ def test_model_ou_never_lands_in_the_conclusion_cell() -> None:
     rec_big = _record(predicted_ou='大球')
     rec_small = _record(predicted_ou='小球')
     assert _card(rec_big)['ou'] == _card(rec_small)['ou']
-    assert _card(rec_big)['ou'].startswith(('偏大', '偏小', '胶着'))
+    assert _card(rec_big)['ou'].startswith(('大球', '小球', '胶着'))
     assert _card(rec_big)['direction'] == _card(rec_small)['direction']
 
 
@@ -396,7 +396,7 @@ def test_card_has_no_silent_missing_cells_when_data_is_present() -> None:
     card = _card(rec, first_score='0-0', second_score='0-1')
     for key in ('direction', 'prob'):
         assert '未出' not in str(card[key]), f'{key} = {card[key]!r} / {card}'
-    assert str(card['ou']).startswith(('偏大', '偏小', '胶着'))
+    assert str(card['ou']).startswith(('大球', '小球', '胶着'))
     assert card['ou'] not in ('大', '小', '走')
 
 
@@ -435,7 +435,7 @@ def test_payload_line_is_used_when_the_record_has_none() -> None:
     rec = _record(ou_line=None, six_market_mobile={})
     card = CARD(rec, _line_payload(3.0), first_score='0-0')
     assert '总进球' in str(card.get('others') or '') or '接口总进球未取到' in str(card.get('others') or ''), card
-    assert card['ou'].startswith(('偏大', '偏小', '胶着')), card
+    assert card['ou'].startswith(('大球', '小球', '胶着')), card
 
 
 def test_printed_line_equals_the_line_used_for_the_verdict() -> None:
@@ -465,7 +465,7 @@ def test_printed_line_appears_even_when_six_lacks_it() -> None:
     rec = _record(ou_line=2.25, six_market_mobile={'jc_handicap': -1})
     card = CARD(rec, {'theo_mkt_31_pack': _pack()}, first_score='0-0')
     assert '大小盘' not in str(card.get('others') or ''), card
-    assert card['ou'].startswith(('偏大', '偏小', '胶着')), card
+    assert card['ou'].startswith(('大球', '小球', '胶着')), card
 
 
 # --------------------------------------------------------------------------- #
@@ -651,7 +651,7 @@ def test_final_judgement_model_note_is_a_separate_line() -> None:
     ou_row = next(ln for ln in j['lines'] if '大小球' in ln)
     ou_value = ou_row.split(':', 1)[-1]
     assert '盘口' in ou_row, ou_row
-    assert '小球' not in ou_value and '大球' not in ou_value
+    assert ou_value.strip().startswith(('大球', '小球', '胶着')), ou_row
     assert '模型概率面' not in ou_row, ou_row
     assert j['model_note'] == ''
     assert '以比分预判为准' not in '\n'.join(j['lines'])

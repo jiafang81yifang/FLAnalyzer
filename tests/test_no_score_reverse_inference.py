@@ -48,6 +48,7 @@ def test_primary_draw_does_not_set_direction_or_ou() -> None:
     assert judgement['direction'] == '负'
     assert judgement['source']['direction'] == 'api_football'
     assert judgement['direction_basis'] == 'api_football'
+    assert judgement['ou'].startswith('大球')
     assert '盘口 3.50' in judgement['ou']
     assert judgement['source']['ou'] == 'api_football'
     assert 'ou' not in judgement['missing']
@@ -56,8 +57,8 @@ def test_primary_draw_does_not_set_direction_or_ou() -> None:
     assert '以比分预判为准' not in text
     assert '主推方向: 负' in text
     assert '盘口 3.50' in text
-    assert '大小球　: 小' not in text
-    assert '大小球　: 大' not in text
+    assert '大球 盘口 3.50' in text
+    assert judgement['ou'] not in ('大', '小', '走')
     assert '仅作参考' in judgement['lock_note']
     assert '以比分预判为准' not in judgement['prob_note']
 
