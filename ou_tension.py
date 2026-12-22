@@ -13,6 +13,8 @@ MISSING_OU = '接口大小球未取到'
 MISSING_GOALS = '接口总进球未取到'
 MISSING_AH = '接口亚盘未取到'
 MISSING_WDL = '接口胜平负未取到'
+MISSING_OU25 = '接口二点五大球未取到'
+MISSING_OU35 = '接口三点五小球未取到'
 SOURCE = 'api_football'
 GOAL_ORDER = ('0球', '1球', '2球', '3球', '4球', '5球', '6球', '7+')
 _SIDE_CN = {'Home': '胜', 'Draw': '平', 'Away': '负', 'home': '胜', 'draw': '平', 'away': '负'}
@@ -100,6 +102,12 @@ def _af_blocks(rec: Any = None, payload: Any = None) -> list[dict[str, Any]]:
                 extra['ou_over'] = over
             if under is not None:
                 extra['ou_under'] = under
+            if holder.get('ou_25_over') is not None:
+                extra['ou_25_over'] = holder.get('ou_25_over')
+            if holder.get('ou_35_under') is not None:
+                extra['ou_35_under'] = holder.get('ou_35_under')
+            if isinstance(holder.get('ou_quotes'), dict):
+                extra['ou_quotes'] = dict(holder.get('ou_quotes') or {})
         if extra:
             blocks.append(extra)
         if (
@@ -126,6 +134,78 @@ def _total_goals_from(block: dict[str, Any]) -> dict[str, float]:
         if label and odd is not None and label not in out:
             out[label] = odd
     return out
+
+
+def _quote_map(raw: Any) -> dict[float, dict[str, float]]:
+    """把接口留下的分盘大小球收成 {盘口: {over/under: 报价}}。"""
+    out: dict[float, dict[str, float]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for key, sides in raw.items():
+        line = _line(key)
+        if line is None or not isinstance(sides, dict):
+            continue
+        slot = out.setdefault(line, {})
+        over = _odd(sides.get('over') if sides.get('over') is not None else sides.get('Over'))
+        under = _odd(sides.get('under') if sides.get('under') is not None else sides.get('Under'))
+        if over is not None:
+            slot['over'] = over
+        if under is not None:
+            slot['under'] = under
+    return out
+
+
+def _side_on_line(quotes: dict[float, dict[str, float]], line: float, side: str) -> float | None:
+    for got, sides in quotes.items():
+        if abs(got - line) < 1e-9:
+            return sides.get(side)
+    return None
+
+
+def read_api_football_ou_anchors(rec: Any = None, payload: Any = None) -> dict[str, Any]:
+    """2.50 大球和 3.50 小球只读接口大小球对应盘口。
+
+    主盘如果不是 2.50，不能把主盘大球当成 2.50。主盘如果不是 3.50，
+    不能把 2.50 的小球冒充 3.50。总进球不顶替大小球。
+    """
+    quotes: dict[float, dict[str, float]] = {}
+    ou_25_over = None
+    ou_35_under = None
+    for block in _af_blocks(rec, payload):
+        if ou_25_over is None:
+            ou_25_over = _odd(block.get('ou_25_over'))
+        if ou_35_under is None:
+            ou_35_under = _odd(block.get('ou_35_under'))
+        got = _quote_map(block.get('ou_quotes'))
+        for line, sides in got.items():
+            slot = quotes.setdefault(line, {})
+            slot.update(sides)
+        line, over, under = _ou_quote(block)
+        if line is not None:
+            slot = quotes.setdefault(line, {})
+            if over is not None:
+                slot.setdefault('over', over)
+            if under is not None:
+                slot.setdefault('under', under)
+        if ou_25_over is None:
+            ou_25_over = _side_on_line(quotes, 2.5, 'over')
+        if ou_35_under is None:
+            ou_35_under = _side_on_line(quotes, 3.5, 'under')
+        if ou_25_over is not None and ou_35_under is not None:
+            break
+    missing = []
+    if ou_25_over is None:
+        missing.append(MISSING_OU25)
+    if ou_35_under is None:
+        missing.append(MISSING_OU35)
+    return {
+        'ou_25_over': ou_25_over,
+        'ou_35_under': ou_35_under,
+        'ou_quotes': {str(line): dict(sides) for line, sides in quotes.items()},
+        'source': SOURCE if ou_25_over is not None or ou_35_under is not None else '',
+        'missing': missing,
+        'available': ou_25_over is not None or ou_35_under is not None,
+    }
 
 
 def _ou_quote(block: dict[str, Any]) -> tuple[float | None, float | None, float | None]:

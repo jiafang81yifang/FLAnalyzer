@@ -661,6 +661,27 @@ def judge_rows(
         "score_interval": trap_gate.get("interval") or "",
     }
     routed = apply_regime_route(result, trap_gate)
+    try:
+        from handicap_bucket_tags import (
+            apply_observe_route,
+            result_as_dict,
+            tag_from_api_football,
+        )
+        holders = (
+            gate_inputs if isinstance(gate_inputs, dict) else {},
+            ou_inputs if isinstance(ou_inputs, dict) else {},
+        )
+        tag_pack = result_as_dict(tag_from_api_football(*holders))
+        routed = apply_observe_route(routed, tag_pack)
+    except Exception:  # noqa: BLE001 - 盘口桶读不到就保持缺口，不改首选
+        routed["handicap_bucket_tags"] = {
+            "bucket_valid": False,
+            "missing_reasons": ["接口亚盘未取到"],
+            "core_scores": [],
+            "hedge_scores": [],
+            "writes_first_score": False,
+            "candidate_only": True,
+        }
     routed["steps"] = list(routed.get("log_lines") or [])
     return routed
 

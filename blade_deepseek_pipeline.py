@@ -9371,6 +9371,42 @@ class DeepSeekAnalyzer:
                         sections.append('\n'.join(_gate_lines))
                 except Exception:
                     pass
+            if not _af_analysis_invalid:
+                try:
+                    from handicap_bucket_tags import (
+                        format_bucket_tg_lines,
+                        result_as_dict,
+                        tag_from_api_football,
+                    )
+                    _bucket = None
+                    payload_tags = (
+                        payload.get('handicap_bucket_tags')
+                        if isinstance(payload, dict) else None
+                    )
+                    arb_tags = (
+                        _fj_arb.get('handicap_bucket_tags')
+                        if isinstance(_fj_arb, dict) else None
+                    )
+                    block_tags = (
+                        _fj_block.get('handicap_bucket_tags')
+                        if isinstance(_fj_block, dict) else None
+                    )
+                    if isinstance(payload_tags, dict):
+                        _bucket = payload_tags
+                    elif isinstance(arb_tags, dict):
+                        _bucket = arb_tags
+                    elif isinstance(block_tags, dict):
+                        _bucket = block_tags
+                    if not _bucket:
+                        _bucket = result_as_dict(tag_from_api_football(
+                            payload if isinstance(payload, dict) else {},
+                            payload if isinstance(payload, dict) else {},
+                        ))
+                    _bucket_lines = format_bucket_tg_lines(_bucket)
+                    if _bucket_lines:
+                        sections.append('\n'.join(_bucket_lines))
+                except Exception:
+                    pass
 
         # 4) 市热超理论专表（生产传 mkt_over_theo_tg_lines；以前没读，整段消失）
         _pos_lines = _as_lines(kwargs.get('mkt_over_theo_tg_lines'))
