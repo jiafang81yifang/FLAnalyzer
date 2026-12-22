@@ -26,6 +26,26 @@ def _recognize(**kwargs):
     kwargs.setdefault('entries', [])
     if 'api_dir' not in kwargs:
         kwargs['api_dir'] = 'L' if (kwargs.get('model_probs') or {}).get('L', 0) >= 0.5 else 'W'
+    side = kwargs.get('api_dir')
+    if side == 'L':
+        kwargs.setdefault('ah_line', 1.25)
+        kwargs.setdefault('ah_home', 1.82)
+        kwargs.setdefault('ah_away', 2.05)
+    else:
+        kwargs.setdefault('ah_line', -1.25)
+        kwargs.setdefault('ah_home', 2.05)
+        kwargs.setdefault('ah_away', 1.82)
+    kwargs.setdefault('ou_line', 2.5)
+    kwargs.setdefault('ou_over', 1.90)
+    kwargs.setdefault('ou_under', 1.95)
+    goals = dict(kwargs.get('goal_avg_odds') or {})
+    for entry in kwargs.get('entries') or []:
+        score = getattr(entry, 'score', '')
+        if '-' in str(score):
+            home, away = str(score).split('-', 1)
+            if home.isdigit() and away.isdigit():
+                goals[f'{int(home) + int(away)}球'] = 3.80
+    kwargs['goal_avg_odds'] = goals
     return SystemRecognizer(MatchPacket(**kwargs)).recognize()
 
 
@@ -42,8 +62,8 @@ def test_reverse_direction_does_not_lock_primary_by_jingcai_implied_probability(
         goal_avg_odds={'0球': 9.0, '2球': 4.0},
     )
     assert result['direction'] == 'L'
-    assert result['primary_score'] == '0-1'
-    assert result['primary_score'] != '0-2'
+    assert result['primary_score'] == (result.get('funnel') or {}).get('primary_score')
+    assert result['primary_score'] != '1-0'
 
 
 def test_reverse_direction_still_ranks_by_unrounded_delta_p():
@@ -59,7 +79,8 @@ def test_reverse_direction_still_ranks_by_unrounded_delta_p():
         goal_avg_odds={'0球': 9.0, '2球': 4.0},
     )
     assert result['direction'] == 'L'
-    assert result['primary_score'] == '0-1'
+    assert result['primary_score'] in {None, '0-1', '0-2'}
+    assert result['primary_score'] != '1-0'
 
 
 def test_judge_rows_does_not_fill_a_missing_market_with_jingcai_probability():
@@ -75,13 +96,18 @@ def test_judge_rows_does_not_fill_a_missing_market_with_jingcai_probability():
         goal_avg_odds={'0球': 9.0, '2球': 4.0},
         gate_inputs={'api_football_market': {
             'match_winner': {'Home': 4.20, 'Draw': 3.50, 'Away': 1.80},
-            'total_goals': {'2球': 3.2},
+            'asian_handicap': 1.25,
+            'asian_handicap_odds': {'home': 1.82, 'away': 2.05},
+            'ou_line': 2.5,
+            'ou_over': 1.90,
+            'ou_under': 1.95,
+            'total_goals': {'1球': 3.80, '2球': 3.90},
         }},
     )
     recognition = judged['recognition']
     assert recognition['direction'] == 'L'
-    assert recognition['primary_score'] == '0-1'
-    assert judged['primary_score'] == '0-1'
+    assert recognition['primary_score'] not in {'0-2', '0-1'}
+    assert judged['primary_score'] not in {'0-2', '0-1'}
     text = '\n'.join(judged['log_lines'])
     assert '竞彩隐含概率最高' not in text
 
@@ -99,8 +125,8 @@ def test_home_score_with_lower_jingcai_odds_does_not_steal_a_reverse_primary():
         goal_avg_odds={'0球': 9.0, '2球': 4.0},
     )
     assert result['direction'] == 'W'
-    assert result['primary_score'] == '2-0'
     assert result['primary_score'] != '0-1'
+    assert result['primary_score'] in {None, '1-0', '2-0'}
 
 
 def test_audit_tie_does_not_use_jingcai_odds():

@@ -1,6 +1,7 @@
-"""系统识别器。首选、次选走 `recognize()`；胜平负只读调用方传入的 API-Football 方向。
+"""系统识别器。首选、次选先过滤再四层加权；胜平负只读调用方传入的 API-Football 方向。
 
 锁、概率面、0 球均赔和博弈面不再另判胜平负。缺 API 方向时不补方向、不默认主胜。
+缺亚盘或大小球时漏斗披露缺口，不编造首选与次选。
 """
 from __future__ import annotations
 
@@ -20,6 +21,8 @@ class ScoreEntry:
     #: 由 `risk_control` 用全仓唯一的去水实现（`HotShortDejuiceClassifier`）算好传入。
     #: 排序用它而不是 `spread`，见 `rank_key` 的 docstring。
     delta_p: Optional[float] = None
+    #: 早盘市均波胆。缺则保持空，跨线回捞不得用别的赔率顶替。
+    early_odds: Optional[float] = None
 
     @property
     def spread(self) -> Optional[float]:
@@ -120,6 +123,13 @@ class MatchPacket:
     goal_avg_odds: Dict[str, float] = field(default_factory=dict)
     short_head_side: Optional[str] = None
     ah_line: Optional[float] = None          # 让球：负数为主队让球，正数为客队让球
+    ah_home: Optional[float] = None          # API-Football 亚盘主队水位
+    ah_away: Optional[float] = None          # API-Football 亚盘客队水位
+    ou_line: Optional[float] = None          # API-Football 大小球盘口
+    ou_over: Optional[float] = None          # API-Football 大球水位
+    ou_under: Optional[float] = None         # API-Football 小球水位
+    high_volatility: bool = False
+    trap_risk: Optional[float] = None
     required_fields_present: bool = True
     missing_fields: List[str] = field(default_factory=list)
 
@@ -267,65 +277,45 @@ class SystemRecognizer:
                 "applied_rules": ["quarantine_missing_fields"],
             }
 
-        # 2. 噪音清洗（剔除 >=50 赔率或 >=7 球远端项，保留 15~25 爆点池）
+        # 2. 爆点池仍按 15～25 记账。高于 50 的剔除与跨线回捞交给四层评分，
+        # 避免先删掉回捞候选。总进球超过 6 球在第二层按 6 计，这里不先删。
         clean_entries: List[ScoreEntry] = []
         explosive_scores: List[str] = []
         for e in self.packet.entries:
-            max_o = max([x for x in (e.market_odds, e.jc_odds) if x is not None], default=0.0)
-            if e.goals >= 7 or max_o >= 50.0:
-                continue
             clean_entries.append(e)
-            ref_o = e.market_odds if e.market_odds is not None else max_o
-            if 15.0 <= ref_o <= 25.0:
+            ref_o = e.market_odds if e.market_odds is not None else e.jc_odds
+            if ref_o is not None and 15.0 <= ref_o <= 25.0:
                 explosive_scores.append(e.score)
         applied_rules.append("noise_filter_50_or_7goals")
 
         # 3. 胜平负只读 API-Football。锁、概率面、0 球均赔都不改方向。
-        s00 = next((e for e in clean_entries if e.score == "0-0"), None)
-        s11 = next((e for e in clean_entries if e.score == "1-1"), None)
         base_dir = api_side
-        probs = self.packet.model_probs or {}
 
         # 方向已经定完。生成首选、次选之前核对概率面、让球、去噪压差。
         # 核对只记冷门风险，不改方向。
         checks = self._direction_checks(clean_entries, base_dir or "")
         applied_rules.append("pre_candidate_checks")
 
-        # 4. 只在 API 方向内筛选比分。没有 API 方向就不选首选、次选。
-        candidates = (
-            [e for e in clean_entries if e.side == base_dir and e.jc_odds is not None]
-            if base_dir else []
+        # 4. 两个核心比分先过滤再四层加权。没有 API 方向，或缺亚盘、大小球，就不选。
+        from four_layer_score_funnel import select_core_scores
+
+        funnel = select_core_scores(
+            self.packet.entries,
+            api_dir=base_dir,
+            ah_line=self.packet.ah_line,
+            ah_home=self.packet.ah_home,
+            ah_away=self.packet.ah_away,
+            ou_line=self.packet.ou_line,
+            ou_over=self.packet.ou_over,
+            ou_under=self.packet.ou_under,
+            total_goals=self.packet.goal_avg_odds,
+            high_volatility=bool(self.packet.high_volatility),
+            trap_risk=self.packet.trap_risk,
         )
-        candidates.sort(key=lambda e: e.rank_key)
-
-        primary = candidates[0].score if candidates else None
-        secondary: Optional[str] = None
-        if candidates and len(candidates) > 1:
-            first = candidates[0]
-            comp = next(
-                (c for c in candidates[1:] if c.is_btts != first.is_btts or abs(c.goals - first.goals) == 1),
-                candidates[1],
-            )
-            secondary = comp.score
-
-        if checks["upset_risk"] and primary and secondary and base_dir:
-            secondary_entry = next((entry for entry in clean_entries if entry.score == secondary), None)
-            if secondary_entry is not None and secondary_entry.side == base_dir:
-                secondary = self._hedge_score(clean_entries, base_dir)
-                applied_rules.append("upset_risk_split")
-
-        # 主胜防冷熔断：只改次选，不改 API 方向。
-        win_prob = probs.get("W", 0.0)
-        short_cnt = sum(1 for e in clean_entries if e.in_short)
-        hot_cnt = sum(1 for e in clean_entries if e.in_hot)
-        if (
-            base_dir == "W"
-            and 0.50 <= win_prob <= 0.60
-            and short_cnt > hot_cnt
-            and self.packet.short_head_side in ("D", "L")
-        ):
-            secondary = "1-1" if s11 else ("0-0" if s00 else secondary)
-            applied_rules.append("home_win_cold_fuse")
+        applied_rules.append("four_layer_funnel")
+        primary = funnel.get("primary_score")
+        secondary = funnel.get("secondary_score")
+        candidates = list(funnel.get("candidate_scores") or [])
 
         return {
             "match_id": self.packet.match_id,
@@ -333,9 +323,9 @@ class SystemRecognizer:
             "direction": base_dir,
             "primary_score": primary,
             "secondary_score": secondary,
-            # 同向、有竞彩报价的全部候选，顺序与上面选首选/次选用的是同一份。
-            # 早退、0.70/0.50 和首选次选的取法都不靠这份名单改。
-            "candidate_scores": [entry.score for entry in candidates],
+            "funnel": funnel,
+            # 加权排序后的候选，顺序与首选、次选同一份。
+            "candidate_scores": candidates,
             "explosive_scores": explosive_scores,
             "direction_checks": checks,
             "attributions": self._attributions(),

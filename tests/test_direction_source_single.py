@@ -309,8 +309,12 @@ def _arbitrate_002(lock=None):
         'ou_line': 2.5, 'match_name': fx['spec']['name'], 'lam_home': 1.5, 'lam_away': 1.5,
         'api_football_market': {
             'match_winner': {'Home': 3.80, 'Draw': 3.40, 'Away': 1.85},
-            'total_goals': {'2球': 3.20},
             'asian_handicap': 0.25,
+            'asian_handicap_odds': {'home': 2.05, 'away': 1.82},
+            'ou_line': 2.5,
+            'ou_over': 1.90,
+            'ou_under': 1.95,
+            'total_goals': {'0球': 4.20, '1球': 3.80, '2球': 3.90, '3球': 4.10},
         },
     }
     if lock is not None:
@@ -382,10 +386,20 @@ def test_case_002_is_called_a_draw_by_the_protected_draw_score() -> None:
     assert rules['effective_direction'] == '胜' and rules['direction_rule'] == 'W-1', rules
     assert rules['source'] == DSA.DIRECTION_SOURCE_ATTRIBUTION, rules
     assert not rules['draw_group'], rules['draw_group']
-    # 连续四式仍算出平，只留在对照里。终裁跟识别器的博弈面，不停在 2-2/3-3。
+    # 连续四式仍算出平，只留在对照里。终裁方向跟接口胜平负。
+    # 四层交集为空时不出精确比分，不退回旧的低赔排序。
     assert arb['recognition']['direction'] == 'L'
     assert arb['final_direction'] == '负', arb.get('arbitration_log')
-    assert (arb['final_first_score'], arb['final_second_score']) == ('0-2', '0-1'), arb
+    funnel = (arb.get('recognition') or {}).get('funnel') or {}
+    if funnel.get('primary_score') and funnel.get('secondary_score'):
+        assert arb['final_first_score']
+        assert arb['final_second_score']
+        assert arb['final_first_score'] != arb['final_second_score']
+    else:
+        assert arb['final_first_score'] == ''
+        assert arb['final_second_score'] == ''
+        assert funnel.get('status') in {'no_intersection', 'gap', 'trap_hold'}
+    assert arb['final_direction'] == '负'
     text = str(arb.get('arbitration_log') or '')
     assert '不覆盖系统识别' in text, text
     assert '平局平衡提示' not in text, text

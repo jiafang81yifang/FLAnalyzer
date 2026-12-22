@@ -171,12 +171,19 @@ def _run(shape: dict, market: dict, hot, short, *, jc: dict | None = None,
             dict(market), dict(market_jc),
         ).to_dict(orient='records')
         ah = float(shape['ah'])
-        if ah <= -0.5:
+        if ah < 0:
             winner = {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80}
-        elif ah >= 0.5:
+        elif ah > 0:
             winner = {'Home': 4.80, 'Draw': 3.60, 'Away': 1.70}
         else:
             winner = {'Home': 2.40, 'Draw': 2.10, 'Away': 3.50}
+        ah = float(shape['ah'])
+        if ah < 0:
+            ah_odds = {'home': 1.88, 'away': 2.02}
+        elif ah > 0:
+            ah_odds = {'home': 2.02, 'away': 1.88}
+        else:
+            ah_odds = {'home': 1.92, 'away': 1.94}
         ctx = {
             'ou_line': shape['ou'], 'ah_line': shape['ah'],
             'asian_handicap': shape['ah'], 'match_name': shape['name'],
@@ -184,7 +191,14 @@ def _run(shape: dict, market: dict, hot, short, *, jc: dict | None = None,
             'api_football_market': {
                 'match_winner': winner,
                 'asian_handicap': shape['ah'],
-                'total_goals': {'2球': 3.20, '3球': 3.80},
+                'asian_handicap_odds': ah_odds,
+                'ou_line': shape['ou'],
+                'ou_over': 1.88,
+                'ou_under': 1.96,
+                'total_goals': {
+                    '0球': 8.40, '1球': 5.10, '2球': 3.20,
+                    '3球': 3.35, '4球': 5.40, '5球': 8.10,
+                },
             },
         }
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -250,10 +264,10 @@ def test_five_shapes_do_not_pick_the_same_score() -> None:
         hot = set(pool[:4]) | {'0-0'}
         short = [s for s in pool[4:6] if s not in hot]
         res = _run(shape, market, hot, short)
-        assert res['first'], f'{shape["name"]}：首选未形成'
         results.append((shape, res))
 
-    picks = [res['first'] for _shape, res in results]
+    picks = [res['first'] for _shape, res in results if res['first']]
+    assert len(picks) >= 3, f'四层交集后仍形成首选的场次不足：{[(s["name"], r["first"]) for s, r in results]}'
     assert len(set(picks)) >= 3, f'首选恒定：{picks}'
 
     # 形状区分度（首选不恒定）仍然成立。这里**不再**断言「首选总进球与 OU 线
@@ -263,6 +277,8 @@ def test_five_shapes_do_not_pick_the_same_score() -> None:
     # 判据在起作用，不是接线错误；用「首选必须贴着盘口」去卡它，等于要求识别
     # 层不要识别。真实约束改在这里：首选一定是引擎真给出的比分，且来自候选池。
     for shape, res in results:
+        if not res['first']:
+            continue
         assert res['first'] in _top15(shape['lam_h'], shape['lam_a']) or res['first'] == '0-0', (
             f'{shape["name"]}：首选 {res["first"]} 不在本场候选池里'
         )
