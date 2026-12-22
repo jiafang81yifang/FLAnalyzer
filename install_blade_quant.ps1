@@ -275,7 +275,11 @@ try {
 #           + 亚盘按接口主、客报价写主赢盘或客赢盘
 #           + 大小球按接口大、小报价写大球或小球，不再停在偏大
 #           针指这次合并，不指功能提交 d74ae3c，也不指改针提交
-$PinCommit = '2d5819895e01b59fb368c6dc37d91dd09dd4b614'
+# 8dc2c90 = PR #208 的合并提交：缺大小球或亚盘时不再刷清算v2未形成
+#           + 抓取阶段不再提前清算；接口盘口写入之后三项不齐保持沉默
+#           + 大小球、亚盘仍只读 API-Football，缺了写既有缺口
+#           针指这次合并，不指功能提交 b288610，也不指改针提交
+$PinCommit = '8dc2c90773100dd2431dcdb4a2415d11e8981064'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
