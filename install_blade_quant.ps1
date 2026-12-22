@@ -291,7 +291,12 @@ try {
 #           + 缺值仍写原来的缺口句，不编赔率
 #           + 大小球判定保持原样
 #           针指这次合并，不指功能提交 e5e0d3c，也不指改针提交
-$PinCommit = 'db6e1043345e685fae025f884f2fe3df3313daf5'
+# 8c37a27 = PR #216 的合并提交：首选次选改为先过滤再四层加权
+#           + 跨线回捞只读本场更早的 API-Football 波胆快照
+#           + 只有一档快照或更早没有该比分报价时不回捞，报告写「早盘市均未取到」
+#           + 7 球和 7+ 不并进 6 球档
+#           针指这次合并，不指功能提交 03e24c7，也不指改针提交
+$PinCommit = '8c37a27978bf8b47de4109cdb2b74c3b7250121e'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
