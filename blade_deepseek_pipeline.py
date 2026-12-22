@@ -4752,7 +4752,17 @@ def format_api_football_fetched_detail_lines(
     else:
         lines.append(f'{pad}总进球：接口总进球未取到')
     if cs.get('available'):
-        lines.append(f'{pad}波胆：已取到 {len(cs.get("odds") or {})} 项，缺的比分不进表')
+        odds = cs.get('odds') if isinstance(cs.get('odds'), dict) else {}
+        bits = []
+        for score, odd in odds.items():
+            try:
+                bits.append(f'{score} {float(odd):.2f}')
+            except (TypeError, ValueError):
+                continue
+        lines.append(
+            f'{pad}波胆：已取到 {len(odds)} 项，缺的比分不进表'
+            + ('；' + '，'.join(bits) if bits else '')
+        )
     else:
         lines.append(f'{pad}波胆：接口波胆未取到')
     quotes = anchors.get('ou_quotes') if isinstance(anchors.get('ou_quotes'), dict) else {}
@@ -8700,6 +8710,18 @@ class DeepSeekAnalyzer:
             lines.append('  ' + API_FOOTBALL_USED_TG_LINE)
             lines.extend(format_api_football_explicit_result_lines(holder, holder, indent='  '))
             lines.extend(format_api_football_fetched_detail_lines(holder, holder, indent='  '))
+            aux = holder.get('api_football_aux') if isinstance(holder.get('api_football_aux'), dict) else {}
+            for key, label in (
+                ('standings', '积分'),
+                ('injuries', '伤停'),
+                ('lineups', '阵容'),
+                ('events', '事件'),
+            ):
+                value = aux.get(key)
+                if value in (None, '', {}, []):
+                    value = aux.get(label)
+                if value not in (None, '', {}, []):
+                    lines.append(f'  {label}：已取到，只作辅助事实，不改盘口赛果')
             lines.append('  本场机器学习与复盘只根据接口数据记录，不改赛果')
         else:
             lines.append('  ' + API_FOOTBALL_UNUSED_TG_LINE)
@@ -10441,15 +10463,21 @@ class DeepSeekAnalyzer:
             _slot = facts.get('slot_label') if isinstance(facts.get('slot_label'), dict) else {}
             if _slot:
                 key_facts['接口槽位'] = dict(_slot)
-            jc_odds = facts.get('jc_score_odds') or facts.get('correct_score_jc_official') or {}
-            if isinstance(jc_odds, dict) and jc_odds:
-                key_facts['竞彩波胆'] = dict(jc_odds)
+            _aux = facts.get('api_football_aux') if isinstance(facts.get('api_football_aux'), dict) else {}
+            _aux_facts = {
+                key: value
+                for key, value in _aux.items()
+                if key in ('standings', 'injuries', 'lineups', 'events', '积分', '伤停', '阵容', '事件')
+                and value not in (None, '', {}, [])
+            }
+            if _aux_facts:
+                key_facts['接口辅助事实'] = _aux_facts
             quotes = api_football_cs31_market_quotes(facts)
             if quotes:
                 api_pack = cs31_pack_with_api_football_market(
                     {},
                     quotes,
-                    jc_score_odds=jc_odds if isinstance(jc_odds, dict) else {},
+                    jc_score_odds={},
                     home=home,
                     away=away,
                 )
@@ -10475,16 +10503,16 @@ class DeepSeekAnalyzer:
             gap_block = '；'.join(gap_bits)
         task = (
             '本场研判只根据事实数据里的「接口数据」「接口原始盘」「接口大小球盘」'
-            '「接口盘口板」和「接口槽位」写出。'
+            '「接口盘口板」「接口槽位」和「接口辅助事实」写出。'
             '已取到的接口盘全部写入正文：胜平负、亚盘盘口与主客报价、大小球盘口与大小报价、'
             '总进球、波胆、大小球分盘、二点五大球、三点五小球，以及接口公司名和赛事编号。'
+            '积分、伤停、阵容、事件若已取到，只作辅助事实，不改胜平负、亚盘、大小球赛果。'
             '胜平负只读接口胜平负。亚盘只读接口盘口、主、客。大小球只读接口盘口、大、小。'
             '不得用澳客、五零零或本地规则另算这些盘，也不得用总进球顶替大小球。'
             '正文必须给出明确赛果：胜平负、亚盘、大小球。'
             '缺哪一盘就写该盘未取到，不编造、不补零。'
             '未用接口数据时只写本场分析无效，不出赛果。'
-            '市短市热只按接口波胆与竞彩的去水概率差核对，'
-            'ΔP大于千分之一点五是市热，小于相反数是市短，绝对值不超过该阈值是平水。'
+            '市短市热只按本场已取到的接口波胆写出，不拿竞彩、澳客或五零零补报价。'
             '这一段不选首选比分或次选比分。'
         )
         # 口径说明只描述分档，不列举比分；逐格清单放在事实数据之后。

@@ -276,3 +276,144 @@ def test_learning_report_states_api_results() -> None:
     body = '\n'.join(DSA.format_matrix_learning_tg_lines(_used_payload(), '2-1'))
     assert '本场已用 API-Football' in body
     assert '赛果：胜；客赢盘；大球' in body
+
+
+_OLD_REVIEW_TOKENS = (
+    '候选一命中率',
+    '候选二命中率',
+    '市热全列命中率',
+    '方向锁台账',
+    '方向锁全场数据报告',
+    '大小球命中率',
+    '泊松模型增量学习',
+    '实际比分阵营',
+    '【学习研判',
+    '四块诊断',
+)
+
+
+def _completed_api_match(**extra):
+    import datetime
+    today = datetime.datetime.now().strftime('%Y-%m-%d')
+    row = _used_payload(
+        status='completed',
+        time=f'{today} 20:00',
+        match_time=f'{today} 20:00',
+        actual_score='4-0',
+        predicted_score='1-0',
+        second_score='2-0',
+        predicted_result='胜',
+        big_small='大球',
+        direction_lock={'locked': True, 'direction': '胜'},
+    )
+    row['api_football_market'] = dict(MARKET)
+    row['api_football_market']['ou_over'] = 2.20
+    row['api_football_market']['ou_under'] = 1.70
+    row.update(extra)
+    return row
+
+
+def test_review_facts_keep_fetched_api_fields_and_aux() -> None:
+    info = _completed_api_match()
+    info['api_football_aux'] = {
+        'standings': {'home': 12},
+        'injuries': [{'player': '甲'}],
+    }
+    info['injuries'] = [{'player': '五零零伤停'}]
+    facts = app._review_match_facts(info)
+    assert '赛果：胜；客赢盘；小球' in facts
+    assert '大球 盘口' not in facts
+    assert '1-0 6.50' in facts
+    assert '积分：已取到' in facts
+    assert '伤停：已取到' in facts
+    assert '五零零伤停' not in facts
+    assert '阵容：已取到' not in facts
+    missing_ou = _completed_api_match()
+    missing_ou['api_football_market'] = {
+        key: value for key, value in MARKET.items()
+        if key not in ('ou_line', 'ou_over', 'ou_under')
+    }
+    gap = app._review_match_facts(missing_ou)
+    assert '接口大小球未取到' in gap
+    assert '大小球：大球' not in gap and '大小球：小球' not in gap
+    assert '赛果：' in gap
+    assert '大球；' not in gap and '；大球' not in gap and '；小球' not in gap
+
+
+def test_battle_review_and_daily_learning_drop_old_ledgers(monkeypatch) -> None:
+    import datetime
+    from unittest import mock
+
+    today = datetime.datetime.now().strftime('%Y-%m-%d')
+    yesterday = (datetime.datetime.now() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
+    review_row = _completed_api_match()
+    learn_row = _completed_api_match(time=f'{yesterday} 20:00', match_time=f'{yesterday} 20:00')
+    sent: list[str] = []
+
+    def _send(text, *args, **kwargs):
+        sent.append(str(text))
+        return True
+
+    with mock.patch.object(app, 'load_json', return_value={'m1': review_row}), \
+         mock.patch.object(app, 'send_tg', side_effect=_send), \
+         mock.patch.object(app, '_ds_flash_takeover', return_value=''), \
+         mock.patch.object(app, 'save_brain_rules', lambda *a, **k: None):
+        app.post_match_review()
+    review_body = '\n'.join(sent)
+    assert '今日战役复盘' in review_body
+    assert '赛果：胜；客赢盘；小球' in review_body
+    assert 'deepseek-flash' not in review_body
+    for token in _OLD_REVIEW_TOKENS:
+        assert token not in review_body, token
+    assert '总进球大于等于' not in review_body
+    assert today in review_body or '4-0' in review_body
+
+    sent.clear()
+    with mock.patch.object(app, 'load_json', return_value={'m1': learn_row}), \
+         mock.patch.object(app, 'send_tg', side_effect=_send), \
+         mock.patch.object(app, 'train_daily_poisson', return_value=(True, 'local_poisson', 1, 1)), \
+         mock.patch.object(app, '_dl_fetch_yesterday_results', return_value={
+             'updated': 0, 'skipped': 0, 'failed': 0, 'details': [],
+         }), \
+         mock.patch.object(app, 'os') as fake_os:
+        fake_os.path.exists.return_value = True
+        text = app.daily_result_learning_report()
+    daily_body = text + '\n' + '\n'.join(sent)
+    assert '只根据接口数据写出' in daily_body
+    assert '赛果：胜；客赢盘；小球' in daily_body
+    for token in _OLD_REVIEW_TOKENS:
+        assert token not in daily_body, token
+
+
+def test_learning_prompts_ask_only_for_api_results_and_gaps() -> None:
+    source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
+    start = source.index('def deepseek_flash_synthesize_learning')
+    end = source.index('\ndef deepseek_flash_run_learning_report')
+    prompt = source[start:end]
+    assert '市热全列命中率' not in prompt or '不要写市热全列命中率' in prompt
+    assert '市短命中率' not in prompt or '不要写市短命中率' in prompt
+    assert '只根据底稿里各场已取到的接口数据' in prompt
+    assert '缺的写缺口' in prompt
+    tune = source[source.index('def deepseek_flash_auto_tune'):source.index('def deepseek_flash_hit_trend_analysis')]
+    assert '不要写市热全列命中率' in tune
+    assert '不要写市短命中率' in tune
+
+
+def test_judgement_prompt_carries_fetched_aux_only(monkeypatch) -> None:
+    captured = {}
+
+    def _spy(messages=None, *args, **kwargs):
+        captured['messages'] = messages
+        return '接口数据研判：胜，客赢盘，大球。'
+
+    monkeypatch.setattr(pipe, 'deepseek_chat_completion', _spy)
+    monkeypatch.setattr(pipe, '_LAST_COMPLETION_LOCAL', False, raising=False)
+    payload = _used_payload()
+    payload['api_football_aux'] = {'lineups': {'home': ['甲']}}
+    payload['injuries'] = [{'player': '五零零伤停'}]
+    DSA.analyze_match_judgment(payload, model=app.AI_MODEL_NAME)
+    blob = str(captured.get('messages'))
+    assert '接口辅助事实' in blob
+    assert 'lineups' in blob
+    assert '五零零伤停' not in blob
+    assert '竞彩波胆' not in blob
