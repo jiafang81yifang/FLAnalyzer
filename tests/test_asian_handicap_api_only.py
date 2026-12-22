@@ -57,13 +57,15 @@ def test_report_prints_line_home_and_away_to_two_decimals() -> None:
     }
     pack = ou.read_api_football_ah(rec, rec)
     assert pack['available'] is True
-    assert pack['label'] == '盘口 1.25，主 1.93，客 1.96'
+    assert pack['side'] == '主赢盘'
+    assert pack['label'] == '主赢盘 盘口 1.25，主 1.93，客 1.96'
     lines = pipe.format_api_football_match_data_tg_lines(rec)
     text = '\n'.join(lines)
     assert '亚盘' in text
     assert '| 1.25 | 1.93 | 1.96 |' in text
     card = app._batch_result_card_from_payload(rec, rec, first_score='1-0')
-    assert '亚盘盘口 1.25，主 1.93，客 1.96' in str(card.get('others') or '')
+    assert card['ah'] == '主赢盘 盘口 1.25，主 1.93，客 1.96'
+    assert '亚盘' not in str(card.get('others') or '')
 
 
 def test_negative_line_is_not_rewritten_to_match_the_example() -> None:
@@ -74,7 +76,8 @@ def test_negative_line_is_not_rewritten_to_match_the_example() -> None:
         },
     }
     pack = ou.read_api_football_ah(rec, rec)
-    assert pack['label'] == '盘口 -1.25，主 1.93，客 1.96'
+    assert pack['side'] == '主赢盘'
+    assert pack['label'] == '主赢盘 盘口 -1.25，主 1.93，客 1.96'
 
 
 def test_missing_api_handicap_is_named_and_other_sources_do_not_fill() -> None:
@@ -95,7 +98,7 @@ def test_missing_api_handicap_is_named_and_other_sources_do_not_fill() -> None:
     assert pack['label'] == '接口亚盘未取到'
     card = app._batch_result_card_from_payload(rec, rec, first_score='1-0')
     others = str(card.get('others') or '')
-    assert '接口亚盘未取到' in others
+    assert card['ah'] == '接口亚盘未取到'
     assert '亚盘-0.75' not in others
     assert '-0.25' not in others
 
@@ -130,7 +133,7 @@ def test_not_ready_summary_reads_api_handicap_not_okooo() -> None:
     card = app._batch_result_card_from_payload(rec, payload)
     assert card['not_ready'] is True
     others = str(card.get('others') or '')
-    assert '亚盘盘口 1.25，主 1.93，客 1.96' in others
+    assert '亚盘主赢盘 盘口 1.25，主 1.93，客 1.96' in others
     assert '亚盘-0.75' not in others
 
 

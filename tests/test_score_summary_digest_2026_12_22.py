@@ -36,10 +36,12 @@ def test_summary_ou_row_prints_api_line_not_total_goals() -> None:
         },
     }
     card = app._batch_result_card_from_payload(rec, {}, first_score='1-0', second_score='2-0')
-    assert card['ou'] == '偏大 盘口 2.50，大 1.85，小 2.02'
+    assert card['ou'] == '大球 盘口 2.50，大 1.85，小 2.02'
+    assert card['ah'] == '客赢盘 盘口 -1.25，主 1.95，客 1.93'
     assert '总进球' not in card['ou']
     assert '0球' not in card['ou']
     assert '总进球' in card['others']
+    assert '亚盘' not in card['others']
 
 
 def test_missing_ou_quotes_are_named_and_total_goals_do_not_fill_the_row() -> None:
@@ -136,4 +138,5 @@ def test_digest_header_uses_jingcai_code_even_if_analyzer_starts_empty(monkeypat
     assert '[周二001]' in text
     assert '赛号缺' not in text
     assert '盘口 2.50' in text
+    assert '🔴亚盘' in text
     assert '总进球 0球' not in text.split('其他赛果')[0]

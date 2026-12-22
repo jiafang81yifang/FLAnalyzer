@@ -1,8 +1,10 @@
 """胜平负、亚盘、大小球只读本场已取到的 API-Football 数据。
 
 大小球读 API-Football 的盘口、大、小，不读总进球，也不读澳客或 500。
+亚盘读 API-Football 的盘口、主、客。两项都只比较本场接口报价，给出明确赛果。
 总进球可以单独读取，但不得顶替大小球。
 缺对应数据时显式披露缺口，不编造、不改用其他来源。
+赛果不由首选比分反推。
 """
 from __future__ import annotations
 
@@ -300,12 +302,33 @@ def collect_ou_inputs(rec: Any = None, payload: Any = None) -> dict[str, Any]:
 
 
 def _ou_side(over: float, under: float) -> str:
-    """只比较接口给出的大、小报价。报价更低的一侧是这一档的研判。"""
+    """只比较接口给出的大、小报价。报价更低的一侧是这一档的赛果。"""
     if over < under:
-        return '偏大'
+        return '大球'
     if under < over:
-        return '偏小'
+        return '小球'
     return '胶着'
+
+
+def _ah_side(home: float, away: float) -> str:
+    """只比较接口给出的主、客报价。报价更低的一侧是这一盘的赛果。"""
+    if home < away:
+        return '主赢盘'
+    if away < home:
+        return '客赢盘'
+    return '水位并列'
+
+
+def judgement_ah_text(pack: Any) -> str:
+    """亚盘报告面：先写赛果，再印 API-Football 盘口、主、客。"""
+    tension = pack if isinstance(pack, dict) else {}
+    quote_line = _line(tension.get('line'))
+    home = _odd(tension.get('home'))
+    away = _odd(tension.get('away'))
+    if quote_line is None or home is None or away is None:
+        return MISSING_AH
+    side = str(tension.get('side') or '') or _ah_side(home, away)
+    return f'{side} 盘口 {quote_line:.2f}，主 {home:.2f}，客 {away:.2f}'
 
 
 def read_api_football_ou(rec: Any = None, payload: Any = None) -> dict[str, Any]:
@@ -333,7 +356,7 @@ def read_api_football_ou(rec: Any = None, payload: Any = None) -> dict[str, Any]
 
 
 def judgement_ou_text(pack: Any, line: Any = None) -> str:
-    """大小球报告面：印 API-Football 盘口、大、小，并按两侧报价研判。"""
+    """大小球报告面：先写赛果，再印 API-Football 盘口、大、小。"""
     del line
     tension = pack if isinstance(pack, dict) else {}
     quote_line = _line(tension.get('line'))
@@ -428,20 +451,24 @@ def read_api_football_ah(rec: Any = None, payload: Any = None) -> dict[str, Any]
             'line': None,
             'home': None,
             'away': None,
+            'side': '',
             'label': MISSING_AH,
             'missing_reason': MISSING_AH,
         }
-    text = f'盘口 {line:.2f}，主 {home:.2f}，客 {away:.2f}'
-    return {
+    side = _ah_side(home, away)
+    pack = {
         'available': True,
         'source': SOURCE,
         'line': line,
         'home': home,
         'away': away,
         'raw_label': label,
-        'label': text,
+        'side': side,
+        'label': '',
         'missing_reason': '',
     }
+    pack['label'] = judgement_ah_text(pack)
+    return pack
 
 
 def _cs_from_block(block: dict[str, Any]) -> dict[str, float]:
