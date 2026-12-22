@@ -9375,30 +9375,30 @@ class DeepSeekAnalyzer:
                 try:
                     from handicap_bucket_tags import (
                         format_bucket_tg_lines,
-                        result_as_dict,
-                        tag_from_api_football,
+                        full_label_as_dict,
+                        full_label_from_api_football,
                     )
                     _bucket = None
                     payload_tags = (
-                        payload.get('handicap_bucket_tags')
+                        payload.get('slot_label') or payload.get('handicap_bucket_tags')
                         if isinstance(payload, dict) else None
                     )
                     arb_tags = (
-                        _fj_arb.get('handicap_bucket_tags')
+                        _fj_arb.get('slot_label') or _fj_arb.get('handicap_bucket_tags')
                         if isinstance(_fj_arb, dict) else None
                     )
                     block_tags = (
-                        _fj_block.get('handicap_bucket_tags')
+                        _fj_block.get('slot_label') or _fj_block.get('handicap_bucket_tags')
                         if isinstance(_fj_block, dict) else None
                     )
-                    if isinstance(payload_tags, dict):
+                    if isinstance(payload_tags, dict) and payload_tags.get('label_text_cn'):
                         _bucket = payload_tags
-                    elif isinstance(arb_tags, dict):
+                    elif isinstance(arb_tags, dict) and arb_tags.get('label_text_cn'):
                         _bucket = arb_tags
-                    elif isinstance(block_tags, dict):
+                    elif isinstance(block_tags, dict) and block_tags.get('label_text_cn'):
                         _bucket = block_tags
                     if not _bucket:
-                        _bucket = result_as_dict(tag_from_api_football(
+                        _bucket = full_label_as_dict(full_label_from_api_football(
                             payload if isinstance(payload, dict) else {},
                             payload if isinstance(payload, dict) else {},
                         ))
