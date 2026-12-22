@@ -664,14 +664,14 @@ def judge_rows(
     try:
         from handicap_bucket_tags import (
             apply_observe_route,
-            result_as_dict,
-            tag_from_api_football,
+            full_label_as_dict,
+            full_label_from_api_football,
         )
         holders = (
             gate_inputs if isinstance(gate_inputs, dict) else {},
             ou_inputs if isinstance(ou_inputs, dict) else {},
         )
-        tag_pack = result_as_dict(tag_from_api_football(*holders))
+        tag_pack = full_label_as_dict(full_label_from_api_football(*holders))
         routed = apply_observe_route(routed, tag_pack)
     except Exception:  # noqa: BLE001 - 盘口桶读不到就保持缺口，不改首选
         routed["handicap_bucket_tags"] = {

@@ -13,6 +13,7 @@ MISSING_OU = '接口大小球未取到'
 MISSING_GOALS = '接口总进球未取到'
 MISSING_AH = '接口亚盘未取到'
 MISSING_WDL = '接口胜平负未取到'
+MISSING_CS = '接口波胆未取到'
 MISSING_OU25 = '接口二点五大球未取到'
 MISSING_OU35 = '接口三点五小球未取到'
 SOURCE = 'api_football'
@@ -439,5 +440,63 @@ def read_api_football_ah(rec: Any = None, payload: Any = None) -> dict[str, Any]
         'away': away,
         'raw_label': label,
         'label': text,
+        'missing_reason': '',
+    }
+
+
+def _cs_from_block(block: dict[str, Any]) -> dict[str, float]:
+    raw = {}
+    if isinstance(block.get('correct_score'), dict):
+        raw = block.get('correct_score') or {}
+    elif isinstance(block.get('scores'), dict):
+        raw = block.get('scores') or {}
+    out: dict[str, float] = {}
+    for key, value in raw.items():
+        text = str(key or '').strip().replace(':', '-')
+        parts = text.split('-')
+        if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()):
+            continue
+        odd = _odd(value)
+        if odd is None:
+            continue
+        label = f'{int(parts[0])}-{int(parts[1])}'
+        if label not in out:
+            out[label] = odd
+    return out
+
+
+def read_api_football_cs(rec: Any = None, payload: Any = None) -> dict[str, Any]:
+    """波胆只读本场 API-Football。不读澳客均赔，也不读竞彩。"""
+    odds: dict[str, float] = {}
+    for block in _af_blocks(rec, payload):
+        got = _cs_from_block(block)
+        if got:
+            odds = got
+            break
+    rec_d = rec if isinstance(rec, dict) else {}
+    payload_d = payload if isinstance(payload, dict) else {}
+    if not odds:
+        for holder in (rec_d, payload_d):
+            market = holder.get('api_football_market') if isinstance(holder.get('api_football_market'), dict) else {}
+            got = _cs_from_block(market)
+            if got:
+                odds = got
+                break
+            boards = market.get('boards') if isinstance(market.get('boards'), dict) else {}
+            got = _cs_from_block(boards)
+            if got:
+                odds = got
+                break
+    if not odds:
+        return {
+            'available': False,
+            'source': '',
+            'odds': {},
+            'missing_reason': MISSING_CS,
+        }
+    return {
+        'available': True,
+        'source': SOURCE,
+        'odds': odds,
         'missing_reason': '',
     }
