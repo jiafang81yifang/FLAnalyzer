@@ -255,7 +255,11 @@ try {
 #           + 缺亚盘写「接口亚盘未取到」，不用胜平负赔率差代理分桶
 #           + 2.50 大球和 3.50 小球只读接口对应大小球盘口
 #           针指这次合并，不指功能提交 18e9031，也不指改针提交
-$PinCommit = '52a04205b559e6ef8d2bc24ae17de85c9ea4f75d'
+# 3a6a0d8 = PR #198 的合并提交：亚盘只读接口盘口、主、客
+#           + 三项不齐写「接口亚盘未取到」，不用胜平负、竞彩让球、澳客、500 或本地规则补值
+#           + 报告印盘口、主、客，数值两位；盘口符号保持接口原文
+#           针指这次合并，不指功能提交 528d5f0，也不指改针提交
+$PinCommit = '3a6a0d8a5fd95d43ba4d90740cda7825929b609a'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
