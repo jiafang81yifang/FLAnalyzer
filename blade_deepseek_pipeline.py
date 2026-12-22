@@ -4725,6 +4725,20 @@ def format_api_football_explicit_result_lines(
         ]
 
 
+def _ou_anchor_line_number(line: float) -> str:
+    """盘口锚点的盘口数字：2.50 写成 2.5，3.50 写成 3.5。"""
+    text = f'{float(line):.2f}'.rstrip('0').rstrip('.')
+    return text or '0'
+
+
+def format_ou_anchor_quote_line(
+    line: float, side: str, odd: Any, *, indent: str = '',
+) -> str:
+    """有报价时写成「2.5大球  1.33」。缺值不走这里。"""
+    pad = indent if indent is not None else ''
+    return f'{pad}{_ou_anchor_line_number(line)}{side}  {float(odd):.2f}'
+
+
 def format_api_football_fetched_detail_lines(
     rec: Any = None, payload: Any = None, *, indent: str = ' ',
 ) -> list[str]:
@@ -4779,10 +4793,12 @@ def format_api_football_fetched_detail_lines(
     ou25 = anchors.get('ou_25_over')
     ou35 = anchors.get('ou_35_under')
     lines.append(
-        f'{pad}二点五大球：{float(ou25):.2f}' if ou25 is not None else f'{pad}二点五大球：接口二点五大球未取到'
+        format_ou_anchor_quote_line(2.5, '大球', ou25, indent=pad)
+        if ou25 is not None else f'{pad}二点五大球：接口二点五大球未取到'
     )
     lines.append(
-        f'{pad}三点五小球：{float(ou35):.2f}' if ou35 is not None else f'{pad}三点五小球：接口三点五小球未取到'
+        format_ou_anchor_quote_line(3.5, '小球', ou35, indent=pad)
+        if ou35 is not None else f'{pad}三点五小球：接口三点五小球未取到'
     )
     return lines
 
@@ -10506,6 +10522,8 @@ class DeepSeekAnalyzer:
             '「接口盘口板」「接口槽位」和「接口辅助事实」写出。'
             '已取到的接口盘全部写入正文：胜平负、亚盘盘口与主客报价、大小球盘口与大小报价、'
             '总进球、波胆、大小球分盘、二点五大球、三点五小球，以及接口公司名和赛事编号。'
+            '二点五大球有报价时写成「2.5大球  赔率」，三点五小球有报价时写成「3.5小球  赔率」，'
+            '赔率留两位。缺值仍写接口二点五大球未取到或接口三点五小球未取到，不编赔率。'
             '积分、伤停、阵容、事件若已取到，只作辅助事实，不改胜平负、亚盘、大小球赛果。'
             '胜平负只读接口胜平负。亚盘只读接口盘口、主、客。大小球只读接口盘口、大、小。'
             '不得用澳客、五零零或本地规则另算这些盘，也不得用总进球顶替大小球。'

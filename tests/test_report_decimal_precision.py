@@ -209,10 +209,13 @@ with contextlib.redirect_stdout(_app_boot), contextlib.redirect_stderr(_app_boot
 #: 这些是文案常量，不该被补成 `A0.40` / `60.00%`。先剔掉它们，剩下的才按测量值判。
 #: 另外剔掉**盘口档位**（`盘口线 2.5`、`OU 2.25`）：让球/大小球线是盘口刻度，
 #: 天然就是 0.25 的整数倍，不是从数据算出来的测量值，补零反而读错盘口。
+#: 大小球锚点展示同样写成 `2.5大球  1.80` / `3.5小球  1.95`：盘口数字按用户
+#: 指定保留一位，后面的赔率仍是定点 2 位，所以只剔盘口数字和方向词。
 _LABEL_TOKENS = re.compile(
     r'A\d+\.\d|V\d+\.\d|≥1\.0'
     r'|≥\d+(?=\s|$)|<\s?\d+%|\d+%\s*需降权'
     r'|盘口线\s*\d+(?:\.\d+)?'
+    r'|\d+(?:\.\d+)?(?:大球|小球)'
 )
 
 #: 视角7 表里合法的整数：`#4`、位移极差、`铁锚3个`。
@@ -393,8 +396,8 @@ _PROMPT_ONE_DECIMAL = re.compile(r'\d+\.\d(?!\d)')
 #: 定点 `.3f`/`.4f` 是合法精度，不算泄漏——见 `test_two_places_is_a_floor_not_a_ceiling`。
 _PROMPT_LONG_FLOAT = re.compile(r'\d+\.\d{6,}')
 
-#: 提示词里的文案常量：模型版本号 `V4.1`。
-_PROMPT_LABEL_TOKENS = re.compile(r'V\d+\.\d|A\d+\.\d')
+#: 提示词里的文案常量：模型版本号 `V4.1`，以及大小球锚点展示里的盘口数字。
+_PROMPT_LABEL_TOKENS = re.compile(r'V\d+\.\d|A\d+\.\d|\d+(?:\.\d+)?(?:大球|小球)')
 
 
 def _prompt_history(status: str) -> dict:
