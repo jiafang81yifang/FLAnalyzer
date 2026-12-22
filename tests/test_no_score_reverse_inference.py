@@ -26,6 +26,9 @@ def test_primary_draw_does_not_set_direction_or_ou() -> None:
             'final_direction': '负',
             'api_football_market': {
                 'match_winner': {'Home': 3.80, 'Draw': 3.40, 'Away': 1.85},
+                'ou_line': 3.5,
+                'ou_over': 1.85,
+                'ou_under': 2.02,
                 'total_goals': {'0球': 8.00, '3球': 3.50},
             },
         },
@@ -35,6 +38,9 @@ def test_primary_draw_does_not_set_direction_or_ou() -> None:
         prob_wdl_pct={'胜': 49.24, '平': 22.68, '负': 28.08},
         ou_tension={
             'source': 'api_football',
+            'line': 3.5,
+            'over': 1.85,
+            'under': 2.02,
             'total_goals': {'0球': 8.00, '3球': 3.50},
             'available': True,
         },
@@ -42,14 +48,14 @@ def test_primary_draw_does_not_set_direction_or_ou() -> None:
     assert judgement['direction'] == '负'
     assert judgement['source']['direction'] == 'api_football'
     assert judgement['direction_basis'] == 'api_football'
-    assert '总进球' in judgement['ou']
-    assert judgement['source']['ou'] == 'market'
+    assert '盘口 3.50' in judgement['ou']
+    assert judgement['source']['ou'] == 'api_football'
     assert 'ou' not in judgement['missing']
     text = '\n'.join(judgement['lines'])
     assert '由首选比分反推' not in text
     assert '以比分预判为准' not in text
     assert '主推方向: 负' in text
-    assert '总进球' in text
+    assert '盘口 3.50' in text
     assert '大小球　: 小' not in text
     assert '大小球　: 大' not in text
     assert '仅作参考' in judgement['lock_note']
@@ -93,5 +99,5 @@ def test_judgement_source_does_not_call_the_score() -> None:
     assert 'verdict_from_score(' not in body
     assert '_score_wdl(' not in body
     assert "source['direction'] = 'api_football'" in body
-    assert "detail['ou'] = '接口总进球未取到'" in body
+    assert "detail['ou'] = '接口大小球未取到'" in body
     assert 'read_api_football_wdl' in body

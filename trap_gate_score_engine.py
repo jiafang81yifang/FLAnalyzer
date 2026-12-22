@@ -188,15 +188,15 @@ def dixon_coles_matrix(
 
 
 def handicap_bucket(ah_line: Any, ou_line: Any = None, total_goals: Any = None) -> dict[str, Any]:
-    """盘口深度只按 API-Football 亚盘线分桶。大小球看总进球是否取到，不读盘口线。"""
-    del ou_line
+    """盘口深度只按 API-Football 亚盘线分桶。大小球看接口盘口，总进球另记。"""
     ah = _num(ah_line)
+    line = _num(ou_line)
     goals = total_goals if isinstance(total_goals, dict) else {}
     missing: list[str] = []
     if ah is None:
         missing.append("ah_line")
-    if not goals:
-        missing.append("total_goals")
+    if line is None:
+        missing.append("ou_line")
     bucket = ""
     if ah is not None and abs(ah) >= 1.5:
         bucket = BUCKET_DEEP
@@ -213,7 +213,7 @@ def handicap_bucket(ah_line: Any, ou_line: Any = None, total_goals: Any = None) 
         "bucket": bucket,
         "focus": focus,
         "ah_line": ah,
-        "ou_line": None,
+        "ou_line": line,
         "total_goals": dict(goals),
         "missing": missing,
     }
@@ -746,7 +746,7 @@ def collect_gate_inputs(match_context: Any, extra: Any = None) -> dict[str, Any]
     if isinstance(extra, dict):
         for key, value in extra.items():
             ctx.setdefault(key, value)
-    # 胜平负、亚盘、大小球只读本场 API-Football。大小球看总进球，不看盘口线。
+    # 胜平负、亚盘、大小球只读本场 API-Football。大小球看盘口、大、小。
     six = _as_dict(ctx.get("six_market_mobile"))
     boards = _as_dict(ctx.get("cross_market_board"))
     board_six = _as_dict(boards.get("six_market_mobile"))
@@ -760,11 +760,33 @@ def collect_gate_inputs(match_context: Any, extra: Any = None) -> dict[str, Any]
     except Exception:  # noqa: BLE001 - 读不到就保持缺口
         ou_pack, ah_pack, wdl_pack = {}, {}, {}
     goals = ou_pack.get("total_goals") if isinstance(ou_pack.get("total_goals"), dict) else {}
-    ou_line = None
+    if not goals:
+        try:
+            from ou_tension import read_api_football_total_goals
+            goals_pack = read_api_football_total_goals(ctx, ctx)
+            goals = goals_pack.get("total_goals") if isinstance(goals_pack.get("total_goals"), dict) else {}
+        except Exception:  # noqa: BLE001 - 总进球读不到就保持缺口
+            goals = {}
+    ou_line = ou_pack.get("line") if ou_pack.get("available") else None
+    ou_over = ou_pack.get("over") if ou_pack.get("available") else None
+    ou_under = ou_pack.get("under") if ou_pack.get("available") else None
     ah_line = ah_pack.get("line") if ah_pack.get("available") else None
     open_ou_line = None
     winner = wdl_pack.get("odds") if isinstance(wdl_pack.get("odds"), dict) else {}
     odds_1x2 = dict(winner) if winner else {}
+    market_keep = dict(api_market) if api_market else {}
+    if ah_line is not None:
+        market_keep.setdefault("asian_handicap", ah_line)
+    if ou_line is not None:
+        market_keep["ou_line"] = ou_line
+        if ou_over is not None:
+            market_keep["ou_over"] = ou_over
+        if ou_under is not None:
+            market_keep["ou_under"] = ou_under
+    if odds_1x2:
+        market_keep.setdefault("match_winner", dict(odds_1x2))
+    if goals:
+        market_keep.setdefault("total_goals", dict(goals))
     return {
         "match_id": ctx.get("match_id") or ctx.get("fixture_id") or "",
         "league": ctx.get("league") or ctx.get("league_name") or "",
@@ -776,10 +798,19 @@ def collect_gate_inputs(match_context: Any, extra: Any = None) -> dict[str, Any]
         ),
         "ah_line": ah_line,
         "ou_line": ou_line,
+        "ou_over": ou_over,
+        "ou_under": ou_under,
         "open_ou_line": open_ou_line,
         "odds_1x2": odds_1x2,
         "total_goals": dict(goals),
-        "api_football_ou": {"total_goals": dict(goals), "source": "api_football" if goals else ""},
+        "api_football_market": market_keep,
+        "api_football_ou": {
+            "ou_line": ou_line,
+            "ou_over": ou_over,
+            "ou_under": ou_under,
+            "total_goals": dict(goals),
+            "source": "api_football" if ou_line is not None or goals else "",
+        },
         "model_probs": ctx.get("model_probs"),
         "lam_home": ctx.get("lam_home") if ctx.get("lam_home") is not None else ctx.get("lam_h"),
         "lam_away": ctx.get("lam_away") if ctx.get("lam_away") is not None else ctx.get("lam_a"),
@@ -813,7 +844,7 @@ def collect_gate_inputs(match_context: Any, extra: Any = None) -> dict[str, Any]
 def normalize_match(payload: dict[str, Any]) -> dict[str, Any]:
     handicap = handicap_bucket(
         payload.get("ah_line"),
-        None,
+        payload.get("ou_line"),
         payload.get("total_goals"),
     )
     league = league_relative_strength(
@@ -988,7 +1019,7 @@ def apply_regime_route(
 
 _FLAG_CN = {
     "missing:ah_line": "缺让球盘",
-    "missing:ou_line": "缺大小球盘",
+    "missing:ou_line": "接口大小球未取到",
     "missing:total_goals": "接口总进球未取到",
     "missing:team_attack": "缺进攻系数",
     "missing:team_defense": "缺防守系数",

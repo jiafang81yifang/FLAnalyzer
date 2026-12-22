@@ -1595,7 +1595,7 @@ def ou_verdict_guarded(over_prob: Any = None, line: Any = None,
     """大小球不由盘口线或分布另判。调用方改读接口总进球。"""
     del over_prob, line, top_region_mass
     return {
-        'available': False, 'verdict': '', 'reason': '接口总进球未取到',
+        'available': False, 'verdict': '', 'reason': '接口大小球未取到',
         'over_prob': None, 'line': None, 'top_region_mass': None, 'protected': False,
     }
 

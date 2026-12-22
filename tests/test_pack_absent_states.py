@@ -261,7 +261,12 @@ def _rec_with_ou_only(**over):
     rec = _base_rec(
         six_market_mobile=dict(OU_SIX),
         predicted_score='2-1',
-        api_football_market={'total_goals': {'2球': 3.25, '3球': 3.40}},
+        api_football_market={
+            'ou_line': 2.5,
+            'ou_over': 1.88,
+            'ou_under': 1.96,
+            'total_goals': {'2球': 3.25, '3球': 3.40},
+        },
     )
     rec.update(over)
     return rec
@@ -278,8 +283,9 @@ def test_d_rebuild_failed_reads_ou_line_from_the_record(
     monkeypatch.setattr(app, 'rebuild_pipeline_bundle_from_history', _boom)
     body = '\n'.join(t for t in _emit(rec, monkeypatch, tmp_path) if t)
     line = _ou_line_of(body)
-    assert '未取到' not in line, f'the record carries API total goals: {line!r}'
-    assert '3.25' in line, line
+    assert '未取到' not in line, f'the record carries API 大小球: {line!r}'
+    assert '盘口 2.50' in line and '大 1.88' in line and '小 1.96' in line, line
+    assert '总进球' not in line, line
     assert '大小球盘口' not in line, line
 
 
@@ -291,8 +297,9 @@ def test_d_payload_broken_reads_ou_line_from_the_record(
                         lambda *a, **k: {'ds_payload': 'still-broken'})
     body = '\n'.join(t for t in _emit(rec, monkeypatch, tmp_path) if t)
     line = _ou_line_of(body)
-    assert '未取到' not in line, f'the record carries API total goals: {line!r}'
-    assert '3.25' in line, line
+    assert '未取到' not in line, f'the record carries API 大小球: {line!r}'
+    assert '盘口 2.50' in line and '大 1.88' in line and '小 1.96' in line, line
+    assert '总进球' not in line, line
 
 
 def test_d_no_scrape_facts_reads_ou_line_from_the_record(
@@ -303,8 +310,28 @@ def test_d_no_scrape_facts_reads_ou_line_from_the_record(
         rec.pop(key, None)
     body = '\n'.join(t for t in _emit(rec, monkeypatch, tmp_path) if t)
     line = _ou_line_of(body)
-    assert '未取到' not in line, f'the record carries API total goals: {line!r}'
-    assert '3.25' in line, line
+    assert '未取到' not in line, f'the record carries API 大小球: {line!r}'
+    assert '盘口 2.50' in line and '大 1.88' in line and '小 1.96' in line, line
+    assert '总进球' not in line, line
+
+
+def test_d_total_goals_do_not_fill_the_ou_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path,
+) -> None:
+    rec = _base_rec(
+        six_market_mobile=dict(OU_SIX),
+        predicted_score='2-1',
+        api_football_market={'total_goals': {'2球': 3.25, '3球': 3.40}},
+    )
+
+    def _boom(*a, **k):
+        raise RuntimeError('rebuild exploded')
+
+    monkeypatch.setattr(app, 'rebuild_pipeline_bundle_from_history', _boom)
+    body = '\n'.join(t for t in _emit(rec, monkeypatch, tmp_path) if t)
+    line = _ou_line_of(body)
+    assert '接口大小球未取到' in line, line
+    assert '3.25' not in line, line
 
 
 def test_d_a_missing_ou_line_is_still_reported_as_missing(
@@ -324,5 +351,5 @@ def test_d_a_missing_ou_line_is_still_reported_as_missing(
     monkeypatch.setattr(app, 'rebuild_pipeline_bundle_from_history', _boom)
     body = '\n'.join(t for t in _emit(rec, monkeypatch, tmp_path) if t)
     line = _ou_line_of(body)
-    assert '接口总进球未取到' in line, f'six-market ou_line must not fill 大小球: {line!r}'
+    assert '接口大小球未取到' in line, f'six-market ou_line must not fill 大小球: {line!r}'
     assert '3.25' not in line, line

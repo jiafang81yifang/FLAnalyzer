@@ -84,6 +84,10 @@ def _build_legacy(cm, arb, ou_line, **kwargs):
               '负': {'Home': 3.80, 'Draw': 3.40, 'Away': 1.85}}.get(side)
     if winner and 'match_winner' not in market:
         market['match_winner'] = winner
+    if ou_line is not None and 'ou_line' not in market:
+        market['ou_line'] = ou_line
+        market['ou_over'] = 1.85
+        market['ou_under'] = 2.02
     if ou_line is not None and 'total_goals' not in market:
         market['total_goals'] = {'2球': 3.20}
     if market:
@@ -92,6 +96,9 @@ def _build_legacy(cm, arb, ou_line, **kwargs):
         kwargs = dict(kwargs)
         kwargs['ou_tension'] = {
             'source': 'api_football',
+            'line': market.get('ou_line'),
+            'over': market.get('ou_over'),
+            'under': market.get('ou_under'),
             'total_goals': dict(market.get('total_goals') or {}),
             'available': True,
         }
@@ -150,6 +157,8 @@ def _record(**extra) -> dict:
         'lam_a': 1.35,
         'api_football_market': {
             'ou_line': 3.0,
+            'ou_over': 1.90,
+            'ou_under': 1.95,
             'total_goals': {'0球': 8.00, '3球': 3.35},
             'match_winner': {'Home': 2.40, 'Draw': 2.10, 'Away': 3.50},
             'asian_handicap': 0.25,
@@ -215,7 +224,8 @@ def _assert_three_way_consistent(card: dict) -> None:
     assert card['derived'].get('ou') == ''
     ou_text = str(card.get('ou') or '')
     assert ou_text not in ('大', '小', '走', '大球', '小球')
-    assert '总进球' in ou_text or '接口总进球未取到' in ou_text
+    assert '盘口' in ou_text or '接口大小球未取到' in ou_text
+    assert '总进球' not in ou_text
 
 
 def test_003_shape_direction_and_ou_come_from_the_primary_score() -> None:
@@ -223,7 +233,7 @@ def test_003_shape_direction_and_ou_come_from_the_primary_score() -> None:
     card = _card()
     assert card['first'] == '0-0'
     assert card['direction'] == '平', card
-    assert '总进球' in card['ou'], card
+    assert '盘口' in card['ou'], card
     _assert_three_way_consistent(card)
 
 
@@ -232,13 +242,16 @@ def test_reverse_shape_also_derives_from_the_score() -> None:
     rec = _record(predicted_score='3-3', second_score='1-1', ou_line=4.5,
                   lam_h=0.6, lam_a=0.35, predicted_ou='小球', predicted_result='负',
                   api_football_market={
+                      'ou_line': 4.5,
+                      'ou_over': 1.92,
+                      'ou_under': 1.88,
                       'total_goals': {'3球': 3.10, '6球': 12.00},
                       'match_winner': {'Home': 3.80, 'Draw': 3.40, 'Away': 1.85},
                       'asian_handicap': 0.25,
                   })
     card = _card(rec, first_score='3-3', second_score='1-1')
     assert card['direction'] == '负', card
-    assert '总进球' in card['ou'], card
+    assert '盘口' in card['ou'], card
     _assert_three_way_consistent(card)
 
 
@@ -255,7 +268,7 @@ def test_no_score_falls_back_to_the_lock_then_to_a_reason_code() -> None:
     card = CARD(rec, {'theo_mkt_31_pack': _pack()})
     assert card['first'] == '未出', card
     assert card['direction'] == '平', card
-    assert '总进球' in card['ou'], card
+    assert '盘口' in card['ou'], card
 
     bare = _record(predicted_score='', second_score='')
     card2 = CARD(bare, {'theo_mkt_31_pack': _pack()})
@@ -268,7 +281,7 @@ def test_no_score_falls_back_to_the_lock_then_to_a_reason_code() -> None:
 def test_model_note_replaces_the_in_cell_conflict() -> None:
     """λ 判大球时，大小球格不采纳它，也不另起一行说以比分为准。"""
     card = _card()
-    assert card['ou'].startswith('总进球'), card
+    assert card['ou'].startswith(('偏大', '偏小', '胶着')), card
     assert card['model_note'] == '', card
     assert '反向' not in card['ou'], card['ou']
     assert '来源不同' not in card['ou'], card['ou']
@@ -279,7 +292,7 @@ def test_model_note_is_empty_when_the_two_agree() -> None:
     rec = _record(predicted_ou='小球', ou_line=2.5, lam_h=1.0, lam_a=0.9)
     card = _card(rec, first_score='0-0')
     assert card['model_note'] == '', card
-    assert card['ou'].startswith('总进球'), card
+    assert card['ou'].startswith(('偏大', '偏小', '胶着')), card
 
 
 def test_model_note_carries_the_lambda_expectation() -> None:
@@ -300,7 +313,7 @@ def test_model_ou_never_lands_in_the_conclusion_cell() -> None:
     rec_big = _record(predicted_ou='大球')
     rec_small = _record(predicted_ou='小球')
     assert _card(rec_big)['ou'] == _card(rec_small)['ou']
-    assert _card(rec_big)['ou'].startswith('总进球')
+    assert _card(rec_big)['ou'].startswith(('偏大', '偏小', '胶着'))
     assert _card(rec_big)['direction'] == _card(rec_small)['direction']
 
 
@@ -383,7 +396,7 @@ def test_card_has_no_silent_missing_cells_when_data_is_present() -> None:
     card = _card(rec, first_score='0-0', second_score='0-1')
     for key in ('direction', 'prob'):
         assert '未出' not in str(card[key]), f'{key} = {card[key]!r} / {card}'
-    assert str(card['ou']).startswith('总进球')
+    assert str(card['ou']).startswith(('偏大', '偏小', '胶着'))
     assert card['ou'] not in ('大', '小', '走')
 
 
@@ -403,6 +416,8 @@ def _line_payload(line, *, board_line=None, lam_h=1.85, lam_a=1.35) -> dict:
         'theo_mkt_31_pack': _pack(lam_h, lam_a),
         'api_football_market': {
             'ou_line': line,
+            'ou_over': 1.90,
+            'ou_under': 1.95,
             'total_goals': {'2球': 3.20, '3球': 3.80},
             'match_winner': {'Home': 2.40, 'Draw': 2.10, 'Away': 3.50},
         },
@@ -420,7 +435,7 @@ def test_payload_line_is_used_when_the_record_has_none() -> None:
     rec = _record(ou_line=None, six_market_mobile={})
     card = CARD(rec, _line_payload(3.0), first_score='0-0')
     assert '总进球' in str(card.get('others') or '') or '接口总进球未取到' in str(card.get('others') or ''), card
-    assert card['ou'].startswith('总进球'), card
+    assert card['ou'].startswith(('偏大', '偏小', '胶着')), card
 
 
 def test_printed_line_equals_the_line_used_for_the_verdict() -> None:
@@ -450,7 +465,7 @@ def test_printed_line_appears_even_when_six_lacks_it() -> None:
     rec = _record(ou_line=2.25, six_market_mobile={'jc_handicap': -1})
     card = CARD(rec, {'theo_mkt_31_pack': _pack()}, first_score='0-0')
     assert '大小盘' not in str(card.get('others') or ''), card
-    assert card['ou'].startswith('总进球'), card
+    assert card['ou'].startswith(('偏大', '偏小', '胶着')), card
 
 
 # --------------------------------------------------------------------------- #
@@ -625,9 +640,9 @@ def test_final_judgement_derives_direction_and_ou_from_the_score() -> None:
     j = BUILD_LEGACY(_cm(), {}, 3.0, ou_pred='大球')
     assert j['primary_score'] == '0-0', j
     assert j['direction'] == '胜', j
-    assert '总进球' in j['ou'], j
+    assert '盘口' in j['ou'], j
     assert j['source']['direction'] == 'api_football', j['source']
-    assert j['source']['ou'] == 'market', j['source']
+    assert j['source']['ou'] == 'api_football', j['source']
     assert '由首选比分反推' not in '\n'.join(j['lines'])
 
 
@@ -635,7 +650,7 @@ def test_final_judgement_model_note_is_a_separate_line() -> None:
     j = BUILD_LEGACY(_cm(), {}, 3.0, ou_pred='大球', expected_goals=3.2)
     ou_row = next(ln for ln in j['lines'] if '大小球' in ln)
     ou_value = ou_row.split(':', 1)[-1]
-    assert '总进球' in ou_row, ou_row
+    assert '盘口' in ou_row, ou_row
     assert '小球' not in ou_value and '大球' not in ou_value
     assert '模型概率面' not in ou_row, ou_row
     assert j['model_note'] == ''
@@ -655,7 +670,7 @@ def test_final_judgement_consistent_case_has_no_note_rows() -> None:
     j = BUILD_LEGACY(_cm(首选波胆='2-0', 次选波胆='1-0', 主推赛果='胜'), {}, 1.5,
               ou_pred='大球', lock_direction='胜')
     assert j['direction'] == '胜', j
-    assert '总进球' in j['ou'], j
+    assert '盘口' in j['ou'], j
     assert j['model_note'] == '', j
     assert j['lock_note'] == '', j
     assert not any('模型概率面' in ln or '方向锁' in ln for ln in j['lines']), j['lines']
