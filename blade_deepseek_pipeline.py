@@ -4708,6 +4708,41 @@ def _api_result_holder(judgement: Any) -> dict[str, Any]:
     return holder
 
 
+def _funnel_score_tg_lines(
+    payload: Any = None,
+    rec: Any = None,
+    *,
+    judgement: Any = None,
+    indent: str = ' ',
+) -> list[str]:
+    """四层漏斗的比分结论。陷阱拒判或缺口时不出精确比分。"""
+    holder = payload if isinstance(payload, dict) else {}
+    record = rec if isinstance(rec, dict) else holder
+    judged = judgement if isinstance(judgement, dict) else {}
+    regime = str(
+        judged.get('regime')
+        or holder.get('regime')
+        or record.get('regime')
+        or ''
+    )
+    hold = bool(judged.get('trap_hold')) or regime in ('拒判观望', '高波动需校准')
+    try:
+        from four_layer_score_funnel import format_funnel_tg_lines, funnel_from_payload
+        result = funnel_from_payload(
+            holder, record, trap_hold=hold,
+            trap_risk=judged.get('trap_risk', holder.get('trap_risk', record.get('trap_risk'))),
+        )
+    except Exception:  # noqa: BLE001 - 漏斗不可用时不编造比分
+        pad = indent if indent is not None else ''
+        return [f'{pad}四层漏斗未形成，首选比分 —', f'{pad}次选比分 —']
+    if hold:
+        result = dict(result)
+        result['status'] = 'trap_hold'
+        result['primary_score'] = None
+        result['secondary_score'] = None
+    return format_funnel_tg_lines(result, indent=indent)
+
+
 def format_api_football_explicit_result_lines(
     rec: Any = None, payload: Any = None, *, indent: str = ' ',
 ) -> list[str]:
@@ -4838,6 +4873,7 @@ def format_data_analysis_api_tg_lines(
             lines.append(line if line.startswith(' ') else f' {line}')
     lines.extend(format_api_football_explicit_result_lines(record, holder, indent=' '))
     lines.extend(format_api_football_fetched_detail_lines(record, holder, indent=' '))
+    lines.extend(_funnel_score_tg_lines(holder, record, indent=' '))
     return lines
 
 
@@ -4867,6 +4903,7 @@ def format_final_judgement_lines(
         holder['six_market_mobile'] = extra.get('six_market_mobile')
     lines = format_api_football_explicit_result_lines(holder, extra or holder, indent=' ')
     lines.extend(format_api_football_fetched_detail_lines(holder, extra or holder, indent=' '))
+    lines.extend(_funnel_score_tg_lines(extra or holder, holder, judgement=j, indent=' '))
     return lines
 
 
@@ -8115,6 +8152,7 @@ class DeepSeekAnalyzer:
                 if '赛果：' in item:
                     result_text = item.split('赛果：', 1)[-1]
             lines.append(' ⑥ 结论：' + result_text)
+            lines.extend(_funnel_score_tg_lines(payload, payload, indent=' '))
             return lines
         pack = cs31_pack_with_api_football_market(
             pack if isinstance(pack, dict) else {},
@@ -8190,6 +8228,7 @@ class DeepSeekAnalyzer:
             lines.append(' ⑥ 结论：接口波胆未取到，未出赛果')
         else:
             lines.append(' ⑥ 结论：' + result_text)
+        lines.extend(_funnel_score_tg_lines(payload, payload, indent=' '))
         return lines
 
     @staticmethod
@@ -8739,6 +8778,7 @@ class DeepSeekAnalyzer:
                 if value not in (None, '', {}, []):
                     lines.append(f'  {label}：已取到，只作辅助事实，不改盘口赛果')
             lines.append('  本场机器学习与复盘只根据接口数据记录，不改赛果')
+            lines.extend(_funnel_score_tg_lines(holder, holder, indent='  '))
         else:
             lines.append('  ' + API_FOOTBALL_UNUSED_TG_LINE)
             lines.append('  本场分析无效，学习报告不按其他来源补赛果')

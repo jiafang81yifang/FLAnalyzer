@@ -1,4 +1,4 @@
-"""终裁入口。每场先识别，再过陷阱门控，最后按状态路由写出比分。
+"""终裁入口。每场先量级归一化，再过陷阱门控，最后按四层漏斗写出比分。
 
 连续四式若仍在归因层计算，只能作对照，不能从这里覆盖识别结果。
 缺字段不补零。缺市均保持为空，日志写「—」，不用竞彩报价填市均。
@@ -39,6 +39,8 @@ class MatchScore:
     in_short: bool = False
     in_hot: bool = False
     level: bool = False
+    early_odds: Optional[float] = None
+    live_cs_odds: Optional[float] = None
 
     @property
     def diff(self) -> Optional[float]:
@@ -511,10 +513,20 @@ def judge_rows(
     """仲裁每场都调用这里，这里每场都调用 `recognize()`。
 
     `raw_direction` 与 `static_direction` 不再决定方向。连续四式的建议留在
-    调用方的对照日志里。胜平负、亚盘、总进球只读本场 API-Football。
+    调用方的对照日志里。胜平负、亚盘、大小球只读本场 API-Football。
+    总进球只进第二层谷值，不顶替大小球。
     """
     del raw_direction, static_direction, goal_avg_odds, ah_line
     scores = scores_from_rows(rows)
+    scores = _fill_snapshot_odds(scores, gate_inputs, ou_inputs)
+    early_board_missing = True
+    try:
+        from four_layer_score_funnel import snapshot_cs_boards
+        early_board_missing = bool(
+            snapshot_cs_boards(_snapshot_fixture_id(gate_inputs, ou_inputs)).get("missing")
+        )
+    except Exception:  # noqa: BLE001 - 快照读不到就披露早盘缺口
+        early_board_missing = True
     wdl_pack: Dict[str, Any] = {}
     ah_pack: Dict[str, Any] = {}
     ou_pack: Dict[str, Any] = {}
@@ -536,7 +548,25 @@ def judge_rows(
     except Exception:  # noqa: BLE001 - 读不到就保持缺口
         wdl_pack, ah_pack, ou_pack, goals_pack = {}, {}, {}, {}
     api_side = {"胜": "W", "平": "D", "负": "L"}.get(str(wdl_pack.get("direction") or ""), None)
-    api_ah = ah_pack.get("line") if ah_pack.get("available") else None
+    api_ah = ah_pack.get("line") if ah_pack.get("line") is not None else None
+    if api_ah is None:
+        for holder in (
+            gate_inputs if isinstance(gate_inputs, dict) else {},
+            ou_inputs if isinstance(ou_inputs, dict) else {},
+        ):
+            market = holder.get("api_football_market") if isinstance(holder.get("api_football_market"), dict) else {}
+            if market.get("asian_handicap") is not None:
+                try:
+                    api_ah = float(market.get("asian_handicap"))
+                except (TypeError, ValueError):
+                    api_ah = None
+                if api_ah is not None:
+                    break
+    api_ah_home = ah_pack.get("home") if ah_pack.get("available") else None
+    api_ah_away = ah_pack.get("away") if ah_pack.get("available") else None
+    api_ou_line = ou_pack.get("line") if ou_pack.get("available") else None
+    api_ou_over = ou_pack.get("over") if ou_pack.get("available") else None
+    api_ou_under = ou_pack.get("under") if ou_pack.get("available") else None
     api_goals = dict(goals_pack.get("total_goals") or {}) if goals_pack.get("available") else {}
     missing = [str(item) for item in (missing_fields or []) if str(item or "").strip()]
     present = bool(required_fields_present) and not missing
@@ -556,6 +586,8 @@ def judge_rows(
                 in_hot=item.in_hot,
                 level=item.level,
                 delta_p=delta_p_by_score.get(item.score),
+                early_odds=item.early_odds,
+                live_cs_odds=item.live_cs_odds,
             )
             for item in scores
         ],
@@ -565,21 +597,16 @@ def judge_rows(
         goal_avg_odds=api_goals,
         short_head_side=head,
         ah_line=api_ah,
+        ah_home=api_ah_home,
+        ah_away=api_ah_away,
+        ou_line=api_ou_line,
+        ou_over=api_ou_over,
+        ou_under=api_ou_under,
         api_dir=api_side,
+        early_board_missing=early_board_missing,
         required_fields_present=present,
         missing_fields=list(missing),
     )
-    recognized = SystemRecognizer(packet).recognize()
-    _stamp_static_layers(recognized)
-    # 方向只读本场 API-Football 胜平负。识别器、锁、概率面不再另判胜平负。
-    direction_cn = str(wdl_pack.get("direction") or "")
-    direction = api_side or ""
-    recognized["api_football_wdl"] = wdl_pack
-    recognized["direction"] = direction or None
-    primary = recognized.get("primary_score") or ""
-    secondary = recognized.get("secondary_score") or ""
-    ou_tension_pack = ou_pack if isinstance(ou_pack, dict) else {}
-    recognized["ou_tension"] = ou_tension_pack
     from trap_gate_score_engine import (
         apply_regime_route,
         collect_gate_inputs,
@@ -613,6 +640,30 @@ def judge_rows(
     if not gate_payload.get("match_id"):
         gate_payload["match_id"] = match_id
     trap_gate = run_trap_gate(gate_payload, score_rows=rows)
+    regime = str(trap_gate.get("regime") or "")
+    risk_value = trap_gate.get("trap_risk")
+    try:
+        risk_number = float(risk_value) if risk_value is not None else None
+    except (TypeError, ValueError):
+        risk_number = None
+    packet.high_volatility = (
+        regime in ("高波动需校准", "拒判观望")
+        or (risk_number is not None and risk_number >= 0.40)
+    )
+    packet.trap_risk = risk_number
+    recognized = SystemRecognizer(packet).recognize()
+    _stamp_static_layers(recognized)
+    # 方向只读本场 API-Football 胜平负。识别器、锁、概率面不再另判胜平负。
+    direction_cn = str(wdl_pack.get("direction") or "")
+    direction = api_side or ""
+    recognized["api_football_wdl"] = wdl_pack
+    recognized["direction"] = direction or None
+    primary = recognized.get("primary_score") or ""
+    secondary = recognized.get("secondary_score") or ""
+    ou_tension_pack = ou_pack if isinstance(ou_pack, dict) else {}
+    recognized["ou_tension"] = ou_tension_pack
+    recognized["api_football_ah"] = ah_pack
+    recognized["api_football_ou"] = ou_pack
     rules = [str(item) for item in (recognized.get("applied_rules") or [])]
     conflicts = [str(item) for item in (recognized.get("conflicts") or [])]
     notes = _chinese_rule_notes(rules, conflicts, recognized.get("direction_checks"))
@@ -652,6 +703,7 @@ def judge_rows(
         "applied_rules": rules,
         "conflicts": conflicts,
         "recognition": recognized,
+        "funnel": recognized.get("funnel") or {},
         "ou_tension": ou_tension_pack,
         "research": {},
         "trap_gate": trap_gate,
@@ -717,6 +769,8 @@ def _chinese_rule_notes(rules: List[str], conflicts: List[str], checks: Any = No
             notes.append("主胜防冷：次选拆出平局位")
         elif rule == "upset_risk_split":
             notes.append("方向有冷门风险，次选不与首选同押该极端方向")
+        elif rule == "four_layer_funnel":
+            notes.append("首选与次选按先过滤再四层加权写出")
     if isinstance(checks, dict):
         notes.append(
             "选比分前核对："
@@ -825,6 +879,29 @@ def _delta_p_by_score(scores: List[MatchScore]) -> Dict[str, float]:
     }
 
 
+def _snapshot_fixture_id(*holders: Any) -> str:
+    try:
+        from four_layer_score_funnel import _api_fixture_id
+    except Exception:  # noqa: BLE001 - 漏斗不可用时不查快照
+        return ""
+    return _api_fixture_id(*holders)
+
+
+def _fill_snapshot_odds(scores: List[MatchScore], *holders: Any) -> List[MatchScore]:
+    """早盘和临场接口波胆只读本场快照。行上的早盘、竞彩和当前市均都不顶替。"""
+    try:
+        from four_layer_score_funnel import snapshot_cs_boards
+        boards = snapshot_cs_boards(_snapshot_fixture_id(*holders))
+    except Exception:  # noqa: BLE001 - 快照读不到就保持缺口
+        boards = {"early": {}, "live": {}, "missing": True}
+    early = boards.get("early") or {}
+    live = boards.get("live") or {}
+    for item in scores:
+        item.early_odds = early.get(item.score)
+        item.live_cs_odds = live.get(item.score)
+    return scores
+
+
 def scores_from_rows(rows: Any) -> List[MatchScore]:
     """仲裁行 → 合同里的比分。认市均/竞彩两套键名，缺一侧就是缺。
 
@@ -845,7 +922,9 @@ def scores_from_rows(rows: Any) -> List[MatchScore]:
         pool = str(row.get("pool") or row.get("matrix") or "")
         in_short = bool(row.get("in_short")) or pool in ("市短", "short")
         in_hot = bool(row.get("in_hot")) or pool in ("市热", "hot")
-        out.append(MatchScore(score, market, jc, in_short=in_short, in_hot=in_hot))
+        out.append(MatchScore(
+            score, market, jc, in_short=in_short, in_hot=in_hot,
+        ))
     return _fill_hot_short(out)
 
 

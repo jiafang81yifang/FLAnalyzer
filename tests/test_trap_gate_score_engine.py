@@ -159,8 +159,12 @@ def test_probability_max_is_not_execution_eligibility() -> None:
             "ou_line": 2.5,
             "api_football_market": {
                 "match_winner": {"Home": 1.70, "Draw": 3.60, "Away": 4.80},
-                "asian_handicap": -0.5,
-                "total_goals": {"2球": 3.20},
+                "asian_handicap": -1.25,
+                "asian_handicap_odds": {"home": 2.05, "away": 1.82},
+                "ou_line": 2.5,
+                "ou_over": 1.90,
+                "ou_under": 1.95,
+                "total_goals": {"1球": 3.90, "2球": 3.80, "3球": 4.10},
             },
         },
     )
@@ -189,8 +193,12 @@ def test_normal_regime_keeps_recognizer_picks() -> None:
             "league_name": "英超",
             "api_football_market": {
                 "match_winner": {"Home": 1.70, "Draw": 3.60, "Away": 4.80},
-                "asian_handicap": -0.5,
-                "total_goals": {"2球": 3.20},
+                "asian_handicap": -1.25,
+                "asian_handicap_odds": {"home": 2.05, "away": 1.82},
+                "ou_line": 2.5,
+                "ou_over": 1.90,
+                "ou_under": 1.95,
+                "total_goals": {"1球": 3.90, "2球": 3.80, "3球": 4.10},
             },
         },
     )
@@ -216,7 +224,8 @@ def test_tg_refuse_has_no_executable_picks() -> None:
     assert block["secondary_score"] == ""
     assert "2-1" not in text
     assert "1-0" not in text
-    assert "首选" not in text and "次选" not in text
+    assert "首选 2-1" not in text and "次选 1-0" not in text
+    assert "陷阱门控触发，不出精确比分" in text
     assert "赛果：" in text
     lines = gate.format_trap_gate_tg_lines(
         block["trap_gate"] | {

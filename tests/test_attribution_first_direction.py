@@ -232,8 +232,12 @@ def _arbitrate(pack: dict[str, Any], *, lock: dict[str, Any] | None = None,
                            'lam_home': lam[0], 'lam_away': lam[1],
                            'api_football_market': {
                                'match_winner': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80},
-                               'total_goals': {'2球': 3.20},
-                               'asian_handicap': -0.25,
+                               'asian_handicap': -1.25,
+                               'asian_handicap_odds': {'home': 2.05, 'away': 1.82},
+                               'ou_line': 2.5,
+                               'ou_over': 1.90,
+                               'ou_under': 1.95,
+                               'total_goals': {'1球': 3.90, '2球': 3.80, '3球': 4.10},
                            }}
     if lock is not None:
         ctx['direction_lock_payload'] = {'direction_lock': lock}
@@ -454,7 +458,7 @@ def test_even_counts_report_prints_the_v3_scores() -> None:
 def test_missing_source_does_not_guess_a_direction() -> None:
     """31 表没有竞彩报价：v3 缺源、头向留空，规则层只能 WL-2。
 
-    识别器也不拿缺掉的竞彩补一个首选：没有竞彩报价时首选次选留空。
+    竞彩缺源不编方向。市均波胆仍在时，首选次选按先过滤再加权写出。
     """
     arb = _arbitrate(_pack([], [], priced=False))
     rules = _rules(arb)
@@ -464,8 +468,10 @@ def test_missing_source_does_not_guess_a_direction() -> None:
     assert rules['effective_direction'] == '', rules
     assert rules['source'] == DSA.DIRECTION_SOURCE_UNFORMED, rules
     assert rules['applied'] is False, rules
-    assert arb['recognition']['primary_score'] is None
-    assert (arb['final_first_score'], arb['final_second_score']) == ('', '')
+    assert arb['recognition']['direction'] == 'W'
+    assert arb['recognition']['primary_score'] == (arb['recognition'].get('funnel') or {}).get('primary_score')
+    assert arb['final_first_score'] == arb['recognition']['primary_score']
+    assert arb['final_direction'] == '胜'
     text = _report(arb)
     assert '缺源' in text and '不猜方向' in text, text
     assert '不由候选比分反推方向' in text, text
@@ -549,7 +555,7 @@ def test_operator_lock_overrides_attribution_and_is_labelled() -> None:
     assert arb['final_direction'] == '胜', arb['final_direction']
     # operator 锁指定的两个比分排在定序最前（O-1），锁以外仍按本场去水概率差。
     assert (arb['final_first_score'], arb['final_second_score']) == (
-        arb['recognition']['primary_score'], arb['recognition']['secondary_score']
+        arb['recognition']['primary_score'] or '', arb['recognition']['secondary_score'] or ''
     ), arb
     text = _report(arb)
     assert '1-0' in text and '2-0' in text
@@ -729,8 +735,12 @@ def test_when_no_candidate_is_in_the_direction_the_arbitration_is_left_alone() -
             'score_odds_rows': _odds_rows(_pack(HOT_A, SHORT_A)),
             'api_football_market': {
                 'match_winner': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80},
-                'total_goals': {'2球': 3.20},
-                'asian_handicap': -0.25,
+                'asian_handicap': -1.25,
+                'asian_handicap_odds': {'home': 2.05, 'away': 1.82},
+                'ou_line': 2.5,
+                'ou_over': 1.90,
+                'ou_under': 1.95,
+                'total_goals': {'1球': 3.90, '2球': 3.80, '3球': 4.10},
             },
         })
     rules = _rules(arb)
@@ -739,7 +749,7 @@ def test_when_no_candidate_is_in_the_direction_the_arbitration_is_left_alone() -
     assert rules['applied'] is False, rules
     assert '均在方向外' in rules['reason'], rules['reason']
     assert (arb['final_first_score'], arb['final_second_score']) == (
-        arb['recognition']['primary_score'], arb['recognition']['secondary_score']
+        arb['recognition']['primary_score'] or '', arb['recognition']['secondary_score'] or ''
     ), arb
     assert arb['final_direction'] == '胜', arb['final_direction']
 

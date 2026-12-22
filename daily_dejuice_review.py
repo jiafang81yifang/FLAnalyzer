@@ -19,6 +19,7 @@ class SettledMatchReviewInput:
     raw_odds_rows: List[RawScoreOdds]
     pred_primary: Optional[str] = None
     pred_secondary: Optional[str] = None
+    funnel_result: Optional[Dict[str, Any]] = None
 
 
 _REASON_CN = {
@@ -76,7 +77,7 @@ def review_single_settled_match(
         actual and record.pred_secondary and _normalize_score_str(record.pred_secondary) == actual
     )
 
-    return {
+    reviewed = {
         "match_id": record.match_id,
         "match_name": record.match_name,
         "actual_score": actual,
@@ -91,7 +92,15 @@ def review_single_settled_match(
         "hit_primary": hit_primary,
         "hit_secondary": hit_secondary,
         "group_summary": cls_out.get("summary", {}),
+        "filtered_gt50_hit": False,
+        "rescued_hit": False,
     }
+    if record.funnel_result:
+        from four_layer_score_funnel import backtest_columns
+        columns = backtest_columns(actual, record.funnel_result)
+        reviewed["filtered_gt50_hit"] = bool(columns["filtered_gt50_hit"])
+        reviewed["rescued_hit"] = bool(columns["rescued_hit"])
+    return reviewed
 
 
 def _avg_text(value: Any) -> str:

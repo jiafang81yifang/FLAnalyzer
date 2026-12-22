@@ -126,7 +126,10 @@ def test_dominant_probability_blocks_static_reversal():
     )
     assert judged['override_direction'] is True
     assert judged['direction_cn'] == '胜'
-    assert judged['primary_score'] in ('1-0', '2-0')
+    # 夹具没有亚盘主客水位。缺亚盘不编造首选、次选。
+    assert judged['primary_score'] == ''
+    assert judged['secondary_score'] == ''
+    assert '接口亚盘未取到' in ((judged.get('funnel') or {}).get('gaps') or [])
     assert judged['recognition']['direction'] == 'W'
     assert 'final_vs_lock(W!=L)' in judged['conflicts']
     assert not any('概率面保护' in note for note in judged['notes'])

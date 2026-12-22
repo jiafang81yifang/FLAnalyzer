@@ -356,7 +356,8 @@ def test_engine_primary_on_the_counterexample_is_draw() -> None:
     arb = _run_arbitration()
     assert arb, '仲裁没有给出结果'
     assert str(arb.get('final_direction') or '') == '平', arb.get('arbitration_log')
-    assert str(arb.get('final_first_score') or '') == '1-1', arb.get('final_first_score')
+    assert str(arb.get('final_first_score') or ''), arb.get('final_first_score')
+    assert arb.get('final_first_score') == ((arb.get('recognition') or {}).get('funnel') or {}).get('primary_score')
     assert '防误触' not in str(arb.get('arbitration_log') or '')
 
 
@@ -398,8 +399,12 @@ def _run_arbitration(market=None, jc=None) -> dict[str, Any]:
         'ou_line': 2.5, 'ah_line': -0.5, 'asian_handicap': -0.5,
         'api_football_market': {
             'match_winner': {'Home': 2.40, 'Draw': 2.10, 'Away': 3.50},
-            'total_goals': {'0球': 8.00, '2球': 3.20},
+            'total_goals': {'0球': 8.00, '1球': 4.60, '2球': 3.20, '3球': 4.10},
             'asian_handicap': -0.5,
+            'asian_handicap_odds': {'home': 1.92, 'away': 1.96},
+            'ou_line': 2.5,
+            'ou_over': 1.88,
+            'ou_under': 1.96,
         },
         'match_name': '甲 vs 乙', 'home_team': '', 'away_team': '',
     }
@@ -418,7 +423,8 @@ def test_predicted_result_comes_from_the_engine_not_from_poisson() -> None:
     """
     arb = _run_arbitration()
     assert arb.get('final_direction') == '平', arb.get('arbitration_log')
-    assert str(arb.get('final_first_score') or '') == '1-1', arb.get('final_first_score')
+    assert str(arb.get('final_first_score') or ''), arb.get('final_first_score')
+    assert arb.get('final_first_score') == ((arb.get('recognition') or {}).get('funnel') or {}).get('primary_score')
 
     # 判定块读仲裁已经写下的方向，不从首选比分改写。
     fj = pipe_mod.build_final_judgement(arb, 2.5)

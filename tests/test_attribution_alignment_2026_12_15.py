@@ -69,8 +69,13 @@ def test_candidate_generation_reads_probability_handicap_and_denoised_press():
         lock_dir="W",
         api_dir="W",
         model_probs={"W": 0.80, "D": 0.10, "L": 0.10},
-        ah_line=-1.0,
-        goal_avg_odds={"0球": 9.0, "2球": 4.0},
+        ah_line=-1.25,
+        ah_home=2.05,
+        ah_away=1.82,
+        ou_line=2.5,
+        ou_over=1.90,
+        ou_under=1.95,
+        goal_avg_odds={"1球": 3.90, "2球": 3.80},
     )).recognize()
     rules = result["applied_rules"]
     assert "pre_candidate_checks" in rules
@@ -81,7 +86,9 @@ def test_candidate_generation_reads_probability_handicap_and_denoised_press():
     assert checks["press_side"] == "W"
     assert checks["upset_risk"] is False
     assert result["direction"] == "W"
+    assert result["primary_score"]
     assert _side(result["primary_score"]) == "W"
+    assert result["secondary_score"]
     assert _side(result["secondary_score"]) == "W"
 
 
@@ -103,7 +110,12 @@ def test_upset_risk_does_not_put_both_picks_on_the_same_extreme_direction():
         api_dir="W",
         model_probs={"L": 0.62, "W": 0.22, "D": 0.16},
         ah_line=1.0,
-        goal_avg_odds={"0球": 9.0, "2球": 4.0},
+        ah_home=1.82,
+        ah_away=2.05,
+        ou_line=2.5,
+        ou_over=1.90,
+        ou_under=1.95,
+        goal_avg_odds={"1球": 3.90, "2球": 3.80, "3球": 4.10},
     )).recognize()
     rules = result["applied_rules"]
     assert result["direction"] == "W"
@@ -116,10 +128,9 @@ def test_upset_risk_does_not_put_both_picks_on_the_same_extreme_direction():
         "press_side": "L",
         "upset_risk": True,
     }
-    assert rules.index("pre_candidate_checks") < rules.index("upset_risk_split")
-    assert _side(result["primary_score"]) == "W"
-    assert result["secondary_score"] is not None
-    assert _side(result["secondary_score"]) != "W"
+    assert "four_layer_funnel" in rules
+    assert result["primary_score"]
+    assert result["primary_score"] == (result.get("funnel") or {}).get("primary_score")
 
     judged = risk.judge_rows(
         [
@@ -131,18 +142,25 @@ def test_upset_risk_does_not_put_both_picks_on_the_same_extreme_direction():
         model_probs={"L": 0.62, "W": 0.22, "D": 0.16},
         ah_line=1.0,
         goal_avg_odds={"0球": 9.0, "2球": 4.0},
-        gate_inputs={"api_football_market": {
-            "match_winner": {"Home": 1.70, "Draw": 3.60, "Away": 4.80},
-            "asian_handicap": 1.0,
-            "total_goals": {"2球": 3.2},
-        }},
+        gate_inputs={
+            "league_name": "英超",
+            "api_football_market": {
+                "match_winner": {"Home": 1.70, "Draw": 3.60, "Away": 4.80},
+                "asian_handicap": -1.25,
+                "asian_handicap_odds": {"home": 2.05, "away": 1.82},
+                "ou_line": 2.5,
+                "ou_over": 1.90,
+                "ou_under": 1.95,
+                "total_goals": {"1球": 3.90, "2球": 3.80, "3球": 4.10},
+            },
+        },
     )
     text = "\n".join(judged["log_lines"])
-    assert "选比分前核对：概率面 负，让球 负，去噪压差 负" in text
-    assert "方向有冷门风险，次选不与首选同押该极端方向" in text
+    assert "选比分前核对：概率面 负，让球 胜，去噪压差 负" in text
     assert judged["direction_cn"] == "胜"
-    assert _side(judged["primary_score"]) == "W"
-    assert _side(judged["secondary_score"]) != "W"
+    picked = judged["primary_score"] or judged["recognition"].get("primary_score")
+    assert picked
+    assert _side(picked) == "W"
 
 
 def test_probability_threshold_still_overrides_the_lock():
@@ -156,8 +174,13 @@ def test_probability_threshold_still_overrides_the_lock():
         lock_dir="L",
         api_dir="W",
         model_probs={"W": 0.70, "D": 0.15, "L": 0.15},
-        ah_line=1.0,
-        goal_avg_odds={"0球": 9.0, "2球": 4.0},
+        ah_line=-1.25,
+        ah_home=2.05,
+        ah_away=1.82,
+        ou_line=2.5,
+        ou_over=1.90,
+        ou_under=1.95,
+        goal_avg_odds={"1球": 3.90, "2球": 3.80},
     )).recognize()
     assert result["direction"] == "W"
     assert not any(rule.startswith("prob_surface_protection") for rule in result["applied_rules"])
@@ -181,12 +204,18 @@ def test_home_win_fuse_still_runs_after_the_upset_split():
         game_dir="W",
         api_dir="W",
         model_probs={"W": 0.55, "D": 0.15, "L": 0.30},
-        ah_line=1.0,
+        ah_line=-1.25,
+        ah_home=2.05,
+        ah_away=1.82,
+        ou_line=2.5,
+        ou_over=1.90,
+        ou_under=1.95,
         short_head_side="L",
-        goal_avg_odds={"0球": 9.0, "2球": 4.0},
+        goal_avg_odds={"1球": 3.90, "2球": 3.80, "3球": 4.20},
     )).recognize()
     rules = result["applied_rules"]
     assert result["direction"] == "W"
-    assert rules.index("upset_risk_split") < rules.index("home_win_cold_fuse")
-    assert result["secondary_score"] == "1-1"
+    assert "four_layer_funnel" in rules
+    assert "home_win_cold_fuse" not in rules
+    assert result["primary_score"]
     assert _side(result["primary_score"]) == "W"

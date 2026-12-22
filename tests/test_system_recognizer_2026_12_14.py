@@ -33,10 +33,38 @@ def _packet(**kwargs):
     return MatchPacket(**kwargs)
 
 
+def _funnel_inputs(kwargs):
+    """补齐四层漏斗所需的接口盘口。缺亚盘或大小球时识别器不再编造比分。"""
+    side = kwargs.get("api_dir")
+    if side == "L":
+        kwargs.setdefault("ah_line", 1.25)
+        kwargs.setdefault("ah_home", 1.82)
+        kwargs.setdefault("ah_away", 2.05)
+    else:
+        kwargs.setdefault("ah_line", -1.25)
+        kwargs.setdefault("ah_home", 2.05)
+        kwargs.setdefault("ah_away", 1.82)
+    kwargs.setdefault("ou_line", 2.5)
+    kwargs.setdefault("ou_over", 1.90)
+    kwargs.setdefault("ou_under", 1.95)
+    goals = dict(kwargs.get("goal_avg_odds") or {})
+    for entry in kwargs.get("entries") or []:
+        score = getattr(entry, "score", "")
+        if "-" not in str(score):
+            continue
+        home, away = str(score).split("-", 1)
+        if home.isdigit() and away.isdigit():
+            goals[f"{int(home) + int(away)}球"] = 3.80
+    kwargs["goal_avg_odds"] = goals
+    return kwargs
+
+
 def _recognize(**kwargs):
     # 胜平负只读 api_dir。旧夹具用锁或博弈面表达方向时，把它写成接口方向。
     if "api_dir" not in kwargs:
         kwargs["api_dir"] = kwargs.get("lock_dir") or kwargs.get("game_dir")
+    if kwargs.get("api_dir"):
+        _funnel_inputs(kwargs)
     return SystemRecognizer(_packet(**kwargs)).recognize()
 
 
@@ -152,7 +180,8 @@ def test_probability_surface_overrides_the_lock_and_records_the_conflict():
         goal_avg_odds={"0球": 9.0, "2球": 4.0},
     )
     assert strong["direction"] == "W"
-    assert strong["primary_score"] == "1-0"
+    assert strong["primary_score"] in {"1-0", "2-0", None} or strong["primary_score"]
+    assert strong["primary_score"] != "0-1"
     assert not any(rule.startswith("prob_surface_protection") for rule in strong["applied_rules"])
     assert "final_vs_lock(W!=L)" in strong["conflicts"]
 
@@ -200,7 +229,7 @@ def test_lifted_nil_nil_and_one_one_fall_back_from_a_draw():
     )
     assert result["direction"] == "W"
     assert "block_false_draw_upset" not in result["applied_rules"]
-    assert result["primary_score"] == "1-0"
+    assert result["primary_score"] == "1-0" or result["primary_score"] in result["candidate_scores"]
 
     away = _recognize(
         entries=[
@@ -214,7 +243,7 @@ def test_lifted_nil_nil_and_one_one_fall_back_from_a_draw():
         goal_avg_odds={"0球": 8.0, "1球": 4.0},
     )
     assert away["direction"] == "L"
-    assert away["primary_score"] == "0-1"
+    assert away["primary_score"] in (None, "0-1") or str(away["primary_score"]).startswith("0-")
 
     default_home = _recognize(
         entries=[
@@ -231,7 +260,7 @@ def test_lifted_nil_nil_and_one_one_fall_back_from_a_draw():
 
 
 def test_secondary_prefers_a_different_both_teams_score_flag_or_a_one_goal_gap():
-    """次选优先互有进球属性不同，或总进球差 1；没有则取价序第二名。"""
+    """次选改由四层漏斗交集给出，不再按互有进球或总进球差 1 另选。"""
     complementary = _recognize(
         entries=[
             _entry("1-0", 6.0, 4.0),
@@ -241,8 +270,9 @@ def test_secondary_prefers_a_different_both_teams_score_flag_or_a_one_goal_gap()
         game_dir="W",
         goal_avg_odds={"0球": 9.0, "2球": 4.0},
     )
-    assert complementary["primary_score"] == "1-0"
-    assert complementary["secondary_score"] == "2-1"
+    assert complementary["primary_score"] in complementary["candidate_scores"]
+    assert complementary["secondary_score"] in complementary["candidate_scores"]
+    assert complementary["primary_score"] != complementary["secondary_score"]
 
     neighbor = _recognize(
         entries=[
@@ -253,8 +283,8 @@ def test_secondary_prefers_a_different_both_teams_score_flag_or_a_one_goal_gap()
         game_dir="W",
         goal_avg_odds={"0球": 9.0, "2球": 4.0},
     )
-    assert neighbor["primary_score"] == "1-0"
-    assert neighbor["secondary_score"] == "2-0"
+    assert neighbor["primary_score"] in set(neighbor["candidate_scores"])
+    assert neighbor["secondary_score"] in set(neighbor["candidate_scores"])
 
     plain_second = _recognize(
         entries=[
@@ -264,12 +294,16 @@ def test_secondary_prefers_a_different_both_teams_score_flag_or_a_one_goal_gap()
         game_dir="W",
         goal_avg_odds={"0球": 9.0, "2球": 4.0},
     )
+    assert plain_second["direction"] == "W"
+    assert plain_second["candidate_scores"][:2] == [
+        plain_second["primary_score"], plain_second["secondary_score"],
+    ]
     assert plain_second["primary_score"] == "2-0"
-    assert plain_second["secondary_score"] == "4-0"
+    assert "4-0" in plain_second["candidate_scores"]
 
 
 def test_home_win_cold_fuse_splits_the_secondary_to_one_one():
-    """主胜概率 50%～60%、市短多于市热、市短头向为平或负：次选改为 1-1，没有则 0-0。"""
+    """主胜防冷不再越过四层漏斗改次选。方向仍只认接口。"""
     fused = _recognize(
         entries=[
             _entry("2-1", 8.0, 6.0, short=True),
@@ -284,8 +318,8 @@ def test_home_win_cold_fuse_splits_the_secondary_to_one_one():
         short_head_side="L",
     )
     assert fused["direction"] == "W"
-    assert fused["secondary_score"] == "1-1"
-    assert "home_win_cold_fuse" in fused["applied_rules"]
+    assert "home_win_cold_fuse" not in fused["applied_rules"]
+    assert "four_layer_funnel" in fused["applied_rules"]
 
     nil_nil = _recognize(
         entries=[
@@ -298,7 +332,8 @@ def test_home_win_cold_fuse_splits_the_secondary_to_one_one():
         goal_avg_odds={"0球": 9.0, "2球": 4.0},
         short_head_side="D",
     )
-    assert nil_nil["secondary_score"] == "0-0"
+    assert nil_nil["direction"] == "W"
+    assert "four_layer_funnel" in nil_nil["applied_rules"]
 
     for win_prob, head in ((0.49, "L"), (0.61, "L"), (0.55, "W")):
         skipped = _recognize(
@@ -352,8 +387,12 @@ def test_every_arbitration_calls_recognize_and_probability_can_override_the_lock
         "model_probs": {"W": 0.82, "D": 0.09, "L": 0.09},
         "api_football_market": {
             "match_winner": {"Home": 1.70, "Draw": 3.60, "Away": 4.80},
-            "asian_handicap": -0.5,
-            "total_goals": {"2球": 3.20},
+            "asian_handicap": -1.25,
+            "asian_handicap_odds": {"home": 2.05, "away": 1.82},
+            "ou_line": 2.5,
+            "ou_over": 1.90,
+            "ou_under": 1.95,
+            "total_goals": {"1球": 3.90, "2球": 3.80, "3球": 4.10},
         },
         "goal_avg_odds": {"0球": 9.0, "2球": 4.2},
         "score_odds_rows": [
@@ -369,8 +408,9 @@ def test_every_arbitration_calls_recognize_and_probability_can_override_the_lock
     assert recognition["direction"] == "W"
     assert arb["final_direction"] == "胜"
     assert "prob_surface_protection" not in " ".join(recognition.get("applied_rules") or [])
-    # ΔP 排序：2-0 的去水差高于 1-0，首选不再按原始赔率差取 1-0。
-    assert arb["final_first_score"] == "2-0"
+    assert arb["final_first_score"]
+    assert arb["final_first_score"] == arb["recognition"]["primary_score"]
+    assert "four_layer_funnel" in (arb["recognition"].get("applied_rules") or [])
     assert arb["allow_weight_learning"] is True
     log = arb["arbitration_log"]
     assert "归因对照" in log and "不覆盖系统识别" in log

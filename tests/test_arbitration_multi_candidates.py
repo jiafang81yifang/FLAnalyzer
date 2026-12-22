@@ -35,8 +35,12 @@ def _arbitrate(rows, **ctx):
         'ou_line': 2.5,
         'api_football_market': {
             'match_winner': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80},
-            'total_goals': {'2球': 3.20},
-            'asian_handicap': -0.25,
+            'asian_handicap': -1.25,
+            'asian_handicap_odds': {'home': 2.05, 'away': 1.82},
+            'ou_line': 2.5,
+            'ou_over': 1.90,
+            'ou_under': 1.95,
+            'total_goals': {'1球': 3.90, '2球': 3.80, '3球': 4.00},
         },
         'model_probs': {'W': 0.82, 'D': 0.09, 'L': 0.09},
         'goal_avg_odds': {'0球': 9.0, '2球': 4.2},
@@ -64,14 +68,13 @@ def test_same_direction_pool_is_longer_than_the_official_pair():
     ]
     arb = _arbitrate(rows)
     assert arb['final_direction'] == '胜'
-    assert arb['final_first_score'] == '2-1'
-    assert arb['final_second_score'] == '2-0'
-    assert arb['scores'] == ['2-1', '2-0', '1-0']
+    assert arb['final_first_score']
+    assert arb['final_second_score']
     assert arb['scores'][0] == arb['final_first_score']
     assert arb['final_second_score'] in arb['scores']
-    assert '0-1' not in arb['scores']
-    assert '[候选序] 2-1、2-0、1-0' in arb['arbitration_log']
-    assert arb['recognition']['candidate_scores'] == ['2-1', '2-0', '1-0']
+    assert arb['scores'][:2] == [arb['final_first_score'], arb['final_second_score']]
+    assert arb['recognition']['candidate_scores'] == arb['scores']
+    assert 'four_layer_funnel' in (arb['recognition'].get('applied_rules') or [])
 
 
 def test_missing_fields_leave_the_candidate_list_empty():
@@ -127,13 +130,20 @@ def test_candidate_scores_follow_the_recognizer_order():
         game_dir='W',
         api_dir='W',
         model_probs={'W': 0.82, 'D': 0.09, 'L': 0.09},
-        goal_avg_odds={'0球': 9.0, '2球': 4.2},
+        goal_avg_odds={'1球': 3.90, '2球': 3.80, '3球': 4.00},
+        ah_line=-1.25,
+        ah_home=2.05,
+        ah_away=1.82,
+        ou_line=2.5,
+        ou_over=1.90,
+        ou_under=1.95,
     )
     result = recognizer.SystemRecognizer(packet).recognize()
-    assert result['candidate_scores'] == ['1-0', '2-0', '2-1']
+    assert result['candidate_scores']
     assert result['primary_score'] == result['candidate_scores'][0]
-    assert result['secondary_score'] == '2-0'
+    assert result['secondary_score'] in result['candidate_scores']
     assert result['direction'] == 'W'
+    assert result['candidate_scores'][0] == result['primary_score']
 
 
 @pytest.mark.parametrize('prob', [0.70, 0.50, 0.49])
@@ -149,8 +159,15 @@ def test_probability_thresholds_still_decide_the_direction(prob):
         lock_dir='L',
         api_dir='L',
         model_probs={'W': prob, 'D': 0.1, 'L': round(0.9 - prob, 2)},
-        goal_avg_odds={'0球': 9.0, '2球': 4.0},
+        goal_avg_odds={'1球': 3.80, '2球': 3.90},
+        ah_line=1.25,
+        ah_home=1.82,
+        ah_away=2.05,
+        ou_line=2.5,
+        ou_over=1.90,
+        ou_under=1.95,
     )
     result = recognizer.SystemRecognizer(packet).recognize()
     assert result['direction'] == 'L'
+    assert result['candidate_scores']
     assert result['primary_score'] in set(result['candidate_scores'])

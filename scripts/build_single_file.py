@@ -58,6 +58,8 @@ MODULES = [
     # 31 项归因规则层（方向/平局/候选定序的规则来源）。统一收敛仲裁
     # `UnifiedConvergenceArbitrator.arbitrate` 每场 import 它定序仲裁候选；不内嵌时
     # 单文件版这一路 import 直接 ModuleNotFoundError（历史上漏打包过，且被静默吞掉）。
+    # 四层漏斗。识别器选首选、次选时导入，须先于 system_recognizer。
+    'four_layer_score_funnel',
     # 2026-12-14 系统识别器。risk_control.judge_rows 每场 import recognize；
     # 必须排在 risk_control 之前，否则单文件版执行到 import 时找不到模块。
     'system_recognizer',
