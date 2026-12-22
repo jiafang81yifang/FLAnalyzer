@@ -247,7 +247,11 @@ try {
 #           + 大小球读接口总进球，不读大小球盘口线
 #           + 缺对应接口数据时披露缺口，不改用澳客、500 或本地旧判定
 #           针指这次合并，不指功能提交 04ddbe7，也不指改针提交
-$PinCommit = '71ea32da013b3c8b5b5179aa83e843355d05934e'
+# 1be8be7 = PR #194 的合并提交：大小球改读接口盘口、大、小
+#           + 总进球不顶替大小球；缺这场大小球写「接口大小球未取到」
+#           + 汇总概率面、门控比分和竞彩赛号按本场已有数据写出
+#           针指这次合并，不指功能提交 188d281，也不指改针提交
+$PinCommit = '1be8be7d7c04e6d1e1c0ad6567e356987cd8d49c'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
