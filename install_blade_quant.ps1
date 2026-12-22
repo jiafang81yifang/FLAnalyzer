@@ -287,7 +287,11 @@ try {
 #           + 熔炉、复盘、学习报告不再写回规则条文
 #           + 业务判据保持原样，不改胜平负、亚盘、大小球
 #           针指这次合并，不指功能提交 19e8fa1，也不指改针提交
-$PinCommit = 'f4a0c03f69ae2c1a41ed9649d81f2586d1c134f5'
+# db6e104 = PR #214 的合并提交：大小球盘口锚点改成「2.5大球  赔率」「3.5小球  赔率」
+#           + 缺值仍写原来的缺口句，不编赔率
+#           + 大小球判定保持原样
+#           针指这次合并，不指功能提交 e5e0d3c，也不指改针提交
+$PinCommit = 'db6e1043345e685fae025f884f2fe3df3313daf5'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
