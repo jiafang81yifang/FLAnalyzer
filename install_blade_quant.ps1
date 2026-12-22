@@ -251,7 +251,11 @@ try {
 #           + 总进球不顶替大小球；缺这场大小球写「接口大小球未取到」
 #           + 汇总概率面、门控比分和竞彩赛号按本场已有数据写出
 #           针指这次合并，不指功能提交 188d281，也不指改针提交
-$PinCommit = '1be8be7d7c04e6d1e1c0ad6567e356987cd8d49c'
+# 52a0420 = PR #196 的合并提交：盘口桶、镜像波胆、防冷补位和异常降权
+#           + 缺亚盘写「接口亚盘未取到」，不用胜平负赔率差代理分桶
+#           + 2.50 大球和 3.50 小球只读接口对应大小球盘口
+#           针指这次合并，不指功能提交 18e9031，也不指改针提交
+$PinCommit = '52a04205b559e6ef8d2bc24ae17de85c9ea4f75d'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
