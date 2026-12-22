@@ -263,7 +263,11 @@ try {
 #           + 缺亚盘写「接口亚盘未取到」，不用胜平负反推分桶
 #           + penalty 达到 0.50 禁止主推；陷阱门控仍单独裁决执行资格
 #           针指这次合并，不指功能提交 7b0e723，也不指改针提交
-$PinCommit = '1443c6484cdb9d8e511011718336de1fe147f971'
+# 98150dc = PR #202 的合并提交：API-Football 覆盖校验、配额快照和槽位落盘
+#           + 不支持的盘口标 source_not_collected，不空耗配额重试
+#           + 缺亚盘写「接口亚盘未取到」，不走 proxy_bucket
+#           针指这次合并，不指功能提交 a4fda05，也不指改针提交
+$PinCommit = '98150dc60537dfc42fafb5a7563fc25d362d1645'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
