@@ -31,6 +31,8 @@ MODULES = [
     'daily_dejuice_review',
     # 大小球只读本场 API-Football。管道与风控都惰性导入它。
     'ou_tension',
+    # 盘口桶标签只读接口亚盘、大小球和总进球。须先于 risk_control。
+    'handicap_bucket_tags',
     # 归一化、陷阱门控、状态路由。risk_control.judge_rows 每场调用，须先于 risk_control。
     'trap_gate_score_engine',
     'blade_deepseek_pipeline',
