@@ -283,7 +283,11 @@ try {
 #           + 核心判别和逐场拆解不再进 TG；大小球只读接口盘口、大、小
 #           + 战役复盘和每日学习不再发旧命中台账，缺接口的场次写分析无效
 #           针指这次合并，不指功能提交 4d3ae48，也不指改针提交
-$PinCommit = '3e9bf483b9a73b5a89dada27b827775a7be00539'
+# f4a0c03 = PR #212 的合并提交：删除规则库读写展示链路，并清除相关称呼
+#           + 熔炉、复盘、学习报告不再写回规则条文
+#           + 业务判据保持原样，不改胜平负、亚盘、大小球
+#           针指这次合并，不指功能提交 19e8fa1，也不指改针提交
+$PinCommit = 'f4a0c03f69ae2c1a41ed9649d81f2586d1c134f5'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
