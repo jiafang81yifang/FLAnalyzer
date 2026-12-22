@@ -269,9 +269,7 @@ def test_app_skips_the_500_call_when_jingcai_31_is_already_complete(monkeypatch)
     monkeypatch.setattr(app, 'scrape_okooo_detail', lambda *a, **k: {'okooo_match_id': '1347776'})
     monkeypatch.setattr(app, 'scrape_okooo_mobile_cs_zuizhi', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, 'scrape_okooo_mobile_six_markets', lambda *a, **k: {'available': False, 'missing': []})
-    monkeypatch.setattr(app, '_attach_mobile_exchange_pnl', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, '_attach_mobile_lineup', lambda *a, **k: {'available': False})
-    monkeypatch.setattr(app, '_attach_mobile_ah_ou_books', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, 'attach_okooo_ids_to_matches', lambda rows: rows)
 
     jc = {option: 9.0 for option in pipe.JCZQ_ALL_OPTIONS}

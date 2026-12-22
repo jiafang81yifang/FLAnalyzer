@@ -115,8 +115,6 @@ def _rec(stage='stage1'):
 def calls(monkeypatch: pytest.MonkeyPatch):
     app = _app()
     c = _Calls()
-    monkeypatch.setattr(app, 'scrape_okooo_mobile_exchange_pnl', c.pnl_pack)
-    monkeypatch.setattr(app, 'scrape_okooo_mobile_ah_ou_books', c.books_pack)
     monkeypatch.setattr(app, 'scrape_okooo_mobile_six_markets', c.six_pack)
     monkeypatch.setattr(app, 'scrape_okooo_mobile_lineup',
                         lambda *a, **k: {'available': False, 'channel': 'mobile'})
@@ -139,9 +137,10 @@ def test_three_calls_in_one_stage_scrape_and_print_once(calls, capsys) -> None:
     captured = _run_captured(lambda: [app._ensure_mobile_six(rec, '1338958') for _ in range(3)])
     assert c.six == 1, f'six-board collector ran {c.six} times, expected 1'
     assert captured.count('🔄 [手机六盘口]') == 1, captured
-    # The three warnings must also each appear once, not once per call.
-    assert captured.count('[手机盈亏] 不可用') <= 1, captured
-    assert captured.count('公司明细] 不可用') <= 1, captured
+    assert '[手机盈亏] 不可用' not in captured, captured
+    assert '[手机亚指/大小]' not in captured, captured
+    assert '未通过准入' not in captured, captured
+    assert '只认手机通道' not in captured, captured
 
 
 def test_failing_board_warns_exactly_once(calls, capsys) -> None:

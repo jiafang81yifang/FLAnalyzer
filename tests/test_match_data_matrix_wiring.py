@@ -31,7 +31,7 @@ def app() -> Any:
 def rec() -> dict[str, Any]:
     """一条形状与阶段1落盘一致的记录：order/fid/MatchID + 六页分析结果。"""
     tabs = importlib.import_module('okooo_analysis_tabs')
-    parsed = tabs.scrape_okooo_analysis_tabs('1338958', html_by_tab={
+    parsed = tabs.scrape_okooo_analysis_tabs('1338958', tabs=('ah', 'ou', 'eu', 'rq', 'pnl'), html_by_tab={
         'ah': (FIXTURES / 'okooo_mobile_ah.html').read_bytes(),
         'ou': (FIXTURES / 'okooo_mobile_ou.html').read_bytes(),
         'eu': (FIXTURES / 'okooo_mobile_1x2.html').read_bytes(),

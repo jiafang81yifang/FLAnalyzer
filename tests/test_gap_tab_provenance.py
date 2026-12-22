@@ -67,7 +67,7 @@ def _fixture(name: str) -> bytes:
 @pytest.fixture(scope='module')
 def tabs_with_data() -> dict[str, Any]:
     """亚指=8 大小球=8：两页真实抓包都在，盈亏/情报页没抓。"""
-    return tabs_mod.scrape_okooo_analysis_tabs('1341285', html_by_tab={
+    return tabs_mod.scrape_okooo_analysis_tabs('1341285', tabs=('ah', 'ou', 'eu', 'rq', 'pnl'), html_by_tab={
         'ah': _fixture('okooo_mobile_ah.html'),
         'ou': _fixture('okooo_mobile_ou.html'),
         'eu': _fixture('okooo_mobile_1x2.html'),

@@ -263,7 +263,6 @@ def test_b5_shell_page_is_concluded_once_not_repeated(monkeypatch, capsys) -> No
                 '<iframe src="http://c.spdex.com/vonejc"></iframe></body></html>')
 
     # 手机盈亏页 / 桌面必发页都短路掉，只走到「数据源2：足彩网」。
-    monkeypatch.setattr(app, '_attach_mobile_exchange_pnl', lambda *a, **k: {})
     import okooo_analysis_tabs
     monkeypatch.setattr(okooo_analysis_tabs, 'scrape_okooo_analysis_tabs',
                         lambda *a, **k: {'available': False, 'tabs': {}, 'missing': []})
@@ -282,13 +281,12 @@ def test_b5_shell_page_is_concluded_once_not_repeated(monkeypatch, capsys) -> No
 # --------------------------------------------------------------------------- #
 # B6 — 大小球时间线缺入口是页面事实
 # --------------------------------------------------------------------------- #
-def test_b6_ou_timeline_absent_is_info_not_warning() -> None:
-    """`ah.php?type=daxiao` 没有 change.php 是页面事实，不许每场打 ⚠️。"""
-    index = APP_SOURCE.index('[手机大小球时间线]')
-    window = APP_SOURCE[max(0, index - 900): index + 900]
-    assert "ℹ️ [手机大小球时间线]" in window
-    assert "⚠️ [手机大小球时间线]" not in window
-    assert "_six_announce_once(rec, match_id, 'ou_timeline_absent')" in window
+def test_b6_ou_timeline_path_is_deleted() -> None:
+    """手机大小球页已停抓，时间线日志不得再出现。"""
+    assert '[手机大小球时间线]' not in APP_SOURCE
+    assert '[手机亚指/大小]' not in APP_SOURCE
+    assert '[手机盈亏] 不可用' not in APP_SOURCE
+    assert '只认手机通道' not in APP_SOURCE
 
 
 # --------------------------------------------------------------------------- #

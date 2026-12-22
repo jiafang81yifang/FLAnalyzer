@@ -520,7 +520,7 @@ def test_water_retry_is_single_shot_per_match(
                 'available': False, 'channel': 'mobile',
                 'block_reason': 'external_okooo_six_market_fetch_failed',
                 'source_report': {
-                    'ah': {'stage': 'fetch_failed', 'status': 405, 'blocked': True},
+                    '1x2': {'stage': 'fetch_failed', 'status': 405, 'blocked': True},
                 },
             },
         }
@@ -542,8 +542,10 @@ def test_water_retry_is_single_shot_per_match(
     assert printed.count('[水位] mid=555001') == 1
     assert printed.count('[水位重抓]') == 1
     # The line must say WHY, field by field, from the real source report.
-    assert 'asian_handicap:fetch_failed/HTTP405' in printed
-    assert 'ou_line=无抓取记录' in printed
+    assert 'odds_1x2' in printed
+    assert '无抓取记录' in printed or 'fetch_failed' in printed
+    assert 'asian_handicap' not in printed
+    assert 'ou_line' not in printed
     assert '重复抓取后仍无' not in printed
 
 
@@ -661,15 +663,11 @@ def test_mobile_1x2_parser_matches_jingcai_row() -> None:
     assert (odds['home'], odds['draw'], odds['away']) == (4.55, 4.2, 1.47)
 
 
-def test_mobile_exchange_pnl_reports_betfair_absence_honestly() -> None:
-    """The real page has 竞足保存盈亏 data and a 必发 block that says 暂无数据."""
-    text = okooo.decode_okooo_html((FIXTURES / 'okooo_mobile_exchanges.html').read_bytes())
-    parsed = okooo._mobile_exchange_pnl(text)
-    assert parsed['available'] is True
-    assert parsed['jc_saved']['胜']['pnl'] == 489356.0
-    assert parsed['saved_total'] == 2099228.0
-    assert parsed['betfair_available'] is False
-    assert '暂无数据' in parsed['betfair_note']
+def test_mobile_exchange_pnl_fetch_is_gone() -> None:
+    """手机盈亏页抓取与解析入口已删除。"""
+    assert not hasattr(okooo, '_mobile_exchange_pnl')
+    assert not hasattr(okooo, 'scrape_okooo_mobile_exchange_pnl')
+    assert not hasattr(app, '_attach_mobile_exchange_pnl')
 
 
 def test_six_markets_prefers_mobile_and_records_every_source(
@@ -704,16 +702,15 @@ def test_six_markets_prefers_mobile_and_records_every_source(
     monkeypatch.setenv('OKOOO_JCZQ_PATIENCE', '0')
     pack = okooo.scrape_okooo_mobile_six_markets('1347776')
     assert pack['available'] is True
-    assert pack['asian_handicap'] is not None
-    assert pack['ou_line'] is not None
+    assert pack['asian_handicap'] is None
+    assert pack['ou_line'] is None
     assert (pack['odds_1x2']['home'], pack['odds_1x2']['draw'], pack['odds_1x2']['away']) == (4.55, 4.2, 1.47)
-    assert pack['missing'] == []
-    # Mobile endpoints were the ones used — desktop was never needed.
-    assert all('m.okooo.com' in url for url in seen), seen
-    for kind in ('ah', 'ou', '1x2'):
-        report = pack['source_report'][kind]
-        assert report['url'] and report['status'] == 200 and report['bytes'] > 0
-        assert report['stage'] == 'ok'
+    assert 'odds_1x2' not in (pack.get('missing') or [])
+    assert all('handicap.php' not in url and 'daxiao' not in url and 'exchanges.php' not in url for url in seen), seen
+    report = pack['source_report']['1x2']
+    assert report['url'] and report['status'] == 200 and report['bytes'] > 0
+    assert report['stage'] == 'ok'
+    assert 'ah' not in pack['source_report'] and 'ou' not in pack['source_report']
 
 
 def test_cs_referer_candidates_target_the_match_page() -> None:
@@ -730,65 +727,18 @@ def _captured_pack() -> dict[str, Any]:
     return json.loads((FIXTURES / 'okooo_six_market_pack_1347776.json').read_text(encoding='utf-8'))
 
 
-def test_apply_mobile_books_lines_carries_every_board() -> None:
-    """Defect: apply only copied ah/ou, so odds_1x2 stayed empty and triggered re-fetch."""
-    pack = _captured_pack()
-    record: dict[str, Any] = {'okooo_match_id': pack['match_id']}
-    okooo.apply_mobile_books_lines(record, pack)
-    assert record['asian_handicap'] == pack['asian_handicap']
-    assert record['ou_line'] == pack['ou_line']
-    assert record['odds_1x2'] == pack['odds_1x2']
-    # provenance comes along so downstream can see where the numbers came from
-    assert record['mobile_water_provenance']['boards_hit'] == pack['boards_hit']
-    assert record['ou_line_source'] == pack['ou_line_source']
-    assert record['ah_line_source'] == pack['ah_line_source']
-
-
-def test_seed_then_apply_leaves_no_water_gaps() -> None:
-    """End-to-end: scrape → seed → apply must satisfy missing_six_market_waters.
-
-    Uses a real captured pack, so this cannot regress into a hand-built dict that
-    happens to have the fields the code wants.
-    """
-    pack = _captured_pack()
-    record: dict[str, Any] = {'okooo_match_id': pack['match_id']}
-    okooo.seed_mobile_ah_ou_books(record, pack)
-    okooo.apply_mobile_books_lines(record)
-    assert okooo.missing_six_market_waters(record) == []
-    assert len(record['odds_1x2']) >= 3
-    assert record['odds_1x2']['home'] == 4.55
-    assert record['odds_1x2']['draw'] == 4.2
-    assert record['odds_1x2']['away'] == 1.47
-
-
-def test_empty_stub_cannot_block_the_real_pack() -> None:
-    """An unavailable stub already on the record must not shadow real data."""
+def test_mobile_books_apply_path_is_gone() -> None:
+    """公司明细写入亚盘/大小球的路径已删除。亚盘、大小球研判只读 API-Football。"""
+    assert not hasattr(okooo, 'apply_mobile_books_lines')
+    assert not hasattr(okooo, 'seed_mobile_ah_ou_books')
     pack = _captured_pack()
     record: dict[str, Any] = {
         'okooo_match_id': pack['match_id'],
-        'mobile_ah_ou_books': {'available': False},
+        'odds_1x2': dict(pack['odds_1x2']),
     }
-    okooo.seed_mobile_ah_ou_books(record, pack)
-    okooo.apply_mobile_books_lines(record)
     assert okooo.missing_six_market_waters(record) == []
-    assert record['mobile_ah_ou_books']['odds_1x2'] == pack['odds_1x2']
-
-
-def test_apply_never_overwrites_a_non_empty_value_with_an_empty_one() -> None:
-    """A failed scrape must not erase water the record already has."""
-    record: dict[str, Any] = {
-        'odds_1x2': {'home': 9.0, 'draw': 9.0, 'away': 9.0},
-        'ou_line': 2.5,
-        'asian_handicap': 0.5,
-    }
-    okooo.apply_mobile_books_lines(record, {
-        'available': False, 'odds_1x2': {}, 'ou_line': None, 'asian_handicap': None,
-        'ou_line_text': '',
-    })
-    assert record['odds_1x2'] == {'home': 9.0, 'draw': 9.0, 'away': 9.0}
-    assert record['ou_line'] == 2.5
-    assert record['asian_handicap'] == 0.5
-    assert 'ou_line_text' not in record
+    assert record.get('asian_handicap') is None
+    assert record.get('ou_line') is None
 
 
 def test_six_market_pack_fixture_is_not_a_scrape_cache() -> None:
@@ -902,30 +852,10 @@ def test_formation_parser_second_match_has_six_absences() -> None:
     assert len(parsed['absences']) == 6
 
 
-def test_ah_change_timeline_parses_real_rows() -> None:
-    """Defect 3: change.php carries the per-company盤口 timeline."""
-    html = (FIXTURES / 'okooo_ah_change_1347776_pid84.html').read_bytes()
-    changes = okooo._parse_ah_change_list(okooo.decode_okooo_html(html))
-    assert len(changes) == 8
-    first = changes[0]
-    assert (first['home_water'], first['line_text'], first['away_water']) == (2.17, '受半球', 1.61)
-    assert first['line'] == 0.5   # 主队受让半球（主让为负口径下为正）
-    # the row the user quoted: 2.18 / 受半球 / 1.60 @ 赛前33小时9分
-    assert any(
-        c['home_water'] == 2.18 and c['line_text'] == '受半球'
-        and c['away_water'] == 1.60 and c['note'] == '赛前33小时9分'
-        for c in changes
-    )
-
-
-def test_ah_ou_books_reports_no_ou_timeline_honestly() -> None:
-    """OU has no change.php links; the pack must say so instead of inventing one."""
-    books = okooo.scrape_okooo_mobile_ah_ou_books('1347776', book_cap=1, detail_cap=0)
-    # Network may be blocked in CI; only assert the contract when it succeeded.
-    if not books.get('available'):
-        pytest.skip(f"live AH unavailable: {books.get('error')}")
-    assert all(b['changes'] == [] for b in books['over_under']['companies'])
-    assert books['over_under']['detail_block_reason'], 'must explain the missing timeline'
+def test_ah_change_timeline_fetch_is_gone() -> None:
+    """亚指公司时间线不再抓取。"""
+    assert not hasattr(okooo, '_parse_ah_change_list')
+    assert not hasattr(okooo, 'scrape_okooo_mobile_ah_ou_books')
 
 
 def test_dual_source_gate_recomputes_water_gaps() -> None:
@@ -955,7 +885,7 @@ def test_dual_source_gate_still_reports_genuine_gaps() -> None:
     }
     gate = fallback.ensure_dual_source_before_judgment(rec)
     assert gate['ready'] is True
-    assert rec['water_gaps'] == ['asian_handicap', 'odds_1x2', 'ou_line']
+    assert rec['water_gaps'] == ['asian_handicap', 'odds_1x2', 'ou_line', 'total_goals']
 
 
 def test_pack_reason_never_collapses_to_empty() -> None:
@@ -971,7 +901,6 @@ def test_lineup_and_books_stubs_expose_a_reason_field() -> None:
     """Every unavailable pack must carry a reason the log can print."""
     for fn, args in (
         (okooo.scrape_okooo_mobile_lineup, ('',)),
-        (okooo.scrape_okooo_mobile_ah_ou_books, ('',)),
     ):
         pack = fn(*args)
         assert pack.get('available') is False
@@ -1286,9 +1215,7 @@ def test_complete_jc31_skips_the_500_fallback(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(app, 'scrape_okooo_detail', lambda *a, **k: {'okooo_match_id': '1347776'})
     monkeypatch.setattr(app, 'scrape_okooo_mobile_cs_zuizhi', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, 'scrape_okooo_mobile_six_markets', lambda *a, **k: {'available': False, 'missing': []})
-    monkeypatch.setattr(app, '_attach_mobile_exchange_pnl', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, '_attach_mobile_lineup', lambda *a, **k: {'available': False})
-    monkeypatch.setattr(app, '_attach_mobile_ah_ou_books', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, 'attach_okooo_ids_to_matches', lambda rows: rows)
 
     jc = {o: 9.0 for o in pipe_mod.JCZQ_ALL_OPTIONS}
@@ -1315,7 +1242,7 @@ def test_falsy_zero_ah_is_present_everywhere() -> None:
     # 1 & 2: the two gap functions
     assert okooo.missing_six_market_waters(rec) == []
     fallback_mod = importlib.import_module('odds_fallback')
-    assert fallback_mod._local_water_gaps(rec) == ['asian_handicap', 'odds_1x2', 'ou_line']
+    assert fallback_mod._local_water_gaps(rec) == ['asian_handicap', 'odds_1x2', 'ou_line', 'total_goals']
     # 3: settlement keeps the real line
     settle = math_mod.apply_six_cs_settlement_v2_to_rec(dict(rec))
     assert settle['available'] is True
@@ -1331,11 +1258,14 @@ def test_falsy_zero_ah_is_present_everywhere() -> None:
     rec500 = dict(rec)
     rec500['dual_source_facts'] = {'fallback_500_fenxi': {'available': True, 'ah_line': 0.5}}
     assert 'ah_line' not in fallback_mod.ensure_dual_source_before_judgment(rec500)['filled_from_500']
-    # negatives stay gaps
+    # 澳客水位只核对仍在抓的胜平负对照。缺亚盘不再逼整场重抓。
     for bad in (None, '', {}):
-        assert 'asian_handicap' in okooo.missing_six_market_waters(
+        assert okooo.missing_six_market_waters(
             {'asian_handicap': bad, 'ou_line': 2.5, 'odds_1x2': {'h': 1}}
-        )
+        ) == []
+        assert okooo.missing_six_market_waters(
+            {'asian_handicap': 0.0, 'ou_line': 2.5, 'odds_1x2': bad}
+        ) == ['odds_1x2']
 
 
 def test_falsy_zero_ou_line_is_present() -> None:
@@ -1422,42 +1352,9 @@ def test_jczq_page_cache_is_ttl_bounded_and_honest(monkeypatch: pytest.MonkeyPat
 
 
 def test_seed_keeps_ah_company_detail_and_the_scalar_line() -> None:
-    """Item 11: the six pack's scalar asian_handicap used to destroy the books pack's
-    company list and change.php timelines on the same key."""
-    books = {
-        'available': True,
-        'asian_handicap': {
-            'rows': [{'name': '平均', 'latest': {'line': -0.5}}],
-            'companies': [{
-                'name': '澳**票', 'pid': '84',
-                'start': {'line': -0.75}, 'latest': {'line': -0.5},
-                'changes': [{'line': -0.5, 'note': '赛前33小时9分'}, {'line': -0.75}],
-                'detail_url': 'https://m.okooo.com/match/change.php?mid=1347776&pid=84&Type=Handicap',
-            }],
-        },
-        'over_under': {'companies': [{'name': 'Pinnacle'}]},
-    }
-    six = {'available': True, 'asian_handicap': -0.5, 'ou_line': 2.5,
-           'odds_1x2': {'home': 2.0, 'draw': 3.0, 'away': 4.0}}
-    rec: dict[str, Any] = {'mobile_ah_ou_books': books}
-    okooo.seed_mobile_ah_ou_books(rec, six)
-    merged = rec['mobile_ah_ou_books']
-    # the scalar line survives, under a key that cannot collide with the detail
-    assert merged['asian_handicap_line'] == -0.5
-    # and so does the per-company detail, timelines included
-    companies = merged['asian_handicap']['companies']
-    assert [c['name'] for c in companies] == ['澳**票']
-    assert len(companies[0]['changes']) == 2
-    assert 'change.php' in companies[0]['detail_url']
-    assert merged['over_under']['companies'][0]['name'] == 'Pinnacle'
-
-    # apply must write a SCALAR to record['asian_handicap'] and keep detail apart
-    okooo.apply_mobile_books_lines(rec)
-    assert rec['asian_handicap'] == -0.5
-    assert not isinstance(rec['asian_handicap'], dict)
-    assert rec['ou_line'] == 2.5
-    assert [c['name'] for c in rec['ah_detail']['companies']] == ['澳**票']
-    assert okooo.missing_six_market_waters(rec) == []
+    """公司明细合并路径已删除。"""
+    assert not hasattr(okooo, 'seed_mobile_ah_ou_books')
+    assert not hasattr(okooo, 'apply_mobile_books_lines')
 
 
 def test_scrape_okooo_detail_order_keeps_ah_company_detail(
@@ -1490,19 +1387,16 @@ def test_scrape_okooo_detail_order_keeps_ah_company_detail(
     }
     monkeypatch.setattr(app, 'scrape_okooo_mobile_cs_zuizhi', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, 'scrape_okooo_mobile_six_markets', lambda *a, **k: dict(six))
-    monkeypatch.setattr(app, 'scrape_okooo_mobile_ah_ou_books', lambda *a, **k: dict(books))
-    monkeypatch.setattr(app, 'scrape_okooo_mobile_exchange_pnl', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, 'scrape_okooo_mobile_lineup', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, '_WATER_FULL_SCRAPE_IDS', set())
     monkeypatch.setattr(app, '_WATER_GAP_LOGGED', set())
 
     result = app.scrape_okooo_detail('1347776')
 
-    assert isinstance(result.get('asian_handicap'), float), result.get('asian_handicap')
-    detail = result.get('ah_detail') or {}
-    assert detail.get('companies'), 'AH company list must survive the seed/apply chain'
-    assert detail['companies'][0]['name'] == '澳**票'
-    assert len(detail['companies'][0]['changes']) == 2, 'change.php timeline must survive'
+    assert result.get('asian_handicap') in (None, ''), result.get('asian_handicap')
+    assert result.get('ou_line') in (None, ''), result.get('ou_line')
+    assert not result.get('ah_detail')
+    assert result.get('odds_1x2', {}).get('home') == 2.0
     assert okooo.missing_six_market_waters(result) == []
 
 
@@ -1528,8 +1422,6 @@ def test_ensure_mobile_six_order_keeps_ah_company_detail(
     }
     monkeypatch.setattr(app, 'scrape_okooo_mobile_six_markets', lambda *a, **k: dict(six))
     monkeypatch.setattr(app, 'scrape_okooo_detail', lambda *a, **k: dict(six))
-    monkeypatch.setattr(app, 'scrape_okooo_mobile_ah_ou_books', lambda *a, **k: dict(books))
-    monkeypatch.setattr(app, 'scrape_okooo_mobile_exchange_pnl', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, 'scrape_okooo_mobile_lineup', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, '_WATER_FULL_SCRAPE_IDS', set())
     monkeypatch.setattr(app, '_WATER_GAP_LOGGED', set())
@@ -1545,10 +1437,10 @@ def test_ensure_mobile_six_order_keeps_ah_company_detail(
     }
     app._ensure_mobile_six(rec, '1347776', force=True)
 
-    assert isinstance(rec.get('asian_handicap'), float), rec.get('asian_handicap')
-    detail = rec.get('ah_detail') or {}
-    assert detail.get('companies'), 'AH company list must survive _ensure_mobile_six'
-    assert detail['companies'][0]['name'] == '立*'
+    assert rec.get('asian_handicap') == -0.75
+    assert rec.get('ou_line') == 2.5
+    assert not rec.get('ah_detail')
+    assert rec.get('odds_1x2', {}).get('home') == 2.0
 
 
 def test_jc31_is_fetched_before_the_500_fallback_decision(
@@ -1586,8 +1478,6 @@ def test_jc31_is_fetched_before_the_500_fallback_decision(
     )
     monkeypatch.setattr(app, 'scrape_okooo_mobile_cs_zuizhi', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, 'scrape_okooo_mobile_six_markets', lambda *a, **k: dict(six))
-    monkeypatch.setattr(app, 'scrape_okooo_mobile_ah_ou_books', lambda *a, **k: {'available': False})
-    monkeypatch.setattr(app, 'scrape_okooo_mobile_exchange_pnl', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, 'scrape_okooo_mobile_lineup', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, 'attach_okooo_ids_to_matches', lambda rows: rows)
     monkeypatch.setattr(app, '_WATER_FULL_SCRAPE_IDS', set())
@@ -1632,22 +1522,19 @@ def test_merge_copies_ah_detail_into_the_record(
     }
     monkeypatch.setattr(app, 'scrape_okooo_mobile_cs_zuizhi', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, 'scrape_okooo_mobile_six_markets', lambda *a, **k: dict(six))
-    monkeypatch.setattr(app, 'scrape_okooo_mobile_ah_ou_books', lambda *a, **k: dict(books))
-    monkeypatch.setattr(app, 'scrape_okooo_mobile_exchange_pnl', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, 'scrape_okooo_mobile_lineup', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, '_WATER_FULL_SCRAPE_IDS', set())
     monkeypatch.setattr(app, '_WATER_GAP_LOGGED', set())
 
     pack = app.scrape_okooo_detail('1347776')
-    assert pack.get('ah_detail'), 'the producer must emit ah_detail'
-    assert len(pack['ah_detail']['companies']) == 2
+    assert not pack.get('ah_detail')
+    assert pack.get('asian_handicap') in (None, '')
+    assert pack.get('odds_1x2', {}).get('home') == 2.0
 
     rec: dict[str, Any] = {'okooo_match_id': '1347776'}
     app._merge_okooo_detail_into_rec(rec, pack)
-    assert rec.get('ah_detail'), '_merge_okooo_detail_into_rec dropped ah_detail'
-    assert [c['name'] for c in rec['ah_detail']['companies']] == ['澳**票', '立*']
-    assert rec['ah_detail']['companies'][0]['changes'] == [{'line': -0.75}, {'line': -0.5}]
-    assert isinstance(rec.get('asian_handicap'), float)
+    assert not rec.get('ah_detail')
+    assert rec.get('odds_1x2', {}).get('home') == 2.0
 
 
 def test_detail_allow_list_covers_every_producer_key(
@@ -1665,8 +1552,6 @@ def test_detail_allow_list_covers_every_producer_key(
            'boards_hit': {}, 'missing': [], 'source_report': {}}
     monkeypatch.setattr(app, 'scrape_okooo_mobile_cs_zuizhi', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, 'scrape_okooo_mobile_six_markets', lambda *a, **k: dict(six))
-    monkeypatch.setattr(app, 'scrape_okooo_mobile_ah_ou_books', lambda *a, **k: dict(books))
-    monkeypatch.setattr(app, 'scrape_okooo_mobile_exchange_pnl', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, 'scrape_okooo_mobile_lineup', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, '_WATER_FULL_SCRAPE_IDS', set())
     monkeypatch.setattr(app, '_WATER_GAP_LOGGED', set())
@@ -1702,8 +1587,6 @@ def test_enrich_path_keeps_ah_detail(monkeypatch: pytest.MonkeyPatch, tmp_path: 
            'missing': [], 'source_report': {}}
     monkeypatch.setattr(app, 'scrape_okooo_mobile_cs_zuizhi', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, 'scrape_okooo_mobile_six_markets', lambda *a, **k: dict(six))
-    monkeypatch.setattr(app, 'scrape_okooo_mobile_ah_ou_books', lambda *a, **k: dict(books))
-    monkeypatch.setattr(app, 'scrape_okooo_mobile_exchange_pnl', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, 'scrape_okooo_mobile_lineup', lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, 'attach_okooo_ids_to_matches', lambda rows: rows)
     monkeypatch.setattr(app, '_WATER_FULL_SCRAPE_IDS', set())
@@ -1711,9 +1594,9 @@ def test_enrich_path_keeps_ah_detail(monkeypatch: pytest.MonkeyPatch, tmp_path: 
 
     rec: dict[str, Any] = {'okooo_match_id': '1347776', 'match': 'H vs A'}
     app.enrich_history_okooo_cs_facts(rec, cn_name='H vs A', force_rescrape=True)
-    assert rec.get('ah_detail'), 'enrich path dropped ah_detail'
-    assert rec['ah_detail']['companies'][0]['name'] == '澳**票'
-    assert isinstance(rec.get('asian_handicap'), float), rec.get('asian_handicap')
+    assert not rec.get('ah_detail')
+    assert rec.get('asian_handicap') in (None, '')
+    assert rec.get('odds_1x2', {}).get('home') == 2.0
 
 
 def _jczq20() -> dict[str, Any]:
@@ -1970,21 +1853,11 @@ def test_save_json_serialises_a_dataframe(tmp_path: Path) -> None:
     assert json.loads(target.read_text(encoding='utf-8'))['df']['a']['0'] == 1
 
 
-def test_books_failure_does_not_zero_the_scalar_lines(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """D5: a company-books failure must not clear AH/OU that六盘口 already gave."""
-    rec: dict[str, Any] = {'asian_handicap': 0.0, 'ou_line': 2.5,
-                           'mobile_ah_ou_books': {'available': True,
-                                                  'asian_handicap': {'companies': [{'name': 'X'}]}}}
-    monkeypatch.setattr(app, 'scrape_okooo_mobile_ah_ou_books',
-                        lambda *a, **k: {'available': False,
-                                         'block_reason': 'okooo_ah_ou_books_fetch_failed'})
-    app._attach_mobile_ah_ou_books(rec, '1347776')
-    assert rec['asian_handicap'] == 0.0
-    assert rec['ou_line'] == 2.5
-    assert rec['mobile_ah_ou_books']['asian_handicap']['companies'][0]['name'] == 'X'
-    assert rec['mobile_ah_ou_books']['last_attempt_reason']
+def test_mobile_books_fetch_is_gone() -> None:
+    """手机亚指/大小球公司明细抓取已删除，记录上的接口盘口不会被这条路径改写。"""
+    assert not hasattr(okooo, 'scrape_okooo_mobile_ah_ou_books')
+    assert not hasattr(app, '_attach_mobile_ah_ou_books')
+    assert not hasattr(okooo, 'apply_mobile_books_lines')
 
 
 def test_audit_message_lists_every_missing_key() -> None:
@@ -2611,8 +2484,7 @@ def test_app_cs_chain_survives_a_blocked_first_referer(
     """
     monkeypatch.setenv('OKOOO_CACHE_DIR', str(tmp_path / 'cache'))
     monkeypatch.setenv('OKOOO_CS_PATIENCE', '0')
-    for name in ('scrape_okooo_mobile_six_markets', 'scrape_okooo_mobile_ah_ou_books',
-                 'scrape_okooo_mobile_exchange_pnl', 'scrape_okooo_mobile_lineup'):
+    for name in ('scrape_okooo_mobile_six_markets',):
         monkeypatch.setattr(app, name, lambda *a, **k: {'available': False})
     monkeypatch.setattr(app, '_WATER_FULL_SCRAPE_IDS', set())
     monkeypatch.setattr(app, '_WATER_GAP_LOGGED', set())

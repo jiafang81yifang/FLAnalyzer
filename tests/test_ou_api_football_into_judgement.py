@@ -199,7 +199,7 @@ def test_api_football_fill_does_not_mark_six_market_hit() -> None:
     assert '大小球' in six['missing']
     assert rec['ou_line'] is None
     assert rec['api_football_ou']['total_goals']['2球'] == 3.2
-    assert app._mobile_ou_line(rec) is None
+    assert not hasattr(app, '_mobile_ou_line')
 
 
 def test_unused_match_card_stays_invalid_even_if_a_line_exists() -> None:

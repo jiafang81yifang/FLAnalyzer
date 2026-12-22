@@ -286,12 +286,10 @@ def test_scrape_records_one_fetch_per_tab_with_url_status_bytes(
     monkeypatch.setattr(tabs, '_fetch_detail', fake_fetch)
     out = tabs.scrape_okooo_analysis_tabs('1347776')
     assert out['available'] is True
-    assert len(calls) == len(tabs.TAB_CLICK_PATHS)
-    assert out['tab_order'] == ['analysis', 'ah', 'ou', 'eu', 'rq', 'pnl']
-    assert out['tabs']['ah']['bytes'] == 95392
-    assert out['tabs']['ah']['parse_stage'] == 'ok'
-    assert out['tabs']['ou']['bytes'] == 13148
-    assert out['tabs']['pnl']['status'] == 200
+    assert out['tab_order'] == ['analysis', 'eu', 'rq']
+    assert len(calls) == 3
+    assert 'ah' not in out['tabs'] and 'ou' not in out['tabs'] and 'pnl' not in out['tabs']
+    assert all('handicap.php' not in url and 'daxiao' not in url and 'exchanges.php' not in url for url in calls)
     # `析` 页没有对应夹具 -> 403，必须如实报成 origin_blocked
     assert out['tabs']['analysis']['parse_stage'] == 'origin_blocked'
     assert out['tabs']['analysis']['origin_blocked'] is True
@@ -303,9 +301,13 @@ def test_scrape_marks_js_rendered_panels_while_still_available(
     ah_html: str, ou_html: str, eu_html: str, pnl_html: str,
 ) -> None:
     """页面可用 ≠ 每一块都在场。最值/让球面板缺失必须单独登记。"""
-    out = tabs.scrape_okooo_analysis_tabs('1347776', html_by_tab={
-        'ah': ah_html, 'ou': ou_html, 'eu': eu_html, 'rq': eu_html, 'pnl': pnl_html,
-    })
+    out = tabs.scrape_okooo_analysis_tabs(
+        '1347776',
+        tabs=('ah', 'ou', 'eu', 'rq', 'pnl'),
+        html_by_tab={
+            'ah': ah_html, 'ou': ou_html, 'eu': eu_html, 'rq': eu_html, 'pnl': pnl_html,
+        },
+    )
     assert out['available'] is True
     codes = [(m['tab'], m['reason_code']) for m in out['missing']]
     assert ('rq', 'handicap_panel_js_rendered') in codes

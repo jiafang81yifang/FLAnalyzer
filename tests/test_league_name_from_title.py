@@ -97,7 +97,7 @@ def test_backfill_replaces_placeholder_and_names_its_source(capsys) -> None:
     assert got == '荷甲'
     assert rec['league'] == '荷甲'
     out = capsys.readouterr().out
-    assert '🈯 [联赛] 从澳客盈亏页 title 回填：荷甲（原值=竞彩赛事）' in out, out
+    assert '🈯 [联赛] 从澳客页面 title 回填：荷甲（原值=竞彩赛事）' in out, out
 
 
 def test_backfill_replaces_empty_league(capsys) -> None:
@@ -130,9 +130,8 @@ def test_backfill_from_record_reads_the_pack_title_not_the_network(capsys) -> No
     """记录里已抓到的 `mobile_exchange_pnl.source_report.title` 就够，无需新抓页面。"""
     rec = {
         'league': '竞彩赛事',
-        'mobile_exchange_pnl': {
-            'available': True,
-            'source_report': {'title': REAL_TITLES['K联赛']},
+        'six_market_mobile': {
+            'source_report': {'1x2': {'title': '欧指-蔚山现代vs全北现代【K联赛】-澳客'}},
         },
     }
     m_obj = {'league': '竞彩赛事'}
@@ -147,7 +146,7 @@ def test_backfill_from_record_reads_the_pack_title_not_the_network(capsys) -> No
 
 def test_backfill_from_record_keeps_a_confirmed_league_on_the_other_holder(capsys) -> None:
     """`rec` 是占位符、`m_obj` 已是真名 → `m_obj` 不被覆盖，只回填 `rec`。"""
-    rec = {'league': '竞彩赛事', 'mobile_exchange_pnl': {'source_report': {'title': REAL_TITLES['澳超']}}}
+    rec = {'league': '竞彩赛事', 'six_market_mobile': {'source_report': {'1x2': {'title': '欧指-墨尔本城vs悉尼FC【澳超】-澳客'}}}}
     m_obj = {'league': '英超'}
     assert app._backfill_league_from_record_pnl(rec, m_obj) == '澳超'
     assert rec['league'] == '澳超'
@@ -194,47 +193,38 @@ def _stub_pnl_routes(monkeypatch, html: str = PNL_HTML) -> None:
     monkeypatch.setattr(app, '_SIX_STAGE_PRINTS', set())
 
 
-def test_pnl_call_writes_the_parsed_league_back_into_match_info(monkeypatch, capsys) -> None:
-    """占位符 + title 有荷甲 → `match_info['league']` 变成 `荷甲`，并打一行点名来源。"""
-    _stub_pnl_routes(monkeypatch)
+def test_betfair_call_does_not_fetch_mobile_pnl_or_backfill_from_it(monkeypatch, capsys) -> None:
+    """手机盈亏页已停抓。必发路径不得再请求 exchanges.php，也不得靠那一页回填联赛。"""
+    seen: list[str] = []
+
+    def _get(url, *a, **k):
+        seen.append(str(url))
+        return _PnlResp(PNL_HTML)
+
+    monkeypatch.setattr(app, '_okooo_http_routes', lambda: [app._DIRECT_PROXIES])
+    monkeypatch.setattr(app.requests, 'get', _get)
+    monkeypatch.setattr(app, '_http_get_with_routes', lambda *a, **k: None)
+    monkeypatch.setattr(app, '_SIX_STAGE_PRINTS', set())
     info = {'cn_name': '海伦芬 vs 坎布尔', 'okooo_match_id': '1341682', 'league': '竞彩赛事'}
     app.scrape_betfair_profit_loss(info)
-    assert info['league'] == '荷甲'
+    assert all('exchanges.php' not in url for url in seen), seen
+    assert info['league'] == '竞彩赛事'
     out = capsys.readouterr().out
-    assert '🈯 [联赛] 从澳客盈亏页 title 回填：荷甲（原值=竞彩赛事）' in out, out
+    assert '[手机盈亏]' not in out, out
+    assert '只认手机通道' not in out, out
 
 
-def test_pnl_call_does_not_overwrite_a_confirmed_league(monkeypatch, capsys) -> None:
-    """`英超` + title 有荷甲 → 保持英超，且不打印回填行（真值不被覆盖）。"""
-    _stub_pnl_routes(monkeypatch)
-    info = {'cn_name': '海伦芬 vs 坎布尔', 'okooo_match_id': '1341682', 'league': '英超'}
-    app.scrape_betfair_profit_loss(info)
-    assert info['league'] == '英超'
-    assert '🈯 [联赛]' not in capsys.readouterr().out
-
-
-def test_pnl_call_parses_the_full_title_not_the_40_char_log_slice(monkeypatch, capsys) -> None:
-    """队名很长时 40 字日志切片会切掉 `【】`；解析必须用完整 title。
-
-    这份 title 的 `【意甲】` 在第 47 个字上——`[:40]` 一定切不到它。用完整 title
-    解析才拿得到名字，这正是本用例要钉住的那一点。
-    """
-    long_title = (
-        '交易盈亏-' + '甲乙丙丁戊己庚辛壬癸' * 2 + 'vs' + '子丑寅卯辰巳午未申酉' * 2 + '【意甲】-澳客'
-    )
-    assert long_title.index('【') > 40, long_title
-    html = (
-        f'<html><head><title>{long_title}</title></head><body>'
-        '<section class="exchange-box">'
-        '<div class="exchange-title">竞足保存盈亏</div><table>'
-        '<tr><td>胜</td><td>2.10</td><td>1,234</td><td>56,789</td></tr>'
-        '</table></section></body></html>'
-    )
-    _stub_pnl_routes(monkeypatch, html)
-    info = {'cn_name': '海伦芬 vs 坎布尔', 'okooo_match_id': '1341682', 'league': '竞彩赛事'}
-    app.scrape_betfair_profit_loss(info)
-    assert info['league'] == '意甲'
-    assert '回填：意甲' in capsys.readouterr().out
+def test_record_title_backfill_does_not_need_the_pnl_page(capsys) -> None:
+    """联赛名从已经抓到的胜平负对照页 title 回填，不再依赖盈亏页。"""
+    rec = {
+        'league': '竞彩赛事',
+        'six_market_mobile': {
+            'source_report': {'1x2': {'title': '欧指-海伦芬vs坎布尔【荷甲】-澳客'}},
+        },
+    }
+    assert app._backfill_league_from_record_pnl(rec, {}) == '荷甲'
+    assert rec['league'] == '荷甲'
+    assert '回填：荷甲' in capsys.readouterr().out
 
 
 # --------------------------------------------------------------------------- #
@@ -296,7 +286,7 @@ def test_backfilled_league_lets_the_third_confirmation_hold(tmp_path, monkeypatc
         'time': kickoff_cn,
         'league': '竞彩赛事',
         'okooo_match_id': '1341682',
-        'mobile_exchange_pnl': {'source_report': {'title': REAL_TITLES['荷甲']}},
+        'six_market_mobile': {'source_report': {'1x2': {'title': '欧指-海伦芬vs坎布尔【荷甲】-澳客'}}},
     }
     app._backfill_league_from_record_pnl(rec, {})
     assert rec['league'] == '荷甲'

@@ -2303,62 +2303,6 @@ def _mobile_1x2(html: Any) -> dict[str, Any]:
     return out
 
 
-def _mobile_exchange_pnl(html: Any) -> dict[str, Any]:
-    """手机交易盈亏页：竞足保存盈亏 / 竞足人气盈亏 / 必发交易盈亏 三段。"""
-    out: dict[str, Any] = {
-        'available': False, 'stage': 'ok', 'betfair_available': False,
-        'jc_saved': {}, 'jc_popularity': {}, 'betfair_trade': {},
-        'betfair_note': '', 'saved_total': None,
-    }
-    text = str(html or '')
-    sections = re.split(r'<section class="exchange-box"', text)
-    if len(sections) <= 1:
-        out['stage'] = 'no_exchange_sections'
-        return out
-
-    def _table_rows(chunk: str) -> dict[str, dict[str, float | None]]:
-        rows: dict[str, dict[str, float | None]] = {}
-        for row in re.findall(r'<tr[^>]*>([\s\S]*?)</tr>', chunk, re.IGNORECASE):
-            cells = [
-                re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', '', cell)).strip()
-                for cell in re.findall(r'<td[^>]*>([\s\S]*?)</td>', row, re.IGNORECASE)
-            ]
-            if not cells or cells[0] not in ('胜', '平', '负'):
-                continue
-            numbers = [_num_of(value) for value in cells[1:]]
-            rows[cells[0]] = {
-                'odds': numbers[0] if len(numbers) > 0 else None,
-                'volume': numbers[1] if len(numbers) > 1 else None,
-                'pnl': numbers[2] if len(numbers) > 2 else None,
-            }
-        return rows
-
-    for chunk in sections[1:]:
-        title = re.search(r'<div class="exchange-title">\s*([^<]+)', chunk)
-        name = re.sub(r'\s+', ' ', title.group(1)).strip() if title else ''
-        rows = _table_rows(chunk)
-        total = re.search(r'<div class="num">([\d,]+)</div>', chunk)
-        if name.startswith('竞足保存盈亏'):
-            out['jc_saved'] = rows
-            out['saved_total'] = _num_of(total.group(1)) if total else None
-        elif name.startswith('竞足人气盈亏'):
-            out['jc_popularity'] = rows
-        elif name.startswith('必发交易盈亏'):
-            out['betfair_trade'] = rows
-            has_value = any(
-                (item.get('volume') or 0) or (item.get('pnl') or 0)
-                for item in rows.values()
-            ) if rows else False
-            out['betfair_available'] = bool(has_value)
-            if not has_value:
-                # 页面自己写着「暂无数据」：如实说必发这段没有数，而不是伪造。
-                out['betfair_note'] = '必发交易盈亏: 页面显示暂无数据（该公司/交易所未对该场挂盘）'
-    out['available'] = bool(out['jc_saved'] or out['jc_popularity'])
-    if not out['available'] and not out['betfair_note']:
-        out['stage'] = 'no_pnl_rows'
-    return out
-
-
 _JCZQ_PAGE_CACHE: dict[str, dict[str, Any]] = {}
 
 
@@ -2404,10 +2348,10 @@ def _jczq_page_cached(url: str, proxies: Any = None, session: Any = None) -> tup
 
 
 def scrape_okooo_mobile_six_markets(match_id: Any, proxies: Any = None, session: Any = None, **kwargs: Any) -> dict[str, Any]:
-    """六盘口水位：亚指 / 大小球 / 胜平负，只认能解析的真实页面。
+    """澳客手机对照：只抓胜平负与竞彩比分盘，供比分对照。
 
-    三块各自独立抓、独立记 `source_report`（URL、状态码、字节数、页面标题、解析阶段）。
-    任何一块没抓到就进 `missing` 并带上原因；绝不回填盘口线、不写待定数字。
+    亚盘、大小球研判只读 API-Football，这里不再抓亚指页或大小球页，
+    也不把澳客盘口线写进研判槽。胜平负独立记 `source_report`。
     """
     cache = _cache_path('six', match_id)
     _force6 = bool(kwargs.get('force_refresh'))
@@ -2435,25 +2379,11 @@ def scrape_okooo_mobile_six_markets(match_id: Any, proxies: Any = None, session:
     }
     if not mid:
         pack['block_reason'] = 'no_match_id'
-        pack['missing'] = ['asian_handicap', 'ou_line', 'odds_1x2']
+        pack['missing'] = ['odds_1x2']
         return pack
 
-    # 每块盘口按「手机页优先 → 桌面页兜底」依次尝试，直到拿到数为止。
-    # 理由（2026-11-25 现场核对）：桌面 /ah/ 间歇 405、/overunder/ 均价行被权限
-    # 遮成 `-`、/odds/ 公司行由 JS 渲染；手机三页都是服务端渲染，真给数。
+    # 只抓胜平负对照。亚指页、大小球页不再请求。
     plan: tuple[tuple[str, str, tuple[tuple[str, str, Any], ...]], ...] = (
-        (
-            'ah', 'asian_handicap', (
-                (f'https://m.okooo.com/match/handicap.php?MatchID={mid}', 'mobile', _mobile_ah_line),
-                (f'https://www.okooo.com/soccer/match/{mid}/ah/', 'desktop', _first_avg_index_row),
-            ),
-        ),
-        (
-            'ou', 'ou_line', (
-                (f'https://m.okooo.com/match/ah.php?type=daxiao&matchId={mid}', 'mobile', _mobile_ou_line),
-                (f'https://www.okooo.com/soccer/match/{mid}/overunder/', 'desktop', _first_ou_line),
-            ),
-        ),
         (
             '1x2', 'odds_1x2', (
                 (f'https://m.okooo.com/match/odds.php?MatchID={mid}', 'mobile', _mobile_1x2),
@@ -2462,7 +2392,7 @@ def scrape_okooo_mobile_six_markets(match_id: Any, proxies: Any = None, session:
         ),
     )
     for kind, field, sources in plan:
-        board = {'ah': '亚盘让球', 'ou': '大小球', '1x2': '胜平负'}[kind]
+        board = {'1x2': '胜平负'}[kind]
         _attempts: list[dict[str, Any]] = []
         for url, channel, parser in sources:
             page = _fetch_detail(url, proxies=proxies, session=session, retries=1)
@@ -2488,40 +2418,12 @@ def scrape_okooo_mobile_six_markets(match_id: Any, proxies: Any = None, session:
                 # 被 WAF 拦或网络失败：换下一条来源，别在同一页死等。
                 continue
             parsed = parser(page.get('html'))
-            if kind == 'ah':
-                value = parsed.get('asian_handicap')
-                report['stage'] = parsed.get('stage') or ('ok' if value is not None else 'no_line')
-                report['line_text'] = parsed.get('line_text') or ''
-                if value is not None:
-                    pack['asian_handicap'] = value
-                    pack['asian_handicap_text'] = parsed.get('line_text') or ''
-                    pack['ah_start_line'] = parsed.get('start_line')
-                    pack['ah_start_text'] = parsed.get('start_text') or ''
-                    pack['ah_home_water'] = parsed.get('home_water')
-                    pack['ah_away_water'] = parsed.get('away_water')
-                    pack['ah_line_source'] = parsed.get('line_source') or ''
-                    pack['boards_hit'][board] = True
-            elif kind == 'ou':
-                value = parsed.get('ou_line')
-                report['stage'] = parsed.get('stage') or ('ok' if value is not None else 'no_line')
-                report['line_text'] = parsed.get('line_text') or ''
-                if value is not None:
-                    pack['ou_line'] = value
-                    pack['ou_line_text'] = parsed.get('line_text') or ''
-                    pack['ou_start_line'] = parsed.get('start_line')
-                    pack['ou_over_water'] = parsed.get('over_water')
-                    pack['ou_under_water'] = parsed.get('under_water')
-                    pack['ou_start_over_water'] = parsed.get('start_over_water')
-                    pack['ou_start_under_water'] = parsed.get('start_under_water')
-                    pack['ou_line_source'] = parsed.get('line_source') or ''
-                    pack['boards_hit'][board] = True
-            else:
-                odds = parsed.get('odds_1x2') or {}
-                report['stage'] = parsed.get('stage') or ('ok' if odds else 'no_odds')
-                if odds:
-                    pack['odds_1x2'] = odds
-                    pack['odds_1x2_company'] = parsed.get('company') or ''
-                    pack['boards_hit'][board] = True
+            odds = parsed.get('odds_1x2') or {}
+            report['stage'] = parsed.get('stage') or ('ok' if odds else 'no_odds')
+            if odds:
+                pack['odds_1x2'] = odds
+                pack['odds_1x2_company'] = parsed.get('company') or ''
+                pack['boards_hit'][board] = True
             _attempts.append(report)
             if pack['boards_hit'].get(board):
                 break
@@ -2663,7 +2565,7 @@ def scrape_okooo_mobile_six_markets(match_id: Any, proxies: Any = None, session:
     except Exception as _jc_err:  # noqa: BLE001 - 比分赔率抓取失败不影响三块水位
         pack['jc_score_block_reason'] = f'{type(_jc_err).__name__}: {_jc_err}'
     _hit_n = len(pack['boards_hit'])
-    if _hit_n == 3:
+    if pack['boards_hit'].get('胜平负') or pack.get('jc_score_odds'):
         try:
             cache.write_text(
                 json.dumps(_cache_stamp(pack), ensure_ascii=False, indent=2), encoding='utf-8',
@@ -2676,242 +2578,6 @@ def scrape_okooo_mobile_six_markets(match_id: Any, proxies: Any = None, session:
         if _hit_n else 'external_okooo_six_market_fetch_failed'
     )
     return pack
-
-
-_AH_CHANGE_LINK_RE = r'change\.php\?mid=(\d+)&(?:amp;)?pid=(\d+)&(?:amp;)?Type=Handicap'
-
-
-def _parse_ah_change_list(html: Any) -> list[dict[str, Any]]:
-    """解析单个公司的盘口变化表 `table.changeTable`。
-
-    真实结构（m.okooo.com/match/change.php?mid=<id>&pid=<pid>&Type=Handicap&c=1）：
-      <td><span class="fontblue">2.17</span><span>受半球</span><span class="fontred2">1.61</span></td>
-      <td class="timetd jsChangeContent" time="11-25 21:01">赛前28小时43分</td>
-    颜色 class 表示涨跌，不参与语义；取三个 span 的文本即可。
-    """
-    text = str(html or '')
-    table = re.search(r'<table[^>]*class="changeTable"[^>]*>([\s\S]*?)</table>', text, re.IGNORECASE)
-    if not table:
-        return []
-    changes: list[dict[str, Any]] = []
-    for row in re.findall(r'<tr[^>]*>([\s\S]*?)</tr>', table.group(1), re.IGNORECASE):
-        spans = [
-            re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', '', s)).strip()
-            for s in re.findall(r'<span[^>]*>([\s\S]*?)</span>', row)
-        ]
-        stamp = re.search(r'class="timetd[^"]*"[^>]*time="([^"]*)"[^>]*>\s*([^<]*?)\s*<', row)
-        if len(spans) >= 3:
-            home_water, line_text, away_water = spans[0], spans[1], spans[2]
-        else:
-            continue
-        changes.append({
-            'home_water': _num_of(home_water),
-            'line_text': line_text,
-            'line': ah_text_to_line(line_text),
-            'away_water': _num_of(away_water),
-            'time': stamp.group(1).strip() if stamp else '',
-            'note': (stamp.group(2).strip() if stamp else ''),
-        })
-    return changes
-
-
-def scrape_okooo_mobile_ah_ou_books(match_id: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
-    """每家公司亚指/大小球明细。
-
-    亚指：手机 `handicap.php` 每行都带 `change.php?mid=&pid=&Type=Handicap`，
-    跟着抓该公司的时间线（首次/最新盘口随时间变化）。
-    大小球：`ah.php?type=daxiao` **没有** change.php 链接，所以只给最新/初盘两列，
-    `changes` 留空并写明 detail_block_reason——绝不编造时间线。
-    """
-    mid = str(match_id or '').strip()
-    if not mid:
-        return {'available': False, 'match_id': '', 'reason': 'no_match_id',
-                'block_reason': 'no_match_id', 'ah_books': [], 'ou_books': []}
-    cap = int(kwargs.get('book_cap') or os.environ.get('OKOOO_AH_BOOK_CAP') or 8)
-    detail_cap = int(kwargs.get('detail_cap') or os.environ.get('OKOOO_AH_DETAIL_CAP') or 5)
-
-    ah_url = f'https://m.okooo.com/match/handicap.php?MatchID={mid}'
-    ah_page = _fetch_detail(ah_url, proxies=kwargs.get('proxies'), session=kwargs.get('session'), retries=1)
-    ah_books: list[dict[str, Any]] = []
-    detail_fetched = 0
-    _ah_html = ah_page.get('html')
-    if ah_page.get('ok') and isinstance(_ah_html, str):
-        text = _ah_html
-        # 注意：change.php 链接在 <tr onclick="...window.location='...'"> 的属性里，
-        # 不在行内文本中。必须连 <tr ...> 标签一起抓，否则拿不到任何 pid。
-        for row in re.findall(r'<tr([^>]*)>([\s\S]*?)</tr>', text, re.IGNORECASE):
-            tr_attrs, inner = row
-            cells = re.findall(r'<td[^>]*>([\s\S]*?)</td>', inner, re.IGNORECASE)
-            if len(cells) < 3:
-                continue
-            pids = re.findall(_AH_CHANGE_LINK_RE, tr_attrs) or re.findall(_AH_CHANGE_LINK_RE, inner)
-            name = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', '', cells[0])).strip()
-            start = _tag_text(cells[1], None, ['zhu', 'chu', 'ke'])
-            latest = _tag_text(cells[2], None, ['xinzhu', 'xin', 'xinke'])
-            if not latest and not pids:
-                continue
-            book = {
-                'name': name,
-                'pid': pids[0][1] if pids else '',
-                'start': {'home_water': _num_of(start.get('zhu')),
-                          'line_text': start.get('chu') or '',
-                          'line': ah_text_to_line(start.get('chu')),
-                          'away_water': _num_of(start.get('ke'))},
-                'latest': {'home_water': _num_of(latest.get('xinzhu')),
-                           'line_text': latest.get('xin') or '',
-                           'line': ah_text_to_line(latest.get('xin')),
-                           'away_water': _num_of(latest.get('xinke'))},
-                'changes': [],
-                'detail_url': (f'https://m.okooo.com/match/change.php?mid={pids[0][0]}&pid={pids[0][1]}&Type=Handicap&c=1'
-                               if pids else ''),
-                'detail_block_reason': '',
-            }
-            if not book['pid']:
-                book['detail_block_reason'] = '该行没有 change.php 链接，无法取时间线'
-            elif name and '平均' not in name and detail_fetched < detail_cap:
-                detail = _fetch_detail(book['detail_url'], proxies=kwargs.get('proxies'),
-                                       session=kwargs.get('session'), retries=1)
-                if detail.get('ok'):
-                    book['changes'] = _parse_ah_change_list(detail.get('html'))
-                    detail_fetched += 1
-                    if not book['changes']:
-                        book['detail_block_reason'] = '变化页无可解析行(changeTable 为空)'
-                else:
-                    book['detail_block_reason'] = (
-                        f"变化页 HTTP {detail.get('status') or detail.get('error')}"
-                    )
-            elif '平均' not in name:
-                book['detail_block_reason'] = f'达到明细抓取上限({detail_cap}家)，只保留最新/初盘'
-            ah_books.append(book)
-            if len([b for b in ah_books if '平均' not in b['name']]) >= cap:
-                break
-
-    ou_url = f'https://m.okooo.com/match/ah.php?type=daxiao&matchId={mid}'
-    ou_page = _fetch_detail(ou_url, proxies=kwargs.get('proxies'), session=kwargs.get('session'), retries=1)
-    ou_books: list[dict[str, Any]] = []
-    ou_reason = ''
-    _ou_html = ou_page.get('html')
-    if ou_page.get('ok') and isinstance(_ou_html, str):
-        text = _ou_html
-        rows = re.findall(r'<tr[^>]*class="[^"]*jsContentItem[^"]*"[^>]*>([\s\S]*?)</tr>', text, re.IGNORECASE)
-        for row in rows:
-            name_m = re.search(r'<td class="width16"><a>([^<]*)</a>', row)
-            start = _tag_text(row, None, ['sort-chu-daqiu', 'filter-chu', 'sort-chu-xiaoqiu'])
-            latest = _tag_text(row, None, ['sort-xin-daqiu', 'filter-xin', 'sort-xin-xiaoqiu'])
-            if not latest:
-                continue
-            ou_books.append({
-                'name': (name_m.group(1).strip() if name_m else ''),
-                'start': {'over_water': _num_of(start.get('sort-chu-daqiu')),
-                          'line': _num_of(start.get('filter-chu')),
-                          'under_water': _num_of(start.get('sort-chu-xiaoqiu'))},
-                'latest': {'over_water': _num_of(latest.get('sort-xin-daqiu')),
-                           'line': _num_of(latest.get('filter-xin')),
-                           'under_water': _num_of(latest.get('sort-xin-xiaoqiu'))},
-                'changes': [],
-            })
-            if len(ou_books) >= cap:
-                break
-        ou_reason = '大小球页没有 change.php 链接，只给最新/初盘两列，无法生成时间线'
-    else:
-        ou_reason = f"大小球页 HTTP {ou_page.get('status') or ou_page.get('error')}"
-
-    ah_report = {
-        'url': ah_url, 'status': int(ah_page.get('status') or 0),
-        'bytes': int(ah_page.get('bytes') or 0), 'title': str(ah_page.get('title') or ''),
-    }
-    ou_report = {
-        'url': ou_url, 'status': int(ou_page.get('status') or 0),
-        'bytes': int(ou_page.get('bytes') or 0), 'title': str(ou_page.get('title') or ''),
-    }
-    out = {
-        'available': bool(ah_books or ou_books),
-        'channel': 'mobile',
-        'match_id': mid,
-        'source_path': '手机析→亚指→盘口→公司；析→大小球→最值→公司',
-        'asian_handicap': {'rows': [b for b in ah_books if '平均' in b['name']],
-                           'companies': [b for b in ah_books if '平均' not in b['name']]},
-        'over_under': {'rows': [], 'companies': ou_books,
-                       'detail_block_reason': ou_reason},
-        'ah_detail_fetched': detail_fetched,
-        'source_report': {'ah': ah_report, 'ou': ou_report},
-        'writes_first_score': False,
-        'changes_direction': False,
-    }
-    if not out['available']:
-        out['reason'] = 'okooo_ah_ou_books_fetch_failed'
-        out['block_reason'] = 'okooo_ah_ou_books_fetch_failed'
-        out['error'] = (
-            f"ah HTTP {ah_report['status']} {ah_report['bytes']}B; "
-            f"ou HTTP {ou_report['status']} {ou_report['bytes']}B"
-        )
-    return out
-
-
-def scrape_okooo_mobile_exchange_pnl(match_id: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
-    """手机交易盈亏页：竞足保存盈亏 / 竞足人气盈亏 / 必发交易盈亏。
-
-    真实来源是 `m.okooo.com/match/exchanges.php`（桌面必发页已 405/失效）。
-    必发那一段在很多场次是页面自己写着「暂无数据」，这种情况如实回报，
-    不把竞足保存盈亏冒充成必发。
-    """
-    mid = str(match_id or '').strip()
-    if not mid:
-        return {'available': False, 'match_id': '', 'reason': 'no_match_id', 'writes_first_score': False}
-    url = f'https://m.okooo.com/match/exchanges.php?MatchID={mid}'
-    page = _fetch_detail(url, proxies=kwargs.get('proxies'), session=kwargs.get('session'), retries=1)
-    report = {
-        'url': url,
-        'status': int(page.get('status') or 0),
-        'bytes': int(page.get('bytes') or 0),
-        'title': str(page.get('title') or ''),
-        'blocked': bool(page.get('blocked')),
-    }
-    if not page.get('ok'):
-        return {
-            'available': False,
-            'channel': 'mobile',
-            'source_path': '手机竞足→析→盈亏',
-            'match_id': mid,
-            'reason': 'external_okooo_exchange_fetch_failed',
-            'block_reason': 'external_okooo_exchange_fetch_failed',
-            'error': f"{url} → HTTP {report['status'] or page.get('error')}",
-            'source_report': report,
-            'writes_first_score': False,
-        }
-    parsed = _mobile_exchange_pnl(page.get('html'))
-
-    def _as_rows(block: Any) -> list[dict[str, Any]]:
-        rows = []
-        for side in ('胜', '平', '负'):
-            item = (block or {}).get(side) if isinstance(block, dict) else None
-            if isinstance(item, dict):
-                rows.append({'wdl': side, **item})
-        return rows
-
-    out = {
-        'available': bool(parsed.get('available')),
-        'channel': 'mobile',
-        'source_path': '手机竞足→析→盈亏',
-        'match_id': mid,
-        'jc_saved': {'rows': _as_rows(parsed.get('jc_saved'))},
-        'jc_popularity': {'rows': _as_rows(parsed.get('jc_popularity'))},
-        'betfair_trade': {'rows': _as_rows(parsed.get('betfair_trade'))},
-        'betfair_available': bool(parsed.get('betfair_available')),
-        'betfair_note': parsed.get('betfair_note') or '',
-        'saved_total': parsed.get('saved_total'),
-        'parse_stage': parsed.get('stage'),
-        'source_report': report,
-        'writes_first_score': False,
-    }
-    if not out['available']:
-        out['reason'] = 'okooo_exchange_no_pnl_rows'
-        out['block_reason'] = 'okooo_exchange_no_pnl_rows'
-        out['error'] = (
-            f"{url} 200 {report['bytes']}B title={report['title'] or '-'} "
-            f"stage={parsed.get('stage')}"
-        )
-    return out
 
 
 _ABSENCE_STATE = {'伤': '伤', '停': '停', '疑': '疑'}
@@ -3258,29 +2924,6 @@ def parse_jczq_score_odds(html: Any, match_id: Any) -> dict[str, Any]:
     return out
 
 
-# apply_mobile_books_lines 要搬的字段：三块水位 + 它们的来源与水位值。
-# odds_1x2 漏搬过一次，导致「抓到了但记录还是空的」，进而触发重复抓取。
-_MOBILE_BOOKS_FIELDS = (
-    'ou_line', 'ou_line_text', 'ou_start_line', 'ou_over_water', 'ou_under_water',
-    'ou_start_over_water', 'ou_start_under_water', 'ou_line_source',
-    'asian_handicap', 'asian_handicap_text', 'ah_start_line', 'ah_start_text',
-    'ah_home_water', 'ah_away_water', 'ah_line_source',
-    'odds_1x2', 'odds_1x2_company',
-)
-_MOBILE_BOOKS_PROVENANCE = ('boards_hit', 'missing', 'source_report', 'fetch_urls', 'channel', 'match_id')
-
-
-def _is_filled(value: Any) -> bool:
-    """一个值算不算「有内容」。空串/空容器/None 都算没有。"""
-    if value is None:
-        return False
-    if isinstance(value, str):
-        return bool(value.strip())
-    if isinstance(value, (list, tuple, dict, set)):
-        return bool(value)
-    return True
-
-
 def normalize_cs_key(score: Any) -> str:
     """比分键归一：`1:0` / `1：0` / 空格 → `1-0`。
 
@@ -3366,138 +3009,6 @@ def merge_cs31(
     }
 
 
-def seed_mobile_ah_ou_books(record: dict[str, Any], pack: dict[str, Any] | None = None) -> dict[str, Any]:
-    """把盘口包放进 record['mobile_ah_ou_books']，供 apply_mobile_books_lines 读取。
-
-    两个包在同一个键上形状不同，必须都留住：
-      * books 包（scrape_okooo_mobile_ah_ou_books）：asian_handicap 是
-        {'rows': [...], 'companies': [{name, pid, start, latest, changes, ...}]}
-      * six 包（scrape_okooo_mobile_six_markets）：asian_handicap 是标量 -0.5
-    以前直接 dict.update，标量把公司明细整块覆盖掉，刚抓到的 change.php 时间线就没了。
-    现在撞到「一边 dict、一边标量」时：明细留在原键，标量另存为
-    asian_handicap_line（apply_mobile_books_lines 需要这个数）。
-    历史用 setdefault，先挂上的空壳会把真数据挡在外面，这里也一并按字段合并。
-    """
-    if not isinstance(record, dict):
-        return {'available': False}
-    incoming = pack if isinstance(pack, dict) else {}
-    existing = record.get('mobile_ah_ou_books')
-    if not isinstance(existing, dict):
-        merged = dict(incoming) if incoming else {'available': False}
-        _lift_scalar_ah(merged)
-        record['mobile_ah_ou_books'] = merged
-        return merged
-    merged = dict(existing)
-    for key, value in incoming.items():
-        if key == 'asian_handicap':
-            _merge_ah_slot(merged, value)
-            continue
-        if _is_filled(value) or key not in merged:
-            merged[key] = value
-    _lift_scalar_ah(merged)
-    record['mobile_ah_ou_books'] = merged
-    return merged
-
-
-def _merge_ah_slot(target: dict[str, Any], value: Any) -> None:
-    """asian_handicap 这个键可能是明细 dict（books 包）或标量（six 包）。
-
-    明细 dict 留在 asian_handicap；标量写 asian_handicap_line。
-    两者同时到达时都保留，谁也不覆盖谁。
-    """
-    if isinstance(value, dict):
-        current = target.get('asian_handicap')
-        if isinstance(current, dict):
-            merged = dict(current)
-            for k, v in value.items():
-                if _is_filled(v) or k not in merged:
-                    merged[k] = v
-            target['asian_handicap'] = merged
-        else:
-            # 已存的标量先搬去 asian_handicap_line，再把明细放回主键。
-            if current is not None:
-                target.setdefault('asian_handicap_line', current)
-            target['asian_handicap'] = dict(value)
-        return
-    if value is None:
-        return
-    if isinstance(target.get('asian_handicap'), dict):
-        target['asian_handicap_line'] = value
-    else:
-        target['asian_handicap'] = value
-
-
-def _lift_scalar_ah(target: dict[str, Any]) -> None:
-    """把 asian_handicap_line 里的标量同步到记录可直接读的位置。
-
-    只补 asian_handicap_line，不动 asian_handicap（那是明细 dict）。
-    """
-    if isinstance(target.get('asian_handicap'), dict) and target.get('asian_handicap_line') is None:
-        row = (target['asian_handicap'].get('rows') or [{}])
-        first = row[0] if row and isinstance(row[0], dict) else {}
-        _latest_raw = first.get('latest')
-        latest: dict[str, Any] = _latest_raw if isinstance(_latest_raw, dict) else {}
-        if latest.get('line') is not None:
-            target['asian_handicap_line'] = latest.get('line')
-
-
-def apply_mobile_books_lines(record: dict[str, Any], books: dict[str, Any] | None = None) -> dict[str, Any]:
-    """把盘口包里的水位写回记录。
-
-    三块水位都必须搬（odds_1x2 曾漏搬），并且带上来源字段，下游才能看到出处。
-    规则：包里有值才写，绝不拿空值覆盖记录里已有的非空值。
-    取值顺序：显式传入的包 → 已挂上的 mobile_ah_ou_books → six_market_mobile，
-    逐字段取第一个有值的，这样空壳挡不住真数据。
-    """
-    if not isinstance(record, dict):
-        return {}
-    sources = [
-        books,
-        record.get('mobile_ah_ou_books'),
-        record.get('six_market_mobile'),
-    ]
-    picked: dict[str, Any] = {}
-    for key in _MOBILE_BOOKS_FIELDS:
-        for source in sources:
-            if not isinstance(source, dict):
-                continue
-            value = source.get(key)
-            if key == 'asian_handicap' and isinstance(value, dict):
-                # 同一个键在 books 包里是公司明细 dict。水位本身要写标量，
-                # 明细另存 ah_detail —— 覆盖成一个 dict 会让下游算术直接崩。
-                row = (value.get('rows') or [{}])
-                first = row[0] if row and isinstance(row[0], dict) else {}
-                _latest_raw2 = first.get('latest')
-                latest2: dict[str, Any] = _latest_raw2 if isinstance(_latest_raw2, dict) else {}
-                scalar = value.get('asian_handicap')
-                if scalar is None:
-                    scalar = latest2.get('line')
-                picked.setdefault('ah_detail', value)
-                if scalar is not None and 'asian_handicap' not in picked:
-                    picked['asian_handicap'] = scalar
-                continue
-            if _is_filled(value):
-                picked[key] = value
-                break
-    for key, value in picked.items():
-        record[key] = value
-    provenance: dict[str, Any] = {}
-    for key in _MOBILE_BOOKS_PROVENANCE:
-        for source in sources:
-            if not isinstance(source, dict):
-                continue
-            value = source.get(key)
-            if _is_filled(value):
-                provenance[key] = value
-                break
-    if provenance:
-        existing = record.get('mobile_water_provenance')
-        merged = dict(existing) if isinstance(existing, dict) else {}
-        merged.update(provenance)
-        record['mobile_water_provenance'] = merged
-    return record
-
-
 def detect_six_market_contradictions(record: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(record, dict):
         return []
@@ -3527,7 +3038,9 @@ def water_is_present(value: Any) -> bool:
     return True
 
 
-_WATER_FIELDS = ('asian_handicap', 'ou_line', 'odds_1x2')
+# 澳客抓取阶段只核对仍在抓的胜平负对照。亚盘、大小球缺口由 API-Football 披露，
+# 不再因为没抓澳客亚指/大小球页而整场重抓。
+_WATER_FIELDS = ('odds_1x2',)
 
 
 def missing_six_market_waters(record: dict[str, Any]) -> list[str]:

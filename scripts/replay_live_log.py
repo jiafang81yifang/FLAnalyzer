@@ -17,6 +17,9 @@ if any of these regress:
   * `[水位重抓]` lines per match                                  (must be <= 1)
   * `RankTrackingMatrix.run失败: 未知`                            (must be 0)
   * DTI low-value warning implying market anomaly without cause    (must be 0)
+  * `[手机盈亏] 不可用` / `okooo_exchange_no_pnl_rows`               (must be 0)
+  * `[手机亚指/大小]` 零计数行                                     (must be 0)
+  * 亚盘/大小球「记录上的值未通过准入」且「只认手机通道」           (must be 0)
 
 Usage:
     python scripts/replay_live_log.py [--show]
@@ -62,6 +65,13 @@ BANNED = [
     (r'重复抓取后仍无', '水位重复抓取'),
     (r'RankTrackingMatrix\.run失败: 未知', '名单过滤 空原因'),
     (r'数据可能异常', 'DTI 暗示市场异动'),
+    (r'\[手机盈亏\] 不可用', '手机盈亏不可用刷屏'),
+    (r'okooo_exchange_no_pnl_rows', '手机盈亏无行原因'),
+    (r'\[手机亚指/大小\]', '手机亚指/大小零计数刷屏'),
+    (r'亚指=0 大小球=0 大小球时间线=0', '手机亚指/大小零计数'),
+    (r'\[亚盘盘口\] 记录上的值未通过准入，不计入六盘口', '亚盘只认手机通道准入'),
+    (r'\[大小球盘口\] 记录上的值未通过准入，不计入六盘口', '大小球只认手机通道准入'),
+    (r'只认手机通道', '只认手机通道准入文案'),
 ]
 
 
@@ -131,15 +141,6 @@ def _install_no_network(okooo: Any, app: Any) -> dict[str, int]:
     app.scrape_okooo_mobile_cs_zuizhi = _cs  # type: ignore[assignment]
     app.scrape_okooo_mobile_six_markets = _six  # type: ignore[assignment]
     app.scrape_betfair_profit_loss = _betfair  # type: ignore[assignment]
-    # 盈亏/亚大书两个挂接器现在会真的联网；重放必须保持离线，全部替换掉。
-    app._attach_mobile_exchange_pnl = lambda rec, mid, proxies=None: {
-        'available': False, 'channel': 'mobile', 'reason': 'replay_offline',
-        'block_reason': 'replay_offline', 'betfair_available': False,
-        'betfair_note': '重放离线：未请求交易所页',
-    }
-    app._attach_mobile_ah_ou_books = lambda rec, mid, proxies=None: {
-        'available': False, 'reason': 'replay_offline',
-    }
     app._attach_mobile_lineup = lambda rec, mid, proxies=None: {
         'available': False, 'reason': 'replay_offline',
     }

@@ -72,19 +72,22 @@ def _stub_scrape(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         },
     )
     monkeypatch.setattr(
-        app, 'scrape_okooo_mobile_ah_ou_books',
-        lambda *a, **k: {'available': False},
-    )
-    monkeypatch.setattr(
-        app, 'scrape_okooo_mobile_exchange_pnl',
-        lambda *a, **k: {'available': False},
-    )
-    monkeypatch.setattr(
         app, 'scrape_okooo_mobile_lineup',
         lambda *a, **k: {'available': False},
     )
     monkeypatch.setattr(app, '_WATER_FULL_SCRAPE_IDS', set())
     monkeypatch.setattr(app, '_WATER_GAP_LOGGED', set())
+    # 抓取阶段不再从澳客写入亚盘/大小球。成功行文案仍用接口已取到的线来钉。
+    import odds_index_math
+    _real_settle = odds_index_math.apply_six_cs_settlement_v2_to_rec
+
+    def _settle_with_api_lines(rec):
+        if isinstance(rec, dict):
+            rec.setdefault('ou_line', 2.5)
+            rec.setdefault('asian_handicap', -0.5)
+        return _real_settle(rec)
+
+    monkeypatch.setattr(odds_index_math, 'apply_six_cs_settlement_v2_to_rec', _settle_with_api_lines)
 
 
 def _success_line(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,

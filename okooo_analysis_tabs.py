@@ -534,7 +534,10 @@ def scrape_okooo_analysis_tabs(
     mid = str(match_id or '').strip()
     supplied = kwargs.get('html_by_tab') if isinstance(kwargs.get('html_by_tab'), dict) else {}
     only = kwargs.get('tabs')
-    tabs = tuple(only) if only else tuple(TAB_CLICK_PATHS)
+    # 生产默认不再抓亚指、大小球、盈亏。测试可显式传入这些页做离线解析。
+    tabs = tuple(only) if only else tuple(
+        tab for tab in TAB_CLICK_PATHS if tab not in ('ah', 'ou', 'pnl')
+    )
     out: dict[str, Any] = {
         'available': False, 'match_id': mid, 'tabs': {}, 'missing': [],
         'source': 'okooo_mobile', 'tab_order': list(tabs),

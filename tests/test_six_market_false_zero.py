@@ -226,9 +226,7 @@ def test_prior_contradictions_through_the_real_scrape_path(
         })
         monkeypatch.setattr(app, 'scrape_okooo_mobile_six_markets',
                             lambda *a, **k: dict(pack))
-        for name in ('_attach_mobile_exchange_pnl', '_attach_mobile_lineup',
-                     '_attach_mobile_ah_ou_books', 'seed_mobile_ah_ou_books',
-                     'apply_mobile_books_lines', '_stamp_more_play_scores'):
+        for name in ('_attach_mobile_lineup', '_stamp_more_play_scores'):
             if hasattr(app, name):
                 monkeypatch.setattr(app, name, lambda *a, **k: {})
         monkeypatch.setattr(app, '_WATER_FULL_SCRAPE_IDS', set())
@@ -351,11 +349,7 @@ def _drive_detail(monkeypatch, six_pack, tmp_path):
     monkeypatch.setattr(app, 'scrape_okooo_mobile_six_markets',
                         lambda *a, **k: dict(six_pack))
     for name, repl in (
-        ('_attach_mobile_exchange_pnl', lambda *a, **k: {}),
         ('_attach_mobile_lineup', lambda *a, **k: {}),
-        ('_attach_mobile_ah_ou_books', lambda *a, **k: {}),
-        ('seed_mobile_ah_ou_books', lambda *a, **k: {}),
-        ('apply_mobile_books_lines', lambda *a, **k: {}),
         ('_stamp_more_play_scores', lambda *a, **k: {}),
     ):
         if hasattr(app, name):

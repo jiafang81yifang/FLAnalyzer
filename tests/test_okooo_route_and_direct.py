@@ -315,8 +315,8 @@ def test_okooo_call_sites_use_the_okooo_order() -> None:
     body = body[: body.index('\n    # ===== 5.')]
     assert '_okooo_http_routes()' in body, body[:400]
     # 手机盈亏（m.okooo.com）与 500 的两处循环
-    assert source.count('for _px in _okooo_http_routes():') == 2, (
-        '澳客/500 的两处路由循环应改为 _okooo_http_routes()'
+    assert source.count('for _px in _okooo_http_routes():') == 1, (
+        '澳客路由循环应改为 _okooo_http_routes()；手机盈亏页已停抓'
     )
 
 
@@ -362,9 +362,7 @@ def _stub_detail(monkeypatch, seen, second_ok=True):
                                          'htft_odds': {k_: 5.0 for k_ in
                                                        ('胜胜', '胜平', '胜负', '平胜', '平平',
                                                         '平负', '负胜', '负平', '负负')}})
-    for name in ('_attach_mobile_exchange_pnl', '_attach_mobile_lineup',
-                 '_attach_mobile_ah_ou_books', 'seed_mobile_ah_ou_books',
-                 'apply_mobile_books_lines', '_stamp_more_play_scores'):
+    for name in ('_attach_mobile_lineup', '_stamp_more_play_scores'):
         if hasattr(app, name):
             monkeypatch.setattr(app, name, lambda *a, **k: {})
     monkeypatch.setattr(app, '_WATER_FULL_SCRAPE_IDS', set())
@@ -407,9 +405,7 @@ def test_detail_scrape_stops_at_the_first_usable_route(env_proxy, monkeypatch, t
     monkeypatch.setattr(app, 'scrape_okooo_mobile_six_markets',
                         lambda *a, **k: {'available': True, 'asian_handicap': -0.5,
                                          'ou_line': 2.5, 'odds_1x2': {'home': 2.0}})
-    for name in ('_attach_mobile_exchange_pnl', '_attach_mobile_lineup',
-                 '_attach_mobile_ah_ou_books', 'seed_mobile_ah_ou_books',
-                 'apply_mobile_books_lines', '_stamp_more_play_scores'):
+    for name in ('_attach_mobile_lineup', '_stamp_more_play_scores'):
         if hasattr(app, name):
             monkeypatch.setattr(app, name, lambda *a, **k: {})
     monkeypatch.setattr(app, '_WATER_FULL_SCRAPE_IDS', set())
@@ -565,8 +561,8 @@ def test_describe_route_is_readable(monkeypatch) -> None:
 def test_existing_none_coercion_sites_are_untouched() -> None:
     """其他地方用 `None if _px is _DIRECT_PROXIES else _px` 是对的，别动它们。"""
     source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
-    assert source.count('None if _px is _DIRECT_PROXIES else _px') >= 2, (
-        '既有两处显式 None 转换被改掉了'
+    assert source.count('None if _px is _DIRECT_PROXIES else _px') >= 1, (
+        '既有显式 None 转换被改掉了'
     )
 
 
