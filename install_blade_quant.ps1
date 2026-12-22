@@ -267,7 +267,11 @@ try {
 #           + 不支持的盘口标 source_not_collected，不空耗配额重试
 #           + 缺亚盘写「接口亚盘未取到」，不走 proxy_bucket
 #           针指这次合并，不指功能提交 a4fda05，也不指改针提交
-$PinCommit = '98150dc60537dfc42fafb5a7563fc25d362d1645'
+# 66a309a = PR #204 的合并提交：停止手机盈亏与亚指/大小球抓取
+#           + 删除亚盘、大小球「只认手机通道」准入
+#           + 亚盘、大小球研判仍只读 API-Football
+#           针指这次合并，不指功能提交 80999e9，也不指改针提交
+$PinCommit = '66a309ae97e29950f5b82a8a61af6235592ab4a9'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
