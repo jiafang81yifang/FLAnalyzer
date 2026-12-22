@@ -259,7 +259,11 @@ try {
 #           + 三项不齐写「接口亚盘未取到」，不用胜平负、竞彩让球、澳客、500 或本地规则补值
 #           + 报告印盘口、主、客，数值两位；盘口符号保持接口原文
 #           针指这次合并，不指功能提交 528d5f0，也不指改针提交
-$PinCommit = '3a6a0d8a5fd95d43ba4d90740cda7825929b609a'
+# 1443c64 = PR #200 的合并提交：槽位标签、优先级仲裁和异常降权
+#           + 缺亚盘写「接口亚盘未取到」，不用胜平负反推分桶
+#           + penalty 达到 0.50 禁止主推；陷阱门控仍单独裁决执行资格
+#           针指这次合并，不指功能提交 7b0e723，也不指改针提交
+$PinCommit = '1443c6484cdb9d8e511011718336de1fe147f971'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
