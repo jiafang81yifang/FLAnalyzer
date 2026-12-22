@@ -1,7 +1,7 @@
 """胜平负、亚盘、大小球只读本场已取到的 API-Football 数据。
 
-大小球读 API-Football 总进球，不读大小球盘口线。
-不读澳客、不读 500，不做本地胜平负、亚盘、总进球或大小球判定。
+大小球读 API-Football 的盘口、大、小，不读总进球，也不读澳客或 500。
+总进球可以单独读取，但不得顶替大小球。
 缺对应数据时显式披露缺口，不编造、不改用其他来源。
 """
 from __future__ import annotations
@@ -9,7 +9,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
-MISSING_OU = '接口总进球未取到'
+MISSING_OU = '接口大小球未取到'
+MISSING_GOALS = '接口总进球未取到'
 MISSING_AH = '接口亚盘未取到'
 MISSING_WDL = '接口胜平负未取到'
 SOURCE = 'api_football'
@@ -86,6 +87,19 @@ def _af_blocks(rec: Any = None, payload: Any = None) -> list[dict[str, Any]]:
             extra['asian_handicap'] = holder.get('asian_handicap')
             if isinstance(holder.get('asian_handicap_odds'), dict):
                 extra['asian_handicap_odds'] = dict(holder.get('asian_handicap_odds') or {})
+        if str(holder.get('ou_channel') or '') == SOURCE:
+            if holder.get('ou_line') is not None:
+                extra['ou_line'] = holder.get('ou_line')
+            over = holder.get('ou_over')
+            if over is None:
+                over = holder.get('ou_over_water')
+            under = holder.get('ou_under')
+            if under is None:
+                under = holder.get('ou_under_water')
+            if over is not None:
+                extra['ou_over'] = over
+            if under is not None:
+                extra['ou_under'] = under
         if extra:
             blocks.append(extra)
         if (
@@ -114,8 +128,19 @@ def _total_goals_from(block: dict[str, Any]) -> dict[str, float]:
     return out
 
 
-def collect_ou_inputs(rec: Any = None, payload: Any = None) -> dict[str, Any]:
-    """大小球只收集本场 API-Football 总进球。不读大小球盘口线。"""
+def _ou_quote(block: dict[str, Any]) -> tuple[float | None, float | None, float | None]:
+    line = _line(block.get('ou_line'))
+    over = _odd(block.get('ou_over'))
+    if over is None:
+        over = _odd(block.get('ou_over_water'))
+    under = _odd(block.get('ou_under'))
+    if under is None:
+        under = _odd(block.get('ou_under_water'))
+    return line, over, under
+
+
+def collect_total_goals(rec: Any = None, payload: Any = None) -> dict[str, float]:
+    """总进球只收集本场 API-Football 报价。不把它当成大小球。"""
     goals: dict[str, float] = {}
     rec_d = _as_dict(rec)
     payload_d = _as_dict(payload)
@@ -128,11 +153,58 @@ def collect_ou_inputs(rec: Any = None, payload: Any = None) -> dict[str, Any]:
             goals = _total_goals_from(block)
             if goals:
                 break
-    missing = not goals
+    return goals
+
+
+def read_api_football_total_goals(rec: Any = None, payload: Any = None) -> dict[str, Any]:
+    """总进球读数。与大小球分开，缺则点名接口总进球未取到。"""
+    goals = collect_total_goals(rec, payload)
+    pack = {
+        'total_goals': goals,
+        'source': SOURCE if goals else '',
+        'available': bool(goals),
+        'missing': not goals,
+        'missing_reason': '' if goals else MISSING_GOALS,
+        'label': '',
+    }
+    if not goals:
+        pack['label'] = MISSING_GOALS
+        return pack
+    bits = []
+    for label in GOAL_ORDER:
+        odd = _odd(goals.get(label))
+        if odd is not None:
+            bits.append(f'{label} {odd:.2f}')
+    pack['label'] = '总进球 ' + '，'.join(bits) if bits else MISSING_GOALS
+    if not bits:
+        pack['available'] = False
+        pack['missing'] = True
+        pack['missing_reason'] = MISSING_GOALS
+        pack['source'] = ''
+    return pack
+
+
+def collect_ou_inputs(rec: Any = None, payload: Any = None) -> dict[str, Any]:
+    """大小球只收集本场 API-Football 的盘口、大、小。总进球另放，不顶替。"""
+    line = None
+    over = None
+    under = None
+    for block in _af_blocks(rec, payload):
+        got_line, got_over, got_under = _ou_quote(block)
+        if line is None and got_line is not None:
+            line = got_line
+        if over is None and got_over is not None:
+            over = got_over
+        if under is None and got_under is not None:
+            under = got_under
+        if line is not None and over is not None and under is not None:
+            break
+    goals = collect_total_goals(rec, payload)
+    complete = line is not None and over is not None and under is not None
     return {
-        'line': None,
-        'over': None,
-        'under': None,
+        'line': line if complete else None,
+        'over': over if complete else None,
+        'under': under if complete else None,
         'total_goals': goals,
         'open_line': None,
         'open_over': None,
@@ -140,28 +212,39 @@ def collect_ou_inputs(rec: Any = None, payload: Any = None) -> dict[str, Any]:
         'ah_line': None,
         'odds_1x2': {},
         'model_probs': {},
-        'source': SOURCE if not missing else '',
-        'missing': missing,
-        'missing_reason': MISSING_OU if missing else '',
+        'source': SOURCE if complete else '',
+        'missing': not complete,
+        'missing_reason': '' if complete else MISSING_OU,
     }
 
 
+def _ou_side(over: float, under: float) -> str:
+    """只比较接口给出的大、小报价。报价更低的一侧是这一档的研判。"""
+    if over < under:
+        return '偏大'
+    if under < over:
+        return '偏小'
+    return '胶着'
+
+
 def read_api_football_ou(rec: Any = None, payload: Any = None) -> dict[str, Any]:
-    """本场大小球读数。只认 API-Football 总进球。"""
+    """本场大小球读数。只认 API-Football 盘口、大、小。"""
     inputs = collect_ou_inputs(rec, payload)
-    goals = dict(inputs.get('total_goals') or {})
     pack = {
-        'line': None,
-        'over': None,
-        'under': None,
-        'total_goals': goals,
+        'line': inputs.get('line'),
+        'over': inputs.get('over'),
+        'under': inputs.get('under'),
+        'total_goals': dict(inputs.get('total_goals') or {}),
         'source': inputs.get('source') or '',
-        'available': bool(goals),
+        'available': not bool(inputs.get('missing')),
         'missing': bool(inputs.get('missing')),
         'missing_reason': inputs.get('missing_reason') or '',
         'label': '',
         'notes': [],
+        'side': '',
     }
+    if pack['available']:
+        pack['side'] = _ou_side(float(pack['over']), float(pack['under']))
     pack['label'] = judgement_ou_text(pack)
     if pack['missing']:
         pack['notes'] = [MISSING_OU]
@@ -169,26 +252,20 @@ def read_api_football_ou(rec: Any = None, payload: Any = None) -> dict[str, Any]
 
 
 def judgement_ou_text(pack: Any, line: Any = None) -> str:
-    """大小球报告面：只印 API-Football 总进球报价。"""
+    """大小球报告面：印 API-Football 盘口、大、小，并按两侧报价研判。"""
     del line
     tension = pack if isinstance(pack, dict) else {}
-    goals = tension.get('total_goals') if isinstance(tension.get('total_goals'), dict) else {}
-    if not goals and tension.get('source') == SOURCE:
-        goals = _total_goals_from(tension)
-    if not goals:
+    quote_line = _line(tension.get('line'))
+    over = _odd(tension.get('over'))
+    under = _odd(tension.get('under'))
+    if quote_line is None or over is None or under is None:
         return MISSING_OU
-    bits = []
-    for label in GOAL_ORDER:
-        odd = _odd(goals.get(label))
-        if odd is not None:
-            bits.append(f'{label} {odd:.2f}')
-    if not bits:
-        return MISSING_OU
-    return '总进球 ' + '，'.join(bits)
+    side = str(tension.get('side') or '') or _ou_side(over, under)
+    return f'{side} 盘口 {quote_line:.2f}，大 {over:.2f}，小 {under:.2f}'
 
 
 def format_ou_tg_lines(pack: Any) -> list[str]:
-    """报告面全中文。缺 API-Football 总进球就写缺口。"""
+    """报告面全中文。缺 API-Football 大小球就写缺口。总进球不写进这一段。"""
     lines = ['【大小球】']
     text = judgement_ou_text(pack)
     if text == MISSING_OU:
@@ -200,7 +277,7 @@ def format_ou_tg_lines(pack: Any) -> list[str]:
 
 
 def format_ou_tension_tg_lines(pack: Any) -> list[str]:
-    """兼容旧名：只印 API-Football 总进球。"""
+    """兼容旧名：只印 API-Football 大小球。"""
     return format_ou_tg_lines(pack)
 
 
@@ -261,7 +338,7 @@ def read_api_football_ah(rec: Any = None, payload: Any = None) -> dict[str, Any]
             home = _odd(odds.get('home') if odds.get('home') is not None else odds.get('Home'))
         if away is None:
             away = _odd(odds.get('away') if odds.get('away') is not None else odds.get('Away'))
-        if line is not None:
+        if line is not None and home is not None and away is not None:
             break
     if line is None:
         return {

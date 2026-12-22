@@ -1696,6 +1696,8 @@ REASON_LABELS: dict[str, str] = {
     'host_blocked_here': '本机被源站拦截',
     'deepseek_api_key_missing': '未配置 DeepSeek API 密钥',
     'deepseek_analyzer_missing': 'DeepSeek 研判模块不可用',
+    'analyzer_missing': '研判模块未加载',
+    'pipeline_missing': '研判管线未加载',
     'empty_completion': '模型返回空正文',
     'empty_odds': '赔率为空',
     'empty_payload': '载荷为空',
@@ -3845,9 +3847,9 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
         | primary_score | 仲裁 `final_first_score` | missing 点名 |
         | secondary_score | 仲裁 `final_second_score` | missing 点名 |
         | direction | 本场 API-Football 胜平负 | missing 点名 接口胜平负未取到 |
-        | ou | 本场 API-Football 总进球 | missing 点名 接口总进球未取到 |
+        | ou | 本场 API-Football 大小球盘口、大、小 | missing 点名 接口大小球未取到 |
 
-    方向不从首选比分读出。大小球不从大小球盘口线或首选比分读出。
+    方向不从首选比分读出。大小球不从总进球或首选比分读出。
 
     **数据未就绪时整块写「未形成」**（`data_ready=False`）。未就绪时不出任何
     比分、方向、大小球。
@@ -3959,29 +3961,41 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
     except Exception:  # noqa: BLE001 - 读不到就披露缺口
         detail['direction'] = '接口胜平负未取到'
 
-    # ---- ④ 大小球：只读本场 API-Football 总进球 ----
+    # ---- ④ 大小球：只读本场 API-Football 盘口、大、小 ----
     _tension = ou_tension if isinstance(ou_tension, dict) else {}
     if not _tension:
         _tension = arb.get('ou_tension') if isinstance(arb.get('ou_tension'), dict) else {}
-    if not _tension or _tension.get('source') != 'api_football' or not _tension.get('total_goals'):
+    if (
+        not _tension
+        or _tension.get('source') != 'api_football'
+        or _tension.get('line') is None
+        or _tension.get('over') is None
+        or _tension.get('under') is None
+    ):
         try:
             from ou_tension import read_api_football_ou
             _tension = read_api_football_ou(arb, arb)
         except Exception:  # noqa: BLE001 - 读不到就披露缺口
             _tension = {}
-    if _tension.get('source') == 'api_football' and _tension.get('total_goals'):
+    if (
+        _tension.get('source') == 'api_football'
+        and _tension.get('line') is not None
+        and _tension.get('over') is not None
+        and _tension.get('under') is not None
+    ):
         try:
             from ou_tension import judgement_ou_text
             judgement['ou'] = judgement_ou_text(_tension)
+            judgement['ou_line'] = _tension.get('line')
         except Exception:  # noqa: BLE001 - 模块缺失时只披露缺口
             judgement['ou'] = ''
         if judgement['ou']:
-            source['ou'] = 'market'
+            source['ou'] = 'api_football'
             judgement['ou_tension'] = _tension
         else:
-            detail['ou'] = '接口总进球未取到'
+            detail['ou'] = '接口大小球未取到'
     else:
-        detail['ou'] = '接口总进球未取到'
+        detail['ou'] = '接口大小球未取到'
         judgement['ou_line'] = None
 
     _gate = {}
@@ -4125,7 +4139,7 @@ def _fj_ou_text(value: str, ou_line: Any) -> str:
         return value
     line = _num_or_none(ou_line)
     if line is None or line <= 0:
-        return f'{value}（接口总进球未取到）'
+        return f'{value}（接口大小球未取到）'
     return f'{value}（盘口 {float(line):.2f}）'
 
 

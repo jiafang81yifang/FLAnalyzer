@@ -353,7 +353,7 @@ def test_ou_verdict_reports_missing_line_instead_of_assuming_2_5() -> None:
     assert missing['available'] is False
     assert 'total_goals' in missing['missing']
     assert missing['verdict'] == ''
-    assert missing['reason'] == '接口总进球未取到'
+    assert missing['reason'] == '接口大小球未取到'
 
     # 有盘口线也不另判大/小/走
     assert arb.ou_verdict(['1-1', '2-1'], 2.5)['verdict'] == ''

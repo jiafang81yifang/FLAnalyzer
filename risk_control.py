@@ -519,7 +519,12 @@ def judge_rows(
     ah_pack: Dict[str, Any] = {}
     ou_pack: Dict[str, Any] = {}
     try:
-        from ou_tension import read_api_football_ah, read_api_football_ou, read_api_football_wdl
+        from ou_tension import (
+            read_api_football_ah,
+            read_api_football_ou,
+            read_api_football_total_goals,
+            read_api_football_wdl,
+        )
         holders = (
             gate_inputs if isinstance(gate_inputs, dict) else {},
             ou_inputs if isinstance(ou_inputs, dict) else {},
@@ -527,11 +532,12 @@ def judge_rows(
         wdl_pack = read_api_football_wdl(*holders)
         ah_pack = read_api_football_ah(*holders)
         ou_pack = read_api_football_ou(*holders)
+        goals_pack = read_api_football_total_goals(*holders)
     except Exception:  # noqa: BLE001 - 读不到就保持缺口
-        wdl_pack, ah_pack, ou_pack = {}, {}, {}
+        wdl_pack, ah_pack, ou_pack, goals_pack = {}, {}, {}, {}
     api_side = {"胜": "W", "平": "D", "负": "L"}.get(str(wdl_pack.get("direction") or ""), None)
     api_ah = ah_pack.get("line") if ah_pack.get("available") else None
-    api_goals = dict(ou_pack.get("total_goals") or {}) if ou_pack.get("available") else {}
+    api_goals = dict(goals_pack.get("total_goals") or {}) if goals_pack.get("available") else {}
     missing = [str(item) for item in (missing_fields or []) if str(item or "").strip()]
     present = bool(required_fields_present) and not missing
     head = normalize_side(short_head_side)
@@ -588,10 +594,18 @@ def judge_rows(
     if gate_payload.get("model_probs") is None and model_probs is not None:
         gate_payload["model_probs"] = model_probs
     if isinstance(ou_inputs, dict):
-        if ou_inputs.get("total_goals"):
-            gate_payload["ou_line"] = None
+        if ou_pack.get("available"):
+            gate_payload["ou_line"] = ou_pack.get("line")
             gate_payload["api_football_ou"] = {
-                "total_goals": dict(ou_inputs.get("total_goals") or {}),
+                "ou_line": ou_pack.get("line"),
+                "ou_over": ou_pack.get("over"),
+                "ou_under": ou_pack.get("under"),
+                "total_goals": dict(api_goals),
+                "source": "api_football",
+            }
+        elif api_goals:
+            gate_payload["api_football_ou"] = {
+                "total_goals": dict(api_goals),
                 "source": "api_football",
             }
         if gate_payload.get("odds_1x2") is None and ou_inputs.get("odds_1x2") is not None:

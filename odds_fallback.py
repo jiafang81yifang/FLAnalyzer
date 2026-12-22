@@ -405,8 +405,17 @@ def _local_water_gaps(rec: Any) -> list[str]:
         gaps.append('asian_handicap')
     if not all((winner.get(side) or winner.get(str(side).lower())) for side in ('Home', 'Draw', 'Away')):
         gaps.append('odds_1x2')
-    if not goals:
+    ou_line = af.get('ou_line')
+    ou_over = af.get('ou_over')
+    ou_under = af.get('ou_under')
+    if ou_line is None:
+        ou_line = boards.get('ou_line')
+        ou_over = boards.get('ou_over') if ou_over is None else ou_over
+        ou_under = boards.get('ou_under') if ou_under is None else ou_under
+    if ou_line is None or ou_over is None or ou_under is None:
         gaps.append('ou_line')
+    if not goals:
+        gaps.append('total_goals')
     return gaps
 
 
@@ -427,7 +436,8 @@ def _ready_reason_cn(cs_books_n: int, mobile_channel: str, cs_block: str,
     }
     _cn_slot = {
         'asian_handicap': '亚盘',
-        'ou_line': '总进球',
+        'ou_line': '大小球',
+        'total_goals': '总进球',
         'odds_1x2': '胜平负',
         'ah_line': '亚盘',
     }

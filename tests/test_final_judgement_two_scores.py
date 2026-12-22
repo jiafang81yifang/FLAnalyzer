@@ -66,6 +66,10 @@ def _build_legacy(cm, arb, ou_line, **kwargs):
         usable_goals = ou_line is not None and float(ou_line) > 0
     except (TypeError, ValueError):
         usable_goals = False
+    if usable_goals and 'ou_line' not in market:
+        market['ou_line'] = float(ou_line)
+        market['ou_over'] = 1.85
+        market['ou_under'] = 2.02
     if usable_goals and 'total_goals' not in market:
         market['total_goals'] = {'2球': 3.20, '3球': 3.80}
     if market:
@@ -74,6 +78,9 @@ def _build_legacy(cm, arb, ou_line, **kwargs):
         kwargs = dict(kwargs)
         kwargs['ou_tension'] = {
             'source': 'api_football',
+            'line': market.get('ou_line'),
+            'over': market.get('ou_over'),
+            'under': market.get('ou_under'),
             'total_goals': dict(market.get('total_goals') or {}),
             'available': True,
         }
@@ -130,12 +137,12 @@ def test_all_four_fields_form_a_complete_judgement() -> None:
     assert j['primary_score'] == '0-0'
     assert j['secondary_score'] == '1-0'
     assert j['direction'] == '平'
-    assert '总进球' in j['ou']
+    assert '盘口' in j['ou']
     assert j['source'] == {
         'primary_score': 'arbitration',
         'secondary_score': 'arbitration',
         'direction': 'api_football',
-        'ou': 'market',
+        'ou': 'api_football',
     }
     lines = j['lines']
     assert len(lines) == 5, lines
@@ -143,8 +150,8 @@ def test_all_four_fields_form_a_complete_judgement() -> None:
     assert lines[0] == ' 首选比分: 0-0'
     assert lines[1] == ' 次选比分: 1-0'
     assert lines[2] == ' 主推方向: 平'
-    assert lines[3].startswith(' 大小球\u3000: 总进球')
-    assert lines[4] == ' 来源: 比分=仲裁 / 方向=接口数据 / 大小球=盘口'
+    assert '盘口' in lines[3]
+    assert lines[4] == ' 来源: 比分=仲裁 / 方向=接口数据 / 大小球=接口数据'
     assert '由首选比分反推' not in '\n'.join(lines)
 
 
@@ -165,7 +172,7 @@ def test_rows_are_aligned_by_display_width_not_by_len() -> None:
     label_rows = j['lines'][:4]
     colons = [ln.index(':') for ln in label_rows]
     assert len({_w(ln[:i]) for ln, i in zip(label_rows, colons)}) == 1, label_rows
-    assert j['lines'][3].startswith(' 大小球\u3000: 总进球')
+    assert '盘口' in j['lines'][3]
 
 
 # --------------------------------------------------------------------------- #
@@ -242,9 +249,9 @@ def test_missing_ou_line_is_named_and_never_replaced_by_2_5() -> None:
     # 缺项点名用**报告面中文名**（`ou_line` 是字段名，TG 报告面禁英文，
     # 用户 2026-12-11；渲染侧已改成「盘口线」）。两条硬约束不变：
     # 既要说清「未形成」，也要点名缺的是哪一项。
-    assert '未形成' in row and '接口总进球未取到' in row, row
+    assert '未形成' in row and '接口大小球未取到' in row, row
     assert '缺 大小球' in row, row
-    assert j['missing_detail']['ou'] == '接口总进球未取到'
+    assert j['missing_detail']['ou'] == '接口大小球未取到'
     _assert_no_empty_render(j['lines'])
 
 
@@ -398,7 +405,7 @@ def test_report_section_names_what_is_missing() -> None:
     text = '\n\n'.join(sections)
     assert '🎯【最终判定】' in text
     assert '接口胜平负未取到' in text
-    assert '接口总进球未取到' in text
+    assert '接口大小球未取到' in text
     assert '由首选比分反推' not in text
     assert '⚠️ 本场判定不完整' in text
     assert '2.5' not in text

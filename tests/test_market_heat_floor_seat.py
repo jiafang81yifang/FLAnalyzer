@@ -567,7 +567,7 @@ def test_ou_guard_refuses_to_default_to_over() -> None:
     guarded = ml.ou_verdict_guarded(0.55, 2.5, top_region_mass=0.4)
     assert guarded['verdict'] == ''
     assert guarded['available'] is False
-    assert guarded['reason'] == '接口总进球未取到'
+    assert guarded['reason'] == '接口大小球未取到'
 
 
 # --------------------------------------------------------------------------- #

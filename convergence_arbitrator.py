@@ -50,7 +50,7 @@ def ou_verdict(scores: Any, line: Any) -> dict[str, Any]:
         'line': None,
         'avg_goals': None,
         'missing': ['total_goals'],
-        'reason': '接口总进球未取到',
+        'reason': '接口大小球未取到',
     }
 
 

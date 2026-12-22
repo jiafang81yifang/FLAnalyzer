@@ -47,8 +47,8 @@ def test_handicap_buckets_and_missing_are_explicit() -> None:
     assert ultra["bucket"] == "浅盘"
     assert missing["bucket"] == ""
     assert "ah_line" in missing["missing"]
-    assert "total_goals" in missing["missing"]
-    assert "ou_line" not in missing["missing"]
+    assert "ou_line" in missing["missing"]
+    assert "total_goals" not in missing["missing"]
 
 
 def test_league_baseline_does_not_fill_mean_or_zero() -> None:
