@@ -1008,7 +1008,7 @@ def test_no_market_page_leaves_the_market_column_empty() -> None:
     research_text = '\n'.join(
         pipe_mod.DeepSeekAnalyzer.format_hot_short_research_tg_lines(pack, home='甲', away='乙'))
     assert '同价' not in research_text, research_text
-    assert '不可判定（缺市均）' in research_text, research_text
+    assert '本场未用 API-Football，分析无效' in research_text, research_text
 
     # 反证：同一份竞彩、加上市均 → 那 22 项 market 立刻重新成形（修的不是「不给竞彩」）。
     with (FIXTURES / 'okooo_desktop_cs_1347776.html').open('rb') as fh:

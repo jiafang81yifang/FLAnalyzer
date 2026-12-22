@@ -63,7 +63,21 @@ def _prompt(monkeypatch) -> tuple[str, str]:
         return '数据分析研判报告\n正文 2-1'
 
     monkeypatch.setattr(bd, 'deepseek_chat_completion', fake_completion)
-    DSA.analyze_match_judgment({'home': '主队', 'away': '客队'})
+    DSA.analyze_match_judgment({
+        'home': '主队', 'away': '客队',
+        'api_football_usage': {'used': True, 'reason_code': 'ok'},
+        'api_football_market': {
+            'match_winner': {'Home': 1.80, 'Draw': 3.40, 'Away': 4.20},
+            'scores': {
+                '0-0': 9.0, '1-0': 7.0, '0-1': 8.0, '2-0': 9.5, '2-1': 8.5,
+                '1-1': 6.5, '0-2': 11.0, '1-2': 10.0, '2-2': 12.0,
+                '3-0': 15.0, '3-1': 14.0, '3-2': 16.0, '3-3': 20.0,
+                '4-0': 25.0, '4-1': 24.0, '4-2': 26.0, '0-4': 30.0, '1-4': 28.0, '2-4': 29.0,
+                '5-0': 40.0, '5-1': 41.0, '5-2': 42.0, '0-5': 45.0, '1-5': 44.0, '2-5': 46.0,
+            },
+        },
+        'jc_score_odds': {'1-0': 6.5, '0-0': 8.5, '1-1': 6.0},
+    })
     assert captured, '阶段2 研判入口没有拼出任何 messages'
     system = '\n'.join(str(m.get('content') or '') for m in captured if m.get('role') == 'system')
     user = '\n'.join(str(m.get('content') or '') for m in captured if m.get('role') == 'user')
@@ -122,7 +136,8 @@ def test_the_five_goal_rule_is_still_stated_verbatim(monkeypatch) -> None:
     """
     _instr, whole = _prompt(monkeypatch)
     for score in FIVE_GOAL:
-        assert score in whole, f'提示词漏了竞彩独立格 {score}'
+        colon = score.replace('-', ':')
+        assert score in whole or colon in whole, f'提示词漏了竞彩独立格 {score}'
     # 6 个格在附录里按主胜侧 / 客胜侧分开写，两侧都要在。
     assert '5:0 5:1 5:2' in whole and '0:5 1:5 2:5' in whole, '主胜侧/客胜侧独立格必须分开写'
     for phrase in ('不是同义词', '不得直接相减', '5 球封顶', '4 球封顶'):

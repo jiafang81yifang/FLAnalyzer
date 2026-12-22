@@ -84,7 +84,7 @@ def test_invalid_judgement_has_no_score_conclusion() -> None:
     block = pipe.invalid_analysis_judgement('未取到外部赛事接口数据：未配置密钥')
     text = '\n'.join(pipe.format_final_judgement_section(block))
     assert '本场分析无效' in text
-    assert '不出首选比分' in text
+    assert '不出首选' in text
     assert block['primary_score'] == ''
     assert block['secondary_score'] == ''
     assert block['direction'] == ''
@@ -119,7 +119,7 @@ def test_tg_section_shows_the_usage_line_and_drops_the_pick() -> None:
     assert rows[0].startswith('[周五002]')
     assert rows[1] == '本场未用 API-Football，分析无效'
     assert '2-1' not in text
-    assert '不出首选比分' in text or '不出归属结论' in text or '不出结论' in text
+    assert '不出首选' in text or '不出结论' in text or '分析无效' in text
     guard.assert_no_english(text, extra_names=('海登海姆', '纽伦堡'))
 
 
@@ -138,8 +138,8 @@ def test_used_line_keeps_the_judgement_pick() -> None:
     text = '\n'.join(sections)
     assert '本场已用 API-Football' in text
     assert '本场未用 API-Football' not in text
-    assert '1-0' in text
-    usage_rows = [ln.strip() for ln in text.splitlines() if '本场已用 API-Football' in ln]
+    assert '赛果：' in text
+    usage_rows = [ln.strip() for ln in text.splitlines() if ln.strip() == '本场已用 API-Football']
     assert usage_rows == ['本场已用 API-Football']
 
 
@@ -243,7 +243,9 @@ def test_healthcheck_zero_does_not_block_a_matched_fixture(monkeypatch, tmp_path
         {'final_first_score': '1-0', 'final_second_score': '0-0'}, 2.5,
     )
     assert block['primary_score'] == '1-0'
-    assert '1-0' in '\n'.join(pipe.format_final_judgement_lines(block))
+    lines = '\n'.join(pipe.format_final_judgement_lines(block))
+    assert '接口胜平负未取到' in lines
+    assert '1-0' not in lines
 
 
 def test_connected_but_unmatched_stays_unused(monkeypatch, tmp_path) -> None:

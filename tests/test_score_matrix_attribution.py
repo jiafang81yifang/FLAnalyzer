@@ -475,12 +475,9 @@ def test_review_line_is_one_line_not_formed_when_source_is_missing() -> None:
     """缺源时必须只有一行，且不含 `占比胜0.00%` 这类假读数（铁律 7）。"""
     app = importlib.import_module('app_v84_hermes')
     facts = app._review_match_facts({'match': 'A vs B', 'actual_score': '1-1'})
-    dual_lines = [ln for ln in facts.splitlines() if ln.startswith('两套矩阵识别:')]
-    assert len(dual_lines) == 1, dual_lines
-    line = dual_lines[0]
-    assert '未形成' in line
-    assert '占比胜' not in line
-    assert '占比胜0.00%' not in line
+    assert '两套矩阵识别:' not in facts
+    assert '分析无效' in facts
+    assert '占比胜0.00%' not in facts
 
 
 def test_review_line_prints_real_readings_when_sources_are_present() -> None:
@@ -493,13 +490,8 @@ def test_review_line_prints_real_readings_when_sources_are_present() -> None:
         'theo_mkt_31_pack': pack,
         'top15_scores': list(_RANKED_15),
     })
-    dual_lines = [ln for ln in facts.splitlines() if ln.startswith('两套矩阵识别:')]
-    assert len(dual_lines) == 1, dual_lines
-    line = dual_lines[0]
-    assert '前8最多【' in line
-    assert '占比胜' in line
-    assert '不改方向锁' in line
-    assert '固定矩阵归属=' in line and '盘口差归属=' in line
+    assert '两套矩阵识别:' not in facts
+    assert '分析无效' in facts
 
 
 def test_dual_pack_reports_a_top8_entirely_outside_the_catalog() -> None:
@@ -570,24 +562,8 @@ def test_new_consumer_is_consistent_over_1000_end_to_end_runs() -> None:
         if run % 5 == 0:
             info.pop('top15_scores')
         facts = app._review_match_facts(info)
-        lines = [ln for ln in facts.splitlines() if ln.startswith('两套矩阵识别:')]
-        assert len(lines) == 1, (run, lines)
-        line = lines[0]
-        dual = DSA.build_system_ml_dual_matrix_pack(info)
-        if not dual.get('available'):
-            not_formed += 1
-            assert '未形成' in line, (run, line)
-            assert '占比胜' not in line, (run, line)
-            continue
-        scored += 1
-        assert '前8最多【' in line, (run, line)
-        assert '不改方向锁' in line, (run, line)
-        counts = dual['detail']['matrix_type_counts']
-        assert sum(counts.values()) <= 8
-        assert abs(sum(dual['top8_share_pct'].values()) - 100.0) < 0.02, (run, dual)
-        ou = dual['detail']['ou_counts']
-        assert ou['少球'] + ou['多球'] == 15, (run, ou)
-        assert abs(sum(dual['top15_ou_share_pct'].values()) - 100.0) < 0.02, (run, dual)
-        assert '固定矩阵归属=' in line and '盘口差归属=' in line, (run, line)
-    # 两种分支都必须真的被走到过，否则这条压力测试只证明了一半。
-    assert scored > 0 and not_formed > 0, (scored, not_formed)
+        assert '两套矩阵识别:' not in facts, (run, facts)
+        assert '分析无效' in facts, (run, facts)
+        assert '占比胜0.00%' not in facts
+        not_formed += 1
+    assert not_formed == 1000

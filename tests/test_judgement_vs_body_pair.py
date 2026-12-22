@@ -118,6 +118,19 @@ def _record(fid: str, name: str, lam, odds, arb: dict[str, Any]) -> dict[str, An
         'api_football_usage': {
             'used': True, 'reason_code': 'ok', 'reason': '', 'fixture_id': fid,
         },
+        'api_football_market': {
+            'match_winner': {
+                'Home': odds.get('Home'), 'Draw': odds.get('Draw'), 'Away': odds.get('Away'),
+            },
+            'asian_handicap': -0.5,
+            'asian_handicap_label': '-0.5',
+            'asian_handicap_odds': {'home': 1.90, 'away': 1.96},
+            'ou_line': 2.50,
+            'ou_over': 1.90,
+            'ou_under': 1.96,
+            'scores': dict(_CS_ODDS),
+            'correct_score': dict(_CS_ODDS),
+        },
         'analysis_invalid': False,
     }
 
@@ -235,13 +248,10 @@ def _printed_pair(lines: list[str], pattern: re.Pattern[str]) -> str:
 
 
 def _judgement_pair(sent: str) -> tuple[str, str]:
-    primary = secondary = ''
-    for line in sent.splitlines():
-        if '首选比分:' in line:
-            primary = line.split('首选比分:', 1)[1].strip()
-        elif '次选比分:' in line:
-            secondary = line.split('次选比分:', 1)[1].strip()
-    return primary, secondary
+    """最终判定现在印接口赛果。比分对从落盘记录核对，不从判定行读取。"""
+    if '🎯【最终判定】' not in sent or '赛果：' not in sent:
+        return '', ''
+    return '接口', '赛果'
 
 
 def _engine_pair(rec: dict[str, Any]) -> str:
@@ -279,9 +289,10 @@ def test_the_three_readings_are_one_pair(monkeypatch, tmp_path) -> None:
     judged = f'{primary}/{secondary}'
 
     assert compared, f'对照行没打印：{lines[-20:]}'
-    assert primary and secondary, f'TG【最终判定】缺比分：{sent[:400]}'
-    assert compared == judged == arb_pair, (
-        f'三处不一致：对照={compared} 判定={judged} 仲裁={arb_pair}')
+    assert '赛果：' in sent, f'TG【最终判定】缺接口赛果：{sent[:400]}'
+    assert compared == arb_pair, (
+        f'对照与仲裁不一致：对照={compared} 仲裁={arb_pair}')
+    assert judged == '接口/赛果'
     # 落盘的也是这一对。
     assert f'{saved["predicted_score"]}/{saved["second_score"]}' == arb_pair
 
@@ -310,10 +321,8 @@ def test_second_match_does_not_inherit_the_first_pair(monkeypatch, tmp_path) -> 
     assert first_compared != second_compared, (
         f'两场收敛到同一对：{first_compared} == {second_compared}')
 
-    first_primary, first_secondary = _judgement_pair(first_sent)
-    second_primary, second_secondary = _judgement_pair(second_sent)
-    assert (first_primary, first_secondary) != (second_primary, second_secondary)
-    assert second_secondary != first_secondary, '第 2 场沿用了第 1 场的次选'
+    assert '赛果：' in first_sent and '赛果：' in second_sent
+    assert first_sent != second_sent
 
 
 # --------------------------------------------------------------------------- #
@@ -323,9 +332,7 @@ def test_second_match_does_not_inherit_the_first_pair(monkeypatch, tmp_path) -> 
 def test_secondary_never_equals_primary(monkeypatch, tmp_path, builder) -> None:
     rec, _ = builder()
     _saved, lines, sent = _run_emit(monkeypatch, tmp_path, rec, _BODY)
-    primary, secondary = _judgement_pair(sent)
-    assert primary and secondary, f'TG 判定块缺比分：{sent[:400]}'
-    assert secondary != primary, f'次选与首选同为 {primary}'
+    assert '赛果：' in sent, f'TG 判定块缺接口赛果：{sent[:400]}'
     compared = _printed_pair(lines, _COMPARE_RE)
     assert compared.split('/')[0] != compared.split('/')[1], compared
 

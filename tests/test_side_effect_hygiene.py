@@ -300,7 +300,7 @@ def test_daily_learning_report_keeps_the_telegram_body_but_writes_no_file(monkey
         'the Telegram body lost the per-match section the file used to duplicate; '
         f'got {sent[0][:200]!r}'
     )
-    assert '【第三步：逐场预测与实际赛果' in sent[0], 'the report body itself must survive'
+    assert '只根据接口数据写出' in sent[0], 'the report body itself must survive'
     assert 'GUARD_MARKER_主队' in report, 'the returned report text must survive too'
 
 

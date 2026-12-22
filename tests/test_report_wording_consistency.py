@@ -38,9 +38,14 @@ NEW_LABEL = '市均前15池命中率'
 # 1. 措辞：市均前15池命中率
 # --------------------------------------------------------------------------- #
 def test_learning_report_uses_the_pool_wording() -> None:
-    """学习报告里那两行（有值 / 无矩阵）都必须用「前15池」。"""
+    """学习报告不再写候选池命中率。旧的「前15命中率」措辞也不能回来。"""
     source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
-    assert NEW_LABEL in source, '学习报告没有改成「市均前15池命中率」'
+    start = source.index('def daily_result_learning_report')
+    end = source.index('\ndef daily_noon_analysis_report')
+    body = source[start:end]
+    assert NEW_LABEL not in body
+    assert '市热全列命中率' not in body
+    assert '候选一命中率' not in body
     # 「前15」后面紧跟「命中率」就是把池子读成了别的口径。
     offenders = re.findall(r'市均前15(?!池)命中率', source)
     assert not offenders, f'仍有旧措辞 {OLD_LABEL}：{len(offenders)} 处'

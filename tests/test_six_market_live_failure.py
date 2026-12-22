@@ -822,14 +822,14 @@ def test_review_exception_returns_empty_not_an_apology(monkeypatch) -> None:
 
 
 def test_review_local_only_stub_is_labelled(monkeypatch) -> None:
-    """flash 返回空：本地补算段必须自带「非模型研判」标记，且状态是 local_only。"""
+    """flash 返回空：复盘不回落旧台账，正文留空。"""
     monkeypatch.setattr(app, '_ds_flash_takeover', lambda *a, **k: '')
     report, _, _ = app.ModelPerformanceAnalyzer.analyze_and_generate(_review_completed())
     st = app.ModelPerformanceAnalyzer.last_status()
     assert st['model_produced'] is False
-    assert st['local_only'] is True
-    assert report.startswith(app.LOCAL_STUB_MARKER)
-    assert '非模型研判' in report.split('\n')[0]
+    assert st['local_only'] is False
+    assert report == ''
+    assert '方向锁' not in report
 
 
 def test_review_success_is_marked_model_produced(monkeypatch) -> None:

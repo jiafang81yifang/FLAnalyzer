@@ -242,7 +242,10 @@ def test_apply_operator_direction_reaches_the_model_prompt(
     messages = captured.get('messages')
     assert messages, '模型调用没有发生'
     prompt = '\n'.join(str(m.get('content', '')) for m in messages)
-    assert '"direction": "负"' in prompt or '"direction":"负"' in prompt, prompt[-1500:]
+    # 研判提示词只根据接口数据写出。操作员方向锁不进提示词，也不改接口赛果。
+    assert '接口数据' in prompt, prompt[-1500:]
+    assert '"direction": "负"' not in prompt and '"direction":"负"' not in prompt
+    assert 'direction_lock' not in prompt
 
 
 # --------------------------------------------------------------------------- #
@@ -366,8 +369,10 @@ def test_apply_operator_direction_overrides_a_stale_lock_already_in_the_payload(
 
     prompt = '\n'.join(str(m.get('content', '')) for m in (captured.get('messages') or []))
     assert prompt, '模型调用没有发生'
-    assert '"direction": "负"' in prompt or '"direction":"负"' in prompt, prompt[-1200:]
-    assert '"direction": "胜"' not in prompt and '"direction":"胜"' not in prompt, prompt[-1200:]
+    assert '接口数据' in prompt, prompt[-1200:]
+    assert '"direction": "负"' not in prompt and '"direction":"负"' not in prompt
+    assert '"direction": "胜"' not in prompt and '"direction":"胜"' not in prompt
+    assert 'direction_lock' not in prompt
     _ = history_file
 
 

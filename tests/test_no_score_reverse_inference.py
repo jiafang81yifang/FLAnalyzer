@@ -55,7 +55,7 @@ def test_primary_draw_does_not_set_direction_or_ou() -> None:
     text = '\n'.join(judgement['lines'])
     assert '由首选比分反推' not in text
     assert '以比分预判为准' not in text
-    assert '主推方向: 负' in text
+    assert '胜平负：负' in text
     assert '盘口 3.50' in text
     assert '大球 盘口 3.50' in text
     assert judgement['ou'] not in ('大', '小', '走')

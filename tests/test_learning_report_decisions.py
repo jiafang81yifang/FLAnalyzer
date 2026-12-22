@@ -272,7 +272,10 @@ def test_critical_review_is_not_duplicated_in_the_daily_report() -> None:
     start = source.index('def daily_result_learning_report')
     end = source.index('\ndef daily_noon_analysis_report')
     body = source[start:end]
-    assert 'format_matrix_learning_tg_lines' in body
+    assert '_api_football_review_report' in body
+    assert '候选一命中率' not in body
+    assert '市热全列命中率' not in body
+    assert '泊松模型增量学习' not in body
     assert 'format_actual_score_attribution_lines' not in body
     task_start = source.index('def _model_performance_task')
     task_end = source.index('\ndef _match_identity_names')
@@ -287,4 +290,5 @@ def test_matrix_learning_prints_critical_review_once() -> None:
     body = '\n'.join(DSA.format_matrix_learning_tg_lines(
         {'actual_score': '0-0', 'theo_mkt_31_pack': _pack()}, '0-0',
     ))
-    assert body.count('批判复盘') == 1, body
+    assert '批判复盘' not in body
+    assert '本场未用 API-Football，分析无效' in body

@@ -214,8 +214,10 @@ def test_tg_refuse_has_no_executable_picks() -> None:
     text = "\n".join(pipe.format_final_judgement_lines(block))
     assert block["primary_score"] == ""
     assert block["secondary_score"] == ""
-    assert "不出可执行的首选比分与次选比分" in text
     assert "2-1" not in text
+    assert "1-0" not in text
+    assert "首选" not in text and "次选" not in text
+    assert "赛果：" in text
     lines = gate.format_trap_gate_tg_lines(
         block["trap_gate"] | {
             "regime": "拒判观望",

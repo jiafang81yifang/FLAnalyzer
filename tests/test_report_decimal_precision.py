@@ -300,8 +300,22 @@ def _research_text() -> str:
         {'score': '0-0', 'market_odds_raw': 9.0, 'jc_odds_raw': 7.0},
         {'score': '1-1', 'market_odds_raw': 10.0, 'jc_odds_raw': 8.0},
     ]}
+    payload = {
+        'api_football_usage': {'used': True, 'reason_code': 'ok', 'reason': ''},
+        'api_football_market': {
+            'scores': {row['score']: row['market_odds_raw'] for row in pack['rows']},
+            'match_winner': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80},
+            'asian_handicap': -0.50,
+            'asian_handicap_label': '-0.50',
+            'asian_handicap_odds': {'home': 1.90, 'away': 1.96},
+            'ou_line': 2.50,
+            'ou_over': 1.80,
+            'ou_under': 2.05,
+        },
+        'jc_score_odds': {row['score']: row['jc_odds_raw'] for row in pack['rows']},
+    }
     return '\n'.join(pipe.DeepSeekAnalyzer.format_hot_short_research_tg_lines(
-        pack, home='海登海姆', away='纽伦堡'))
+        pack, home='海登海姆', away='纽伦堡', payload=payload))
 
 
 def _app_surfaces() -> dict[str, str]:

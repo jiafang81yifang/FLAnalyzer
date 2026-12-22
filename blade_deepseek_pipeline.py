@@ -3881,7 +3881,15 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
     #
     # 只认显式 `False`：`None`（这一轮没有闸门结论）不设闸门，避免「没拿到闸门
     # 结论」被当成「数据不足」而把正常场次也判定成未形成。
-    if data_ready is False:
+    if isinstance(arb.get('api_football_market'), dict):
+        judgement['api_football_market'] = dict(arb.get('api_football_market') or {})
+    if isinstance(arb.get('api_football_usage'), dict):
+        judgement['api_football_usage'] = dict(arb.get('api_football_usage') or {})
+    if arb.get('analysis_invalid') is True:
+        judgement['analysis_invalid'] = True
+        judgement['analysis_invalid_reason'] = str(arb.get('analysis_invalid_reason') or '')
+
+    if data_ready is False and not judgement.get('api_football_market'):
         _gap = str(data_ready_reason or '').strip() or '双源互补闸门未就绪（原因未给出）'
         judgement['not_ready'] = True
         judgement['not_ready_reason'] = _gap
@@ -4050,6 +4058,18 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
     # ---- 汇总 ------------------------------------------------------------
     judgement['missing'] = [f for f in FINAL_JUDGEMENT_FIELDS if not judgement.get(f)]
     judgement['available'] = not judgement['missing']
+    try:
+        from ou_tension import explicit_api_results
+        _explicit = explicit_api_results(judgement, judgement)
+        judgement['wdl_text'] = _explicit.get('wdl_text')
+        judgement['ah_text'] = _explicit.get('ah_text')
+        judgement['ou_text'] = _explicit.get('ou_text')
+        judgement['result_text'] = _explicit.get('result_text')
+        _ou_pack = _explicit.get('ou') if isinstance(_explicit.get('ou'), dict) else {}
+        if _ou_pack.get('available') and _explicit.get('ou_text') and not judgement.get('ou'):
+            judgement['ou'] = _explicit['ou_text']
+    except Exception:  # noqa: BLE001 - 读不到就由渲染层披露缺口
+        pass
     judgement['lines'] = format_final_judgement_lines(judgement, ou_line=None)
     return judgement
 
@@ -4679,97 +4699,165 @@ def invalid_analysis_judgement(reason: str = '') -> dict[str, Any]:
     return judgement
 
 
-def format_final_judgement_lines(judgement: Any, *, ou_line: Any = None) -> list[str]:
-    """把判定块渲染成中文等宽行：四字段 + 来源，共 **5** 行（齐全时）。
+def _api_result_holder(judgement: Any) -> dict[str, Any]:
+    """判定块上已挂的接口读数。没有就空字典，由调用方再读 payload。"""
+    holder = judgement if isinstance(judgement, dict) else {}
+    market = holder.get('api_football_market')
+    if isinstance(market, dict) and market:
+        return holder
+    return holder
 
-    等宽对齐按显示宽度算（`_display_width`，与 `score_matrices._display_width`
-    同一实现——那边 import 本模块，这里不能反向 import）。
 
-    标题行 `🎯【最终判定】` 由 `format_final_judgement_section` 加：本函数只负责
-    内容行，方框/正文两处都能直接复用它而不必再切一次标题。
+def format_api_football_explicit_result_lines(
+    rec: Any = None, payload: Any = None, *, indent: str = ' ',
+) -> list[str]:
+    """胜平负、亚盘、大小球的明确赛果。只读接口数据。"""
+    try:
+        from ou_tension import format_explicit_result_lines
+        return format_explicit_result_lines(rec, payload, indent=indent)
+    except Exception:  # noqa: BLE001 - 读不到就披露缺口
+        pad = indent if indent is not None else ''
+        return [
+            f'{pad}胜平负：接口胜平负未取到',
+            f'{pad}亚盘：接口亚盘未取到',
+            f'{pad}大小球：接口大小球未取到',
+            f'{pad}赛果：接口数据不足，未出赛果',
+        ]
 
-    四行结论之后是 **来源行**。方向来自识别。大小球这一格不由比分推出。
-    锁或概率面与识别方向不一致时，可以另起一行，只作参考。
 
-    缺项时对应行写 `未形成（缺 X，原因）`，末尾多一行 `⚠️ 本场判定不完整：缺 …`。
-    任何情况下都不会出现空值、`-`、`None`。
+def format_api_football_fetched_detail_lines(
+    rec: Any = None, payload: Any = None, *, indent: str = ' ',
+) -> list[str]:
+    """把本场已取到的接口盘全部写进报告。缺的项写缺口，不用别的来源补。"""
+    pad = indent if indent is not None else ''
+    lines: list[str] = []
+    try:
+        from ou_tension import (
+            read_api_football_cs,
+            read_api_football_ou_anchors,
+            read_api_football_total_goals,
+        )
+        goals = read_api_football_total_goals(rec, payload)
+        cs = read_api_football_cs(rec, payload)
+        anchors = read_api_football_ou_anchors(rec, payload)
+    except Exception:  # noqa: BLE001
+        goals, cs, anchors = {}, {}, {}
+    market = {}
+    for holder in (payload, rec):
+        if isinstance(holder, dict) and isinstance(holder.get('api_football_market'), dict):
+            market = holder.get('api_football_market') or {}
+            break
+    if goals.get('available'):
+        lines.append(f'{pad}总进球：{goals.get("label") or "接口总进球未取到"}')
+    else:
+        lines.append(f'{pad}总进球：接口总进球未取到')
+    if cs.get('available'):
+        odds = cs.get('odds') if isinstance(cs.get('odds'), dict) else {}
+        bits = []
+        for score, odd in odds.items():
+            try:
+                bits.append(f'{score} {float(odd):.2f}')
+            except (TypeError, ValueError):
+                continue
+        lines.append(
+            f'{pad}波胆：已取到 {len(odds)} 项，缺的比分不进表'
+            + ('；' + '，'.join(bits) if bits else '')
+        )
+    else:
+        lines.append(f'{pad}波胆：接口波胆未取到')
+    quotes = anchors.get('ou_quotes') if isinstance(anchors.get('ou_quotes'), dict) else {}
+    if quotes:
+        bits = []
+        for line_key in sorted(quotes, key=lambda item: float(item)):
+            sides = quotes.get(line_key) if isinstance(quotes.get(line_key), dict) else {}
+            over = sides.get('over')
+            under = sides.get('under')
+            over_text = f'{float(over):.2f}' if over is not None else '—'
+            under_text = f'{float(under):.2f}' if under is not None else '—'
+            bits.append(f'盘口 {float(line_key):.2f} 大 {over_text} 小 {under_text}')
+        lines.append(f'{pad}大小球分盘：' + '；'.join(bits))
+    ou25 = anchors.get('ou_25_over')
+    ou35 = anchors.get('ou_35_under')
+    lines.append(
+        f'{pad}二点五大球：{float(ou25):.2f}' if ou25 is not None else f'{pad}二点五大球：接口二点五大球未取到'
+    )
+    lines.append(
+        f'{pad}三点五小球：{float(ou35):.2f}' if ou35 is not None else f'{pad}三点五小球：接口三点五小球未取到'
+    )
+    return lines
+
+
+def format_data_analysis_api_tg_lines(
+    payload: Any = None,
+    *,
+    rec: Any = None,
+    model_text: Any = '',
+    failure: Any = '',
+) -> list[str]:
+    """数据分析研判报告：按接口数据给出明确赛果。模型正文只在已用接口时附上。"""
+    holder = payload if isinstance(payload, dict) else {}
+    record = rec if isinstance(rec, dict) else holder
+    lines = ['🧠【数据分析研判报告】']
+    usage = api_football_match_usage_tg_line(holder) or api_football_match_usage_tg_line(record)
+    if (
+        usage != API_FOOTBALL_USED_TG_LINE
+        or holder.get('analysis_invalid') is True
+        or record.get('analysis_invalid') is True
+    ):
+        why = str(holder.get('analysis_invalid_reason') or record.get('analysis_invalid_reason') or '').strip()
+        lines.append(API_FOOTBALL_UNUSED_TG_LINE)
+        if why:
+            lines.append(f' 缺口：{why}')
+        lines.append(' 本场分析无效，不出首选、次选、方向和大小球，也不出赛果')
+        return lines
+    fail = str(failure or '').strip()
+    if fail:
+        lines.append(f' 模型调用失败，赛果由接口数据判定。原因：{fail[:200]}')
+    text = str(model_text or '').strip()
+    if text and not fail:
+        for raw in text.splitlines():
+            line = localize_english_sentences(raw).strip()
+            if not line or '数据分析研判报告' in line:
+                continue
+            lines.append(line if line.startswith(' ') else f' {line}')
+    lines.extend(format_api_football_explicit_result_lines(record, holder, indent=' '))
+    lines.extend(format_api_football_fetched_detail_lines(record, holder, indent=' '))
+    return lines
+
+
+def format_final_judgement_lines(
+    judgement: Any, *, ou_line: Any = None, payload: Any = None,
+) -> list[str]:
+    """最终判定只印接口数据的明确赛果。
+
+    标题行 `🎯【最终判定】` 由 `format_final_judgement_section` 加。
+    未用接口或本场无效时不出赛果。缺哪一盘写哪一盘的缺口。
     """
+    del ou_line
     j = judgement if isinstance(judgement, dict) else {}
-    if ou_line is None:
-        ou_line = j.get('ou_line')
+    extra = payload if isinstance(payload, dict) else {}
 
-    if j.get('analysis_invalid'):
-        why = str(j.get('analysis_invalid_reason') or '').strip()
+    if j.get('analysis_invalid') or extra.get('analysis_invalid') is True:
+        why = str(j.get('analysis_invalid_reason') or extra.get('analysis_invalid_reason') or '').strip()
         return [
             f' 本场分析无效（{why}）' if why else ' 本场分析无效',
-            ' 本场不出首选比分、次选比分、主推方向与大小球',
+            ' 本场不出首选、次选、方向和大小球，也不出赛果',
         ]
 
-    if j.get('trap_hold'):
-        reason = str(j.get('trap_hold_reason') or j.get('regime') or '拒判观望')
-        interval = str(j.get('score_interval') or '').strip()
-        lines = [
-            f' 本场{reason}，不出可执行的首选比分与次选比分',
-        ]
-        if reason == '高波动需校准' and interval:
-            lines.append(f' 比分区间 {interval}')
-        elif reason == '高波动需校准':
-            lines.append(' 比分区间 —')
-        return lines
-
-    if j.get('not_ready'):
-        # 数据未就绪：四行一律「未形成」，**不写来源行**（没有结论就没有出处），
-        # 也不写模型侧参考行（那几句的前提是已经有一个比分/方向）。
-        lines = [
-            _fj_field_line(j, 'primary_score', '首选比分'),
-            _fj_field_line(j, 'secondary_score', '次选比分'),
-            _fj_field_line(j, 'direction', '主推方向'),
-            _fj_field_line(j, 'ou', '大小球', ou_line),
-        ]
-        _gap = str(j.get('not_ready_reason') or '').strip()
-        lines.append(
-            ' ⛔ 数据未就绪，本场判定未形成'
-            + (f'：{_gap}' if _gap else '')
-        )
-        return lines
-
-    lines = [
-        _fj_field_line(j, 'primary_score', '首选比分'),
-        _fj_field_line(j, 'secondary_score', '次选比分'),
-        _fj_field_line(j, 'direction', '主推方向'),
-        _fj_field_line(j, 'ou', '大小球', ou_line),
-    ]
-
-    source = j.get('source') if isinstance(j.get('source'), dict) else {}
-    primary_src = _FJ_SOURCE_LABELS.get(str(source.get('primary_score') or ''), '未取到')
-    second_src = _FJ_SOURCE_LABELS.get(str(source.get('secondary_score') or ''), '未取到')
-    # 两个比分同源时写成一个 `比分=`；不同源时**分别点名**，让读者看得出是哪一个
-    # 回落了。措辞必须带上「比分」二字（`首选比分=…`）：报告里「首选」「次选」
-    # 这两个裸词只允许出现在固定的比分字段短语里（合规检查 E6），裸写会被判成
-    # 推荐话术。
-    score_src = (
-        primary_src if primary_src == second_src
-        else f'首选比分={primary_src}，次选比分={second_src}'
-    )
-    direction_src = _FJ_SOURCE_LABELS.get(str(source.get('direction') or ''), '未取到')
-    ou_src = _FJ_SOURCE_LABELS.get(str(source.get('ou') or ''), '未取到')
-    lines.append(f' 来源: 比分={score_src} / 方向={direction_src} / 大小球={ou_src}')
-
-    for key in ('model_note', 'lock_note', 'prob_note'):
-        note = str(j.get(key) or '').strip()
-        if note:
-            lines.append(f' {note}')
-
-    missing = [str(m) for m in (j.get('missing') or []) if str(m)]
-    if missing:
-        names = ' / '.join(_FJ_FIELD_LABELS.get(m, m) for m in missing)
-        lines.append(f'⚠️ 本场判定不完整：缺 {names}')
+    holder = dict(j)
+    if isinstance(extra.get('api_football_market'), dict) and not holder.get('api_football_market'):
+        holder['api_football_market'] = extra.get('api_football_market')
+    if isinstance(extra.get('six_market_mobile'), dict) and not holder.get('six_market_mobile'):
+        holder['six_market_mobile'] = extra.get('six_market_mobile')
+    lines = format_api_football_explicit_result_lines(holder, extra or holder, indent=' ')
+    lines.extend(format_api_football_fetched_detail_lines(holder, extra or holder, indent=' '))
     return lines
 
 
 def format_final_judgement_section(judgement: Any, **kwargs: Any) -> list[str]:
     """正文里的一节：标题 + `format_final_judgement_lines`。"""
-    return ['🎯【最终判定】', *format_final_judgement_lines(judgement, **kwargs)]
+    payload = kwargs.pop('payload', None)
+    return ['🎯【最终判定】', *format_final_judgement_lines(judgement, payload=payload, **kwargs)]
 
 
 class DeepSeekAnalyzer:
@@ -7985,10 +8073,42 @@ class DeepSeekAnalyzer:
         **这一段不给比分**：首选比分 / 次选比分只由判定块给出，见
         `format_final_judgement_lines`。
         """
-        research = DeepSeekAnalyzer.build_hot_short_research(pack)
+        payload = kwargs.get('payload') if isinstance(kwargs.get('payload'), dict) else {}
+        if not payload and isinstance(kwargs.get('ds_payload'), dict):
+            payload = kwargs.get('ds_payload') or {}
         lines = ['🧠【市短 / 市热 研判】']
         lines.extend(DeepSeekAnalyzer._team_pair_lines(
             kwargs.get('home'), kwargs.get('away'), kwargs.get('match_id')))
+        usage = api_football_match_usage_tg_line(payload)
+        if (
+            not payload
+            or usage != API_FOOTBALL_USED_TG_LINE
+            or payload.get('analysis_invalid') is True
+        ):
+            lines.append(' ' + API_FOOTBALL_UNUSED_TG_LINE)
+            lines.append(' 本场分析无效，市短市热不出结论')
+            return lines
+        quotes = api_football_cs31_market_quotes(payload)
+        if not quotes:
+            result_lines = format_api_football_explicit_result_lines(payload, payload, indent=' ')
+            lines.append(' 接口波胆未取到，市短市热不按其他来源分组')
+            lines.extend(result_lines)
+            lines.extend(format_api_football_fetched_detail_lines(payload, payload, indent=' '))
+            result_text = '接口数据不足，未出赛果'
+            for item in result_lines:
+                if '赛果：' in item:
+                    result_text = item.split('赛果：', 1)[-1]
+            lines.append(' ⑥ 结论：' + result_text)
+            return lines
+        pack = cs31_pack_with_api_football_market(
+            pack if isinstance(pack, dict) else {},
+            quotes,
+            jc_score_odds=payload.get('jc_score_odds') or payload.get('correct_score_jc_official'),
+            home=str(kwargs.get('home') or ''),
+            away=str(kwargs.get('away') or ''),
+        )
+
+        research = DeepSeekAnalyzer.build_hot_short_research(pack)
 
         short_lead = research['short_lead']
         hot_lead = research['hot_lead']
@@ -8040,30 +8160,20 @@ class DeepSeekAnalyzer:
             lines.append(
                 f" 中性 {len(research['edge_rows'])} 项（未过阈值，不计入任何一侧，逐项见市短比分矩阵）"
             )
-        if research.get('market_missing'):
-            # 整场缺市均：31 项全部是「缺赔」，一项都没有两家报价可比。
-            # 这时印「同价 31 项」是把「没数据」说成「两家报价一样」——伪造的同价
-            # 结论（实盘 001 的现场）。改成显式不可判定并点名缺的字段。
-            lines.append(
-                ' ⑥ 结论：不可判定（缺市均）——缺 市均（整场市均未取到，市短/市热无法分组）'
-                '/市短项/市热项'
-                '；本场不出市短项数、市热项数、边界项数与市短/市热头向，也不做三选一'
-            )
-            return lines
-
         lines.append(DeepSeekAnalyzer._hot_matrix_mean_line(
             research.get('市热矩阵均差'), label='胜平负均差',
         ))
-        if research['verdict']:
-            verdict_line = f" ⑥ 结论：{research['verdict']}"
+        result_lines = format_api_football_explicit_result_lines(payload, payload, indent=' ')
+        lines.extend(result_lines)
+        lines.extend(format_api_football_fetched_detail_lines(payload, payload, indent=' '))
+        result_text = '接口数据不足，未出赛果'
+        for item in result_lines:
+            if '赛果：' in item:
+                result_text = item.split('赛果：', 1)[-1]
+        if research.get('market_missing'):
+            lines.append(' ⑥ 结论：接口波胆未取到，未出赛果')
         else:
-            verdict_line = (
-                ' ⑥ 结论：无法判定（缺 '
-                + '/'.join(research['verdict_gaps']) + '）'
-            )
-        lines.append(verdict_line)
-        # 比分不在这一段给：首选/次选只有一处出处（判定块）。这里多印一行
-        # 「研判比分」就等于给同一场比赛发明了第二个首选。
+            lines.append(' ⑥ 结论：' + result_text)
         return lines
 
     @staticmethod
@@ -8594,12 +8704,28 @@ class DeepSeekAnalyzer:
         `format_discrimination_lines_for_info`。
         """
         holder = info if isinstance(info, dict) else {}
-        lines = ['📌【学习改进意见】', f'  完场比分 {score or "未形成"}，本地模块记录样本，不改首选/次选/方向锁。']
-        pack = DeepSeekAnalyzer.record_31_pack(holder)
-        lines.extend(DeepSeekAnalyzer.format_actual_score_attribution_lines(
-            pack, score, info=holder, indent='  ',
-        ))
-        lines.extend(DeepSeekAnalyzer.format_discrimination_lines_for_info(holder, score))
+        lines = ['📌【学习改进意见】', f'  完场比分 {score or "未形成"}']
+        usage = api_football_match_usage_tg_line(holder)
+        if usage == API_FOOTBALL_USED_TG_LINE:
+            lines.append('  ' + API_FOOTBALL_USED_TG_LINE)
+            lines.extend(format_api_football_explicit_result_lines(holder, holder, indent='  '))
+            lines.extend(format_api_football_fetched_detail_lines(holder, holder, indent='  '))
+            aux = holder.get('api_football_aux') if isinstance(holder.get('api_football_aux'), dict) else {}
+            for key, label in (
+                ('standings', '积分'),
+                ('injuries', '伤停'),
+                ('lineups', '阵容'),
+                ('events', '事件'),
+            ):
+                value = aux.get(key)
+                if value in (None, '', {}, []):
+                    value = aux.get(label)
+                if value not in (None, '', {}, []):
+                    lines.append(f'  {label}：已取到，只作辅助事实，不改盘口赛果')
+            lines.append('  本场机器学习与复盘只根据接口数据记录，不改赛果')
+        else:
+            lines.append('  ' + API_FOOTBALL_UNUSED_TG_LINE)
+            lines.append('  本场分析无效，学习报告不按其他来源补赛果')
         return lines
 
     @staticmethod
@@ -9233,45 +9359,11 @@ class DeepSeekAnalyzer:
         #     两个比分只在 3f 的【最终判定】里给一次。
         _research = DeepSeekAnalyzer.format_hot_short_research_tg_lines(
             pack, home=kwargs.get('home'), away=kwargs.get('away'),
+            payload=payload if isinstance(payload, dict) else {},
         )
-        if _af_analysis_invalid:
-            # 市短/市热的分组数字仍在，但「结论」不再当成有效研判发出。
-            _research = [
-                ' ⑥ 结论：本场分析无效，不出结论'
-                if str(ln).lstrip().startswith('⑥ 结论') else ln
-                for ln in _research
-            ]
         sections.append('\n'.join(_research))
 
-        # 3e3) 核心判别逻辑｜逐场拆解：本场六件事（数量与层级、平局分流、规则一、
-        #     规则二、反推市热/市短、最终归属）。判别本体在外部依赖
-        #     `score_direction_v3`，本段只渲染它的返回值；缺该模块时整段落成
-        #     「未定」并点名缺件，**不静默降级成静态 9/4/9**，也不抛异常打断报告。
-        #     渲染器 `score_discrimination_report` 自带等宽自检与中文口径行。
-        _disc = [] if _af_market_fresh else _as_lines(kwargs.get('discrimination_tg_lines'))
-        if not _disc and not _af_market_fresh and isinstance(payload, dict):
-            _disc = _as_lines(payload.get('discrimination_tg_lines'))
-        if _af_analysis_invalid:
-            _disc = ['🧩【逐场拆解】', ' 本场分析无效，不出归属结论']
-        elif not _disc:
-            import score_discrimination_report as _sdr
-
-            # λ 只从 kwargs 与 payload 两处取（本场期望总进球 → high_scoring_hint）；
-            # 两处都没有就传 None，渲染层据此写「未定」而不是猜一个值。
-            _lam_h = kwargs.get('lam_home')
-            _lam_a = kwargs.get('lam_away')
-            if _lam_h is None and isinstance(payload, dict):
-                _lam_h = payload.get('lam_home') or payload.get('lambda_home') or payload.get('lam_h')
-            if _lam_a is None and isinstance(payload, dict):
-                _lam_a = payload.get('lam_away') or payload.get('lambda_away') or payload.get('lam_a')
-            _disc = _sdr.format_match_discrimination_tg_lines(
-                pack,
-                home=kwargs.get('home'), away=kwargs.get('away'),
-                match_id=kwargs.get('match_id'),
-                lam_home=_lam_h, lam_away=_lam_a,
-                market=payload if isinstance(payload, dict) else None,
-            )
-        sections.append('\n'.join(_disc))
+        # 核心判别逻辑与逐场拆解不再进入 TG。内部仍可计算，报告面不发这两路。
 
         # 3e2) `💰【市热·市短｜资金口径】` 已按用户 2026-12-06 的要求整段关闭
         #     （不是隐藏开关）：装配点删除，`kwargs` / `payload` 两处入口
@@ -9312,11 +9404,20 @@ class DeepSeekAnalyzer:
             isinstance(_fj_block, dict)
             or (isinstance(_fj_arb, dict) and bool(_fj_arb))
             or _fj_ou_line is not None
+            or (isinstance(payload, dict) and bool(payload.get('api_football_market')))
+            or _af_usage_line in (API_FOOTBALL_USED_TG_LINE, API_FOOTBALL_UNUSED_TG_LINE)
         )
         if _af_analysis_invalid:
             _fj_block = invalid_analysis_judgement(_af_invalid_reason)
             _fj_has_input = True
         if _fj_has_input:
+            if isinstance(_fj_block, dict) and isinstance(payload, dict):
+                if isinstance(payload.get('api_football_market'), dict) and not _fj_block.get('api_football_market'):
+                    _fj_block = dict(_fj_block)
+                    _fj_block['api_football_market'] = payload.get('api_football_market')
+                if isinstance(payload.get('api_football_usage'), dict):
+                    _fj_block = dict(_fj_block)
+                    _fj_block['api_football_usage'] = payload.get('api_football_usage')
             if not isinstance(_fj_block, dict):
                 # 调用方没带判定块：就地带仲裁结果现装一份，不打印空节。
                 _fj_tension = None
@@ -9336,7 +9437,9 @@ class DeepSeekAnalyzer:
                 )
             _fj_lines = _as_lines(kwargs.get('final_judgement_tg_lines'))
             if not _fj_lines:
-                _fj_lines = format_final_judgement_section(_fj_block)
+                _fj_lines = format_final_judgement_section(
+                    _fj_block, payload=payload if isinstance(payload, dict) else None,
+                )
             sections.append('\n'.join(_fj_lines))
             if not _af_analysis_invalid:
                 try:
@@ -9585,10 +9688,6 @@ class DeepSeekAnalyzer:
         # 唯一判定块。它排在研判正文之前，不登记就会把上一节的边界
         # 算到判定的行上去。
         '【最终判定】',
-        # 核心判别逻辑｜逐场拆解：本场六件事（数量与层级、平局分流、规则一、
-        # 规则二、反推市热/市短、最终归属）。登记为**可选**段：它依赖外部
-        # `score_direction_v3`，缺模块时整段写「未定」但段仍在，不得据此判残缺。
-        '核心判别逻辑｜逐场拆解',
         '胜平负赔率对比',
         '总进球赔率对比',
     )
@@ -10302,92 +10401,122 @@ class DeepSeekAnalyzer:
         home = str(facts.get('home') or '')
         away = str(facts.get('away') or '')
         match_name = str(facts.get('match') or f'{home} vs {away}'.strip())
-        # 缺口清单：调用方（app 的 emit 路径）已经算好并放进 payload 的
-        # `missing_data_block`；没有就现算一份，绝不能「没传就当没有缺口」。
-        gap_block = str(facts.get('missing_data_block') or '').strip()
-        if not gap_block:
-            gap_report = facts.get('data_gap_report')
-            if isinstance(gap_report, dict):
-                gap_block = str(gap_report.get('prompt_block') or '').strip()
-        if not gap_block:
-            _boards_missing = DeepSeekAnalyzer.six_market_gaps(
-                DeepSeekAnalyzer.six_market_union(facts)
-            )
-            _pack31 = facts.get('theo_mkt_31_pack')
-            _cs31_missing = (_pack31 or {}).get('missing') if isinstance(_pack31, dict) else None
-            gap_block = str(DeepSeekAnalyzer.data_gap_report(
-                boards_missing=_boards_missing, cs31_missing=_cs31_missing,
-            ).get('prompt_block') or '').strip()
+        # 研判事实只收本场已取到的接口盘。澳客六盘口、500、方向锁和首选比分不进提示词。
+        usage_line = api_football_match_usage_tg_line(facts)
+        used = (
+            usage_line == API_FOOTBALL_USED_TG_LINE
+            and facts.get('analysis_invalid') is not True
+        )
+        try:
+            from ou_tension import explicit_api_results
+            _api_pack = explicit_api_results(facts, facts) if used else {}
+        except Exception:  # noqa: BLE001
+            _api_pack = {}
         key_facts = {
             'match': match_name,
             'kickoff': facts.get('kickoff') or '',
-            'direction_lock': facts.get('direction_lock') or {},
-            'pool15_enriched': list(facts.get('pool15_enriched') or [])[:15],
-            'theo_mkt_31_pack': (facts.get('theo_mkt_31_pack') or {}).get('rows') or [],
-            'six_market_mobile': facts.get('six_market_mobile') or {},
-            'betfair_data': facts.get('betfair_data') or {},
-            'water_gaps': facts.get('water_gaps') or [],
+            '用量': usage_line or API_FOOTBALL_UNUSED_TG_LINE,
         }
-        # 研判正文只围绕市短比分与市热比分展开：用户明确要求「其余分析可以省略」。
-        # 六项逐条写死在这里，模型不可能「自由发挥」成一堆无关段落。
-        #
-        # **这一段不再要求模型写比分**：两个比分只有一处出处（统一收敛仲裁，
-        # 见 `build_final_judgement`）。让模型复述 first_score / second_score
-        # 等于让模型替第二套实现背书。
-        key_facts['市短市热研判'] = DeepSeekAnalyzer.build_hot_short_research(
-            facts.get('theo_mkt_31_pack') if isinstance(facts.get('theo_mkt_31_pack'), dict)
-            else {'rows': key_facts.get('theo_mkt_31_pack') or []}
-        )
-        # 市热比分 ↔ 市短比分对照：**数据段**，不只出现在指令文字里。
-        # 用户 2026-12-06 的要求是「对照必须进入 prompt 的数据段」，所以它作为
-        # `key_facts` 里的一个键随事实数据一起送（不是拼在 task 指令串里）。
-        # 取数只走既有口径（`split_hot_short`），本函数不判、不排、不加权。
-        _contrast = build_hot_short_contrast(
-            facts.get('theo_mkt_31_pack')
-            if isinstance(facts.get('theo_mkt_31_pack'), dict)
-            else {'rows': key_facts.get('theo_mkt_31_pack') or []},
-            judgement=facts.get('final_judgement'),
-            defense_focus=facts.get('defense_focus'),
-        )
-        key_facts[HOT_SHORT_CONTRAST_HEADING] = format_hot_short_contrast_lines(_contrast)
-        # 三步推理需要的其余事实：两个比分由判定块唯一给出。这里只**转发**，
-        # 不重算。
-        _fj_facts = facts.get('final_judgement') if isinstance(facts.get('final_judgement'), dict) else {}
-        key_facts['本场判定'] = {
-            '首选比分': str(_fj_facts.get('primary_score') or ''),
-            '次选比分': str(_fj_facts.get('secondary_score') or ''),
-            '主推方向': str(_fj_facts.get('direction') or ''),
-            '大小球': str(_fj_facts.get('ou') or ''),
-        }
+        _contrast = build_hot_short_contrast({})
+        gap_bits: list[str] = []
+        if not used:
+            key_facts['分析'] = '本场未用 API-Football，分析无效'
+            gap_block = '本场未用 API-Football，分析无效'
+        else:
+            key_facts['接口数据'] = {
+                '用量': usage_line,
+                '胜平负': _api_pack.get('wdl_text') or '接口胜平负未取到',
+                '亚盘': _api_pack.get('ah_text') or '接口亚盘未取到',
+                '大小球': _api_pack.get('ou_text') or '接口大小球未取到',
+                '总进球': (_api_pack.get('goals') or {}).get('label') or '接口总进球未取到',
+                '波胆项数': len((_api_pack.get('cs') or {}).get('odds') or {}),
+                '赛果': _api_pack.get('result_text') or '接口数据不足，未出赛果',
+                '已取明细': format_api_football_fetched_detail_lines(facts, facts, indent=''),
+            }
+            _market = facts.get('api_football_market') if isinstance(facts.get('api_football_market'), dict) else {}
+            # 本场已取到的接口盘整份进入研判。澳客补位名单不是接口报价，不送进提示词。
+            _market_skip = {'fallback_filled', 'filled'}
+            _market_facts = {
+                key: value
+                for key, value in _market.items()
+                if key not in _market_skip and value not in (None, '', {}, [])
+            }
+            if _market_facts:
+                key_facts['接口原始盘'] = _market_facts
+            _ou_pack = facts.get('api_football_ou') if isinstance(facts.get('api_football_ou'), dict) else {}
+            _ou_facts = {
+                key: value
+                for key, value in _ou_pack.items()
+                if value not in (None, '', {}, [])
+            }
+            if _ou_facts:
+                key_facts['接口大小球盘'] = _ou_facts
+            _six = facts.get('six_market_mobile') if isinstance(facts.get('six_market_mobile'), dict) else {}
+            _boards = _six.get('api_football_boards') if isinstance(_six.get('api_football_boards'), dict) else {}
+            _board_facts = {
+                key: value
+                for key, value in _boards.items()
+                if value not in (None, '', {}, [])
+            }
+            if _board_facts:
+                key_facts['接口盘口板'] = _board_facts
+            _slot = facts.get('slot_label') if isinstance(facts.get('slot_label'), dict) else {}
+            if _slot:
+                key_facts['接口槽位'] = dict(_slot)
+            _aux = facts.get('api_football_aux') if isinstance(facts.get('api_football_aux'), dict) else {}
+            _aux_facts = {
+                key: value
+                for key, value in _aux.items()
+                if key in ('standings', 'injuries', 'lineups', 'events', '积分', '伤停', '阵容', '事件')
+                and value not in (None, '', {}, [])
+            }
+            if _aux_facts:
+                key_facts['接口辅助事实'] = _aux_facts
+            quotes = api_football_cs31_market_quotes(facts)
+            if quotes:
+                api_pack = cs31_pack_with_api_football_market(
+                    {},
+                    quotes,
+                    jc_score_odds={},
+                    home=home,
+                    away=away,
+                )
+                research = DeepSeekAnalyzer.build_hot_short_research(api_pack)
+                key_facts['接口市短市热'] = {
+                    '市短项数': len(research.get('short_rows') or []),
+                    '市热项数': len(research.get('hot_rows') or []),
+                    '市短比分': [str(row.get('score') or '') for row in (research.get('short_rows') or [])],
+                    '市热比分': [str(row.get('score') or '') for row in (research.get('hot_rows') or [])],
+                }
+                _contrast = build_hot_short_contrast(api_pack)
+            else:
+                key_facts['接口波胆'] = '接口波胆未取到'
+                gap_bits.append('接口波胆未取到')
+            for label, text in (
+                ('胜平负', key_facts['接口数据']['胜平负']),
+                ('亚盘', key_facts['接口数据']['亚盘']),
+                ('大小球', key_facts['接口数据']['大小球']),
+                ('总进球', key_facts['接口数据']['总进球']),
+            ):
+                if '未取到' in str(text):
+                    gap_bits.append(str(text))
+            gap_block = '；'.join(gap_bits)
         task = (
-            '本场研判只围绕「市短比分」与「市热比分」展开，其余分析一律省略。'
-            '术语固定：各自池内去水后，ΔP=市场概率减竞彩概率。'
-            'ΔP大于死水阈值是市热，小于相反数是市短（竞彩隐含概率更高），'
-            '绝对值不超过阈值是中性，不进名单。原始赔率差只作核对，不得另写一套归属。'
-            '必须逐条写出下面六项，每项都要引用事实数据里的数字，不得改写、不得编造：\n'
-            '一、市短比分与市热比分的分布项数对比；\n'
-            '二、两者在胜平负方向上的对比占比；\n'
-            '三、热而非短与短而非热的比分对比（两个差集各列出全部比分）；\n'
-            '四、市热比分的头向（并列必须写「并列」并列出并列方向）；\n'
-            '五、市短比分的头向（并列必须写「并列」并列出并列方向）；\n'
-            '市热矩阵均差按胜、平、负分列，在事实数据的市热矩阵均差里。'
-            '头向已按未舍入原值比较定好，正文只写两位小数，缺的方向写「—」。'
-            '不得用原始赔率差改写市热或市短归属，也不得用均差改写第六项的三选一。\n'
-            '六、由以上五项得出的结论：市短比分容易胜出、市热比分容易胜出、焦灼平局，'
-            '三选一，必须明确给出一个，禁止写「综合判断」「视情况而定」；'
-            '结论必须与事实数据里「市短市热研判」的 verdict 逐字一致。\n'
-            '这一段只做解读，不选比分：首选比分、次选比分由事实数据里的'
-            '「本场判定」给出，你不得另写一份，也不得改写它。不得编造外部数据。'
+            '本场研判只根据事实数据里的「接口数据」「接口原始盘」「接口大小球盘」'
+            '「接口盘口板」「接口槽位」和「接口辅助事实」写出。'
+            '已取到的接口盘全部写入正文：胜平负、亚盘盘口与主客报价、大小球盘口与大小报价、'
+            '总进球、波胆、大小球分盘、二点五大球、三点五小球，以及接口公司名和赛事编号。'
+            '积分、伤停、阵容、事件若已取到，只作辅助事实，不改胜平负、亚盘、大小球赛果。'
+            '胜平负只读接口胜平负。亚盘只读接口盘口、主、客。大小球只读接口盘口、大、小。'
+            '不得用澳客、五零零或本地规则另算这些盘，也不得用总进球顶替大小球。'
+            '正文必须给出明确赛果：胜平负、亚盘、大小球。'
+            '缺哪一盘就写该盘未取到，不编造、不补零。'
+            '未用接口数据时只写本场分析无效，不出赛果。'
+            '市短市热只按本场已取到的接口波胆写出，不拿竞彩、澳客或五零零补报价。'
+            '这一段不选首选比分或次选比分。'
         )
-        # 口径说明随提示词走，但**只描述分档规则，不列举具体比分**。
+        # 口径说明只描述分档，不列举比分；逐格清单放在事实数据之后。
         task += '\n\n' + SCORE_BOOK_TERMINOLOGY_NOTE
-        # 研判方法论：三步批判性推理骨架 + 概率单一标准禁令。
-        # 位置刻意放在口径说明**之后**：口径说明是「数据长什么样」，
-        # 这一段是「结论怎么写」，读者（模型）先认口径再认推理链。
-        task += '\n\n' + JUDGEMENT_REASONING_PROMPT
-        # 六个 5 球独立格的逐格清单必须声明（否则模型会把两边「其他」当同义），
-        # 但它落在事实数据**之后**、且明写「不是候选」，避免它成为提示词里
-        # 唯一被列举的比分档位（历史实机日志里正文反复写 5-0/5-1 的结构原因）。
         body_tail = '\n\n' + SCORE_BOOK_BOUNDARY_CELLS_NOTE
         # 「正文全部中文」是硬性要求，不是风格偏好。必须在提示词里出现——
         # 模型的英文小标题不会因为下游有转换器就消失，先要求、再兜底。
@@ -10452,7 +10581,7 @@ class DeepSeekAnalyzer:
                 'provider': 'deepseek' if deepseek_config()['api_key'] else 'local',
             }
         body = str(text or '').strip()
-        missing = DeepSeekAnalyzer.missing_judgement_reasoning_steps(body, contrast=_contrast)
+        missing: list[str] = []
         return {
             'available': bool(body),
             'content': body,

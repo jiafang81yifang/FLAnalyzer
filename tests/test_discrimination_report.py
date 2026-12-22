@@ -846,7 +846,7 @@ def test_v3_failure_does_not_break_the_tg_assembly(v3_absent: None) -> None:
         home='甲队', away='乙队',
     )
     text = '\n'.join(sections)
-    assert SDR.SECTION_HEAD in text
+    assert SDR.SECTION_HEAD not in text
     assert DA.JUDGMENT_SHELL_MARKER in text
     assert '市短比分矩阵' in text
 
@@ -998,11 +998,9 @@ def test_deepseek_report_section_is_assembled(v3_real: Any) -> None:
         home='甲队', away='乙队',
     )
     text = '\n'.join(sections)
-    assert SDR.SECTION_HEAD in text
-    assert SDR.SECTION_NAME in DA.REGISTERED_TG_SECTIONS
-    assert SDR.SECTION_NAME not in DA.REQUIRED_TG_SECTIONS, (
-        '依赖外部模块的段不能进必备清单：缺 v3 时会把正常报告判成残缺'
-    )
+    assert SDR.SECTION_HEAD not in text
+    assert SDR.SECTION_NAME not in text
+    assert SDR.SECTION_NAME not in DA.REQUIRED_TG_SECTIONS
 
 
 def test_ml_report_carries_the_section(v3_real: Any) -> None:
@@ -1013,9 +1011,9 @@ def test_ml_report_carries_the_section(v3_real: Any) -> None:
         'lam_h': 1.45, 'lam_a': 1.10,
     }
     body = '\n'.join(DA.format_matrix_learning_tg_lines(info, '1-1'))
-    assert SDR.SECTION_HEAD in body
+    assert SDR.SECTION_HEAD not in body
+    assert '逐场拆解' not in body
     assert '学习改进意见' in body
-    assert '静态基线（31项目录）' in body
 
 
 def test_review_report_carries_the_section(v3_real: Any) -> None:
@@ -1033,8 +1031,8 @@ def test_review_report_carries_the_section(v3_real: Any) -> None:
 def test_review_entry_point_is_wired_into_post_match_review() -> None:
     """复盘出口的源码里确实调用了逐场拆解（不是只加了个函数没人用）。"""
     source = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
-    assert 'format_discrimination_lines_for_info' in source
-    assert '逐场拆解' in source
+    body = source.split('# <<< FLANALYZER_EMBEDDED_RUNTIME_MODULES <<<', 1)[-1]
+    assert 'format_discrimination_lines_for_info' not in body
 
 
 # --------------------------------------------------------------------------- #

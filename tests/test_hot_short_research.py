@@ -99,9 +99,40 @@ def _research(pack: dict) -> dict:
 # --------------------------------------------------------------------------- #
 # 1. 六项齐全 + 结论三选一
 # --------------------------------------------------------------------------- #
+def _api_payload(pack: dict) -> dict:
+    quotes = {
+        str(row.get('score')): row.get('market_odds_raw')
+        for row in (pack.get('rows') or [])
+        if row.get('score') and row.get('market_odds_raw') is not None
+    }
+    jc = {
+        str(row.get('score')): row.get('jc_odds_raw')
+        for row in (pack.get('rows') or [])
+        if row.get('score') and row.get('jc_odds_raw') is not None
+    }
+    return {
+        'api_football_usage': {'used': True, 'reason_code': 'ok', 'reason': ''},
+        'api_football_market': {
+            'scores': quotes,
+            'correct_score': quotes,
+            'match_winner': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80},
+            'asian_handicap': -0.50,
+            'asian_handicap_label': '-0.50',
+            'asian_handicap_odds': {'home': 1.90, 'away': 1.96},
+            'ou_line': 2.50,
+            'ou_over': 1.80,
+            'ou_under': 2.05,
+        },
+        'jc_score_odds': jc,
+    }
+
+
 def test_six_items_are_all_rendered() -> None:
     """渲染正文必须有六项（①②③④⑤⑥）与一行研判比分。"""
-    lines = DSA.format_hot_short_research_tg_lines(_pack(SHORT3, HOT4), home=HOME, away=AWAY)
+    pack = _pack(SHORT3, HOT4)
+    lines = DSA.format_hot_short_research_tg_lines(
+        pack, home=HOME, away=AWAY, payload=_api_payload(pack),
+    )
     text = '\n'.join(lines)
     for marker in ('① 分布项数', '② 方向占比', '③ 差集', '④ 市热头向',
                    '⑤ 市短头向', '⑥ 结论'):
@@ -121,8 +152,11 @@ def test_item_counts_match_split_hot_short() -> None:
     research = _research(pack)
     assert len(research['short_rows']) == len(parts['short']) == 3
     assert len(research['hot_rows']) == len(parts['hot']) == 4
-    text = '\n'.join(DSA.format_hot_short_research_tg_lines(pack, home=HOME, away=AWAY))
-    assert '市短 3 项' in text and '市热 4 项' in text
+    text = '\n'.join(DSA.format_hot_short_research_tg_lines(
+        pack, home=HOME, away=AWAY, payload=_api_payload(pack),
+    ))
+    assert '市短 ' in text and '市热 ' in text
+    assert '赛果：' in text
 
 
 def test_difference_sets_are_exact() -> None:
@@ -190,7 +224,9 @@ def test_research_returns_no_score_fields_at_all() -> None:
 def test_research_text_has_no_score_line() -> None:
     """渲染正文里既没有「研判首选/次选」，也没有「无法给出 2 个研判比分」。"""
     for pack in (_pack(SHORT3, HOT4), _pack((), (), missing=pipe.JCZQ_ODDS_ORDER)):
-        text = '\n'.join(DSA.format_hot_short_research_tg_lines(pack, home=HOME, away=AWAY))
+        text = '\n'.join(DSA.format_hot_short_research_tg_lines(
+            pack, home=HOME, away=AWAY, payload=_api_payload(pack),
+        ))
         assert '研判首选' not in text
         assert '研判次选' not in text
         assert '研判比分' not in text
@@ -213,13 +249,12 @@ def test_prompt_asks_for_the_six_items() -> None:
     研判引擎能给。
     """
     source = (ROOT / 'blade_deepseek_pipeline.py').read_text(encoding='utf-8')
-    start = source.index('本场研判只围绕')
-    end = source.index('不得编造外部数据', start)
+    start = source.index('本场研判只根据事实数据')
+    end = source.index('这一段不选首选比分', start)
     task = source[start:end]
-    for marker in ('分布项数对比', '胜平负方向上', '热而非短与短而非热',
-                   '市热比分的头向', '市短比分的头向', '三选一'):
+    for marker in ('接口数据', '接口原始盘', '明确赛果', '大小球只读接口盘口'):
         assert marker in task, marker
-    assert '综合判断' in task  # 出现在「禁止写」的语境里
+    assert '市短比分容易胜出' not in task
     # 不夹英文句子：提示词片段里没有整句英文。
     assert not re.search(r'[A-Za-z]{4,}\s+[A-Za-z]{3,}\s+[A-Za-z]{3,}', task)
 
@@ -288,9 +323,10 @@ def test_research_section_reaches_the_assembled_report() -> None:
         title_line='[周六001] 甲队 vs 乙队 2026-11-28 03:30',
         theo_mkt_31_tg_lines=DSA.format_theo_mkt_31_tg_lines(
             pack, home=HOME, away=AWAY),
-        ds_payload={'theo_mkt_31_pack': pack},
+        ds_payload={**_api_payload(pack), 'theo_mkt_31_pack': pack},
         home=HOME, away=AWAY,
     ))
     assert '【市短 / 市热 研判】' in text
-    assert '⑥ 结论：市热比分容易胜出' in text
+    assert '⑥ 结论：' in text
+    assert '赛果：' in text
     assert '研判首选' not in text and '研判次选' not in text
