@@ -331,7 +331,7 @@ def test_post_match_review_per_match_message_opens_with_the_header(
     monkeypatch.setattr(app, '_ds_flash_takeover', lambda *a, **k: '')
     monkeypatch.setattr(app, '_review_match_facts', lambda *a, **k: 'facts')
     # 只关心逐场那条；汇总/教训/表现分析在这里没有稳定输入，静默掉。
-    for name in ('save_hit_history', 'save_brain_rules'):
+    for name in ('save_hit_history',):
         if hasattr(app, name):
             monkeypatch.setattr(app, name, lambda *a, **k: None)
     import contextlib

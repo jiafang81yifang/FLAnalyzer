@@ -460,7 +460,6 @@ def _captured_prompts() -> dict[str, str]:
              mock.patch.object(app, 'HISTORY_FILE', '/tmp/unused-history.json'), \
              mock.patch.object(app, 'send_tg', side_effect=lambda *a, **k: True), \
              mock.patch.object(app, 'send_judgment_report_tg', side_effect=lambda *a, **k: True), \
-             mock.patch.object(app, 'save_brain_rules', side_effect=lambda *a, **k: None), \
              contextlib.redirect_stdout(io.StringIO()), \
              contextlib.redirect_stderr(io.StringIO()):
             try:

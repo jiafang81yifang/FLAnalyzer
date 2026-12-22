@@ -978,7 +978,7 @@ def _run_stage1(case: dict[str, Any], workdir: str) -> dict[str, Any]:
            'FEATURE_DB_PATH': os.path.join(workdir, 'feature_store.db'),
            'BLADE_KB_DIR': kb_dir}
     state = {name: os.path.join(workdir, os.path.basename(str(getattr(app, name))))
-             for name in ('HISTORY_FILE', 'HIT_HISTORY_FILE', 'RULES_FILE', 'GAME_THEORY_FILE')
+             for name in ('HISTORY_FILE', 'HIT_HISTORY_FILE', 'GAME_THEORY_FILE')
              if hasattr(app, name)}
     for path in state.values():
         with contextlib.suppress(OSError):

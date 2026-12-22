@@ -84,6 +84,12 @@ PURGED = (
     # 2026-12-06: 「市场−理论为正·场次汇总」整段删除（全量结束后的那一轮汇总推送）。
     # 22 场里方向提示/候选/质量三向全空，只有「Δ>0 项数」一个值，零信息量。
     'emit_mkt_over_theo_matches_digest',
+    # 2026-12-22: 规则库整条读写链路删除，不再写入、读取或发送这类条文。
+    'RULES_FILE',
+    'load_brain_rules',
+    'save_brain_rules',
+    '_ur_lesson_items',
+    '_page_render_lessons',
 )
 
 

@@ -71,7 +71,6 @@ def _review_body(history: dict) -> str:
          mock.patch.object(app, '_ds_flash_takeover', return_value=''), \
          mock.patch.object(app, '_review_match_facts', return_value='facts'), \
          mock.patch.object(app, 'save_hit_history', lambda *a, **k: None), \
-         mock.patch.object(app, 'save_brain_rules', lambda *a, **k: None), \
          contextlib.redirect_stdout(io.StringIO()), \
          contextlib.redirect_stderr(io.StringIO()):
         app.post_match_review()

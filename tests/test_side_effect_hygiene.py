@@ -159,7 +159,7 @@ def _fresh_app(monkeypatch, workdir: Path, state: Path):
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         spec.loader.exec_module(app)
 
-    for name in ('HISTORY_FILE', 'HIT_HISTORY_FILE', 'RULES_FILE', 'GAME_THEORY_FILE'):
+    for name in ('HISTORY_FILE', 'HIT_HISTORY_FILE', 'GAME_THEORY_FILE'):
         monkeypatch.setattr(app, name, str(state / Path(getattr(app, name)).name))
     monkeypatch.setattr(app, 'safe_api_get', lambda *a, **k: None)
     monkeypatch.setattr(app, 'send_tg', lambda *a, **k: False)

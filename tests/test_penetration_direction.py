@@ -97,7 +97,7 @@ def _offline_app(monkeypatch, tmp_path: Path):
     app = _load_app()
     state = tmp_path / 'state'
     state.mkdir(exist_ok=True)
-    for name in ('HISTORY_FILE', 'HIT_HISTORY_FILE', 'RULES_FILE', 'GAME_THEORY_FILE'):
+    for name in ('HISTORY_FILE', 'HIT_HISTORY_FILE', 'GAME_THEORY_FILE'):
         monkeypatch.setattr(app, name, str(state / Path(getattr(app, name)).name))
     monkeypatch.setattr(app, 'safe_api_get', lambda *_a, **_k: None)
     monkeypatch.setattr(app, 'send_tg', lambda *_a, **_k: False)

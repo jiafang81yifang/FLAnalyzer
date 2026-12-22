@@ -121,7 +121,6 @@ def test_missing_divergence_stats_does_not_raise_nameerror(monkeypatch) -> None:
             {'key': 'divergence', 'items': []},
             {'key': 'risk', 'items': []},
             {'key': 'evidence', 'items': []},
-            {'key': 'lessons', 'items': []},
         ],
     }
     fake = _Streamlit()

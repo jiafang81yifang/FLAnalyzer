@@ -93,7 +93,7 @@ _STRAY_THREAD_TIMEOUT_S = 10.0
 #:     named identically by every pytest run on every machine, and it never holds
 #:     anything a "the working directory was left untouched" assertion guards
 #:     against — those look at real program outputs (`match_history.json`,
-#:     `brain_rules.txt`, …), see `tests/test_side_effect_hygiene.py`.
+#:     `hit_history.json`, …), see `tests/test_side_effect_hygiene.py`.
 #:   * **on a pristine checkout it appears mid-run**, during some arbitrary test's
 #:     teardown window. Before this line, a fresh clone failed exactly one run with
 #:     `ERROR at teardown of ... 在仓库根目录留下了文件：['.pytest_cache']` —
@@ -124,7 +124,7 @@ _ALLOWED_ROOT_WRITES: frozenset[str] = frozenset({'.pytest_cache'})
 #:     subprocesses, and a same-process `mock.patch` cannot reach those. Those
 #:     subprocesses still create `reports/` via `mkdir(parents=True)`, which is
 #:     how 2 teardown errors survived an earlier attempt that only patched.
-#:   * `okooo_mobile_cs._STORE` / `app.RULES_FILE` / `app.HIT_HISTORY_FILE` —
+#:   * `okooo_mobile_cs._STORE` / `app.HIT_HISTORY_FILE` —
 #:     module-level paths with no env switch (or, for the app's, no reader that
 #:     consults env). Patched on the module object for the whole session so the
 #:     in-process writers land in tmp too.
@@ -146,7 +146,6 @@ _RUNTIME_CACHE_ENV: tuple[tuple[str, str], ...] = (
 #: whole session so runtime output lands in a tmp dir instead of the checkout.
 _RUNTIME_PATH_ATTRS: tuple[tuple[str, str, str], ...] = (
     ('okooo_mobile_cs', '_STORE', 'six_market_contradictions.json'),
-    ('app_v84_hermes', 'RULES_FILE', 'brain_rules.txt'),
     ('app_v84_hermes', 'HIT_HISTORY_FILE', 'hit_history.json'),
     ('app_v84_hermes', 'GAME_THEORY_FILE', 'game_theory_report.txt'),
 )
@@ -164,7 +163,7 @@ def _redirect_runtime_output(tmp_path_factory):
     failure into a stable 30-error gate.
 
     Nothing here changes production defaults: the source still says
-    `reports/six_market_contradictions.json`, `brain_rules.txt`, etc. The
+    `reports/six_market_contradictions.json`, `hit_history.json`, etc. The
     redirect lives entirely in the test session.
     """
     root = tmp_path_factory.mktemp('runtime-output')
@@ -183,7 +182,7 @@ def _redirect_runtime_output(tmp_path_factory):
             continue
         # 保留原值的类型：`okooo_mobile_cs._STORE` 是 `Path`，代码对它调
         # `.with_name(...)`；塞成 `str` 会让那条路径抛 AttributeError。
-        # `RULES_FILE` 等是裸文件名字符串，仍给字符串。
+        # `HIT_HISTORY_FILE` 等是裸文件名字符串，仍给字符串。
         original = getattr(module, attr)
         target = root / leaf
         value = target if isinstance(original, Path) else str(target)

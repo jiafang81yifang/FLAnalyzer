@@ -379,7 +379,7 @@ def predict_match_ml(match_info: Any = None, *args: Any, **kwargs: Any) -> dict[
 # 「学习研判」口径：两个分母永久分栏 + 缺源不补造 + 首选/次选逐场分写
 #
 # 这一段是**纯函数**：不抓取、不落盘、不写预测。它把用户 2026-12-08 研判原文的
-# 三条铁律做成可断言的读数：
+# 三条口径做成可断言的读数：
 #
 #   1. `market_heat_column_hit`（全列口径）与 `score_attribution_hit`（比分归因
 #      口径，市热/市短各一对分子/分母）**永远同时出现**，各带 `(分子/分母=百分比)`；
@@ -481,7 +481,7 @@ def _side_pool(verdict: str, *, market_odds: Any, jc_odds: Any, both_empty: bool
         return POOL_MISSING, MISSING_NO_SCORE
     if both_empty:
         # 两组全空不等于「不在池」：没有任何一项进过市热或市短，这一场缺的是
-        # 可比较的分布本身，按铁律只记缺源，不许落进任一方向。
+        # 可比较的分布本身，按口径只记缺源，不许落进任一方向。
         return POOL_MISSING, MISSING_EMPTY_POOLS
     # boundary（同价）/ neither（组外）/ both（两组口径冲突）：都「不在池」，
     # 谁也不能靠同值或只数去认领它。
@@ -682,7 +682,7 @@ def _priced_catalog_cells(pack: dict[str, Any]) -> list[str]:
 
 
 def build_learning_judgement(matches: Any) -> dict[str, Any]:
-    """5 场（或任意场）→ 三条铁律的读数。纯函数，不改落盘、不改预测。
+    """5 场（或任意场）→ 三条口径的读数。纯函数，不改落盘、不改预测。
 
     返回固定键（名字即口径，不许合并）：
 

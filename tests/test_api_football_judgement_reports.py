@@ -356,8 +356,7 @@ def test_battle_review_and_daily_learning_drop_old_ledgers(monkeypatch) -> None:
 
     with mock.patch.object(app, 'load_json', return_value={'m1': review_row}), \
          mock.patch.object(app, 'send_tg', side_effect=_send), \
-         mock.patch.object(app, '_ds_flash_takeover', return_value=''), \
-         mock.patch.object(app, 'save_brain_rules', lambda *a, **k: None):
+         mock.patch.object(app, '_ds_flash_takeover', return_value=''):
         app.post_match_review()
     review_body = '\n'.join(sent)
     assert '今日战役复盘' in review_body

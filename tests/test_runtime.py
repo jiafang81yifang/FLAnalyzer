@@ -155,7 +155,6 @@ def test_tg_command_dispatcher_offline(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[str] = []
     monkeypatch.setattr(app, 'send_tg', lambda text, parse_mode=None: sent.append(str(text)))
     monkeypatch.setattr(app, 'load_json', lambda path: {})
-    monkeypatch.setattr(app, 'load_brain_rules', lambda: 'offline rules')
     monkeypatch.setattr(app, 'format_system_diagnostics_text', lambda force_tg_check=False: 'diagnostics ok')
     monkeypatch.setattr(app, 'auto_run', lambda: sent.append('auto_run ok'))
     monkeypatch.setattr(app, 'post_match_review', lambda: sent.append('post_match_review ok'))
@@ -174,7 +173,7 @@ def test_tg_command_dispatcher_offline(monkeypatch: pytest.MonkeyPatch) -> None:
                 self.target(*self.args, **self.kwargs)
 
     monkeypatch.setattr(app.threading, 'Thread', ImmediateThread)
-    commands = ['分析', '复盘', '熔炉', '今日', '详情 周四001', '方向 周四001 胜', '冷门', '比较', '教训', '状态', '帮助']
+    commands = ['分析', '复盘', '熔炉', '今日', '详情 周四001', '方向 周四001 胜', '冷门', '比较', '状态', '帮助']
     replies_by_command: dict[str, int] = {}
     for command in commands:
         before = len(sent)

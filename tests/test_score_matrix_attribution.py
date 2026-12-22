@@ -472,7 +472,7 @@ def test_dual_pack_survives_unclassifiable_ranked_entries() -> None:
 # 10. app 侧消费点：`available=False` 时整行走既有「未形成」分支
 # --------------------------------------------------------------------------- #
 def test_review_line_is_one_line_not_formed_when_source_is_missing() -> None:
-    """缺源时必须只有一行，且不含 `占比胜0.00%` 这类假读数（铁律 7）。"""
+    """缺源时必须只有一行，且不含 `占比胜0.00%` 这类假读数。"""
     app = importlib.import_module('app_v84_hermes')
     facts = app._review_match_facts({'match': 'A vs B', 'actual_score': '1-1'})
     assert '两套矩阵识别:' not in facts

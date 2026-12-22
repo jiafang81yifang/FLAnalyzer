@@ -437,7 +437,7 @@ def test_runtime_output_is_redirected_for_the_whole_session() -> None:
 
     重定向方式有两种，两种都在测试侧、都不改生产默认值：
       * `OKOOO_CACHE_DIR` —— 生产代码本就在调用时读这个 env；
-      * `okooo_mobile_cs._STORE` / `app.RULES_FILE` / `app.HIT_HISTORY_FILE`
+      * `okooo_mobile_cs._STORE` / `app.HIT_HISTORY_FILE`
         —— 没有 env 开关的模块级路径，会话内 patch 模块属性。
     """
     env_value = os.environ.get('OKOOO_CACHE_DIR')
@@ -451,7 +451,6 @@ def test_runtime_output_is_redirected_for_the_whole_session() -> None:
     app = importlib.import_module('app_v84_hermes')
     redirected = {
         'okooo_mobile_cs._STORE': str(okooo._STORE),
-        'app.RULES_FILE': str(app.RULES_FILE),
         'app.HIT_HISTORY_FILE': str(app.HIT_HISTORY_FILE),
     }
     for label, value in redirected.items():
@@ -464,20 +463,20 @@ def test_runtime_output_is_redirected_for_the_whole_session() -> None:
 
 
 def test_scan_report_surfaces_does_not_write_the_root() -> None:
-    """`brain_rules.txt` / `hit_history.json` 的那次写入必须被会话级隔离挡住。
+    """`hit_history.json` 的那次写入必须被会话级隔离挡住。
 
     这条钉的是**真实写入者**：`scripts/scan_report_surfaces._review_report_text`
-    会驱动真实的 `post_match_review`，而后者内部调 `save_brain_rules()` /
-    `save_hit_history()`，两者按裸文件名落进程 cwd。
+    会驱动真实的 `post_match_review`，而后者内部调 `save_hit_history()`，
+    按裸文件名落进程 cwd。
 
     断言范围**刻意**是「进程内调用」——这正是测试套件实际走的那条路
     （`tests/test_sweep_hardening.py` 是 `importlib.import_module` 后调
-    `scan()`）。会话级 fixture patch 了 `app.RULES_FILE` / `app.HIT_HISTORY_FILE`，
+    `scan()`）。会话级 fixture patch 了 `app.HIT_HISTORY_FILE`，
     所以这条路不会写仓库根。
 
     不作为断言范围的：直接跑 `python scripts/scan_report_surfaces.py` 这个 CLI。
     那是**子进程**，收不到同进程的 patch；它在 `bfc5741` 上本来就会往 cwd 写这
-    两个文件 —— 属于该脚本自身的既有行为，与本单（测试串扰）无关，也超出本 PR
+    个文件 —— 属于该脚本自身的既有行为，与本单（测试串扰）无关，也超出本 PR
     的写入边界（判据 1 不许动它）。已作为独立发现上报。
     """
     scan = importlib.import_module('scripts.scan_report_surfaces')
@@ -490,5 +489,5 @@ def test_scan_report_surfaces_does_not_write_the_root() -> None:
     created = {n for n in after - before} - {'__pycache__', 'reports', '.pytest_cache'}
     assert not created, (
         f'scan 在仓库根写出了文件：{sorted(created)}。'
-        '会话级 `_redirect_runtime_output` 必须覆盖 RULES_FILE / HIT_HISTORY_FILE'
+        '会话级 `_redirect_runtime_output` 必须覆盖 HIT_HISTORY_FILE'
     )

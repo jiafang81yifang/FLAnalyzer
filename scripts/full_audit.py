@@ -294,7 +294,7 @@ def _code_only(text: str) -> str:
 
     The war-room and installer checks are substring tests on the source, and a
     comment that mentions the token they look for satisfies them just as well as
-    real code. That is how `war:sections:lessons` and `refresh:refresh-banner`
+    real code. That is how `war:sections:furnace` and `refresh:refresh-banner`
     stayed green in the self-test until the defect deleted the comment *and* the
     code. Judging prose is not judging the program, so the prose is removed first.
 
@@ -1035,7 +1035,7 @@ def audit_ml(audit: Audit, root: Path, workdir: Path) -> None:
                 lambda v: abs(float(v) - 1.0) < 1e-6)
     audit.check('ml:poisson-matrix-keys', lambda: sorted(matrix)[:2] if isinstance(matrix, dict) else [],
                 lambda v: v == ['0-0', '0-1'])
-    # 铁律 2：λ 缺失/非数时不得编造 1.2/0.9 出一个归一矩阵——必须返回空矩阵。
+    # 零兜底：λ 缺失/非数时不得编造 1.2/0.9 出一个归一矩阵——必须返回空矩阵。
     audit.check('ml:poisson-degenerate', lambda: engine.calc_bivariate_poisson_matrix(None, 'x'),
                 lambda v: isinstance(v, dict) and v == {})
 
@@ -1043,7 +1043,7 @@ def audit_ml(audit: Audit, root: Path, workdir: Path) -> None:
                 lambda v: isinstance(v, dict))
     audit.check('ml:predict-no-bundle', lambda: engine.predict_match_ml({}), lambda v: isinstance(v, dict))
     audit.check('ml:learn-bad-input', lambda: engine.learn_match_after_result(None), lambda v: isinstance(v, dict))
-    # 铁律 2：缺失/非数必须报缺失（None），不得回落 0.0 假装「数值是 0」。
+    # 零兜底：缺失/非数必须报缺失（None），不得回落 0.0 假装「数值是 0」。
     audit.check('ml:safe-float-none', lambda: engine._safe_float(None), lambda v: v is None)
     audit.check('ml:safe-float-garbage', lambda: engine._safe_float('abc'), lambda v: v is None)
     _audit_learning_judgement(audit, engine, root)
@@ -1158,7 +1158,7 @@ def _learning_golden_matches(engine: Any, pipe: Any) -> list[dict[str, Any]]:
 
 
 def _audit_learning_judgement(audit: Audit, engine: Any, root: Path) -> None:
-    """学习研判三条铁律的读数必须与研判原文【1b】逐项一致。"""
+    """学习研判三条口径的读数必须与研判原文【1b】逐项一致。"""
     try:
         pipe = importlib.import_module('blade_deepseek_pipeline')
     except Exception as exc:  # noqa: BLE001 - audit records failures
@@ -1183,7 +1183,7 @@ def _audit_learning_judgement(audit: Audit, engine: Any, root: Path) -> None:
         (row['pick'][0]['pool'], row['pick'][1]['pool']) for row in report['rows']],
         lambda v: v == [('不在池', '不在池'), ('市热', '市短'), ('市短', '不在池'),
                         ('不在池', '市短'), ('市短', '市短')])
-    # 铁律 1：两条口径同时出现、各自带自己的 (分子/分母=百分比)。
+    # 口径 1：两条口径同时出现、各自带自己的 (分子/分母=百分比)。
     text = '\n'.join(report['lines'])
     audit.record('ml:learning-column-ratio', '1/4=25.00%' in text, text[:160])
     audit.record('ml:learning-score-ratio',
@@ -1193,11 +1193,11 @@ def _audit_learning_judgement(audit: Audit, engine: Any, root: Path) -> None:
     audit.record('ml:learning-zero-denominator',
                  '0.00%' not in '\n'.join(empty['lines'])
                  and empty['market_heat_column_hit']['text'] == '0/0=—')
-    # 铁律 2：缺源落原因码，不落方向。
+    # 口径 2：缺源落原因码，不落方向。
     missing = engine.classify_score_pool('2-1')
     audit.record('ml:learning-missing-source',
                  missing['pool'] == '缺源' and missing['missing_source'] == 'no_31_pack')
-    # 铁律 3：候选自带 pool 标签时以标签为准（交接口径）。
+    # 口径 3：候选自带 pool 标签时以标签为准（交接口径）。
     labelled = dict(matches[0])
     labelled['pick'] = [{'pool': '市短'}, {'pool': '不在池'}]
     labelled_report = engine.build_learning_judgement([labelled])
@@ -1356,7 +1356,7 @@ def audit_unified_report(audit: Audit, root: Path, workdir: Path) -> None:
     keys = tuple(getattr(app, 'UNIFIED_REPORT_SECTION_KEYS', ()))
     audit.record(
         'report:section-order',
-        keys == ('verdict', 'key_data', 'divergence', 'risk', 'evidence', 'lessons'),
+        keys == ('verdict', 'key_data', 'divergence', 'risk', 'evidence'),
         str(keys),
     )
     audit.record('report:telegram-limit', int(getattr(app, 'UNIFIED_REPORT_TELEGRAM_LIMIT', 0)) == 4096,
@@ -1410,7 +1410,7 @@ def audit_unified_report(audit: Audit, root: Path, workdir: Path) -> None:
                  == sorted((float(i.get('magnitude_pp') or 0) for i in divergence.get('items') or []), reverse=True))
 
     cli = app.format_unified_report_cli(report)
-    for token in ('[结论]', '[关键数据]', '[分歧点]', '[风险与陷阱]', '[证据链]', '[教训匹配]'):
+    for token in ('[结论]', '[关键数据]', '[分歧点]', '[风险与陷阱]', '[证据链]'):
         audit.record(f'report:cli-section:{token}', token in cli)
 
     tg = app.format_unified_report_telegram(report)
@@ -1452,19 +1452,19 @@ def audit_war_room(audit: Audit, root: Path) -> None:
     """War room layout: section navigation, status strip, metric/badge/empty-state helpers.
 
     Judged on **code**, not on the file's text: every check below is a substring
-    test, and a comment mentioning `'lessons':` or `schema v` satisfied it just as
+    test, and a comment mentioning `'furnace':` or `schema v` satisfied it just as
     well as the real key did. `_code_only` blanks comments (keeping strings) so a
     documentation line can no longer stand in for the wiring.
     """
     source = _code_only((root / APP).read_text(encoding='utf-8'))
     # Each section must appear in `_SECTION_META` specifically — the table that
     # decides what the nav renders — not merely somewhere in the file. A bare
-    # `'lessons':` test was satisfied by three other tables (the icon map, the
+    # `'furnace':` test was satisfied by three other tables (the icon map, the
     # renderer map, the display-name map), so deleting the one entry that drives
     # navigation still passed. The tuple shape below is unique to `_SECTION_META`.
     section_meta = {
         'overview': '🧭 概览', 'schedule': '📅 赛程', 'analysis': '🎯 分析',
-        'review': '📊 复盘', 'furnace': '🔥 熔炉', 'lessons': '📖 教训', 'status': '🧪 状态',
+        'review': '📊 复盘', 'furnace': '🔥 熔炉', 'status': '🧪 状态',
     }
     for section, icon in section_meta.items():
         audit.record(
@@ -3113,10 +3113,10 @@ DEFECTS: tuple[Defect, ...] = (
            ((APP_FILE, "UNIFIED_REPORT_SCHEMA = 'blade.unified_report.v1'",
              "UNIFIED_REPORT_SCHEMA = 'blade.unified_report.v2'"),)),
     # 判定已改成「读代码、不读注释」（`_code_only`），所以植入也必须是**删代码**：
-    # 只删那一行 `_SECTION_META` 条目，别处（图标表/渲染表/注释）仍提到 lessons，
+    # 只删那一行 `_SECTION_META` 条目，别处（图标表/渲染表/注释）仍提到 furnace，
     # 旧实现会因此继续绿；现在会红。
-    Defect('war', '删掉 _SECTION_META 里的 lessons 条目（其余表与注释不动）',
-           ((APP_FILE, "        'lessons': ('📖 教训', '铁律库浏览与手工补录'),\n", ''),)),
+    Defect('war', '删掉 _SECTION_META 里的 furnace 条目（其余表与注释不动）',
+           ((APP_FILE, "        'furnace': ('🔥 熔炉', '自我学习进化、命中趋势与训练样本'),\n", ''),)),
     Defect('ui', 'app 顶层直接抛错，Streamlit 无法启动',
            ((APP_FILE, EMBED_END + '\n', EMBED_END + '\nraise RuntimeError("selftest boot break")\n'),)),
     Defect('lambda', 'lambda_ready 恒返回 True',
