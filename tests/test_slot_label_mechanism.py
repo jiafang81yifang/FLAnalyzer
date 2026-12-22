@@ -316,7 +316,7 @@ def test_jitter_10054_retries_then_succeeds(monkeypatch) -> None:
     assert out.get('fetch_error_10054') is False
 
 
-def test_systemic_429_does_not_jitter_storm(monkeypatch) -> None:
+def test_systemic_429_jitters_then_stops_storm(monkeypatch) -> None:
     monkeypatch.setattr(app, 'API_FOOTBALL_KEY', FAKE_KEY)
     monkeypatch.setattr(app, '_API_FOOTBALL_ODDS_CACHE', {})
     monkeypatch.setattr(app, '_API_FOOTBALL_ODDS_FAILED', set())
@@ -341,4 +341,11 @@ def test_systemic_429_does_not_jitter_storm(monkeypatch) -> None:
     assert out['reason'] == 'quota_exhausted'
     assert out['systemic_failure'] is True
     assert out['source_not_collected'] is True
+    assert calls['n'] == 3
+    monkeypatch.setattr(app, '_API_FOOTBALL_SYSTEMIC_STREAK', 2)
+    monkeypatch.setattr(app, '_API_FOOTBALL_ODDS_FAILED', set())
+    calls['n'] = 0
+    again = app.fetch_api_football_odds('slot-429-cluster', fetch=_fetch)
+    assert again['systemic_failure'] is True
+    assert again['fetch_error_10054'] is True
     assert calls['n'] == 1
