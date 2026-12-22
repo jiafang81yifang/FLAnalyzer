@@ -40,6 +40,7 @@ class MatchScore:
     in_hot: bool = False
     level: bool = False
     early_odds: Optional[float] = None
+    live_cs_odds: Optional[float] = None
 
     @property
     def diff(self) -> Optional[float]:
@@ -517,7 +518,15 @@ def judge_rows(
     """
     del raw_direction, static_direction, goal_avg_odds, ah_line
     scores = scores_from_rows(rows)
-    scores = _fill_early_odds(scores, gate_inputs, ou_inputs)
+    scores = _fill_snapshot_odds(scores, gate_inputs, ou_inputs)
+    early_board_missing = True
+    try:
+        from four_layer_score_funnel import snapshot_cs_boards
+        early_board_missing = bool(
+            snapshot_cs_boards(_snapshot_fixture_id(gate_inputs, ou_inputs)).get("missing")
+        )
+    except Exception:  # noqa: BLE001 - 快照读不到就披露早盘缺口
+        early_board_missing = True
     wdl_pack: Dict[str, Any] = {}
     ah_pack: Dict[str, Any] = {}
     ou_pack: Dict[str, Any] = {}
@@ -578,6 +587,7 @@ def judge_rows(
                 level=item.level,
                 delta_p=delta_p_by_score.get(item.score),
                 early_odds=item.early_odds,
+                live_cs_odds=item.live_cs_odds,
             )
             for item in scores
         ],
@@ -593,6 +603,7 @@ def judge_rows(
         ou_over=api_ou_over,
         ou_under=api_ou_under,
         api_dir=api_side,
+        early_board_missing=early_board_missing,
         required_fields_present=present,
         missing_fields=list(missing),
     )
@@ -868,36 +879,26 @@ def _delta_p_by_score(scores: List[MatchScore]) -> Dict[str, float]:
     }
 
 
-def _early_map(*holders: Any) -> Dict[str, float]:
-    """只读取已经给出的早盘市均。没有早盘就不编。"""
-    found: Dict[str, float] = {}
-    for holder in holders:
-        if not isinstance(holder, dict):
-            continue
-        for key in (
-            "early_market_odds",
-            "opening_correct_score",
-            "early_correct_score",
-            "early_odds",
-        ):
-            raw = holder.get(key)
-            if not isinstance(raw, dict):
-                continue
-            for score, value in raw.items():
-                parsed = str(score or "").replace("：", "-").replace(":", "-").strip()
-                odd = _quote(value)
-                if parsed and odd is not None and parsed not in found:
-                    found[parsed] = odd
-    return found
+def _snapshot_fixture_id(*holders: Any) -> str:
+    try:
+        from four_layer_score_funnel import _api_fixture_id
+    except Exception:  # noqa: BLE001 - 漏斗不可用时不查快照
+        return ""
+    return _api_fixture_id(*holders)
 
 
-def _fill_early_odds(scores: List[MatchScore], *holders: Any) -> List[MatchScore]:
-    early = _early_map(*holders)
-    if not early:
-        return scores
+def _fill_snapshot_odds(scores: List[MatchScore], *holders: Any) -> List[MatchScore]:
+    """早盘和临场接口波胆只读本场快照。行上的早盘、竞彩和当前市均都不顶替。"""
+    try:
+        from four_layer_score_funnel import snapshot_cs_boards
+        boards = snapshot_cs_boards(_snapshot_fixture_id(*holders))
+    except Exception:  # noqa: BLE001 - 快照读不到就保持缺口
+        boards = {"early": {}, "live": {}, "missing": True}
+    early = boards.get("early") or {}
+    live = boards.get("live") or {}
     for item in scores:
-        if item.early_odds is None and item.score in early:
-            item.early_odds = early[item.score]
+        item.early_odds = early.get(item.score)
+        item.live_cs_odds = live.get(item.score)
     return scores
 
 
@@ -921,12 +922,8 @@ def scores_from_rows(rows: Any) -> List[MatchScore]:
         pool = str(row.get("pool") or row.get("matrix") or "")
         in_short = bool(row.get("in_short")) or pool in ("市短", "short")
         in_hot = bool(row.get("in_hot")) or pool in ("市热", "hot")
-        early = _quote(row.get(
-            "early_odds",
-            row.get("early_market_odds", row.get("opening_odds", row.get("market_odds_early"))),
-        ))
         out.append(MatchScore(
-            score, market, jc, in_short=in_short, in_hot=in_hot, early_odds=early,
+            score, market, jc, in_short=in_short, in_hot=in_hot,
         ))
     return _fill_hot_short(out)
 

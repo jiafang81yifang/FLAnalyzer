@@ -230,6 +230,54 @@ def due_snapshot_window(kickoff: Any, now: Any = None) -> str:
     return chosen
 
 
+def load_fixture_cs_snapshots(
+    fixture_id: Any,
+    db_path: str | None = None,
+) -> list[dict[str, Any]]:
+    """只读本场已落库的 API-Football 波胆快照。库不存在时不新建。"""
+    fid = str(fixture_id or "").strip()
+    if not fid:
+        return []
+    path = resolve_slot_db_path(db_path)
+    if not os.path.isfile(path):
+        return []
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            """
+            SELECT snapshot_id, fetched_at, window_tag, cs_json
+            FROM raw_odds_snapshots
+            WHERE fixture_id = ?
+            ORDER BY fetched_at ASC, snapshot_id ASC
+            """,
+            (fid,),
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        raw = _load_json(row["cs_json"])
+        cs: dict[str, float] = {}
+        if isinstance(raw, dict):
+            for key, value in raw.items():
+                odd = parse_odd(value)
+                if odd is None:
+                    continue
+                label = str(key).replace("：", "-").replace(":", "-").strip()
+                if label:
+                    cs[label] = odd
+        out.append({
+            "snapshot_id": int(row["snapshot_id"]),
+            "fetched_at": str(row["fetched_at"] or ""),
+            "window_tag": str(row["window_tag"] or ""),
+            "cs_odds": cs,
+        })
+    return out
+
+
 def resolve_slot_db_path(db_path: str | None = None) -> str:
     if db_path:
         return os.path.abspath(os.path.expanduser(db_path))

@@ -144,7 +144,9 @@ def _goal_odds(total_goals: Any) -> dict[int, float]:
     out: dict[int, float] = {}
     for key, value in raw.items():
         text = _text(key)
-        if text in {"7+", "7", "7球", "6+", "6球"}:
+        if text in {"7+", "7", "7球"}:
+            goals = 7
+        elif text in {"6球", "6"}:
             goals = 6
         elif text.endswith("球") and text[:-1].isdigit():
             goals = int(text[:-1])
@@ -152,8 +154,8 @@ def _goal_odds(total_goals: Any) -> dict[int, float]:
             goals = int(text)
         else:
             continue
-        if goals > GOAL_CAP:
-            goals = GOAL_CAP
+        if goals > 7:
+            goals = 7
         odd = _odd(value)
         if odd is None:
             continue
@@ -226,6 +228,7 @@ def _clean_rows(entries: Any) -> list[dict[str, Any]]:
             "market_odds": market,
             "jc_odds": jc,
             "early_odds": _early_odd(raw),
+            "live_cs_odds": _odd(_entry_field(raw, "live_cs_odds")),
             "in_short": bool(_entry_field(raw, "in_short")),
             "in_hot": bool(_entry_field(raw, "in_hot")),
             "delta_p": _num(_entry_field(raw, "delta_p")),
@@ -303,7 +306,8 @@ def _l1_score(margin: int, line: float, trap_risk: float | None) -> float:
 def _l2_score(goals: int, valley: dict[str, Any]) -> tuple[float, bool]:
     if not valley.get("available"):
         return L2_MISSING, True
-    bucket = GOAL_CAP if goals > GOAL_CAP else goals
+    # 6 球比分只取 6 球档。7 球或 7+ 不并进 6 球档。
+    bucket = 7 if goals > GOAL_CAP else goals
     quoted = valley.get("quoted") or {}
     goal_odds = quoted.get(bucket)
     if goal_odds is None:
@@ -346,6 +350,7 @@ def select_core_scores(
     high_volatility: bool = False,
     trap_hold: bool = False,
     trap_risk: Any = None,
+    early_board_missing: bool = False,
 ) -> dict[str, Any]:
     """先过滤，再四层加权，取前两名。缺盘口不编造，陷阱触发不出精确比分。"""
     del ah_home, ah_away, high_volatility
@@ -381,7 +386,11 @@ def select_core_scores(
     kept: list[dict[str, Any]] = []
     missing_early = False
     for item in quoted_market:
-        live = float(item["market_odds"])
+        live = item.get("live_cs_odds")
+        if live is None:
+            live = float(item["market_odds"])
+        else:
+            live = float(live)
         rescued_flag = crossed_50(item.get("early_odds"), live)
         if live > ODDS_CUT and not rescued_flag:
             if item.get("early_odds") is None:
@@ -410,6 +419,9 @@ def select_core_scores(
     min_market = None
     if pool:
         min_market = min(float(item["market_odds"]) for item in pool)
+    if early_board_missing or any(item.get("early_odds") is None for item in quoted_market):
+        if MISSING_EARLY not in notes:
+            notes.append(MISSING_EARLY)
 
     scored: list[dict[str, Any]] = []
     used_missing_goals = False
@@ -529,6 +541,42 @@ def _ah_line_only(record: Any, holder: Any, ah: dict[str, Any]) -> float | None:
     return None
 
 
+def _api_fixture_id(*sources: Any) -> str:
+    """只认本场 API-Football 的 fixture。澳客场次号不拿来查快照。"""
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        market = source.get("api_football_market")
+        if isinstance(market, dict) and str(market.get("fixture_id") or "").strip():
+            return str(market.get("fixture_id")).strip()
+        for key in ("api_football_fixture_id",):
+            text = str(source.get(key) or "").strip()
+            if text:
+                return text
+    return ""
+
+
+def snapshot_cs_boards(fixture_id: Any) -> dict[str, Any]:
+    """早盘取最早一档有该比分报价的更早快照。临场取当前快照。只有一档则早盘缺失。"""
+    try:
+        from api_football_slot_pipeline import load_fixture_cs_snapshots
+        snaps = load_fixture_cs_snapshots(fixture_id)
+    except Exception:  # noqa: BLE001 - 快照读不到就保持早盘缺口
+        snaps = []
+    quoted = [item for item in snaps if item.get("cs_odds")]
+    if len(quoted) < 2:
+        current = dict((quoted[-1].get("cs_odds") if quoted else {}) or {})
+        return {"early": {}, "live": current, "missing": True}
+    earlier = quoted[:-1]
+    current = dict(quoted[-1].get("cs_odds") or {})
+    early: dict[str, float] = {}
+    for snap in earlier:
+        for score, odd in (snap.get("cs_odds") or {}).items():
+            if score not in early:
+                early[str(score)] = float(odd)
+    return {"early": early, "live": current, "missing": not bool(early)}
+
+
 def funnel_from_payload(
     payload: Any = None,
     rec: Any = None,
@@ -559,19 +607,13 @@ def funnel_from_payload(
     cs = read_api_football_cs(record, holder)
     market = dict(cs.get("odds") or cs.get("scores") or {})
     jc_map: dict[str, Any] = {}
-    early_map: dict[str, Any] = {}
+    boards = snapshot_cs_boards(_api_fixture_id(holder, record))
+    early_map = dict(boards.get("early") or {})
+    live_map = dict(boards.get("live") or {})
     for source in (holder, record):
         raw = source.get("jc_score_odds") or source.get("correct_score_jc_official") or {}
         if isinstance(raw, dict) and raw and not jc_map:
             jc_map = raw
-        early = (
-            source.get("early_market_odds")
-            or source.get("opening_correct_score")
-            or source.get("early_correct_score")
-            or {}
-        )
-        if isinstance(early, dict) and early and not early_map:
-            early_map = early
     built: list[dict[str, Any]] = []
     source_rows = rows
     if source_rows is None:
@@ -583,14 +625,14 @@ def funnel_from_payload(
             score = row.get("score")
             parsed = parse_score(score)
             score_key = f"{parsed[0]}-{parsed[1]}" if parsed else str(score or "")
-            early = row.get("early_odds", row.get("early_market_odds", row.get("opening_odds")))
-            if early is None and isinstance(early_map, dict):
-                early = early_map.get(score_key, early_map.get(str(score)))
+            early = early_map.get(score_key, early_map.get(str(score)))
+            live_cs = live_map.get(score_key, live_map.get(str(score)))
             built.append({
                 "score": score,
                 "market_odds": row.get("market_odds", row.get("market_avg", row.get("market"))),
                 "jc_odds": row.get("jc_odds", row.get("lottery_odds", row.get("jc"))),
                 "early_odds": early,
+                "live_cs_odds": live_cs,
                 "in_short": row.get("in_short"),
                 "in_hot": row.get("in_hot"),
                 "delta_p": row.get("delta_p"),
@@ -603,6 +645,7 @@ def funnel_from_payload(
                 "market_odds": market.get(score),
                 "jc_odds": jc_map.get(score) if isinstance(jc_map, dict) else None,
                 "early_odds": early_map.get(score) if isinstance(early_map, dict) else None,
+                "live_cs_odds": live_map.get(score) if isinstance(live_map, dict) else None,
             })
     trap = holder.get("trap_gate") if isinstance(holder.get("trap_gate"), dict) else {}
     if not trap and isinstance(record.get("trap_gate"), dict):
@@ -627,6 +670,7 @@ def funnel_from_payload(
         total_goals=goals.get("total_goals") if goals.get("available") else {},
         trap_hold=hold,
         trap_risk=risk,
+        early_board_missing=bool(boards.get("missing")),
     )
 
 

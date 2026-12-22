@@ -17,6 +17,23 @@ review = importlib.import_module("daily_dejuice_review")
 dejuice = importlib.import_module("hot_short_dejuice")
 
 
+def _store_snapshots(tmp_path, monkeypatch, fixture_id, snaps) -> None:
+    slot = importlib.import_module("api_football_slot_pipeline")
+    db = tmp_path / "feature_store.db"
+    monkeypatch.setenv("FEATURE_DB_PATH", str(db))
+    conn = slot.connect_slot_db(str(db))
+    try:
+        for window, fetched_at, cs in snaps:
+            slot.persist_raw_snapshot({
+                "fixture_id": fixture_id,
+                "fetched_at": fetched_at,
+                "window_tag": window,
+                "cs_json": cs,
+            }, conn)
+    finally:
+        conn.close()
+
+
 def _rows():
     return [
         {"score": "1-0", "market_odds": 6.2, "jc_odds": 5.8, "in_short": True},
@@ -306,15 +323,17 @@ def test_17_early_odds_are_not_invented_from_jingcai() -> None:
 def test_18_goals_above_six_use_the_six_goal_bucket() -> None:
     valley = funnel.goal_valley({"2球": 3.2, "6球": 4.0, "7+": 9.5})
     assert valley["quoted"][6] == 4.0
+    assert valley["quoted"][7] == 9.5
     result = _select(
         entries=[
+            {"score": "3-3", "market_odds": 16.0, "jc_odds": 15.0},
             {"score": "4-3", "market_odds": 18.0, "jc_odds": 17.0},
             {"score": "2-0", "market_odds": 8.0, "jc_odds": 7.5},
         ],
         total_goals={"2球": 3.2, "6球": 4.0, "7+": 9.5},
     )
-    item = _by_score(result, "4-3")
-    assert item["l2"] == 3.2 / 4.0
+    assert _by_score(result, "3-3")["l2"] == 3.2 / 4.0
+    assert _by_score(result, "4-3")["l2"] == 3.2 / 9.5
 
 
 def test_19_missing_ou_does_not_use_total_goals() -> None:
@@ -408,10 +427,17 @@ def test_26_recognizer_sees_scores_above_50_before_filtering() -> None:
     assert recognized["primary_score"] != "4-2"
 
 
-def test_27_judge_rows_reads_early_odds_and_trap_risk() -> None:
+def test_27_judge_rows_reads_early_odds_and_trap_risk(tmp_path, monkeypatch) -> None:
+    _store_snapshots(
+        tmp_path, monkeypatch, "FX27",
+        [
+            ("T-24h", "2026-12-21T00:00:00+00:00", {"2-5": 60.0, "1-3": 20.0, "0-2": 18.0, "1-1": 12.0}),
+            ("T-15m", "2026-12-21T20:00:00+00:00", {"2-5": 12.0, "1-3": 13.0, "0-2": 9.5, "1-1": 7.2}),
+        ],
+    )
     judged = risk.judge_rows(
         [
-            {"score": "2-5", "market_avg": 12.0, "lottery_odds": 11.0, "early_odds": 60.0},
+            {"score": "2-5", "market_avg": 12.0, "lottery_odds": 11.0},
             {"score": "1-3", "market_avg": 13.0, "lottery_odds": 12.2},
             {"score": "0-2", "market_avg": 9.5, "lottery_odds": 9.8},
             {"score": "1-1", "market_avg": 7.2, "lottery_odds": 7.6},
@@ -423,6 +449,7 @@ def test_27_judge_rows_reads_early_odds_and_trap_risk() -> None:
         gate_inputs={
             "league_name": "英超",
             "api_football_market": {
+                "fixture_id": "FX27",
                 "match_winner": {"Home": 4.80, "Draw": 3.60, "Away": 1.70},
                 "asian_handicap": 1.25,
                 "asian_handicap_odds": {"home": 1.82, "away": 2.05},
@@ -520,3 +547,100 @@ def test_30_missing_line_does_not_invent_a_handicap() -> None:
     )
     assert judged["primary_score"] == ""
     assert "接口亚盘未取到" in ((judged.get("funnel") or {}).get("gaps") or [])
+
+
+def _rescue_market():
+    return {
+        "fixture_id": "FX25",
+        "match_winner": {"Home": 4.80, "Draw": 3.60, "Away": 1.70},
+        "asian_handicap": 1.25,
+        "asian_handicap_odds": {"home": 1.82, "away": 2.05},
+        "ou_line": 2.5,
+        "ou_over": 1.85,
+        "ou_under": 2.05,
+        "total_goals": {"3球": 4.2, "5球": 3.4, "7球": 3.1},
+        "correct_score": {"2-5": 48.0, "1-4": 14.0, "0-3": 16.0},
+        "scores": {"2-5": 48.0, "1-4": 14.0, "0-3": 16.0},
+    }
+
+
+def test_31_earlier_snapshot_rescues_2_5(tmp_path, monkeypatch) -> None:
+    _store_snapshots(
+        tmp_path, monkeypatch, "FX25",
+        [
+            ("T-24h", "2026-12-21T00:00:00+00:00", {"2-5": 62.0, "1-4": 22.0, "0-3": 24.0}),
+            ("T-15m", "2026-12-21T20:00:00+00:00", {"2-5": 48.0, "1-4": 14.0, "0-3": 16.0}),
+        ],
+    )
+    rows = [
+        {"score": "2-5", "market_avg": 48.0, "lottery_odds": 44.0},
+        {"score": "1-4", "market_avg": 14.0, "lottery_odds": 13.2},
+        {"score": "0-3", "market_avg": 16.0, "lottery_odds": 15.4},
+    ]
+    judged = risk.judge_rows(
+        rows,
+        match_id="FX25",
+        model_probs={"W": 0.16, "D": 0.22, "L": 0.62},
+        lam_home=0.8,
+        lam_away=1.7,
+        gate_inputs={"league_name": "英超", "api_football_market": _rescue_market()},
+    )
+    assert (62.0 - 48.0) / 62.0 >= 0.15
+    assert "2-5" in (judged["funnel"].get("rescued") or [])
+    payload = {
+        "api_football_market": _rescue_market(),
+        "jc_score_odds": {"2-5": 44.0, "1-4": 13.2, "0-3": 15.4},
+        "score_odds_rows": [
+            {"score": "2-5", "market_odds": 48.0, "jc_odds": 44.0},
+            {"score": "1-4", "market_odds": 14.0, "jc_odds": 13.2},
+            {"score": "0-3", "market_odds": 16.0, "jc_odds": 15.4},
+        ],
+    }
+    reported = funnel.funnel_from_payload(payload, payload)
+    assert "2-5" in (reported.get("rescued") or [])
+    text = "\n".join(funnel.format_funnel_tg_lines(reported))
+    assert "跨线回捞" in text
+    assert "2-5" in text
+
+
+def test_32_single_snapshot_does_not_rescue_and_discloses(tmp_path, monkeypatch) -> None:
+    _store_snapshots(
+        tmp_path, monkeypatch, "FX25",
+        [("T-15m", "2026-12-21T20:00:00+00:00", {"2-5": 48.0, "1-4": 14.0, "0-3": 16.0})],
+    )
+    judged = risk.judge_rows(
+        [
+            {"score": "2-5", "market_avg": 48.0, "lottery_odds": 44.0, "early_odds": 62.0},
+            {"score": "1-4", "market_avg": 14.0, "lottery_odds": 13.2},
+            {"score": "0-3", "market_avg": 16.0, "lottery_odds": 15.4},
+        ],
+        match_id="FX25",
+        model_probs={"W": 0.16, "D": 0.22, "L": 0.62},
+        lam_home=0.8,
+        lam_away=1.7,
+        gate_inputs={
+            "league_name": "英超",
+            "api_football_market": _rescue_market(),
+            "early_market_odds": {"2-5": 62.0},
+            "jc_score_odds": {"2-5": 62.0},
+        },
+    )
+    assert "2-5" not in (judged["funnel"].get("rescued") or [])
+    notes = " ".join(judged["funnel"].get("notes") or [])
+    assert "早盘市均未取到" in notes
+    payload = {
+        "api_football_market": _rescue_market(),
+        "early_market_odds": {"2-5": 62.0},
+        "opening_correct_score": {"2-5": 62.0},
+        "jc_score_odds": {"2-5": 44.0, "1-4": 13.2, "0-3": 15.4},
+        "score_odds_rows": [
+            {"score": "2-5", "market_odds": 48.0, "jc_odds": 44.0, "early_odds": 62.0},
+            {"score": "1-4", "market_odds": 14.0, "jc_odds": 13.2},
+            {"score": "0-3", "market_odds": 16.0, "jc_odds": 15.4},
+        ],
+    }
+    reported = funnel.funnel_from_payload(payload, payload)
+    assert "2-5" not in (reported.get("rescued") or [])
+    text = "\n".join(funnel.format_funnel_tg_lines(reported))
+    assert "早盘市均未取到" in text
+    assert "跨线回捞" not in text

@@ -23,6 +23,8 @@ class ScoreEntry:
     delta_p: Optional[float] = None
     #: 早盘市均波胆。缺则保持空，跨线回捞不得用别的赔率顶替。
     early_odds: Optional[float] = None
+    #: 当前 API-Football 波胆快照。缺则临场比较退回本场市均，不另编。
+    live_cs_odds: Optional[float] = None
 
     @property
     def spread(self) -> Optional[float]:
@@ -130,6 +132,7 @@ class MatchPacket:
     ou_under: Optional[float] = None         # API-Football 小球水位
     high_volatility: bool = False
     trap_risk: Optional[float] = None
+    early_board_missing: bool = False
     required_fields_present: bool = True
     missing_fields: List[str] = field(default_factory=list)
 
@@ -311,6 +314,7 @@ class SystemRecognizer:
             total_goals=self.packet.goal_avg_odds,
             high_volatility=bool(self.packet.high_volatility),
             trap_risk=self.packet.trap_risk,
+            early_board_missing=bool(self.packet.early_board_missing),
         )
         applied_rules.append("four_layer_funnel")
         primary = funnel.get("primary_score")
