@@ -84,7 +84,7 @@ def test_writing_short_hit_as_a_miss_turns_the_guard_red() -> None:
     )
     _expect_red(
         [(old, new)],
-        'test_short_hit_body_says_short_and_never_a_standalone_miss',
+        'test_short_hit_review_line_says_short_not_missed',
         'short_as_miss',
     )
 
@@ -123,7 +123,7 @@ def test_reverting_the_short_branch_wording_turns_the_guard_red() -> None:
     _expect_red(
         [("            out[-1] += '｜市热全列未含此比分（实际比分落在市短，不计为失败）'",
           "            out[-1] += '｜市热全列未中'")],
-        'test_short_hit_body_says_short_and_never_a_standalone_miss',
+        'test_short_hit_review_line_says_short_not_missed',
         'short_branch_wording',
     )
 

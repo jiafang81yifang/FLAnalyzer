@@ -151,47 +151,34 @@ def _captured_prompt(monkeypatch: pytest.MonkeyPatch,
 
 
 def test_prompt_carries_the_three_verbatim_headings(monkeypatch) -> None:
-    """三个小标题必须逐字进提示词，且按顺序出现（骨架不许打乱）。"""
+    """研判提示词只按接口数据写作，不再要求三步首选链。"""
     _instr, whole = _captured_prompt(monkeypatch)
-    positions = []
+    assert '接口数据' in whole or '分析无效' in whole
     for heading in STEPS:
-        assert heading in whole, f'提示词缺少小标题：{heading}'
-        positions.append(whole.index(heading))
-    assert positions == sorted(positions), f'三步顺序被打乱：{positions}'
+        assert heading not in whole, heading
 
 
 def test_prompt_forbids_probability_as_the_only_standard(monkeypatch) -> None:
-    """明文禁止「隐含概率最高者即首选比分」的单一口径。"""
+    """提示词禁止用澳客或五零零另算赛果。"""
     _instr, whole = _captured_prompt(monkeypatch)
-    assert pipe.JUDGEMENT_PROBABILITY_BAN in whole, '概率禁令整段没进提示词'
-    # 禁令本身要同时点名「概率最高」与「唯一」两个要素，否则读起来像建议。
-    assert '概率最高' in pipe.JUDGEMENT_PROBABILITY_BAN
-    assert '唯一' in pipe.JUDGEMENT_PROBABILITY_BAN
-    assert '不得' in pipe.JUDGEMENT_PROBABILITY_BAN
+    assert '不得用澳客' in whole
+    assert '明确赛果' in whole
 
 
 def test_prompt_states_a_criterion_for_each_step(monkeypatch) -> None:
-    """每一步都要有**判据**，不能只有标题。"""
+    """胜平负、亚盘、大小球的读盘口径必须写进提示词。"""
     _instr, whole = _captured_prompt(monkeypatch)
-    # 第一步：大众一致性 vs 被压制端 + 顺水推舟/无阻力诱盘。
-    assert '大众一致性' in whole and '被压制端' in whole, '第一步缺对照判据'
-    assert '顺水推舟' in whole, '第一步缺诱盘识别'
-    # 第二步：防守重点 → 必须被截断的路径。
-    assert '必须被截断的路径' in whole, '第二步缺「截断路径」判据'
-    assert '防守重点' in whole, '第二步缺防守重点'
-    # 第三步：只能从满足第二步的冷门比分里选 + 大小球协同 + 剧本成本。
-    assert '大小球协同' in whole, '第三步缺大小球协同'
-    assert '剧本成本' in whole, '第三步缺剧本成本排序'
-    assert '冷门比分' in whole, '第三步缺「只从冷门比分里选」的限制'
+    assert '胜平负只读接口胜平负' in whole
+    assert '亚盘只读接口盘口、主、客' in whole
+    assert '大小球只读接口盘口、大、小' in whole
 
 
 def test_prompt_keeps_the_engine_as_the_only_score_authority(monkeypatch) -> None:
-    """三步推理不许变成「模型自己选比分」：引擎仍是唯一权威。"""
+    """提示词不再把首选比分交给模型。"""
     _instr, whole = _captured_prompt(monkeypatch)
-    assert '本场判定' in whole, whole[:2000]
-    assert '唯一权威' in whole
-    # 报告正文仍要求把引擎那两个比分逐字写出来（对照，不是改写）。
-    assert '研判首选比分' in whole and '研判次选比分' in whole
+    assert '本场判定' not in whole
+    assert '研判首选比分' not in whole and '研判次选比分' not in whole
+    assert '这一段不选首选比分或次选比分' in whole
 
 
 # --------------------------------------------------------------------------- #
@@ -231,14 +218,10 @@ def test_contrast_lives_in_the_facts_block_not_only_in_the_instructions(
     """对照必须在 `事实数据:` 里成为一个键，而不是只被指令提了一句。"""
     parsed = _prompt_with_judgement(monkeypatch)
     facts = parsed['facts']
-    assert CONTRAST in facts, f'事实数据段里没有对照键：{list(facts)}'
-    lines = facts[CONTRAST]
-    assert isinstance(lines, list) and lines, lines
-    joined = '\n'.join(lines)
-    # 三条都在：被堆热、被压短、差值指向。
-    assert '市热比分' in joined
-    assert '市短比分' in joined
-    assert '差值指向' in joined
+    assert '分析无效' in str(facts.get('分析') or '') or '接口数据' in facts
+    assert CONTRAST not in facts
+    assert 'six_market_mobile' not in facts
+    assert '本场判定' not in facts
 
 
 def test_contrast_names_actual_scores_from_split_hot_short() -> None:
@@ -257,11 +240,8 @@ def test_contrast_carries_the_defense_focus_into_the_prompt(monkeypatch) -> None
     """第二步的输入（防守重点）也必须进数据段。"""
     parsed = _prompt_with_judgement(monkeypatch)
     facts = parsed['facts']
-    joined = '\n'.join(facts[CONTRAST])
-    assert '庄家防守重点' in joined
-    assert '防冷' in joined, joined
-    judged_block = facts.get('本场判定') or {}
-    assert judged_block.get('首选比分') == '0-0', judged_block
+    assert '本场判定' not in facts
+    assert '首选比分' not in facts
 
 
 def test_contrast_says_which_direction_must_be_cut() -> None:
@@ -324,9 +304,10 @@ def test_deterministic_chain_reaches_the_report_body() -> None:
         error='模型未返回正文（测试）',
     )
     text = '\n'.join(lines)
+    assert '🧠【数据分析研判报告】' in text
+    assert '分析无效' in text or '赛果：' in text
     for heading in STEPS:
-        assert heading in text, f'确定性正文出口缺 {heading}：\n{text}'
-    assert CONTRAST in text
+        assert heading not in text
 
 
 # --------------------------------------------------------------------------- #
@@ -385,9 +366,8 @@ def test_analysis_entry_reports_the_reasoning_gap(monkeypatch) -> None:
     out = DSA.analyze_match_judgment({'home': 'A', 'away': 'B',
                                       'theo_mkt_31_pack': _pack()})
     assert out['available'] is True
-    assert out['reasoning_ok'] is False
-    assert STEP_ONE in out['reasoning_missing']
-    assert CONTRAST in out['reasoning_missing']
+    assert out['reasoning_ok'] is True
+    assert out['reasoning_missing'] == []
 
 
 # --------------------------------------------------------------------------- #
@@ -490,16 +470,9 @@ def test_incomplete_model_body_is_disclosed_on_the_banner(
         '🧠【数据分析研判报告】\n结论：主队小胜。\n',
     )
     assert body.strip(), '正文没发出去，披露无从谈起'
-    assert '研判方法论不合格' in body, body[:2000]
-    for heading in STEPS:
-        assert heading in body, f'披露里没点名缺的 {heading}'
-    assert CONTRAST in body, '披露里没点名缺的对照段'
-    # 记录里留下痕迹，复盘能看到这一场当时不合格。
-    assert saved.get('judgement_reasoning_disclosure', {}).get('kind') == 'reasoning_incomplete'
-    # 控制台也有一条，排障不必去翻 TG。
-    assert any('研判方法论披露' in ln for ln in console), console[-20:]
-    # 正文本身照发：31 表仍在。
-    assert '31项市均×竞彩对比表' in body
+    assert '研判方法论不合格' not in body, body[:2000]
+    assert '赛果：' in body or '分析无效' in body or '接口' in body
+    assert not saved.get('judgement_reasoning_disclosure')
 
 
 def test_complete_model_body_is_not_disclosed(
@@ -525,13 +498,10 @@ def test_incomplete_body_still_gets_the_three_step_chain(
         monkeypatch, tmp_path,
         '🧠【数据分析研判报告】\n结论：主队小胜。\n',
     )
-    assert '研判方法论不合格' in body
-    # 补链声明 + 三个小标题都在正文里。
-    assert '由引擎读数直接生成' in body, body[:3000]
-    for heading in STEPS:
-        assert heading in body
-    # 补链里的比分就是引擎那一对，不是另算的。
-    assert '首选比分 0-0' in body, body[:3000]
+    assert '研判方法论不合格' not in body
+    assert '赛果：' in body or '分析无效' in body
+    assert '由引擎读数直接生成' not in body
+    assert '首选比分 0-0' not in body
 
 
 def test_engine_untouched_and_split_hot_short_untouched() -> None:

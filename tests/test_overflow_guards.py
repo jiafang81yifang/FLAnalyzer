@@ -245,8 +245,8 @@ def test_emit_scrubs_a_non_finite_judgment_and_still_says_why(
         # 所以判据改成「有内容」：要么点名未形成，要么有实质读数（三步链 / 首选）。
         assert (
             '未形成' in tail
-            or '三步批判性推理' in tail
-            or '首选比分' in tail
+            or '赛果：' in tail
+            or '分析无效' in tail
         ), tail[:200]
 
 

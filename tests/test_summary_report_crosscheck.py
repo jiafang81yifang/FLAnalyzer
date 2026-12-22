@@ -610,10 +610,9 @@ def test_final_judgement_carries_the_prob_note_as_a_separate_line() -> None:
     assert j['direction'] == '平', j
     assert j['prob_note'], j
     assert '模型概率面最高方向' in j['prob_note'], j['prob_note']
-    dir_row = next(ln for ln in j['lines'] if '主推方向' in ln)
-    assert '模型概率面' not in dir_row, dir_row
-    note_rows = [ln for ln in j['lines'] if '模型概率面最高方向' in ln]
-    assert len(note_rows) == 1, j['lines']
+    text = '\n'.join(j['lines'])
+    assert '胜平负：平' in text
+    assert '模型概率面' not in text
     # 一致时不出现
     j2 = BUILD_LEGACY(_cm(首选波胆='2-0', 次选波胆='1-0', 主推赛果='胜'), {}, 1.5, prob_wdl_pct=pct)
     assert j2['prob_note'] == '', j2
@@ -648,10 +647,9 @@ def test_final_judgement_derives_direction_and_ou_from_the_score() -> None:
 
 def test_final_judgement_model_note_is_a_separate_line() -> None:
     j = BUILD_LEGACY(_cm(), {}, 3.0, ou_pred='大球', expected_goals=3.2)
-    ou_row = next(ln for ln in j['lines'] if '大小球' in ln)
-    ou_value = ou_row.split(':', 1)[-1]
+    ou_row = next(ln for ln in j['lines'] if '大小球：' in ln)
     assert '盘口' in ou_row, ou_row
-    assert ou_value.strip().startswith(('大球', '小球', '胶着')), ou_row
+    assert ou_row.strip().startswith('大小球：'), ou_row
     assert '模型概率面' not in ou_row, ou_row
     assert j['model_note'] == ''
     assert '以比分预判为准' not in '\n'.join(j['lines'])
@@ -660,10 +658,9 @@ def test_final_judgement_model_note_is_a_separate_line() -> None:
 def test_final_judgement_lock_note_is_a_separate_line() -> None:
     j = BUILD_LEGACY(_cm(主推赛果='平'), {}, 3.0, lock_direction='负')
     assert j['direction'] == '平', j
-    lock_rows = [ln for ln in j['lines'] if '方向锁' in ln]
-    assert len(lock_rows) == 1, j['lines']
-    assert '仅作参考' in lock_rows[0], lock_rows
-    assert '以比分预判为准' not in lock_rows[0], lock_rows
+    assert j['lock_note']
+    assert '仅作参考' in j['lock_note']
+    assert '方向锁' not in '\n'.join(j['lines'])
 
 
 def test_final_judgement_consistent_case_has_no_note_rows() -> None:

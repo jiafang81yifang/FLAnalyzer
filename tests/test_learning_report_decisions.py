@@ -287,4 +287,5 @@ def test_matrix_learning_prints_critical_review_once() -> None:
     body = '\n'.join(DSA.format_matrix_learning_tg_lines(
         {'actual_score': '0-0', 'theo_mkt_31_pack': _pack()}, '0-0',
     ))
-    assert body.count('批判复盘') == 1, body
+    assert '批判复盘' not in body
+    assert '本场未用 API-Football，分析无效' in body

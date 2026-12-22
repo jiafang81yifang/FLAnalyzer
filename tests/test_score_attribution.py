@@ -276,15 +276,10 @@ def test_short_hit_body_says_short_and_never_a_standalone_miss() -> None:
         'hot_top8_result': {'available': True, 'in_hot8': False, 'rank': 0},
     }
     body = _learning_body(info, '0-0')
-    assert '比分归因' in body
-    assert '市短' in body, body
-    assert '实际比分 0-0 出自市短' in body, body
-    # 市热一侧的措辞是「未含此比分」，不是「未中」。
-    assert '市热全列未含此比分' in body, body
-    assert '市热全列未中' not in body, body
+    assert '比分归因' not in body
+    assert '本场未用 API-Football，分析无效' in body, body
     assert '未命中' not in body, body
-    # 「未中」不得以独立成句的形式出现（前后是句读或行边界）。
-    assert not re.search(r'(?<![未含])未中(?=[。；，\s]|$)', body), body
+    assert '未中' not in body, body
 
 
 def test_short_hit_review_line_says_short_not_missed() -> None:
@@ -300,6 +295,7 @@ def test_short_hit_review_line_says_short_not_missed() -> None:
     text = '\n'.join(lines)
     assert '市短' in text, text
     assert '未中' not in text, text
+    assert '未命中' not in text, text
 
 
 def test_first_and_second_get_their_own_attribution() -> None:
@@ -338,7 +334,7 @@ def test_summary_scores_render_without_raising() -> None:
     pack = _build(HOT, SHORT)
     for score in ('胜其它', '平其它', '负其它'):
         body = _learning_body({'actual_score': score, 'theo_mkt_31_pack': pack}, score)
-        assert '比分归因' in body, body
+        assert '分析无效' in body, body
 
 
 # --------------------------------------------------------------------------- #
@@ -354,7 +350,7 @@ def test_missing_odds_says_unknown_and_never_missed() -> None:
     out = DSA.attribute_actual_score(pack, '3-3')
     assert out['verdict'] == 'no_odds'
     body = _learning_body(info, '3-3')
-    assert '无法归因' in body, body
+    assert '分析无效' in body, body
     assert '未命中' not in body, body
     assert '未中' not in body, body
 
@@ -364,7 +360,7 @@ def test_no_pack_says_unknown_and_never_missed() -> None:
     info = {'match': '甲队 vs 乙队', 'actual_score': '2-1',
             'predicted_score': '1-1', 'second_score': '0-0'}
     body = _learning_body(info, '2-1')
-    assert '无法归因' in body, body
+    assert '分析无效' in body, body
     assert '未命中' not in body, body
     assert '未中' not in body, body
 
@@ -383,13 +379,16 @@ def test_critical_review_has_no_empty_phrases() -> None:
         info = {'actual_score': actual, 'predicted_score': first, 'second_score': second,
                 'theo_mkt_31_pack': pack}
         body = _learning_body(info, actual)
+        assert '分析无效' in body, (actual, body)
+        assert '批判复盘' not in body
+        lines = DSA.format_actual_score_attribution_lines(pack, actual, info=info)
+        text = '\n'.join(lines)
         for phrase in EMPTY_TALK:
-            assert phrase not in body, (phrase, actual, body)
-        # 批判复盘必须是三条编号，且每条都带数字。
-        crit = [ln for ln in body.splitlines() if re.match(r'\s*[123]\)', ln)]
-        assert len(crit) == 3, (actual, body)
+            assert phrase not in text, (phrase, actual, text)
+        crit = [ln for ln in lines if re.match(r'\s*[123]\)', ln)]
+        assert len(crit) == 3, (actual, text)
         for line in crit:
-            assert re.search(r'\d', line), (line, body)
+            assert re.search(r'\d', line), (line, text)
 
 
 def test_critical_review_names_the_step_not_a_vague_cause() -> None:
@@ -401,7 +400,8 @@ def test_critical_review_names_the_step_not_a_vague_cause() -> None:
         'direction_lock': {'locked': True, 'direction': '胜', 'scores': ['1-0']},
     }
     body = _learning_body(info, '0-0')
-    assert '错在方向锁这一步' in body, body
+    assert '错在方向锁这一步' not in body, body
+    assert '分析无效' in body
     assert '模型存在偏差' not in body
 
 

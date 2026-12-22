@@ -319,16 +319,69 @@ def _ah_side(home: float, away: float) -> str:
     return '水位并列'
 
 
+def _ah_line_text(pack: dict[str, Any]) -> str:
+    """盘口优先用接口原文。没有原文时才把已解析的盘口写成两位。"""
+    raw = str(pack.get('raw_label') or '').strip()
+    if raw:
+        return raw
+    quote_line = _line(pack.get('line'))
+    if quote_line is None:
+        return ''
+    return f'{quote_line:.2f}'
+
+
 def judgement_ah_text(pack: Any) -> str:
     """亚盘报告面：先写赛果，再印 API-Football 盘口、主、客。"""
     tension = pack if isinstance(pack, dict) else {}
     quote_line = _line(tension.get('line'))
     home = _odd(tension.get('home'))
     away = _odd(tension.get('away'))
-    if quote_line is None or home is None or away is None:
+    line_text = _ah_line_text(tension)
+    if quote_line is None or home is None or away is None or not line_text:
         return MISSING_AH
     side = str(tension.get('side') or '') or _ah_side(home, away)
-    return f'{side} 盘口 {quote_line:.2f}，主 {home:.2f}，客 {away:.2f}'
+    return f'{side} 盘口 {line_text}，主 {home:.2f}，客 {away:.2f}'
+
+
+def explicit_api_results(rec: Any = None, payload: Any = None) -> dict[str, Any]:
+    """本场明确赛果。胜平负、亚盘、大小球都只读已取到的接口数据。"""
+    wdl = read_api_football_wdl(rec, payload)
+    ah = read_api_football_ah(rec, payload)
+    ou = read_api_football_ou(rec, payload)
+    cs = read_api_football_cs(rec, payload)
+    goals = read_api_football_total_goals(rec, payload)
+    parts: list[str] = []
+    if wdl.get('available'):
+        parts.append(str(wdl.get('direction') or '最短赔并列'))
+    if ah.get('available'):
+        parts.append(str(ah.get('side') or ''))
+    if ou.get('available'):
+        parts.append(str(ou.get('side') or ''))
+    parts = [item for item in parts if item]
+    return {
+        'wdl': wdl,
+        'ah': ah,
+        'ou': ou,
+        'cs': cs,
+        'goals': goals,
+        'wdl_text': str(wdl.get('label') or MISSING_WDL),
+        'ah_text': str(ah.get('label') or MISSING_AH),
+        'ou_text': str(ou.get('label') or MISSING_OU),
+        'result_text': '；'.join(parts) if parts else '接口数据不足，未出赛果',
+        'complete': bool(wdl.get('available') and ah.get('available') and ou.get('available')),
+    }
+
+
+def format_explicit_result_lines(rec: Any = None, payload: Any = None, *, indent: str = ' ') -> list[str]:
+    """报告面的三盘赛果。缺哪一盘就写哪一盘的缺口，不另算。"""
+    pack = explicit_api_results(rec, payload)
+    pad = indent if indent is not None else ''
+    return [
+        f'{pad}胜平负：{pack["wdl_text"]}',
+        f'{pad}亚盘：{pack["ah_text"]}',
+        f'{pad}大小球：{pack["ou_text"]}',
+        f'{pad}赛果：{pack["result_text"]}',
+    ]
 
 
 def read_api_football_ou(rec: Any = None, payload: Any = None) -> dict[str, Any]:

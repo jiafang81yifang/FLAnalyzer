@@ -129,6 +129,22 @@ def test_missing_head_share_is_em_dash_not_zero() -> None:
             for option in pipe.JCZQ_ALL_OPTIONS
         ],
     }
-    text = '\n'.join(DSA.format_hot_short_research_tg_lines(pack, home='甲队', away='乙队'))
+    payload = {
+        'api_football_usage': {'used': True, 'reason_code': 'ok', 'reason': ''},
+        'api_football_market': {
+            'scores': {option: 5.0 for option in pipe.JCZQ_ALL_OPTIONS},
+            'match_winner': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80},
+            'asian_handicap': -0.50,
+            'asian_handicap_label': '-0.50',
+            'asian_handicap_odds': {'home': 1.90, 'away': 1.96},
+            'ou_line': 2.50,
+            'ou_over': 1.80,
+            'ou_under': 2.05,
+        },
+        'jc_score_odds': {option: 5.0 for option in pipe.JCZQ_ALL_OPTIONS},
+    }
+    text = '\n'.join(DSA.format_hot_short_research_tg_lines(
+        pack, home='甲队', away='乙队', payload=payload,
+    ))
     assert '头向无 —' in text
     assert '头向无 0.00%' not in text

@@ -266,8 +266,9 @@ def test_six_boards_absent_still_sends_and_banner_names_all_six(
     # 唯一的 `📉 [缺口披露·进提示词/进横幅]` 一行，所以上面那个「或」必须认第三
     # 种写法——否则「合成了」与「还在用旧写法」这两种相反的状态都会让这条通过
     # 不了/通过的判据失真。
-    # 缺的数据在正文里只能是「无数据（原因：…）」，绝不估算。
-    assert '无数据（原因：' in body
+    # 六盘口缺了也不许用澳客或 500 补接口盘。大小球缺接口报价时写缺口。
+    assert '接口大小球未取到' in body
+    assert '赛果：' in body
     for banned in ('暂不分析', '质量门拒发'):
         assert banned not in body
         assert banned not in log
@@ -336,9 +337,9 @@ def test_model_failure_sends_deterministic_body_with_real_values(
     # 已落盘比分也必须在。六盘口事实板已整段删除，但研判需要的这两条盘口
     # （与竞彩让球）仍在确定性正文里，且不补造。
     assert '亚盘：主赢盘 盘口 -0.75，主 1.93，客 1.96' in body, body[:2500]
-    assert '总进球' in body and '2.75' in body, body[:2500]
+    assert '接口大小球未取到' in body, body[:2500]
     assert '大小球盘口：2.75' not in body, body[:2500]
-    assert '1-0' in body
+    assert '赛果：' in body
     # 没有拒发。
     for banned in ('质量门拒发', '暂不分析', '未发研判正文'):
         assert banned not in body
@@ -371,14 +372,15 @@ def test_missing_data_reaches_the_model_prompt(
     prompt = '\n'.join(
         str(m.get('content', '')) for m in messages if isinstance(m, dict)
     )
-    # 六块盘口逐块点名。
-    for label in ('亚盘让球', '大小球', '胜平负', '竞彩让球', '总进球', '半全场'):
-        assert label in prompt, (label, prompt[-2000:])
+    # 研判提示词只点名接口缺口。六盘口标签不再进提示词，也不拿澳客或 500 补。
+    assert '接口大小球未取到' in prompt, prompt[-2000:]
+    assert '亚盘让球' not in prompt
+    assert '竞彩让球' not in prompt
+    assert '半全场' not in prompt
     # 明确要求「写无数据，不要估算」。
     assert '无数据（原因：' in prompt
     assert '不得估算' in prompt or '不得反推' in prompt
-    # 结构性/本次未解析 的分类也进了提示词。
-    assert '结构性不可达' in prompt
+    assert '结构性不可达' not in prompt
 
 
 # --------------------------------------------------------------------------- #
@@ -474,8 +476,10 @@ def test_no_fabricated_value_appears_for_a_missing_board(
     body = _bodies(telegram)
     # 六盘口事实板与缺口横幅都已整段删除：缺的盘口不再在正文里渲染成
     # 「标签：值」行，也不再作为报告段出现，只在提示词/日志里点名。
-    for label in ('亚盘让球', '大小球', '胜平负', '竞彩让球', '总进球', '半全场'):
+    for label in ('亚盘让球', '竞彩让球', '半全场'):
         assert f'{label}：' not in body, f'{label} 仍被逐块渲染（该段已删除）'
+    assert '大小球：接口大小球未取到' in body
+    assert '大小球：2.5' not in body and '大小球：2.75' not in body
     assert '本场缺口' not in body, body[:1500]
     log = '\n'.join(lines)
     assert '亚盘让球' in log and '大小球' in log, '缺口日志必须点名这两块'

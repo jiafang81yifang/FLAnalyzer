@@ -485,7 +485,7 @@ def test_emit_writes_predicted_result_from_the_engine(monkeypatch, tmp_path) -> 
         'predicted_result 等于泊松 argmax（胜）：说明又被泊松方向覆盖了'
     )
     text = sent or '\n'.join(lines)
-    assert f'主推方向: {want_dir}' in text, text[:1200]
+    assert f'胜平负：{want_dir}' in text, text[:1200]
 
 
 def test_predicted_result_is_empty_and_explained_without_an_engine() -> None:

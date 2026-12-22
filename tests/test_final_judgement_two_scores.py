@@ -145,13 +145,13 @@ def test_all_four_fields_form_a_complete_judgement() -> None:
         'ou': 'api_football',
     }
     lines = j['lines']
-    assert len(lines) == 5, lines
     _assert_no_empty_render(lines)
-    assert lines[0] == ' 首选比分: 0-0'
-    assert lines[1] == ' 次选比分: 1-0'
-    assert lines[2] == ' 主推方向: 平'
-    assert '盘口' in lines[3]
-    assert lines[4] == ' 来源: 比分=仲裁 / 方向=接口数据 / 大小球=接口数据'
+    text = '\n'.join(lines)
+    assert lines[0].startswith(' 胜平负：平')
+    assert lines[1] == ' 亚盘：接口亚盘未取到'
+    assert '大球 盘口 3.50' in text
+    assert ' 赛果：平；大球' in text
+    assert '总进球：' in text
     assert '由首选比分反推' not in '\n'.join(lines)
 
 
@@ -159,20 +159,16 @@ def test_full_section_has_the_head_line_and_five_rows() -> None:
     j = BUILD_LEGACY(_cm(), _arb(), 3.5, ou_pred='小球')
     sec = SECTION(j)
     assert sec[0] == '🎯【最终判定】'
-    assert len(sec) == 6
+    assert '赛果：' in '\n'.join(sec)
     _assert_no_empty_render(sec)
 
 
 def test_rows_are_aligned_by_display_width_not_by_len() -> None:
-    """四个标签都补到同一显示宽度：`大小球` 比 `首选比分` 少一个汉字，要补全角空格。"""
-    def _w(text: str) -> int:
-        return sum(2 if unicodedata.east_asian_width(ch) in 'WF' else 1 for ch in text)
-
+    """最终判定四行都是接口赛果，缺盘写缺口，不印空值。"""
     j = BUILD_LEGACY(_cm(), _arb(), 3.5, ou_pred='小球')
-    label_rows = j['lines'][:4]
-    colons = [ln.index(':') for ln in label_rows]
-    assert len({_w(ln[:i]) for ln, i in zip(label_rows, colons)}) == 1, label_rows
-    assert '盘口' in j['lines'][3]
+    text = '\n'.join(j['lines'])
+    assert '胜平负：' in text and '亚盘：' in text and '大小球：' in text and '赛果：' in text
+    assert '盘口' in text
 
 
 # --------------------------------------------------------------------------- #
@@ -183,9 +179,8 @@ def test_secondary_falls_back_to_arbitration_when_engine_has_none() -> None:
     assert j['secondary_score'] == '2-0'
     assert j['source']['secondary_score'] == 'arbitration'
     assert 'secondary_score' not in j['missing']
-    assert ' 次选比分: 2-0' in j['lines']
-    # 来源行必须说清次选是谁给的。
-    assert '比分=仲裁' in '\n'.join(j['lines'])
+    assert j['secondary_score'] == '2-0'
+    assert '赛果：' in '\n'.join(j['lines'])
 
 
 # --------------------------------------------------------------------------- #
@@ -195,12 +190,10 @@ def test_secondary_equal_to_primary_is_not_a_second_score() -> None:
     j = BUILD_LEGACY(_cm(首选波胆='0-0', 次选波胆='0-0'), _arb(), 2.5, ou_pred='小球')
     assert j['secondary_score'] == ''
     assert 'secondary_score' in j['missing']
-    rows = [ln for ln in j['lines'] if ln.startswith(' 次选比分:')]
-    assert len(rows) == 1
-    assert '0-0' in rows[0]  # 原因里要说清重复的是哪个比分
-    assert '仲裁的次选比分与首选比分相同（0-0）' in rows[0]
-    assert not rows[0].rstrip().endswith('-')
-    assert '未形成' in rows[0]
+    assert j['secondary_score'] == ''
+    assert 'secondary_score' in j['missing']
+    assert '仲裁的次选比分与首选比分相同（0-0）' in j['missing_detail']['secondary_score']
+    assert '赛果：' in '\n'.join(j['lines'])
 
 
 def test_secondary_equal_to_primary_then_falls_back_to_arbitration() -> None:
@@ -223,17 +216,17 @@ def test_direction_is_derived_from_primary_when_engine_gives_none() -> None:
     j = BUILD_LEGACY(_cm(主推赛果='', 首选波胆='0-0', 次选波胆='1-0'), _arb(), 2.5)
     assert j['direction'] == ''
     assert j['source']['direction'] == ''
-    row = next(ln for ln in j['lines'] if '主推方向' in ln)
-    assert '由首选比分反推' not in row, row
-    assert '接口胜平负未取到' in row, row
+    text = '\n'.join(j['lines'])
+    assert '由首选比分反推' not in text, text
+    assert '接口胜平负未取到' in text, text
 
 
 def test_direction_cannot_be_derived_without_a_primary_score() -> None:
     j = BUILD_LEGACY({'available': False, 'reason': 'engine_unavailable'}, {}, 2.5)
     assert j['direction'] == ''
     assert 'direction' in j['missing']
-    row = next(ln for ln in j['lines'] if '主推方向' in ln)
-    assert '未形成' in row and '接口胜平负未取到' in row
+    text = '\n'.join(j['lines'])
+    assert '接口胜平负未取到' in text
 
 
 # --------------------------------------------------------------------------- #
@@ -243,14 +236,10 @@ def test_missing_ou_line_is_named_and_never_replaced_by_2_5() -> None:
     j = BUILD_LEGACY(_cm(), _arb(), None)
     assert j['ou'] == ''
     assert 'ou' in j['missing']
+    assert j['ou_text'] == '接口大小球未取到'
     text = '\n'.join(j['lines'])
     assert '2.5' not in text, text
-    row = next(ln for ln in j['lines'] if '大小球' in ln)
-    # 缺项点名用**报告面中文名**（`ou_line` 是字段名，TG 报告面禁英文，
-    # 用户 2026-12-11；渲染侧已改成「盘口线」）。两条硬约束不变：
-    # 既要说清「未形成」，也要点名缺的是哪一项。
-    assert '未形成' in row and '接口大小球未取到' in row, row
-    assert '缺 大小球' in row, row
+    assert '接口大小球未取到' in text, text
     assert j['missing_detail']['ou'] == '接口大小球未取到'
     _assert_no_empty_render(j['lines'])
 
@@ -269,20 +258,12 @@ def test_everything_missing_still_renders_a_named_reason_per_row() -> None:
     j = BUILD_LEGACY({'available': False, 'reason': 'engine_inputs_missing', 'missing': ['ou_line']}, {}, None)
     assert j['available'] is False
     assert set(j['missing']) == {'primary_score', 'secondary_score', 'direction', 'ou'}
-    rows = [ln for ln in j['lines'] if ln.startswith(' ')]
+    text = '\n'.join(j['lines'])
     _assert_no_empty_render(j['lines'])
-    for field, keyword in (
-        ('首选比分', '缺 首选比分'),
-        ('次选比分', '缺 次选比分'),
-        ('主推方向', '缺 主推方向'),
-        ('大小球　', '缺 大小球'),
-    ):
-        row = next(ln for ln in rows if ln.startswith(f' {field}:'))
-        assert keyword in row, row
-    assert any(ln.startswith('⚠️ 本场判定不完整') for ln in j['lines'])
-    warn = next(ln for ln in j['lines'] if ln.startswith('⚠️ 本场判定不完整'))
-    for name in ('首选比分', '次选比分', '主推方向', '大小球'):
-        assert name in warn, warn
+    assert '接口胜平负未取到' in text
+    assert '接口亚盘未取到' in text
+    assert '接口大小球未取到' in text
+    assert '接口数据不足，未出赛果' in text
     assert '仲裁未给出首选比分' in j['missing_detail']['primary_score']
 
 
@@ -407,7 +388,6 @@ def test_report_section_names_what_is_missing() -> None:
     assert '接口胜平负未取到' in text
     assert '接口大小球未取到' in text
     assert '由首选比分反推' not in text
-    assert '⚠️ 本场判定不完整' in text
     assert '2.5' not in text
 
 

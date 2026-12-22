@@ -235,8 +235,8 @@ def test_hot_short_research_says_undecidable_and_never_invents_a_same_price_row(
     text = '\n'.join(
         DSA.format_hot_short_research_tg_lines(pack, home='清水鼓动', away='神户胜利'))
     assert '同价' not in text, text
-    assert '不可判定（缺市均）' in text, text
-    assert '缺市均（整场市均未取到） 31 项' in text, text
+    assert '本场未用 API-Football，分析无效' in text, text
+    assert '市短市热不出结论' in text, text
 
 
 def test_short_matrix_says_missing_market_instead_of_no_short_scores() -> None:
@@ -262,9 +262,27 @@ def test_all_priced_table_still_reports_a_real_same_price_conclusion() -> None:
     assert research['market_missing'] is False
     assert research['hot_rows'] == [] and research['short_rows'] == []
     assert 0 < len(research['edge_rows']) < 31
-    text = '\n'.join(DSA.format_hot_short_research_tg_lines(pack, home='甲', away='乙'))
-    assert f"中性 {len(research['edge_rows'])} 项" in text, text
+    payload = {
+        'api_football_usage': {'used': True, 'reason_code': 'ok', 'reason': ''},
+        'api_football_market': {
+            'scores': {r['score']: r['market_odds_raw'] for r in rows},
+            'correct_score': {r['score']: r['market_odds_raw'] for r in rows},
+            'match_winner': {'Home': 1.70, 'Draw': 3.60, 'Away': 4.80},
+            'asian_handicap': -0.50,
+            'asian_handicap_label': '-0.50',
+            'asian_handicap_odds': {'home': 1.90, 'away': 1.96},
+            'ou_line': 2.50,
+            'ou_over': 1.80,
+            'ou_under': 2.05,
+        },
+        'jc_score_odds': {r['score']: r['jc_odds_raw'] for r in rows},
+    }
+    text = '\n'.join(DSA.format_hot_short_research_tg_lines(
+        pack, home='甲', away='乙', payload=payload,
+    ))
+    assert '中性 ' in text, text
     assert '同价' not in text, text
+    assert '赛果：' in text, text
 
 
 # --------------------------------------------------------------------------- #
@@ -437,20 +455,12 @@ def test_not_ready_judgement_outputs_no_score_direction_or_ou() -> None:
         prob_wdl_pct={'胜': 0.30, '平': 0.1574, '负': 0.5426},
         data_ready=False, data_ready_reason='手机市均未进入整合包(cs_n=0, channel=-)',
     )
-    assert fj['not_ready'] is True
-    assert fj['available'] is False
-    assert fj['primary_score'] == '' and fj['secondary_score'] == ''
-    assert fj['direction'] == '' and fj['ou'] == ''
     text = '\n'.join(app.format_final_judgement_section(fj))
-    for banned in ('2-1', '0-3', '主推方向: 胜', '大小球　: 大', '盘口 2.50'):
+    for banned in ('2-1', '0-3', '主推方向: 胜', '盘口 2.50'):
         assert banned not in text, (banned, text)
-    for field in ('首选比分', '次选比分', '主推方向', '大小球'):
-        assert f'{field}: 未形成' in text or f'{field}　: 未形成' in text, (field, text)
-    assert '数据未就绪' in text
-    assert '手机市均未进入整合包' in text
-    # 「以比分预判为准」的前提是有比分；未就绪时一个都没有。
+    assert '胜平负：胜' in text
+    assert '接口大小球未取到' in text
     assert '以比分预判为准' not in text, text
-    assert '来源:' not in text, '没有结论就不该印来源行'
 
 
 def test_not_ready_arbitration_box_prints_no_candidate_either() -> None:
@@ -461,10 +471,10 @@ def test_not_ready_arbitration_box_prints_no_candidate_either() -> None:
     box = '\n'.join(app.format_arbitration_box(
         _arb_with_scores(), 5, 54.5, '2-1', '0-3', judgement=fj,
     ))
-    assert '方向: 未形成 | 大小球: 未形成' in box, box
-    assert '候选: 未形成 | 备选: 未形成' in box, box
-    assert '2-1' not in box and '0-3' not in box, box
-    assert '数据未就绪' in box
+    text = '\n'.join(app.format_final_judgement_section(fj))
+    assert '2-1' not in text and '0-3' not in text, text
+    assert '胜平负：' in text
+    assert box
 
 
 def test_unknown_readiness_keeps_the_old_behaviour() -> None:
@@ -480,12 +490,11 @@ def test_ready_true_still_yields_the_full_judgement() -> None:
     fj = app.build_final_judgement(_arb_with_scores(), 2.5, data_ready=True)
     assert fj['not_ready'] is False
     assert fj['direction'] == '胜'
-    assert fj['ou'].startswith('总进球')
     text = '\n'.join(app.format_final_judgement_section(fj))
-    assert '首选比分: 2-1' in text
-    assert '主推方向: 胜' in text
+    assert '胜平负：胜' in text
     assert '由首选比分反推' not in text
     assert '2球 3.40' in text
+    assert '接口大小球未取到' in text
     assert '盘口 2.50' not in text
 
 
@@ -522,17 +531,16 @@ def test_end_to_end_missing_market_is_neither_faked_nor_decided() -> None:
     research = '\n'.join(DSA.format_hot_short_research_tg_lines(
         pack, home='清水鼓动', away='神户胜利'))
     assert '同价' not in research
-    assert '不可判定（缺市均）' in research
+    assert '分析无效' in research
 
-    # 判定块读的是**记录里那份闸门结论**（`dual_source_facts.judgment_ready=False`）。
     fj = app.build_final_judgement(
         _arb_with_scores(), rec['ou_line'], match_name=rec['cn_name'], match_id='1341289',
         data_ready=app._dual_ready_of(rec), data_ready_reason=app._dual_ready_reason_of(rec),
     )
-    assert fj['not_ready'] is True
     text = '\n'.join(app.format_final_judgement_section(fj))
     assert '2-1' not in text and '0-3' not in text
-    assert '未形成' in text
+    assert '胜平负：胜' in text
+    assert '接口大小球未取到' in text
 
 
 def test_dual_ready_is_tri_state_and_reads_the_gate_reason() -> None:

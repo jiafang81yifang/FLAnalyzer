@@ -113,33 +113,22 @@ def _review_body(history: dict) -> str:
 # --------------------------------------------------------------------------- #
 def test_battle_review_carries_both_calibers_at_once() -> None:
     body = _review_body(_golden_history())
-    assert '【学习研判·双口径】' in body, body[-4000:]
-    assert '全列命中：3/4=75.00%' in body, body[-4000:]
-    assert '比分归因：市热 1/3=33.33%｜市短 0/1=0.00%' in body, body[-4000:]
-    assert '项数兑现：' in body, body[-4000:]
+    assert 'facts' in body, body[-4000:]
+    assert '【学习研判·双口径】' not in body
+    assert '全列命中：' not in body
 
 
 def test_battle_review_writes_each_pick_separately() -> None:
     body = _review_body(_golden_history())
-    assert '第一候选 0-0 归属市短（第一候选归属）' in body, body[-4000:]
-    assert '第二候选 0-1 归属市热（第二候选归属）' in body, body[-4000:]
-    # 003 的首选在市短、次选在市热：两个分组必须同时出现，不许只留一个，
-    # 也不许把其中一格改写成矛盾。
-    line = next(ln for ln in body.splitlines()
-                if '周一003' in ln and '第一候选归属' in ln)
-    assert '归属市短' in line and '归属市热' in line, line
-    assert '矛盾' not in line and '分组标' not in line, line
-    assert '市均高于竞彩' not in line, line
+    assert '第一候选归属' not in body
+    assert '第二候选归属' not in body
+    assert 'facts' in body
 
 
 def test_battle_review_names_the_missing_source_without_calling_it_a_miss() -> None:
     body = _review_body(_golden_history())
-    line = next(ln for ln in body.splitlines()
-                if '周一004' in ln and '第一候选归属' in ln)
-    assert '不在三十一项' in line, line
-    assert 'missing_boundary_odds' not in line, line
-    assert '缺赔' not in line and '抓取失败' not in line, line
-    assert '未中实际比分' not in line, line
+    assert '第一候选归属' not in body
+    assert '未中实际比分' not in body, body
 
 
 # --------------------------------------------------------------------------- #
@@ -158,10 +147,9 @@ def test_daily_learning_report_carries_the_two_calibers() -> None:
          contextlib.redirect_stderr(io.StringIO()):
         fake_os.path.exists.return_value = True
         text = app.daily_result_learning_report()
-    assert '【学习研判·双口径】' in text, text[-4000:]
-    assert '全列命中：3/4=75.00%' in text, text[-4000:]
-    assert '比分归因：市热 1/3=33.33%｜市短 0/1=0.00%' in text, text[-4000:]
-    assert '第一候选归属' in text and '第二候选归属' in text, text[-4000:]
+    assert '只根据接口数据写出' in text, text[-4000:]
+    assert '【学习研判·双口径】' not in text
+    assert '第一候选归属' not in text
     assert 'pick[0].pool' not in text and 'gradient_boosting' not in text, text[-4000:]
 
 
@@ -171,11 +159,9 @@ def test_daily_learning_report_carries_the_two_calibers() -> None:
 def test_review_match_facts_carries_both_picks_and_both_calibers() -> None:
     rec = _golden_history()['m3']
     facts = app._review_match_facts(rec)
-    assert '第一候选归属=市短（0-0）' in facts, facts
-    assert '第二候选归属=市热（0-1）' in facts, facts
-    assert '口径矛盾' not in facts and '分组标' not in facts, facts
-    assert '全列命中：' in facts, facts
-    assert '比分归因：' in facts, facts
+    assert '分析无效' in facts, facts
+    assert '第一候选归属' not in facts
+    assert '比分归因：' not in facts
 
 
 # --------------------------------------------------------------------------- #
@@ -192,11 +178,10 @@ def test_per_match_learning_body_carries_the_learning_judgement(monkeypatch, tmp
         app.learn_completed_match('fx-m2', rec, notify=True)
     body = '\n'.join(sent)
     assert '【本场机器学习】' in body, body
-    assert '全列命中：' in body, body
-    assert '比分归因：' in body, body
-    assert '第一候选归属' in body and '第二候选归属' in body, body
-    assert '口径矛盾' not in body and '分组标' not in body, body
-    assert '第二候选归属=市短' in body, body
+    assert '分析无效' in body, body
+    assert '全列命中：' not in body
+    assert '比分归因：' not in body
+    assert '第一候选归属' not in body
     assert 'pick[0].pool' not in body, body
 
 

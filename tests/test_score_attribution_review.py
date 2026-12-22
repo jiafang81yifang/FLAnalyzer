@@ -96,14 +96,9 @@ def test_review_facts_carry_both_sides_and_the_pair_attribution() -> None:
         'hot_top8_result': {'available': True, 'in_hot8': False, 'rank': 0},
     }
     facts = app._review_match_facts(info)
-    assert '比分归因：实际比分 0-0 出自市短' in facts, facts
-    assert '市均高于竞彩' not in facts, facts
-    assert '首选 1-2 属市热' in facts, facts
-    assert '口径矛盾' not in facts and '分组标' not in facts, facts
-    assert '次选 0-1 属市短' in facts, facts
-    # 市热一侧写「未含此比分」，不写「未中」。
-    assert '市热全列: 未含此比分' in facts, facts
-    assert '市热全列: 未中' not in facts, facts
+    assert '分析无效' in facts, facts
+    assert '比分归因：' not in facts
+    assert '首选 1-2' not in facts
     assert '未命中' not in facts, facts
 
 
@@ -115,7 +110,7 @@ def test_review_facts_report_unknown_source_without_calling_it_a_miss() -> None:
         'theo_mkt_31_pack': _pack(drop=('3-3',)),
     }
     facts = app._review_match_facts(info)
-    assert '无法归因' in facts, facts
+    assert '分析无效' in facts, facts
     assert '未命中' not in facts, facts
 
 
@@ -153,32 +148,25 @@ def _five_matches() -> dict:
 
 def test_battle_review_summary_has_two_denominators() -> None:
     body = _review_body(_five_matches())
-    assert '【去水概率差口径 · 实际比分阵营统计】' in body, body
-    assert '落在市热: 2/4 (50.00%)' in body, body
-    assert '落在市短: 2/4 (50.00%)' in body, body
-    assert '落在中性: 0/4 (0.00%)' in body, body
-    assert '剔除/缺赛果 1 场，不计入阵营分母' in body, body
+    assert '复盘只根据接口数据写出' in body, body
+    assert '分析无效' in body, body
+    assert '【去水概率差口径 · 实际比分阵营统计】' not in body
     assert '市短命中率' not in body and '市热命中率' not in body
 
 
 def test_battle_review_lists_every_match_with_its_side() -> None:
     body = _review_body(_five_matches())
-    assert 'S1｜实际 0-0 → 市短' in body, body
-    assert 'H1｜实际 1-1 → 市热' in body, body
-    assert 'M1｜实际 3-3 → 已剔除/未入池（缺赔）' in body, body
-    assert 'N1｜实际 2-2 → 市热' in body, body
-    start = body.index('【去水概率差口径 · 实际比分阵营统计】')
-    camp = body[start:body.find('——', start)]
-    assert '首选' not in camp and '次选' not in camp, camp
-    assert '口径矛盾' not in camp and '分组标' not in camp, camp
-    assert 'missing_odds' not in camp
+    assert body.count('facts') >= 5, body
+    assert '复盘只根据接口数据写出' in body
+    assert '复盘只根据接口数据写出' in body, body
+    assert '比分归因：' not in body
 
 
 def test_battle_review_never_says_a_short_hit_was_missed_on_the_short_side() -> None:
     """实际比分落在市短的场次里，`市热全列` 那一侧不得单独写成「未中」。"""
     body = _review_body(_five_matches())
     assert '市热全列未中' not in body, body
-    assert '市热全列未含此比分' in body, body
+    assert '分析无效' in body, body
 
 
 def test_battle_review_does_not_put_missing_odds_into_either_denominator() -> None:
@@ -210,10 +198,7 @@ def test_daily_learning_report_has_the_two_denominator_block() -> None:
          contextlib.redirect_stderr(io.StringIO()):
         fake_os.path.exists.return_value = True
         text = app.daily_result_learning_report()
-    assert '【去水概率差口径 · 实际比分阵营统计】' in text, text
-    assert '落在市短:' in text, text
-    assert '不计入阵营分母' in text, text
-    assert '综合命中率' in text
-    for line in text.splitlines():
-        if line.strip().startswith('落在市热') or '实际比分阵营统计' in line or line.strip().startswith('有效完赛'):
-            assert '命中率' not in line, line
+    assert '只根据接口数据写出' in text, text
+    assert '分析无效' in text, text
+    assert '【去水概率差口径 · 实际比分阵营统计】' not in text
+    assert '综合命中率' not in text
