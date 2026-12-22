@@ -334,7 +334,8 @@ def test_real_pack_merge_keeps_status_and_stage_from_one_attempt(monkeypatch) ->
     monkeypatch.setattr(okooo, '_fetch_detail', _fake_fetch)
     monkeypatch.setattr(okooo, '_jczq_page_cached', lambda *a, **k: ({'ok': False}, False, ''))
     pack = okooo.scrape_okooo_mobile_six_markets('999999')
-    report = pack['source_report']['ou']
+    assert 'ou' not in pack['source_report'] and 'ah' not in pack['source_report']
+    report = pack['source_report']['1x2']
     assert report['attempts'], '必须保留每次尝试的明细'
     # summary 的 status/stage/bytes 来自同一次尝试（最后一次 = 桌面 405）
     assert report['status'] == 405
@@ -344,9 +345,9 @@ def test_real_pack_merge_keeps_status_and_stage_from_one_attempt(monkeypatch) ->
     # 每次尝试各自带自己的阶段，不会串台
     stages = [(a['channel'], a['status'], okooo._stage_reason(a.get('stage'), a))
               for a in report['attempts']]
-    assert ('mobile', 200, 'parsed_no_rows') in stages
+    assert ('mobile', 200, 'parsed_no_company') in stages
     assert ('desktop', 405, 'origin_blocked') in stages
-    assert 'ou' in report['chain'] or 'desktop' in report['chain']
+    assert 'desktop' in report['chain']
 
 
 def test_stage_reason_separates_the_four_failure_kinds() -> None:
@@ -371,64 +372,12 @@ def test_http200_but_no_body_is_not_transport_failure() -> None:
 # 5. 六盘口包写回（defect D）
 # ---------------------------------------------------------------------------
 
-def test_ah_line_on_record_reaches_the_six_board_pack() -> None:
-    """明细抓到 8 家公司但六盘口页没给标量线时，线必须写进**包**。
-
-    用户日志的形状：`📱 亚指=8` 与 `🔄 AH=None` 同时出现。原因是
-    apply_mobile_books_lines 只把线写到记录，AH 分支却只 print 不写回包，
-    于是闸门读包、判缺盘口、整场拒发。
-    """
-    rec = {
-        'asian_handicap': -0.75,
-        'ah_channel': 'mobile',
-        'mobile_ah_ou_books': {
-            'available': True,
-            'asian_handicap': {
-                'rows': [{'name': '平均指数', 'latest': {'line': -0.75}}],
-                'companies': [{'name': f'公司{i}'} for i in range(8)],
-            },
-        },
-    }
-    pack = {
-        'asian_handicap': None,
-        'ou_line': None,
-        'boards_hit': {},
-        'missing': ['asian_handicap', 'ou_line', 'odds_1x2'],
-    }
-    out = app._backfill_six_board_lines_from_record(rec, pack)
-    assert out['asian_handicap'] == -0.75
-    assert out['asian_handicap_source'] == 'mobile_prior'
-    assert out['boards_hit'].get('亚盘让球') is True
-    assert 'asian_handicap' not in out['missing']
-    # 六盘口包自己抓到值时不覆盖
-    pack2 = {'asian_handicap': -1.0, 'boards_hit': {}, 'missing': []}
-    out2 = app._backfill_six_board_lines_from_record(rec, pack2)
-    assert out2['asian_handicap'] == -1.0
-    assert out2.get('asian_handicap_source') is None
-
-
-def test_ou_line_on_record_reaches_the_six_board_pack() -> None:
-    rec = {'ou_line': 2.75, 'ou_channel': 'mobile'}
-    pack = {'ou_line': None, 'boards_hit': {}, 'missing': ['ou_line']}
-    out = app._backfill_six_board_lines_from_record(rec, pack)
-    assert out['ou_line'] == 2.75
-    assert out['boards_hit'].get('大小球') is True
-    assert 'ou_line' not in out['missing']
-
-
-def test_zero_line_is_a_real_line_not_a_gap() -> None:
-    """0.0 是平手盘 / 大小球 0 线，必须当成有值写回，不能被 `not value` 漏掉。
-
-    但 0.0 仍须通过准入：亚盘 0.0（平手）在 ±5 内、是四分之一球刻度，
-    大小球 0.0 不在 0.5..6.5 内——这是主路径既有的口径，不在本轮放宽。
-    """
-    rec = {'asian_handicap': 0.0, 'ah_channel': 'mobile'}
-    pack = {'asian_handicap': None, 'ou_line': None,
-            'boards_hit': {}, 'missing': ['asian_handicap', 'ou_line']}
-    out = app._backfill_six_board_lines_from_record(rec, pack)
-    assert out['asian_handicap'] == 0.0, '平手盘 0.0 必须算有值'
-    assert out['boards_hit'].get('亚盘让球') is True
-    assert 'asian_handicap' not in out['missing']
+def test_mobile_line_admission_path_is_deleted() -> None:
+    """只认手机通道的准入与回填已删除。亚盘、大小球研判只读 API-Football。"""
+    assert not hasattr(app, '_backfill_six_board_lines_from_record')
+    assert not hasattr(app, '_admit_mobile_line')
+    assert not hasattr(app, '_mobile_ou_line')
+    assert not hasattr(app, '_mobile_ah_line_from_record')
 
 
 def test_six_board_gate_still_blocks_when_ah_and_ou_absent() -> None:
@@ -837,55 +786,6 @@ def test_result_oracle_confirms_swap_on_discriminating_matches(oid, score, bnd) 
 
 
 # ---------------------------------------------------------------------------
-# (b) 准入闸门：只认手机通道的标量盘口线
-# ---------------------------------------------------------------------------
-
-@pytest.mark.parametrize('rec,line_key,board', [
-    ({'ou_line': 2.75, 'ou_channel': '500'}, 'ou_line', '大小球'),
-    ({'asian_handicap': 1.25, 'ah_channel': '500'}, 'asian_handicap', '亚盘让球'),
-    ({'asian_handicap': 8.0, 'ah_channel': 'mobile'}, 'asian_handicap', '亚盘让球'),
-    ({'asian_handicap': {'rows': [], 'asian_handicap': 1.5}, 'ah_channel': 'mobile'},
-     'asian_handicap', '亚盘让球'),
-])
-def test_backfill_rejects_inadmissible_lines(rec, line_key, board) -> None:
-    """500 兜底 / 越界 / dict 一律不得进包、不得算命中、不得从 missing 剔除。"""
-    pack = {'asian_handicap': None, 'ou_line': None,
-            'boards_hit': {}, 'missing': [line_key]}
-    out = app._backfill_six_board_lines_from_record(dict(rec), pack)
-    assert out.get(line_key) is None
-    assert board not in (out.get('boards_hit') or {})
-    assert line_key in (out.get('missing') or [])
-
-
-def test_backfill_admits_proper_mobile_lines() -> None:
-    """手机通道、区间内、四分之一球刻度：正常写回。"""
-    rec = {'asian_handicap': -0.75, 'ah_channel': 'mobile',
-           'ou_line': 2.75, 'ou_channel': 'mobile'}
-    pack = {'asian_handicap': None, 'ou_line': None,
-            'boards_hit': {}, 'missing': ['asian_handicap', 'ou_line']}
-    out = app._backfill_six_board_lines_from_record(rec, pack)
-    assert out['asian_handicap'] == -0.75 and out['ou_line'] == 2.75
-    assert out['boards_hit']['亚盘让球'] and out['boards_hit']['大小球']
-    assert out['missing'] == []
-
-
-def test_mobile_ou_line_contract_unchanged() -> None:
-    """主路径契约不变：500 兜底仍不进六盘口。"""
-    assert app._mobile_ou_line({'ou_line': 2.75, 'ou_channel': '500'}) is None
-    assert app._mobile_ou_line({'ou_line': 2.75, 'ou_channel': 'mobile'}) == 2.75
-
-
-def test_admission_predicate_rejects_one_shared_rule() -> None:
-    """AH 与 OU 走同一条准入谓词（不是两套临时判断）。"""
-    bad = {'asian_handicap': float('inf'), 'ah_channel': 'mobile'}
-    assert app._mobile_ah_line_from_record(bad) is None
-    assert app._mobile_ah_line_from_record(
-        {'asian_handicap': -6.0, 'ah_channel': 'mobile'}) is None      # 越界
-    assert app._mobile_ah_line_from_record(
-        {'asian_handicap': '-1.25', 'ah_channel': 'mobile'}) == -1.25  # 字符串可接受
-
-
-# ---------------------------------------------------------------------------
 # (c) ModelPerformanceAnalyzer 不许把失败当正文
 # ---------------------------------------------------------------------------
 
@@ -1017,11 +917,7 @@ def _stub_six(monkeypatch, calls, incomplete=True):
         return dict(pack)
     monkeypatch.setattr(app, 'scrape_okooo_mobile_six_markets', _fake)
     for name, repl in (
-        ('_attach_mobile_exchange_pnl', lambda *a, **k: {}),
         ('_attach_mobile_lineup_if_missing', lambda *a, **k: {}),
-        ('_attach_mobile_ah_ou_books', lambda *a, **k: {}),
-        ('seed_mobile_ah_ou_books', lambda *a, **k: {}),
-        ('apply_mobile_books_lines', lambda *a, **k: {}),
         ('detect_six_market_contradictions', lambda *a, **k: []),
         ('load_six_market_contradictions', lambda *a, **k: []),
         ('save_six_market_contradictions', lambda *a, **k: True),
@@ -1031,11 +927,7 @@ def _stub_six(monkeypatch, calls, incomplete=True):
 
 
 def _water_complete_rec():
-    """水位齐全的记录：跳过「整场重抓」分支，直接进主采集路径。
-
-    通道标记必须写 'mobile'：准入闸门只认手机通道的标量盘口线
-    （这正是 (b) 收紧的地方），缺了标记的值会被如实拒绝。
-    """
+    """水位齐全的记录：跳过「整场重抓」分支，直接进主采集路径。"""
     return {
         'okooo_match_id': '1338958',
         'pipeline_phase': 'stage1',

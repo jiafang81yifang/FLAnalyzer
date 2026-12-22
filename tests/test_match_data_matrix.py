@@ -51,7 +51,7 @@ def details() -> dict[str, Any]:
 
 @pytest.fixture(scope='module')
 def okooo_tabs() -> dict[str, Any]:
-    return tabs_mod.scrape_okooo_analysis_tabs('1338958', html_by_tab={
+    return tabs_mod.scrape_okooo_analysis_tabs('1338958', tabs=('ah', 'ou', 'eu', 'rq', 'pnl'), html_by_tab={
         'ah': _html('okooo_mobile_ah.html', 95392),
         'ou': _html('okooo_mobile_ou.html', 13148),
         'eu': _html('okooo_mobile_1x2.html', 90907),

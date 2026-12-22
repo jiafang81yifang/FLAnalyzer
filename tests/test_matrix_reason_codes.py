@@ -62,7 +62,7 @@ def details() -> dict[str, Any]:
 @pytest.fixture(scope='module')
 def ok_tabs() -> dict[str, Any]:
     """四页真实抓包（亚指/大小球/欧指/盈亏）全部解析成功。"""
-    return tabs_mod.scrape_okooo_analysis_tabs('1338958', html_by_tab={
+    return tabs_mod.scrape_okooo_analysis_tabs('1338958', tabs=('ah', 'ou', 'eu', 'rq', 'pnl'), html_by_tab={
         'ah': _fixture('okooo_mobile_ah.html'),
         'ou': _fixture('okooo_mobile_ou.html'),
         'eu': _fixture('okooo_mobile_1x2.html'),

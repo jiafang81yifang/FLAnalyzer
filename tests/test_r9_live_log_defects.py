@@ -284,8 +284,7 @@ def _a4_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch | None = None) ->
         monkeypatch.setattr(app, 'scrape_okooo_detail', lambda *a, **k: {})
         for name in (
             'scrape_okooo_mobile_cs_zuizhi', 'scrape_okooo_mobile_six_markets',
-            'scrape_okooo_mobile_lineup', 'scrape_okooo_mobile_exchange_pnl',
-            'scrape_okooo_mobile_ah_ou_books', 'fetch_jczq31',
+            'scrape_okooo_mobile_lineup',
         ):
             monkeypatch.setattr(okooo, name, lambda *a, **k: {'available': False}, raising=False)
     text = okooo.decode_okooo_html((FIXTURES / 'okooo_jczq_oddsdata_20slots.html').read_bytes())

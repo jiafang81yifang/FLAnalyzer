@@ -210,8 +210,7 @@ def _check_case(pool_size, water, channel, source, stub_shape, gap_state) -> lis
         if reason_text != 'empty':
             fails.append(f'(iv) reasonless stub produced {reason_text!r}, expected the empty placeholder')
     # Real scraper stubs (the ones that used to print reason=empty) must be named.
-    for fn, args in ((okooo.scrape_okooo_mobile_lineup, ('',)),
-                     (okooo.scrape_okooo_mobile_ah_ou_books, ('',))):
+    for fn, args in ((okooo.scrape_okooo_mobile_lineup, ('',)),):
         if app._pack_reason(fn(*args)) in ('empty', 'invalid_payload', ''):
             fails.append(f'(iv) {fn.__name__} stub surfaced no reason')
 
@@ -299,12 +298,12 @@ def _check_case(pool_size, water, channel, source, stub_shape, gap_state) -> lis
     # OU line 0.0 is likewise "present" for gap purposes
     if 'ou_line' in okooo.missing_six_market_waters({'asian_handicap': 0.0, 'ou_line': 0.0, 'odds_1x2': {'h': 1}}):
         fails.append('(ix) ou_line=0.0 reported as a gap')
-    # and the negatives must stay gaps
+    # 澳客水位不再把缺亚盘当成整场重抓条件
     for bad in (None, '', {}):
-        if 'asian_handicap' not in okooo.missing_six_market_waters(
+        if okooo.missing_six_market_waters(
             {'asian_handicap': bad, 'ou_line': 2.5, 'odds_1x2': {'h': 1}}
         ):
-            fails.append(f'(ix) ah={bad!r} not treated as a gap')
+            fails.append(f'(ix) ah={bad!r} still forced an okooo water gap')
     # a 0.0 rec without any CS stays unready for the CS reason only
     no_cs = {'asian_handicap': 0.0, 'ou_line': 2.5, 'odds_1x2': {'home': 2.0, 'draw': 3.0, 'away': 4.0}}
     ng = fallback.ensure_dual_source_before_judgment(dict(no_cs))
@@ -330,19 +329,10 @@ def _check_case(pool_size, water, channel, source, stub_shape, gap_state) -> lis
     # ---- (xi) call-site ordering: seed takes the RECORD, not the books pack ----
     # Both app call sites once passed the books pack, which nested it and let the
     # six pack overwrite the AH company detail. Guard the contract directly.
-    _books = {'available': True,
-              'asian_handicap': {'rows': [{'latest': {'line': -0.5}}],
-                                 'companies': [{'name': '澳**票', 'changes': [1, 2]}]},
-              'over_under': {'companies': [{'name': 'P'}]}}
-    _holder: dict[str, Any] = {'mobile_ah_ou_books': dict(_books)}
-    okooo.seed_mobile_ah_ou_books(_holder, {'available': True, 'asian_handicap': -0.5})
-    _merged = _holder.get('mobile_ah_ou_books') or {}
-    if not (_merged.get('asian_handicap') or {}).get('companies'):
-        fails.append('(xi) seeding with the record lost the AH company detail')
-    if 'mobile_ah_ou_books' in _merged:
-        fails.append('(xi) seeding nested a mobile_ah_ou_books key inside the pack')
-    if _merged.get('asian_handicap_line') != -0.5:
-        fails.append('(xi) the scalar line was not preserved alongside the detail')
+    if hasattr(okooo, 'seed_mobile_ah_ou_books') or hasattr(okooo, 'apply_mobile_books_lines'):
+        fails.append('(xi) mobile AH/OU books seed path is still present')
+    if hasattr(okooo, 'scrape_okooo_mobile_ah_ou_books') or hasattr(okooo, 'scrape_okooo_mobile_exchange_pnl'):
+        fails.append('(xi) mobile AH/OU or PnL fetch is still present')
 
     # ---- (xii) 31-merge arithmetic, hardcoded independently of the builders ----
     # The operator's acceptance set: 22 from 市均 + 9 from jc, never 25.
