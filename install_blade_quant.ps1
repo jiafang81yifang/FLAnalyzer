@@ -279,7 +279,11 @@ try {
 #           + 抓取阶段不再提前清算；接口盘口写入之后三项不齐保持沉默
 #           + 大小球、亚盘仍只读 API-Football，缺了写既有缺口
 #           针指这次合并，不指功能提交 b288610，也不指改针提交
-$PinCommit = '8dc2c90773100dd2431dcdb4a2415d11e8981064'
+# 3e9bf48 = PR #210 的合并提交：研判、复盘和学习报告只按已取到的接口数据写赛果和缺口
+#           + 核心判别和逐场拆解不再进 TG；大小球只读接口盘口、大、小
+#           + 战役复盘和每日学习不再发旧命中台账，缺接口的场次写分析无效
+#           针指这次合并，不指功能提交 4d3ae48，也不指改针提交
+$PinCommit = '3e9bf483b9a73b5a89dada27b827775a7be00539'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
