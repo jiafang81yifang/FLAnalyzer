@@ -396,12 +396,17 @@ def _local_water_gaps(rec: Any) -> list[str]:
     if not goals:
         goals = boards.get('total_goals') if isinstance(boards.get('total_goals'), dict) else {}
     ah = af.get('asian_handicap')
+    ah_odds = af.get('asian_handicap_odds') if isinstance(af.get('asian_handicap_odds'), dict) else {}
     if ah is None:
         ah = boards.get('asian_handicap')
+        ah_odds = boards.get('asian_handicap_odds') if isinstance(boards.get('asian_handicap_odds'), dict) else {}
     if ah is None and str(rec.get('ah_channel') or '') == 'api_football':
         ah = rec.get('asian_handicap')
+        ah_odds = rec.get('asian_handicap_odds') if isinstance(rec.get('asian_handicap_odds'), dict) else {}
+    ah_home = ah_odds.get('home') if ah_odds.get('home') is not None else ah_odds.get('Home')
+    ah_away = ah_odds.get('away') if ah_odds.get('away') is not None else ah_odds.get('Away')
     gaps = []
-    if ah is None:
+    if ah is None or ah_home is None or ah_away is None:
         gaps.append('asian_handicap')
     if not all((winner.get(side) or winner.get(str(side).lower())) for side in ('Home', 'Draw', 'Away')):
         gaps.append('odds_1x2')

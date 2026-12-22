@@ -79,6 +79,7 @@ def test_gate_reads_asian_handicap_already_on_six_market() -> None:
         'six_market_mobile': {'asian_handicap': -0.75, 'ou_line': 2.75},
         'api_football_market': {
             'asian_handicap': -0.25,
+            'asian_handicap_odds': {'home': 1.93, 'away': 1.96},
             'total_goals': {'2球': 3.2},
             'match_winner': {'Home': 1.9, 'Draw': 3.4, 'Away': 4.1},
         },
@@ -89,6 +90,7 @@ def test_gate_reads_asian_handicap_already_on_six_market() -> None:
         'six_market_mobile': {'asian_handicap': -0.75, 'ou_line': 2.75},
         'api_football_market': {
             'asian_handicap': -0.25,
+            'asian_handicap_odds': {'home': 1.93, 'away': 1.96},
             'total_goals': {'2球': 3.2},
             'match_winner': {'Home': 1.9, 'Draw': 3.4, 'Away': 4.1},
         },

@@ -404,7 +404,7 @@ def read_api_football_wdl(rec: Any = None, payload: Any = None) -> dict[str, Any
 
 
 def read_api_football_ah(rec: Any = None, payload: Any = None) -> dict[str, Any]:
-    """亚盘只读 API-Football Asian Handicap。"""
+    """亚盘只读本场 API-Football 的盘口、主、客。三项不齐就披露缺口。"""
     line = None
     home = None
     away = None
@@ -420,7 +420,7 @@ def read_api_football_ah(rec: Any = None, payload: Any = None) -> dict[str, Any]
             away = _odd(odds.get('away') if odds.get('away') is not None else odds.get('Away'))
         if line is not None and home is not None and away is not None:
             break
-    if line is None:
+    if line is None or home is None or away is None:
         return {
             'available': False,
             'source': '',
@@ -430,9 +430,7 @@ def read_api_football_ah(rec: Any = None, payload: Any = None) -> dict[str, Any]
             'label': MISSING_AH,
             'missing_reason': MISSING_AH,
         }
-    text = f'盘口 {line:.2f}'
-    if home is not None and away is not None:
-        text += f'，主 {home:.2f}，客 {away:.2f}'
+    text = f'盘口 {line:.2f}，主 {home:.2f}，客 {away:.2f}'
     return {
         'available': True,
         'source': SOURCE,

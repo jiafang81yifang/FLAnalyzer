@@ -118,6 +118,7 @@ def test_api_football_replaces_okooo_for_all_three_markets() -> None:
             'ou_under': 2.02,
             'total_goals': {'0球': 8.0, '2球': 3.2},
             'asian_handicap': -0.25,
+            'asian_handicap_odds': {'home': 1.93, 'away': 1.96},
             'match_winner': {'Home': 1.9, 'Draw': 3.4, 'Away': 4.1},
         },
         rec,
