@@ -21,7 +21,7 @@
   4. TIER_2 的 `1/(ibi+0.1)` 权重与旧公式同值，且判据未被合并（双写保留）；
   5. 真实 15 池形状下 `route` 不再恒定。
 
-刻意不动的地方（另有测试与用户判据兜底）：`_same_direction_pick` 的同向铁律、
+刻意不动的地方（另有测试与用户判据兜底）：`_same_direction_pick` 的同向约束、
 `calculate_bivariate_poisson`、`run_ventropy_pipeline` 的深盘诱饵防护。
 """
 from __future__ import annotations

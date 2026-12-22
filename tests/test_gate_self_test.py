@@ -222,7 +222,7 @@ def test_comment_text_cannot_satisfy_a_code_check() -> None:
 
     Each case below is the *real* file with only the code line removed and the
     comment/prose line that mentions the same token left in place. The old
-    text-level judgement stayed green on all three (verified: `'lessons':`,
+    text-level judgement stayed green on all three (verified: `'furnace':`,
     `刷新已有安装` and `getMe` were each still present in the text), which is
     exactly the false green this guards against.
     """
@@ -239,7 +239,7 @@ def test_comment_text_cannot_satisfy_a_code_check() -> None:
 
         app = case / 'app_v84_hermes.py'
         text = app.read_text(encoding='utf-8')
-        entry = "        'lessons': ('📖 教训', '铁律库浏览与手工补录'),\n"
+        entry = "        'furnace': ('🔥 熔炉', '自我学习进化、命中趋势与训练样本'),\n"
         assert text.count(entry) == 1
         app.write_text(text.replace(entry, ''), encoding='utf-8')
 
@@ -264,7 +264,7 @@ def test_comment_text_cannot_satisfy_a_code_check() -> None:
         full_audit.audit_installer_refresh(audit, case)
         full_audit.audit_configure_wizard(audit, case)
         red = {r.name for r in audit.failed}
-        assert 'war:sections:lessons' in red, red
+        assert 'war:sections:furnace' in red, red
         assert 'refresh:refresh-banner' in red, red
         assert 'wizard:telegram-getme' in red, red
 

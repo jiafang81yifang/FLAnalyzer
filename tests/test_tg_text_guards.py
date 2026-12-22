@@ -685,7 +685,6 @@ FROZEN_SENTENCES = (
     '按第一法则剥离',
     '风险面干净，但仍按仓位纪律执行',
     '模型与市场暂无明显分歧',
-    '通用铁律，长期有效',
     '1. 敬畏市场，严控仓位。',
     '继续按双口径分栏复算，两个分母不得互相替代',
     '这笔防范留在事实包',
@@ -769,16 +768,7 @@ def test_fixed_sentences_are_gone_from_the_codebase() -> None:
     assert hits == [], f'固化句式又出现了：{hits}'
 
 
-def test_lesson_fallback_no_longer_fabricates_a_rule(monkeypatch: pytest.MonkeyPatch) -> None:
-    """教训库为空时必须返回空串，不许造一条永远命中不了的假规则。"""
-    monkeypatch.setattr(app, 'RULES_FILE', '/nonexistent/brain_rules.txt')
-    assert app.load_brain_rules() == ''
-
-
-def test_lesson_items_report_a_real_hit_or_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """教训匹配不到本场语境时，不许挂「通用铁律」这种不看数据的理由。"""
-    monkeypatch.setattr(app, 'load_brain_rules',
-                        lambda: '冷门场次降低仓位\n杯赛次回合注意保守', raising=False)
-    items = app._ur_lesson_items({'cold_score': 0, 'cup_mode': '常规', 'big_small': '大球'})
-    reasons = [str(item.get('reason') or '') for item in items]
-    assert all('通用铁律' not in reason for reason in reasons), reasons
+def test_rules_library_chain_is_gone() -> None:
+    """规则库的读写入口必须已经删除，不能再靠空文件或假规则顶上。"""
+    for name in ('RULES_FILE', 'load_brain_rules', 'save_brain_rules', '_ur_lesson_items'):
+        assert not hasattr(app, name), name

@@ -2,7 +2,7 @@
 
 用户原文，逐字保留，作为硬性契约。下文第 4 节是工程落地验收口径（协调者补充，非用户原文）。
 
-## 1. 核心设计铁律
+## 1. 核心设计原则
 
 1. **单向因果与无对冲原则**：分析链路严格按 `胜平负(1X2) -> 大小球(O/U) -> 31项完备树过滤 -> 市热/市短与盘口联动 -> 六盘口互洽 -> 锁定2个比分` 推进，禁止双边对冲推荐或模棱两可的模糊结论。
 2. **数据自洽与零兜底原则**：上游盘口、赔率、水位或预期进球（xG）字段缺失或异常时，严禁静默填充默认值或伪造数据，必须标记缺失状态并中止对应无效信号输出。
@@ -34,19 +34,19 @@
 - 通过 `scripts/build_single_file.py` 注册进 `FLANALYZER_EMBEDDED_RUNTIME_MODULES`；**提交必须包含重新生成的 `app_v84_hermes.py`**（构建器是就地改写该文件的内嵌块，只改列表不重建会导致每次构建都产生差异、pin 漂移）。
 - 入口函数一次调用走完六步并返回完整结果字典（含每步中间产物、互洽得分、冲突明细、锁定双比分、审计快照），不得拆成"需要人工串"的多个半成品。
 
-### 4.2 铁律 1（单向因果 / 无对冲）的机读化
+### 4.2 原则 1（单向因果 / 无对冲）的机读化
 
 - 结果里必须有明确的 `direction ∈ {H, D, A}`、`ou_path ∈ {OVER, UNDER}`、`locked_scores`（长度恰为 2）。
 - 必须存在结构性保证：任何一步缺失都不允许"双选"或"留空当结论"。禁止输出同时包含 H 与 A 的推荐集合、禁止 `locked_scores` 长度不为 2、禁止在缺少 Step1/Step2 结论时继续往下跑并把结果标成有效。
 - 需要一条显式断言：Step3 候选集中每个比分的赛果与 Step1 方向一致、总进球方向与 Step2 一致；不满足即抛错（内部错误码，不静默裁剪后当成功）。
 
-### 4.3 铁律 2（零兜底）的机读化
+### 4.3 原则 2（零兜底）的机读化
 
 - 每条输入（1X2 市场、大小球盘口、让球盘、半场盘、31 项市场值、xG 等）都要有独立的存在性与有效性检查；缺失/异常时写入 `missing` 或 `invalid` 列表并携带字段名与原因，同时**中止依赖它的那一步输出**（该步结果标 `status="aborted"`，下游不得伪造）。
 - 严禁出现 `default=2.5`、`or 0.5`、`if not x: x = <常量>` 这类静默填充；赔率 ≤1.0、概率和明显越界、盘口线非 0.25 倍数（按联赛规则）等都要判为异常而不是修正。
 - 需要一条负向测试：删掉任一必需输入，结果必须是"该步中止 + 原因明确"，并且**不得**产出 locked_scores。
 
-### 4.4 铁律 3（时间边界）的机读化
+### 4.4 原则 3（时间边界）的机读化
 
 - 所有比分/总进球统计口径参数化为 `regular_time_only=True` 默认值，常量集中在模块顶部（90 + 补时）；加时与点球数据即使存在也必须被排除，并记录"已排除"计数，不得混进 31 项或 O/U 判定。
 
@@ -74,7 +74,7 @@
 
 ### 4.8 测试要求（不可妥协）
 
-- pytest 新增用例覆盖：六步 happy path、每条铁律的负向用例、Step2 翻转、Step4 顺局/互殴、Step5 缺维、Step6 并列。
+- pytest 新增用例覆盖：六步 happy path、每条原则的负向用例、Step2 翻转、Step4 顺局/互殴、Step5 缺维、Step6 并列。
 - **期望值必须独立手算**（在测试里写出手算过程或常量来源），不得用被测函数自己算期望值。
 - 每个新增守卫都要能被"单点 revert 打红"：逐条删除守卫后对应测试必须失败，并在报告里列出每条的 revert 结果。
 
@@ -86,13 +86,13 @@
 
 | 规范条款 | 落地位置 | 守卫 / 验收方式 |
 |---|---|---|
-| §1 铁律 1 单向因果（方向只能来自 Step1） | `step1_direction` | `direction_source ∈ {directive, model_market, pairwise, absolute_fallback}`；`direction_postcheck` 不允许任何下游写方向 |
-| §1 铁律 1 禁止对冲 / 双选 | `run_score_convergence` 尾部 | 同向断言：`locked_scores` 中不得出现与 `direction` 相反的桶，抛 `hedge_direction_in_locked`；`locked_scores_identical` 禁止 ①==② |
-| §1 铁律 1 长度恰为 2 | `step6_lock` + `run_score_convergence` | 候选 < 2 即 `aborted`；`locked_scores_length` 断言 |
-| §1 铁律 2 零兜底 | `_finite`、各 `step*` 的 `missing`/`invalid` | 所有输入先判定再使用；`_finite` 只返回 `float` 或 `None`，不返回默认值 |
-| §1 铁律 2 赔率 ≤1.0 判异常 | `_de_vig` | 返回 `invalid_reason`，`step1` 置 `aborted`，不修正 |
-| §1 铁律 2 盘口线非 0.25 倍数判异常 | `normalize_handicap_line` | `quarters` 非整数即 `valid=False`，不做就近取整 |
-| §1 铁律 3 常规时间口径 | `REGULAR_TIME_MINUTES` / `STOPPAGE_MINUTES_MAX` / `REGULAR_TIME_ONLY`、`live_event_log` | 加时/点球进 `excluded` 并计数；`regular_time_only` 可显式关闭 |
+| §1 原则 1 单向因果（方向只能来自 Step1） | `step1_direction` | `direction_source ∈ {directive, model_market, pairwise, absolute_fallback}`；`direction_postcheck` 不允许任何下游写方向 |
+| §1 原则 1 禁止对冲 / 双选 | `run_score_convergence` 尾部 | 同向断言：`locked_scores` 中不得出现与 `direction` 相反的桶，抛 `hedge_direction_in_locked`；`locked_scores_identical` 禁止 ①==② |
+| §1 原则 1 长度恰为 2 | `step6_lock` + `run_score_convergence` | 候选 < 2 即 `aborted`；`locked_scores_length` 断言 |
+| §1 原则 2 零兜底 | `_finite`、各 `step*` 的 `missing`/`invalid` | 所有输入先判定再使用；`_finite` 只返回 `float` 或 `None`，不返回默认值 |
+| §1 原则 2 赔率 ≤1.0 判异常 | `_de_vig` | 返回 `invalid_reason`，`step1` 置 `aborted`，不修正 |
+| §1 原则 2 盘口线非 0.25 倍数判异常 | `normalize_handicap_line` | `quarters` 非整数即 `valid=False`，不做就近取整 |
+| §1 原则 3 常规时间口径 | `REGULAR_TIME_MINUTES` / `STOPPAGE_MINUTES_MAX` / `REGULAR_TIME_ONLY`、`live_event_log` | 加时/点球进 `excluded` 并计数；`regular_time_only` 可显式关闭 |
 | §2 Step1 唯一方向 | `step1_direction` | 四档顺序，全部无解即 `aborted`，绝不默认平 |
 | §2 Step2 单一路径 | `step2_ou_path` | 只输出 `OVER`/`UNDER`；模型与市场不同向时记 `PATH_CONFLICT_MODEL_WINS` |
 | §2 Step3 31 项完备树 | `build_complete_tree_31` | 恒 31 项；`aggregate_in_tree == 3`；聚合桶不被结构性剔除 |
