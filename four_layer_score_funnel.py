@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 MISSING = "—"
@@ -38,6 +39,7 @@ CROSS_DROP = 0.15
 TRAP_DRAW = 0.40
 SHORT_EPS = 0.0015
 GOAL_CAP = 6
+_GOAL_MORE = re.compile(r"^(?:more|over|above)\s*(\d+)\+?$", re.IGNORECASE)
 
 
 def _num(value: Any) -> float | None:
@@ -139,23 +141,50 @@ def ah_margin_sets(line: float) -> tuple[set[int], set[int]]:
     return {-2, -3}, {-1, -4}
 
 
+def _goal_bucket_label(bucket: int) -> str:
+    """报告用档名。6 球档写 6球，7 球及以上写 7+。"""
+    if bucket >= 7:
+        return "7+"
+    return f"{int(bucket)}球"
+
+
+def _parse_goal_bucket(raw: Any) -> int | None:
+    """把本场总进球键收成 0..6 或 7+。
+
+    认得 `0`..`6`、`N球`、`7`/`7球`/`7+`/`7plus`、`more 7`/`over 7`/`above 7`、
+    `avg_0`，以及 8 及以上的裸数字。6 只进 6 球档；7 与 7+ 进 7+ 档，不并进 6 球档。
+    """
+    text = _text(raw)
+    if not text:
+        return None
+    lowered = text.lower()
+    if lowered.startswith("avg_"):
+        lowered = lowered[4:].strip()
+    more = _GOAL_MORE.match(lowered)
+    if more:
+        number = int(more.group(1))
+        return min(7, number)
+    if lowered in {"7+", "7plus", "7+plus"}:
+        return 7
+    if lowered.endswith("球"):
+        lowered = lowered[:-1].strip()
+    if lowered in {"7+", "7plus"}:
+        return 7
+    if lowered.isdigit():
+        number = int(lowered)
+        if number < 0:
+            return None
+        return min(7, number)
+    return None
+
+
 def _goal_odds(total_goals: Any) -> dict[int, float]:
     raw = total_goals if isinstance(total_goals, dict) else {}
     out: dict[int, float] = {}
     for key, value in raw.items():
-        text = _text(key)
-        if text in {"7+", "7", "7球"}:
-            goals = 7
-        elif text in {"6球", "6"}:
-            goals = 6
-        elif text.endswith("球") and text[:-1].isdigit():
-            goals = int(text[:-1])
-        elif text.isdigit():
-            goals = int(text)
-        else:
+        goals = _parse_goal_bucket(key)
+        if goals is None:
             continue
-        if goals > 7:
-            goals = 7
         odd = _odd(value)
         if odd is None:
             continue
@@ -303,11 +332,15 @@ def _l1_score(margin: int, line: float, trap_risk: float | None) -> float:
     return value
 
 
+def _score_goal_bucket(goals: int) -> int:
+    """6 球比分只取 6 球档。7 球或以上只取 7+ 档。"""
+    return 7 if int(goals) > GOAL_CAP else int(goals)
+
+
 def _l2_score(goals: int, valley: dict[str, Any]) -> tuple[float, bool]:
     if not valley.get("available"):
         return L2_MISSING, True
-    # 6 球比分只取 6 球档。7 球或 7+ 不并进 6 球档。
-    bucket = 7 if goals > GOAL_CAP else goals
+    bucket = _score_goal_bucket(goals)
     quoted = valley.get("quoted") or {}
     goal_odds = quoted.get(bucket)
     if goal_odds is None:
@@ -319,6 +352,19 @@ def _l2_score(goals: int, valley: dict[str, Any]) -> tuple[float, bool]:
     valley_odds = float(valley["valley_odds"])
     ratio = valley_odds / float(goal_odds)
     return max(0.0, min(1.0, ratio)), False
+
+
+def _missing_goal_buckets(scored: list[dict[str, Any]], valley: dict[str, Any]) -> list[int]:
+    """评分池里用到、但本场接口没有报价的总进球档。不拿竞彩或其他来源补。"""
+    if not valley.get("available"):
+        return []
+    quoted = valley.get("quoted") or {}
+    missing: set[int] = set()
+    for item in scored:
+        bucket = _score_goal_bucket(int(item["goals"]))
+        if bucket not in quoted:
+            missing.add(bucket)
+    return sorted(missing)
 
 
 def _l4_score(item: dict[str, Any]) -> float:
@@ -424,12 +470,10 @@ def select_core_scores(
             notes.append(MISSING_EARLY)
 
     scored: list[dict[str, Any]] = []
-    used_missing_goals = False
     if ah_ready and min_market is not None:
         for item in pool:
             l1 = _l1_score(int(item["margin"]), float(line), risk)
-            l2, missing_goal = _l2_score(int(item["goals"]), valley)
-            used_missing_goals = used_missing_goals or missing_goal
+            l2, _missing_goal_bucket = _l2_score(int(item["goals"]), valley)
             l3 = float(min_market) / float(item["market_odds"])
             l4 = _l4_score(item)
             total = W_L1 * l1 + W_L2 * l2 + W_L3 * l3 + W_L4 * l4
@@ -454,10 +498,16 @@ def select_core_scores(
         if valley.get("available"):
             notes.append(
                 "总进球谷值 "
-                + f"{int(valley['valley'])}球 {_fmt(valley['valley_odds'])}"
+                + f"{_goal_bucket_label(int(valley['valley']))} {_fmt(valley['valley_odds'])}"
             )
-    if used_missing_goals and valley.get("available"):
-        notes.append("部分总进球档缺赔，第二层按缺测计，不把缺测值写成实测赔率")
+    missing_buckets = _missing_goal_buckets(scored, valley)
+    if missing_buckets and valley.get("available"):
+        labels = "、".join(_goal_bucket_label(bucket) for bucket in missing_buckets)
+        notes.append(
+            "总进球缺赔 "
+            + labels
+            + "，第二层按缺测计，不把缺测值写成实测赔率"
+        )
 
     ready = bool(side) and ah_ready and ou_ready and bool(quoted_market)
     primary = None
@@ -577,6 +627,48 @@ def snapshot_cs_boards(fixture_id: Any) -> dict[str, Any]:
     return {"early": early, "live": current, "missing": not bool(early)}
 
 
+def _api_total_goals_raw(*sources: Any) -> dict[str, Any]:
+    """只收集本场 API-Football 总进球原键。竞彩总进球不进四层评分。"""
+    merged: dict[str, Any] = {}
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        blocks: list[dict[str, Any]] = []
+        market = source.get("api_football_market")
+        if isinstance(market, dict):
+            blocks.append(market)
+        six = source.get("six_market_mobile")
+        if isinstance(six, dict) and isinstance(six.get("api_football_boards"), dict):
+            blocks.append(six.get("api_football_boards") or {})
+        if str(source.get("source") or "") == "api_football":
+            blocks.append(source)
+        for block in blocks:
+            raw = block.get("total_goals")
+            if not isinstance(raw, dict) or not raw:
+                continue
+            for key, value in raw.items():
+                if key not in merged:
+                    merged[str(key)] = value
+    return merged
+
+
+def normalize_api_total_goals(raw: Any) -> dict[str, float]:
+    """把本场接口总进球收成 0球..6球 / 7+。缺档不补，不读竞彩。"""
+    quoted = _goal_odds(raw)
+    out: dict[str, float] = {}
+    for bucket, odd in quoted.items():
+        out[_goal_bucket_label(int(bucket))] = float(odd)
+    return out
+
+
+def merge_api_total_goals(collected: Any, *sources: Any) -> dict[str, float]:
+    """归一档与接口原键合并后再收档。`over 7` 这类原键不会被丢掉。"""
+    merged: dict[str, Any] = dict(_api_total_goals_raw(*sources))
+    if isinstance(collected, dict):
+        merged.update(collected)
+    return normalize_api_total_goals(merged)
+
+
 def funnel_from_payload(
     payload: Any = None,
     rec: Any = None,
@@ -667,7 +759,11 @@ def funnel_from_payload(
         ou_line=ou.get("line") if ou.get("available") else None,
         ou_over=ou.get("over") if ou.get("available") else None,
         ou_under=ou.get("under") if ou.get("available") else None,
-        total_goals=goals.get("total_goals") if goals.get("available") else {},
+        total_goals=merge_api_total_goals(
+            goals.get("total_goals") if goals.get("available") else {},
+            record,
+            holder,
+        ),
         trap_hold=hold,
         trap_risk=risk,
         early_board_missing=bool(boards.get("missing")),

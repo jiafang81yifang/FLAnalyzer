@@ -109,7 +109,7 @@ def test_learning_and_noon_list_finished_api_fields() -> None:
         assert '总进球：' in body
         assert '波胆：' in body
         assert '1-0 6.50' in body
-        assert '铁律' not in body
+        assert '\u94c1\u5f8b' not in body
     assert '赛果：胜；客赢盘；小球' in learn
     assert '赛果：胜；客赢盘；小球' in noon
     assert '完场 1 场' in noon

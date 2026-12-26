@@ -568,6 +568,15 @@ def judge_rows(
     api_ou_over = ou_pack.get("over") if ou_pack.get("available") else None
     api_ou_under = ou_pack.get("under") if ou_pack.get("available") else None
     api_goals = dict(goals_pack.get("total_goals") or {}) if goals_pack.get("available") else {}
+    try:
+        from four_layer_score_funnel import merge_api_total_goals
+        api_goals = merge_api_total_goals(
+            api_goals,
+            gate_inputs if isinstance(gate_inputs, dict) else {},
+            ou_inputs if isinstance(ou_inputs, dict) else {},
+        )
+    except Exception:  # noqa: BLE001 - 漏斗读档失败时保持已收集的接口档
+        api_goals = dict(api_goals)
     missing = [str(item) for item in (missing_fields or []) if str(item or "").strip()]
     present = bool(required_fields_present) and not missing
     head = normalize_side(short_head_side)
