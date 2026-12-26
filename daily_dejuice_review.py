@@ -8,7 +8,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from hot_short_dejuice import DejuicedScoreItem, HotShortDejuiceClassifier, RawScoreOdds
+from hot_short_dejuice import (
+    BucketThresholds,
+    DejuicedScoreItem,
+    HotShortDejuiceClassifier,
+    RawScoreOdds,
+)
 
 
 @dataclass
@@ -111,12 +116,12 @@ def _avg_text(value: Any) -> str:
 
 def build_daily_dejuice_review(
     records: List[SettledMatchReviewInput],
-    eps: float = 0.0015,
+    thresholds: Optional[BucketThresholds] = None,
     max_odds_cutoff: float = 50.0,
     max_goals_cutoff: int = 7,
 ) -> Dict[str, Any]:
     classifier = HotShortDejuiceClassifier(
-        eps=eps,
+        thresholds=thresholds,
         max_odds_cutoff=max_odds_cutoff,
         max_goals_cutoff=max_goals_cutoff,
     )

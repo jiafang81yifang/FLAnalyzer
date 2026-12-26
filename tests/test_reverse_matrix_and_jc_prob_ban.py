@@ -118,7 +118,7 @@ def test_home_score_with_lower_jingcai_odds_does_not_steal_a_reverse_primary():
         entries=[
             ScoreEntry('1-0', 6.0, 8.0, delta_p=0.01),
             ScoreEntry('2-0', 7.0, 7.5, delta_p=0.03),
-            ScoreEntry('0-1', 4.0, 2.5, delta_p=0.20),
+            ScoreEntry('0-1', 4.0, 4.20, delta_p=0.20),
         ],
         lock_dir='W',
         model_probs={'W': 0.80, 'D': 0.10, 'L': 0.10},

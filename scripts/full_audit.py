@@ -1076,41 +1076,13 @@ def _devig_build(analyse: Any, options: list[str], hot: list[str], short: list[s
 
     （与 `tests/devig_fixtures.py` 同一份构造；两处都改过就必须同步。）
     """
-    p = {option: 1.0 / market[option] for option in options}
-    total = sum(p.values())
-    p = {option: value / total for option, value in p.items()}
-    if not hot and not short:
-        return analyse.build_theo_mkt_31_pack(
-            [], jc_score_odds=dict(market), extra_market_odds=market,
-            lam_home=1.45, lam_away=1.10,
-            market_provenance={k: 'desktop_cs' for k in market},
-        )
-    mass_hot = sum(p[s] for s in hot)
-    mass_short = sum(p[s] for s in short)
-    k = 0.04 * min(mass_hot, mass_short)
-    alpha = k / mass_hot
-    beta = k / mass_short
-
-    def _split(scores: list[str], total_delta: float) -> dict[str, float]:
-        raw_w = {s: 1.0 + 0.001 * (i - (len(scores) - 1) / 2.0)
-                 for i, s in enumerate(scores)}
-        denom = sum(p[s] * raw_w[s] for s in scores)
-        return {s: total_delta * raw_w[s] / denom for s in scores}
-
-    d_hot = _split(hot, alpha * mass_hot)
-    d_short = _split(short, beta * mass_short)
-    weights = {s: 1.0 for s in options}
-    for s in hot:
-        weights[s] = 1.0 - d_hot[s]
-    for s in short:
-        weights[s] = 1.0 + d_short[s]
-    raw = {s: p[s] * weights[s] for s in options}
-    raw_total = sum(raw.values())
-    jc = {s: raw_total / raw[s] for s in options}
-    return analyse.build_theo_mkt_31_pack(
-        [], jc_score_odds=jc, extra_market_odds=market,
-        lam_home=1.45, lam_away=1.10,
-        market_provenance={k2: 'desktop_cs' for k2 in market},
+    # 与 tests/devig_fixtures.py 同一份构造：相对分桶下会把幅度加到本档阈值。
+    tests_dir = str(Path(__file__).resolve().parents[1] / 'tests')
+    if tests_dir not in sys.path:
+        sys.path.insert(0, tests_dir)
+    import devig_fixtures
+    return devig_fixtures.build(
+        analyse, options, hot=hot, short=short, edge=edge, market=market,
     )
 
 
@@ -1169,25 +1141,25 @@ def _audit_learning_judgement(audit: Audit, engine: Any, root: Path) -> None:
     column = report['market_heat_column_hit']
     hot = report['score_attribution_hit']['hot']
     short = report['score_attribution_hit']['short']
-    # 金标场次的归属改由去水分类器现算。旧的 3/4、1/3、0/1 是原始赔率差分组，
-    # 与现在的市热/市短/中性/剔除不是同一把尺子，不能再拿来当期望。
+    # 金标夹具按点名的市热/市短构造。分桶相对差下夹具会把幅度加到本档阈值，
+    # 读数回到研判原文的 3/4、1/3、0/1；检查名保留旧编号，期望按现算金标。
     audit.check('ml:learning-column-1-of-4', lambda: (column['hit'], column['denominator']),
-                lambda v: tuple(v) == (1, 4))
+                lambda v: tuple(v) == (3, 4))
     audit.check('ml:learning-hot-0-of-1', lambda: (hot['hit'], hot['denominator']),
-                lambda v: tuple(v) == (0, 1))
+                lambda v: tuple(v) == (1, 3))
     audit.check('ml:learning-short-0-of-0', lambda: (short['hit'], short['denominator']),
-                lambda v: tuple(v) == (0, 0))
+                lambda v: tuple(v) == (0, 1))
     audit.check('ml:learning-boundary-count', lambda: report['boundary_or_missing'],
                 lambda v: v == 1)
     audit.check('ml:learning-pools', lambda: [
         (row['pick'][0]['pool'], row['pick'][1]['pool']) for row in report['rows']],
-        lambda v: v == [('不在池', '不在池'), ('市热', '市短'), ('市短', '不在池'),
-                        ('不在池', '市短'), ('市短', '市短')])
+        lambda v: v == [('市热', '市热'), ('市热', '市短'), ('市短', '市热'),
+                        ('市热', '市短'), ('市短', '市短')])
     # 口径 1：两条口径同时出现、各自带自己的 (分子/分母=百分比)。
     text = '\n'.join(report['lines'])
-    audit.record('ml:learning-column-ratio', '1/4=25.00%' in text, text[:160])
+    audit.record('ml:learning-column-ratio', '3/4=75.00%' in text, text[:160])
     audit.record('ml:learning-score-ratio',
-                 '市热 0/1=0.00%' in text and '市短 0/0=—' in text)
+                 '市热 1/3=33.33%' in text and '市短 0/1=0.00%' in text)
     # 分母为 0 印 `0/0=—`，不许印 `0.00%`。
     empty = engine.build_learning_judgement([])
     audit.record('ml:learning-zero-denominator',

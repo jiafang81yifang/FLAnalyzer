@@ -16,7 +16,7 @@
     Σ(p·g) = 1 + δ·(P_short − P_hot)
 
 其中 `g` 是逐项概率系数（市热 `1−δ`、市短 `1+δ`、边界 `1`）。三组的符号对任何
-分布恒成立，`δ>0` 即可——详见 `build()` 里的推导。
+分布恒成立。相对分桶还要求幅度大到本档阈值，`build()` 会在赔率仍低于 50 时加大幅度。
 
 ## 用法
 
@@ -34,6 +34,89 @@ from typing import Any
 DEFAULT_LAMBDAS = (1.45, 1.10)
 
 
+def _pack_pairs(pack: dict) -> list[tuple[str, float | None, float | None]]:
+    rows = []
+    for row in pack.get('rows') or []:
+        if not isinstance(row, dict) or not row.get('score'):
+            continue
+        rows.append((
+            str(row['score']),
+            row.get('market_odds_raw', row.get('market')),
+            row.get('jc_odds_raw', row.get('jc')),
+        ))
+    return rows
+
+
+def _eligible_named(pack: dict, scores: list[str]) -> set[str]:
+    """分类器会留下的点名项。其它、总进球 ≥ 7、任一侧 ≥ 50 不进名单。"""
+    from hot_short_dejuice import _parse_side_and_goals
+
+    wanted = set(scores)
+    kept: set[str] = set()
+    for score, market, jc in _pack_pairs(pack):
+        if score not in wanted:
+            continue
+        _side, goals = _parse_side_and_goals(score)
+        if goals >= 7:
+            continue
+        if not isinstance(market, (int, float)) or not isinstance(jc, (int, float)):
+            continue
+        if isinstance(market, bool) or isinstance(jc, bool):
+            continue
+        if market <= 1.0 or jc <= 1.0 or market >= 50.0 or jc >= 50.0:
+            continue
+        kept.add(score)
+    return kept
+
+
+def _labels_match(pack: dict, hot: list[str], short: list[str]) -> bool:
+    from hot_short_dejuice import HotShortDejuiceClassifier, RawScoreOdds
+
+    classified = HotShortDejuiceClassifier().classify([
+        RawScoreOdds(score, market, jc) for score, market, jc in _pack_pairs(pack)
+    ])
+    got_hot = {item.score for item in classified.get('hot') or []}
+    got_short = {item.score for item in classified.get('short') or []}
+    return got_hot == _eligible_named(pack, hot) and got_short == _eligible_named(pack, short)
+
+
+def _named_odds_outside_pool(pack: dict, hot: list[str], short: list[str]) -> bool:
+    """只看分类器会留下的点名项。其它、总进球 ≥ 7 的原赔率可以本来就 ≥ 50。"""
+    named = _eligible_named(pack, list(hot) + list(short))
+    for score, market, jc in _pack_pairs(pack):
+        if score not in named:
+            continue
+        for value in (market, jc):
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 50.0:
+                return True
+    return False
+
+
+def _scale_jc_under_cap(analyse: Any, pack: dict, lam: tuple[float, float]) -> dict:
+    """竞彩整列同比缩放，把仍在池内的赔率压回 50 以下。归一概率不变。"""
+    market: dict[str, float] = {}
+    jc: dict[str, float] = {}
+    for score, market_odds, jc_odds in _pack_pairs(pack):
+        if isinstance(market_odds, (int, float)) and not isinstance(market_odds, bool):
+            market[score] = float(market_odds)
+        if isinstance(jc_odds, (int, float)) and not isinstance(jc_odds, bool):
+            jc[score] = float(jc_odds)
+    eligible_jc = [
+        value for score, value in jc.items()
+        if score in market and 1.0 < market[score] < 50.0 and value > 1.0
+    ]
+    peak = max(eligible_jc) if eligible_jc else 0.0
+    if peak < 50.0:
+        return pack
+    scale = 49.0 / peak
+    jc = {score: value * scale for score, value in jc.items()}
+    return analyse.build_theo_mkt_31_pack(
+        [], jc_score_odds=jc, extra_market_odds=market,
+        lam_home=lam[0], lam_away=lam[1],
+        market_provenance={k: 'desktop_cs' for k in market},
+    )
+
+
 def build(
     analyse: Any,
     options: list[str],
@@ -42,10 +125,11 @@ def build(
     short: list[str] | None = None,
     edge: list[str] | None = None,
     market: dict[str, float] | None = None,
-    hot_delta: float = 0.10,
-    short_delta: float = 0.10,
+    hot_delta: float = 0.18,
+    short_delta: float = 0.18,
     step: float = 0.001,
     lam: tuple[float, float] = DEFAULT_LAMBDAS,
+    _search: bool = True,
 ) -> dict:
     """按「市热 / 市短 / 边界」三组精确构造 31 全表。
 
@@ -142,8 +226,31 @@ def build(
     # **不取整**：边界项要求两侧归一概率逐位相等，取整会留下越过 `_DIFF_EPS`
     # （1e-9）的残差，把边界项判成有方向。
     jc = {score: 1.0 / raw[score] for score in options}
-    return analyse.build_theo_mkt_31_pack(
+    pack = analyse.build_theo_mkt_31_pack(
         [], jc_score_odds=jc, extra_market_odds=market,
         lam_home=lam[0], lam_away=lam[1],
         market_provenance={k: 'desktop_cs' for k in market},
+    )
+    pack = _scale_jc_under_cap(analyse, pack, lam)
+    if not _search or _labels_match(pack, hot, short):
+        return pack
+    # 相对分桶下，质量更大的一侧会被摊薄。从调用方给的幅度往上加，
+    # 直到点名的市热 / 市短都过本档阈值，且赔率仍留在分类器池内。
+    delta = min(hot_delta, short_delta)
+    # 两侧项数差得远时，质量大的一侧相对差被摊薄，0.60 仍可能到不了本档阈值。
+    while delta < 1.20:
+        delta = round(delta + 0.02, 4)
+        pack = build(
+            analyse, options, hot=hot, short=short, edge=edge, market=market,
+            hot_delta=delta, short_delta=delta, step=step, lam=lam,
+            _search=False,
+        )
+        if _labels_match(pack, hot, short):
+            return pack
+        # 点名项自己顶到 50 以上时，再加大幅度只会把它们剔出池。
+        if _named_odds_outside_pool(pack, hot, short):
+            break
+    raise AssertionError(
+        f'夹具未能让市热 {hot} / 市短 {short} 落进分桶相对名单；'
+        '请加大幅度，或换赔率仍低于 50 的比分。'
     )

@@ -6414,6 +6414,9 @@ class DeepSeekAnalyzer:
                 continue
             row['delta_p'] = item.delta_prob
             row['prob_diff'] = item.delta_prob
+            row['rel_diff'] = getattr(item, 'rel_diff', None)
+            row['p_anchor'] = getattr(item, 'p_anchor', None)
+            row['hot_short_bucket'] = getattr(item, 'bucket', '')
             row['hot_short_label'] = item.label
             row['is_explosive_candidate'] = item.is_explosive
         return result
@@ -6451,16 +6454,24 @@ class DeepSeekAnalyzer:
         return None
 
     @staticmethod
-    def _diff_bucket(diff: float | None) -> str:
-        """未舍入 ΔP 对照分类器的 ε。不读原始赔率差，也不读已经舍入的展示值。"""
-        from hot_short_dejuice import HotShortDejuiceClassifier
+    def _diff_bucket(
+        diff: float | None,
+        p_anchor: float | None = None,
+    ) -> str:
+        """未舍入相对差对照分桶阈值。缺锚点时不能单凭绝对差重判。
 
-        if diff is None:
+        ``diff`` 在新口径下是 ``rel_diff``。比较用未舍入原值；恰好等于阈值算中性。
+        """
+        from hot_short_dejuice import BucketThresholds, label_from_relative
+
+        if diff is None or p_anchor is None:
             return 'missing'
-        eps = HotShortDejuiceClassifier().eps
-        if diff > eps:
+        label, _bucket, _thr = label_from_relative(
+            float(diff), float(p_anchor), BucketThresholds(),
+        )
+        if label == '市热':
             return 'hot'
-        if diff < -eps:
+        if label == '市短':
             return 'short'
         return 'edge'
 
@@ -6777,15 +6788,16 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def split_hot_short(rows: list[dict[str, Any]]) -> dict[str, Any]:
-        """把 31 项按「市均占比 − 竞彩占比」（去水隐含概率差）的符号切成市热 / 市短。
+        """把 31 项按分桶相对去水概率差切成市热 / 市短。
 
         这是全仓库**唯一**一处「市热/市短」判定。市短段、市热段、
         冷门窗口段、只数归因都调它：三处各自写一份 `diff > 0` / `diff < 0`，
         迟早在某一处漏掉 None 或把 0 算进去，同一场比赛就会有两个答案。
 
-        * 市热 = 未舍入 ΔP > +0.0015；
-        * 市短 = 未舍入 ΔP < −0.0015；
-        * 中性 = 绝对值不超过 0.0015，两边名单都不进；
+        * 市热 = 未舍入相对差大于本桶正阈值；
+        * 市短 = 未舍入相对差小于本桶负阈值；
+        * 中性 = 相对差落在阈值闭区间内（含恰好等于），两边名单都不进；
+        * 分桶：锚点 ≥ 0.05 用 ±0.08，0.01 ≤ 锚点 < 0.05 用 ±0.14，锚点 < 0.01 用 ±0.25；
         * 缺赔、总进球 ≥ 7、任一侧 ≥ 50 不进归一化，也不进群组。
 
         ## 为什么不是「市均原始赔率 − 竞彩原始赔率」
@@ -7127,7 +7139,7 @@ class DeepSeekAnalyzer:
     #: 一行内写完，不逐格重复（用户术语固定要求：竞彩 = 31 项比分盘，
     #: 市场 = 境外 25/26 项波胆，两者不混用）。
     HOT_SHORT_CALIBER: ClassVar[str] = (
-        '口径=去水概率差大于千分之一点五为市热、小于相反数为市短，中性不进名单'
+        '口径=分桶相对去水概率差：主档百分之八、中档十四、尾档二十五，大于阈值为市热、小于相反数为市短，恰等阈值中性不进名单'
     )
     MARKET_SIDE_EVEN: ClassVar[str] = '均衡'
     MARKET_SIDE_MISSING: ClassVar[str] = '缺源'
@@ -8537,7 +8549,7 @@ class DeepSeekAnalyzer:
         # 只有 6 项是市热，而「胜其它/负其它」根本不在前 15 内。所以口径只写
         # 市热的定义与项数，不写「前15」。
         lines.append(
-            f' 口径：市热 = 去水概率差大于千分之一点五，共{len(hot)}项。'
+            f' 口径：市热 = 分桶相对去水差大于本档阈值，共{len(hot)}项。'
             '三向都列出，与市短比分矩阵对照。'
         )
         explosive = [
@@ -11711,7 +11723,7 @@ class DeepSeekAnalyzer:
                 )
             else:
                 bits2.append(
-                    f'首选与次选的差符号相反（{pair_diffs}），两者分属市热与市短两侧'
+                    f'首选与次选的差符号相反（{pair_diffs}），两者侧别为{first_side}与{second_side}'
                 )
         line2 = '2) 被误当成证据的信号：' + '；'.join(bits2) + '。'
 

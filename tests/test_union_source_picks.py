@@ -67,6 +67,9 @@ def _devig_pack(hot: list[str], short: list[str]) -> dict:
 
     market = {option: round(6.0 + 0.31 * index, 4)
               for index, option in enumerate(_jc_keys())}
+    # 0-1 作市热锚时，默认阶梯会在市短过线前把竞彩顶到 50。压低市均，让两侧都留在池内。
+    if '0-1' in hot:
+        market['0-1'] = 8.0
     return devig_fixtures.build(
         _pipeline(), _jc_keys(), hot=hot, short=short, market=market)
 

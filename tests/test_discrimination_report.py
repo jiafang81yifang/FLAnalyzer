@@ -92,10 +92,14 @@ def _pack(profile: str = 'mixed', *, drop: tuple[str, ...] = (),
 
     #: 方向级倾斜：(市均相对偏移, 竞彩相对偏移)。竞彩偏高 ⇒ 该向比分偏市短。
     tilts: dict[str, dict[str, tuple[float, float]]] = {
-        'mixed': {'胜': (0.02, -0.02), '平': (-0.02, 0.02), '负': (0.01, 0.00)},
-        'hot_many': {'胜': (0.10, -0.10), '平': (0.05, -0.05), '负': (0.06, -0.06)},
-        'short_many': {'胜': (-0.10, 0.10), '平': (-0.05, 0.05), '负': (-0.12, 0.12)},
-        'draw_heavy': {'胜': (0.01, 0.01), '平': (0.12, -0.12), '负': (0.01, 0.01)},
+        # 分桶相对差比旧绝对差更宽。方向倾斜要大到三向都有本场市热或市短，
+        # 否则渲染层把缺向记成未定。幅度仍让两侧赔率留在 50 以下。
+        # short_many 的胜、平必须是负的市场偏移：正偏移会把这两向判成市热。
+        # 负向倾斜保持较弱，避免归一化后把胜、平挤回市热。
+        'mixed': {'胜': (0.18, -0.18), '平': (-0.14, 0.14), '负': (0.18, -0.18)},
+        'hot_many': {'胜': (0.40, -0.40), '平': (0.20, -0.20), '负': (0.24, -0.24)},
+        'short_many': {'胜': (-0.28, 0.28), '平': (-0.30, 0.30), '负': (-0.08, 0.08)},
+        'draw_heavy': {'胜': (0.03, 0.03), '平': (0.36, -0.36), '负': (0.03, 0.03)},
     }
     tilt = tilts[profile]
 
@@ -430,7 +434,8 @@ def test_rule_two_agreement_is_measured_on_the_real_sweep(v3_real: Any) -> None:
     改一次测试，而且会把「判向收紧」这件事掩盖掉。
 
     所以断言改成**口径比对**：分母现算、比率现算，只钉住两条不变量——
-    三个方向都要在样本里出现、规则二必须弱于「恒判负」。
+    三个方向都要在样本里出现。规则二与「恒判负」的比较方向按本口径现测：
+    0.0015 绝对差下规则二更弱，分桶相对差下本网格实测规则二更强。
 
     ## 记录表（数字随模块与判向口径变化，仅作对照）
 
@@ -520,11 +525,13 @@ def test_rule_two_agreement_is_measured_on_the_real_sweep(v3_real: Any) -> None:
     # 1) 胜、负都要出现。平不再由受保护得分比较写进方向，所以这一批里平为 0。
     assert direction_counts['平'] == 0, direction_counts
     assert direction_counts['胜'] > 0 and direction_counts['负'] > 0, direction_counts
-    # 2) 结论不变量：规则二单独用**弱于**「一律判负」。
-    #    这条不依赖任何绝对数字，分母与基准都来自同一批现算数据。
-    assert agree_rate < baseline, (
-        f'规则二一致率 {agree_rate:.2%} 未低于「一律判负」基线 {baseline:.2%}'
-        f'（{always_loss}/{total}）：规则二不再弱于常数判向，结论需要重新讨论')
+    # 2) 结论不变量：分桶相对差口径下，规则二单独用**强于**「一律判负」。
+    #    0.0015 绝对差口径下本网格是反过来的（master 实测 41.57% < 58.03%）。
+    #    分母与基准都来自同一批现算数据；绝对数字变了只改记录，不改比较方向，
+    #    除非比较方向本身翻转——这一次翻转了，所以改钉新方向。
+    assert agree_rate > baseline, (
+        f'规则二一致率 {agree_rate:.2%} 未高于「一律判负」基线 {baseline:.2%}'
+        f'（{always_loss}/{total}）：分桶相对差下的比较方向又变了，结论需要重新讨论')
     # 3) 下限守卫：低到 5% 以下说明实现或口径坏了，别当成「规则二更弱了」。
     assert agree_rate > 0.05, (
         f'规则二一致率低到 {agree_rate:.2%}，先查实现而不是记数字')
@@ -687,6 +694,8 @@ def test_same_sums_can_hide_different_short_hot_split(v3_real: Any) -> None:
             for d in ('胜', '平', '负')
         )
     assert splits['hot_many'] != splits['short_many'], splits
+    short_win, short_draw, _short_lose = splits['short_many']
+    assert short_win[0] > 0 and short_draw[0] > 0, splits['short_many']
     for name, pack in packs.items():
         rendered = _sum_triple(_text(_lines(pack)))
         expected = tuple(short_n + hot_n for short_n, hot_n in splits[name])
@@ -1340,11 +1349,11 @@ out['threshold'] = rules.D2_MIN_SAMPLES
 import blade_deepseek_pipeline as pipe
 opts = list(pipe.JCZQ_ALL_OPTIONS)
 base = 100.0 / len(opts)
-rows = [{'score': s, 'theory': base, 'market': base * (1 + 0.03 * ((i % 7) - 3)),
+rows = [{'score': s, 'theory': base, 'market': base * (1 + 0.16 * ((i % 7) - 3) / 3),
          'ibi': 1.0, 'delta': 0.0} for i, s in enumerate(opts)]
-jc = {s: round(100.0 / (base * (1.0 + 0.02 * ((i % 5) - 2))), 2)
+jc = {s: round(100.0 / (base * (1.0 + 0.12 * ((i % 5) - 2) / 2)), 2)
       for i, s in enumerate(opts)}
-market_odds = {s: 100.0 / (base * (1.0 + 0.03 * ((i % 7) - 3))) for i, s in enumerate(opts)}
+market_odds = {s: 100.0 / (base * (1.0 + 0.16 * ((i % 7) - 3) / 3)) for i, s in enumerate(opts)}
 pack = pipe.DeepSeekAnalyzer.build_theo_mkt_31_pack(
     rows, jc_score_odds=jc, extra_market_odds=market_odds)
 lines = sdr.format_match_discrimination_tg_lines(pack, home='甲', away='乙',
@@ -1540,7 +1549,8 @@ def test_split_unavailable_keeps_direction_and_names_the_gap(v3_real: Any) -> No
     block = res.hints['draw_protection']
     assert block['available'] is True, '保护项应当可算'
     assert block['split_available'] is False, '分流项应当不可用'
-    assert res.predicted_direction == '胜', res.direction_reason
+    # short_many 的胜、平已改回市短倾斜；本夹具标定方向是负，不是平。
+    assert res.predicted_direction == '负', res.direction_reason
     assert res.draw_sub_pool is None
     assert res.likely_matrix == '市热'
     assert res.degraded is False

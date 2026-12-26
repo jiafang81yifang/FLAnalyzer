@@ -38,7 +38,7 @@ HOME, AWAY = '海登海姆', '纽伦堡'
 LEGAL = set(pipe.JCZQ_ODDS_ORDER)
 
 
-def _pack(short_scores, hot_scores, *, edge=(), missing=()) -> dict:
+def _pack(short_scores, hot_scores, *, edge=(), missing=(), hot_delta=0.18, short_delta=0.18) -> dict:
     """构造 31 全表：指定哪些比分市短 / 市热 / 边界 / 缺赔。
 
     ## 去水口径下不能「每项给固定赔率」
@@ -71,6 +71,8 @@ def _pack(short_scores, hot_scores, *, edge=(), missing=()) -> dict:
         short=[s for s in short_scores if s in set(options)],
         edge=edge_scores,
         market=market,
+        hot_delta=hot_delta,
+        short_delta=short_delta,
     )
     if missing:
         # 把缺赔项从竞彩列去掉：`_raw_odds_rows` 据此判 `missing`。
@@ -175,7 +177,10 @@ def test_verdict_is_one_of_three_and_follows_the_data() -> None:
 
 def test_verdict_flips_with_the_data() -> None:
     """市短 4 项 vs 市热 2 项 → 「市短比分容易胜出」。同一条判据反向必须跟着翻。"""
-    research = _research(_pack(('1-0', '2-0', '2-1', '3-0'), ('0-0', '1-1')))
+    research = _research(_pack(
+        ('1-0', '2-0', '2-1', '3-0'), ('0-0', '1-1'),
+        hot_delta=0.30, short_delta=0.30,
+    ))
     assert research['verdict'] == '市短比分容易胜出'
 
 

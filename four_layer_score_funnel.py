@@ -37,7 +37,6 @@ HOT_PENALTY = 0.15
 ODDS_CUT = 50.0
 CROSS_DROP = 0.15
 TRAP_DRAW = 0.40
-SHORT_EPS = 0.0015
 GOAL_CAP = 6
 _GOAL_MORE = re.compile(r"^(?:more|over|above)\s*(\d+)\+?$", re.IGNORECASE)
 
@@ -268,9 +267,7 @@ def _clean_rows(entries: Any) -> list[dict[str, Any]]:
 
 
 def _fill_delta_p(entries: list[dict[str, Any]]) -> None:
-    need = [item for item in entries if item.get("delta_p") is None]
-    if not need:
-        return
+    """用全仓唯一分类器盖上市热/市短标记。两边有价就重算，不拿旧的绝对差阈值。"""
     rows = [
         item for item in entries
         if item.get("market_odds") is not None and item.get("jc_odds") is not None
@@ -295,27 +292,22 @@ def _fill_delta_p(entries: list[dict[str, Any]]) -> None:
     for item in entries:
         got = by_score.get(item["score"])
         if got is None:
+            item["in_short"] = False
+            item["in_hot"] = False
             continue
         delta = _num(getattr(got, "delta_prob", None))
-        if delta is None:
-            continue
-        item["delta_p"] = delta
+        if delta is not None:
+            item["delta_p"] = delta
         label = str(getattr(got, "label", "") or "")
         item["in_short"] = label == "市短"
         item["in_hot"] = label == "市热"
 
 
 def _is_short(item: dict[str, Any]) -> bool:
-    delta = item.get("delta_p")
-    if delta is not None:
-        return delta < -SHORT_EPS
     return bool(item.get("in_short"))
 
 
 def _is_hot(item: dict[str, Any]) -> bool:
-    delta = item.get("delta_p")
-    if delta is not None:
-        return delta > SHORT_EPS
     return bool(item.get("in_hot"))
 
 

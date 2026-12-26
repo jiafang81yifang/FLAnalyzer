@@ -332,7 +332,7 @@ def test_catalog_ownership_is_not_the_odds_diff_caliber() -> None:
     # 总进球达到 7、以及「其它」汇总格会被剔除，写进市热名单在数学上到不了。
     criterion_hot = ['0-0', '1-1', '0-1', '0-2', '1-3', '2-3', '3-1', '4-1']
     rest = [s for s in sm.THIRTY_ONE_SCORES if s not in set(criterion_hot)]
-    market = {s: round(6.0 + 0.37 * i, 4) for i, s in enumerate(sm.THIRTY_ONE_SCORES)}
+    market = {s: round(5.0 + 0.15 * i, 4) for i, s in enumerate(sm.THIRTY_ONE_SCORES)}
     import devig_fixtures
 
     pack = devig_fixtures.build(

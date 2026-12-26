@@ -82,7 +82,7 @@ def test_sub_cent_positive_gap_is_hot_not_edge() -> None:
     parts = DSA.split_hot_short(rows)
     hot = {str(r['score']) for r in parts['hot']}
     short = {str(r['score']) for r in parts['short']}
-    # 0.004 的赔率差换成去水概率后，不超过千分之一点五，归中性。
+    # 0.004 的赔率差换成相对去水差后，不超过本档阈值，归中性。
     edge = {str(r['score']) for r in parts['edge']}
     assert '1-0' in edge, sorted(edge)
     assert '1-0' not in hot and '1-0' not in short
@@ -111,7 +111,7 @@ def test_diagnostic_and_split_agree_on_the_same_pack() -> None:
     for index, option in enumerate(pipe.JCZQ_ODDS_ORDER):
         base = 10.0 + index * 0.5
         market[option] = base
-        jc[option] = round(base * 0.90, 2) if index % 3 else round(base * 1.08, 2)
+        jc[option] = round(base * 0.70, 2) if index % 3 else round(base * 1.35, 2)
     pack = DSA.build_theo_mkt_31_pack(
         [], jc_score_odds=jc, extra_market_odds=market,
         lam_home=1.45, lam_away=1.10,
@@ -134,17 +134,20 @@ def test_attribution_reads_the_exact_gap_too() -> None:
 
 
 def test_diff_bucket_is_the_single_splitter() -> None:
-    """分桶只有一份实现：`split_hot_short` 与 `hot_short_diagnostic` 都走它。"""
-    assert DSA._diff_bucket(0.004) == 'hot'
-    assert DSA._diff_bucket(-0.004) == 'short'
-    assert DSA._diff_bucket(0.0015) == 'edge'
-    assert DSA._diff_bucket(-0.0015) == 'edge'
-    assert DSA._diff_bucket(0.0) == 'edge'
-    assert DSA._diff_bucket(None) == 'missing'
-    assert DSA._diff_bucket(1e-6) == 'edge'
-    assert DSA._diff_bucket(-1e-6) == 'edge'
-    assert DSA._diff_bucket((1.0 / 3.0) - 0.333333) == 'edge'
-    assert DSA._diff_bucket(1.10 - 1.10) == 'edge'
+    """分桶只有一份实现：相对差对照本档阈值，恰好等于阈值算中性。"""
+    assert DSA._diff_bucket(0.09, 0.10) == 'hot'
+    assert DSA._diff_bucket(-0.09, 0.10) == 'short'
+    assert DSA._diff_bucket(0.08, 0.10) == 'edge'
+    assert DSA._diff_bucket(-0.08, 0.10) == 'edge'
+    assert DSA._diff_bucket(0.14, 0.03) == 'edge'
+    assert DSA._diff_bucket(0.15, 0.03) == 'hot'
+    assert DSA._diff_bucket(0.25, 0.005) == 'edge'
+    assert DSA._diff_bucket(0.26, 0.005) == 'hot'
+    assert DSA._diff_bucket(0.0, 0.10) == 'edge'
+    assert DSA._diff_bucket(None, 0.10) == 'missing'
+    assert DSA._diff_bucket(0.09, None) == 'missing'
+    assert DSA._diff_bucket(1e-6, 0.10) == 'edge'
+    assert DSA._diff_bucket(-1e-6, 0.10) == 'edge'
 
 
 # --------------------------------------------------------------------------- #
