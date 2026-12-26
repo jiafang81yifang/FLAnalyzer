@@ -644,3 +644,165 @@ def test_32_single_snapshot_does_not_rescue_and_discloses(tmp_path, monkeypatch)
     text = "\n".join(funnel.format_funnel_tg_lines(reported))
     assert "早盘市均未取到" in text
     assert "跨线回捞" not in text
+
+
+def _full_goal_rows():
+    scores = [
+        "1-0", "2-0", "2-1", "3-0", "3-1", "3-2", "4-0", "4-1", "4-2", "5-0", "5-1", "5-2",
+        "0-0", "1-1", "2-2", "3-3",
+        "0-1", "0-2", "1-2", "0-3", "1-3", "2-3", "0-4", "1-4", "2-4", "0-5", "1-5", "2-5",
+    ]
+    return [
+        {"score": score, "market_odds": 9.0 + index * 0.2, "jc_odds": 8.6 + index * 0.2}
+        for index, score in enumerate(scores)
+    ]
+
+
+def test_33_more_and_over_seven_are_read_as_seven_plus() -> None:
+    for key in ("more 7", "over 7", "7plus", "7+", "7球", "8"):
+        quoted = funnel.goal_valley({"3球": 4.33, "6球": 15.0, key: 17.0})["quoted"]
+        assert quoted[7] == 17.0
+        assert quoted[6] == 15.0
+        assert 6 in quoted and quoted[6] != 17.0
+    result = _select(
+        entries=[
+            {"score": "3-3", "market_odds": 16.0, "jc_odds": 15.0},
+            {"score": "5-2", "market_odds": 18.0, "jc_odds": 17.0},
+            {"score": "2-0", "market_odds": 9.0, "jc_odds": 8.5},
+        ],
+        total_goals={"2球": 3.6, "3球": 4.33, "6球": 15.0, "over 7": 17.0},
+    )
+    assert _by_score(result, "3-3")["l2"] == 3.6 / 15.0
+    assert _by_score(result, "5-2")["l2"] == 3.6 / 17.0
+    text = "\n".join(funnel.format_funnel_tg_lines(result))
+    assert "总进球缺赔" not in text
+    assert "部分总进球档缺赔" not in text
+
+
+def test_34_six_goal_score_does_not_use_seven_plus() -> None:
+    result = _select(
+        entries=[
+            {"score": "3-3", "market_odds": 16.0, "jc_odds": 15.0},
+            {"score": "4-3", "market_odds": 18.0, "jc_odds": 17.0},
+            {"score": "1-1", "market_odds": 9.0, "jc_odds": 8.8},
+        ],
+        total_goals={"2球": 3.2, "6球": 4.0, "7+": 9.5},
+    )
+    assert _by_score(result, "3-3")["l2"] == 3.2 / 4.0
+    assert _by_score(result, "4-3")["l2"] == 3.2 / 9.5
+    missing_six = _select(
+        entries=[
+            {"score": "3-3", "market_odds": 16.0, "jc_odds": 15.0},
+            {"score": "1-1", "market_odds": 9.0, "jc_odds": 8.8},
+        ],
+        total_goals={"2球": 3.2, "7+": 9.5},
+    )
+    assert _by_score(missing_six, "3-3")["l2"] == 0.30
+    text = "\n".join(funnel.format_funnel_tg_lines(missing_six))
+    assert "总进球缺赔 6球" in text
+    assert "7+" not in text.split("总进球缺赔", 1)[1]
+
+
+def test_35_missing_goal_buckets_are_named_and_not_filled() -> None:
+    rows = _full_goal_rows()
+    result = _select(
+        entries=rows,
+        total_goals={"0球": 8.4, "1球": 4.5, "2球": 4.4, "3球": 4.33, "4球": 6.1},
+    )
+    text = "\n".join(funnel.format_funnel_tg_lines(result))
+    assert "过滤后最低市均 9.00" in text
+    assert "权重 0.30／0.25／0.25／0.20" in text
+    assert "总进球谷值 3球 4.33" in text
+    assert "部分总进球档缺赔" not in text
+    assert "总进球缺赔 5球、6球、7+" in text
+    assert _by_score(result, "5-0")["l2"] == 0.30
+    jingcai_fill = funnel.funnel_from_payload(
+        {
+            "api_football_market": {
+                "match_winner": {"Home": 1.70, "Draw": 3.60, "Away": 4.80},
+                "asian_handicap": -0.50,
+                "asian_handicap_odds": {"home": 1.95, "away": 1.90},
+                "ou_line": 2.50,
+                "ou_over": 1.85,
+                "ou_under": 2.05,
+                "total_goals": {"0球": 8.4, "1球": 4.5, "2球": 4.4, "3球": 4.33, "4球": 6.1},
+                "correct_score": {row["score"]: row["market_odds"] for row in rows},
+            },
+            "total_goals_odds": {
+                "0球": 8.4, "1球": 4.5, "2球": 4.4, "3球": 4.33,
+                "4球": 6.1, "5球": 9.8, "6球": 17.0, "7+": 26.0,
+            },
+            "jc_score_odds": {row["score"]: row["jc_odds"] for row in rows},
+            "score_odds_rows": rows,
+        },
+        {},
+    )
+    filled_text = "\n".join(funnel.format_funnel_tg_lines(jingcai_fill))
+    assert "总进球缺赔 5球、6球、7+" in filled_text
+    assert jingcai_fill["valley"]["quoted"].get(7) is None
+    assert jingcai_fill["valley"]["quoted"].get(5) is None
+
+
+def test_36_funnel_payload_reads_over_seven_from_api_market() -> None:
+    rows = [
+        {"score": "1-0", "market_odds": 9.0, "jc_odds": 8.5},
+        {"score": "5-2", "market_odds": 18.0, "jc_odds": 16.0},
+        {"score": "3-3", "market_odds": 16.0, "jc_odds": 15.0},
+    ]
+    payload = {
+        "api_football_market": {
+            "match_winner": {"Home": 1.70, "Draw": 3.60, "Away": 4.80},
+            "asian_handicap": -0.50,
+            "asian_handicap_odds": {"home": 1.95, "away": 1.90},
+            "ou_line": 2.50,
+            "ou_over": 1.85,
+            "ou_under": 2.05,
+            "total_goals": {
+                "0": 9.0, "1": 4.2, "2": 3.6, "3": 4.33,
+                "4": 6.1, "5": 9.8, "6": 15.0, "over 7": 17.0,
+            },
+            "correct_score": {row["score"]: row["market_odds"] for row in rows},
+        },
+        "jc_score_odds": {row["score"]: row["jc_odds"] for row in rows},
+        "score_odds_rows": rows,
+    }
+    reported = funnel.funnel_from_payload(payload, payload)
+    assert reported["valley"]["quoted"][7] == 17.0
+    assert reported["valley"]["quoted"][6] == 15.0
+    text = "\n".join(funnel.format_funnel_tg_lines(reported))
+    assert "总进球缺赔" not in text
+    assert "部分总进球档缺赔" not in text
+    assert _by_score(reported, "5-2")["l2"] != 0.30
+
+
+def test_37_complete_api_goals_do_not_claim_missing_buckets() -> None:
+    rows = _full_goal_rows()
+    result = _select(
+        entries=rows,
+        total_goals={
+            "0球": 8.4, "1球": 4.5, "2球": 4.4, "3球": 4.33,
+            "4球": 6.1, "5球": 9.8, "6球": 17.0, "7+": 26.0,
+        },
+    )
+    text = "\n".join(funnel.format_funnel_tg_lines(result))
+    assert "总进球谷值 3球 4.33" in text
+    assert "总进球缺赔" not in text
+    assert "部分总进球档缺赔" not in text
+    assert result["min_market_odds"] == 9.0
+    assert result["weights"] == {"l1": 0.30, "l2": 0.25, "l3": 0.25, "l4": 0.20}
+
+
+def test_38_missing_ou_still_does_not_borrow_total_goals() -> None:
+    result = _select(
+        ou_line=None,
+        ou_over=None,
+        ou_under=None,
+        total_goals={"2球": 3.6, "3球": 4.33, "more 7": 17.0},
+    )
+    assert result["primary_score"] is None
+    assert "接口大小球未取到" in result["gaps"]
+    text = "\n".join(funnel.format_funnel_tg_lines(result))
+    assert "接口大小球未取到" in text
+    assert "大小球" not in "".join(
+        note for note in result["notes"] if "总进球" in str(note)
+    )
