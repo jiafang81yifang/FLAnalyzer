@@ -8787,15 +8787,13 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def format_matrix_learning_tg_lines(info: Any, score: Any) -> list[str]:
-        """`📌【学习改进意见】` + 比分归因 / 研判对照 / 批判复盘。
+        """`📌【学习改进意见】`：只根据本场已取到的接口数据写赛果。
 
-        前两行是原样保留的既有正文（不改语义）。其后固定追加三段：实际比分
-        到底出自市短还是市热、首选与次选各自的归属、以及由已落盘事实拼成的
-        批判复盘。归因走 `attribute_actual_score`（唯一判据），缺 31 全表或
-        缺赔时写「无法归因」，**任何分支都不写「未命中」**。
-
-        段末追加「核心判别逻辑｜逐场拆解」（本场六件事），见
-        `format_discrimination_lines_for_info`。
+        2026-12-22 起机器学习 TG 不再追加比分归因 / 研判对照 / 批判复盘，
+        也不再追加「核心判别逻辑｜逐场拆解」。那三段仍由
+        `format_actual_score_attribution_lines` 单独渲染，缺 31 全表或缺赔
+        时写「无法归因」，任何分支都不写「未命中」。
+        未取到接口数据时标明分析无效，不按其他来源补赛果。
         """
         holder = info if isinstance(info, dict) else {}
         lines = ['📌【学习改进意见】', f'  完场比分 {score or "未形成"}']
@@ -11775,7 +11773,7 @@ class DeepSeekAnalyzer:
     @staticmethod
     def format_actual_score_attribution_lines(pack: Any = None, actual_score: Any = None,
                                              **kwargs: Any) -> list[str]:
-        """比分归因 / 研判对照 / 批判复盘 三段（本场机器学习与复盘共用）。
+        """比分归因 / 研判对照 / 批判复盘 三段。机器学习 TG 不再调用本入口。
 
         段落顺序固定，缺数据时如实写「无法归因」，**任何分支都不写「未命中」**：
         缺 31 全表或缺赔是「不知道」，不是「失败」。实际比分落在市短而市热全列

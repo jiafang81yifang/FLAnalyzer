@@ -120,6 +120,11 @@ def _record() -> dict[str, Any]:
             'match_winner': {'Home': 1.91, 'Draw': 3.86, 'Away': 2.80},
             'asian_handicap': -0.75,
             'total_goals': {'2球': 2.75, '3球': 3.10},
+            # 市均占比的分母只含市均有报价的项。页面均价是当初算出 9.23% 的那 22 项；
+            # 本场已用接口时，这 22 项必须作为 API-Football 波胆交给 31 表。
+            'correct_score': {
+                key.replace(':', '-'): value for key, value in _page22().items()
+            },
         },
         'analysis_invalid': False,
     }

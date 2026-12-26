@@ -2,11 +2,13 @@
 
 ## 为什么需要这个守卫
 
-实盘第一场就崩：`app_v84_hermes.py` 的 `analyze_match` 在比分落地处调用
+实盘第一场就崩：`app_v84_hermes.py` 的 `analyze_match` 曾在比分落地处调用
 `DeepSeekAnalyzer._score_wdl(first_score)`，而 `blade_deepseek_pipeline.DeepSeekAnalyzer`
 上没有这个名字（只有模块级 `_score_wdl`），于是 `AttributeError` 被外层
-`⚠️ 分析受阻` 吞掉，这一场的预测不落 history。另一处（方向锁 DTI 后校验）在
-`try` 里，同一个异常被 `⚠️ [方向锁] DTI后校验异常` 吞掉，校验从没真正执行过。
+`⚠️ 分析受阻` 吞掉，这一场的预测不落 history。2026-12-18 起比分落地不再
+调用这一处：赛果方向不由首选比分反推。现在 app 里只剩方向锁 DTI 后校验
+这一处 `DeepSeekAnalyzer._score_wdl`。类面上缺这个名字时，该处仍会打出
+`⚠️ [方向锁] DTI后校验异常`。
 
 这类缺口只有在**那一行真的被执行**时才暴露，而那一行要等到本场有首选比分才会
 走到——离线测试、阶段 2 的扫描都碰不到。所以这里不跑代码，只做结构对账：
@@ -19,8 +21,9 @@
 「内嵌模块」以 `scripts/build_single_file.MODULES` 为准——单文件版里能被这样
 引用的，就是这张表里的模块。失败信息逐条给出缺的名字与 app 行号。
 
-扫描器自己也钉住：它必须看得见 `DeepSeekAnalyzer._score_wdl` 的调用点，并且对
-一个缺名的类确实报红；否则「全绿」可能只是扫描器瞎了。
+扫描器自己也钉住：它必须看得见现行唯一的 `DeepSeekAnalyzer._score_wdl`
+调用点（方向锁校验），并且对一个缺名的类确实报红；否则「全绿」可能只是
+扫描器瞎了。
 """
 from __future__ import annotations
 
@@ -132,12 +135,16 @@ def test_every_embedded_module_attribute_the_app_reads_exists() -> None:
     )
 
 
-def test_the_scanner_sees_both_score_wdl_call_sites() -> None:
+def test_the_scanner_sees_the_remaining_score_wdl_call_site() -> None:
+    """方向锁校验是现行唯一的类面调用。比分落地那处已按禁止首选反推删掉，不恢复。"""
     class_uses, _, _, _ = _scan()
     lines = class_uses.get(('DeepSeekAnalyzer', '_score_wdl'), [])
-    assert len(lines) >= 2, (
-        f'扫描器只看见 {len(lines)} 处 DeepSeekAnalyzer._score_wdl（方向锁校验 + 比分落地应各一处）'
+    assert len(lines) == 1, (
+        f'扫描器看见 {len(lines)} 处 DeepSeekAnalyzer._score_wdl，现行只应有方向锁校验一处'
     )
+    source = APP.read_text(encoding='utf-8').splitlines()
+    line = source[lines[0] - 1]
+    assert 'DeepSeekAnalyzer._score_wdl' in line and '_lk_wdl' in line, line
 
 
 def test_the_scanner_reports_a_missing_name_with_its_line() -> None:

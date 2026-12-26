@@ -84,6 +84,9 @@ def _record(six: dict[str, Any] | None, *, lam: bool = True) -> dict[str, Any]:
             'asian_handicap': -0.75,
             'asian_handicap_odds': {'home': 1.93, 'away': 1.96},
             'total_goals': {'2球': 2.75, '3球': 3.10},
+            # 本场已用 API-Football 时，31 表市均只认这里的波胆。夹具声明已取到，
+            # 就必须带上报价；否则市均整列变 —，缺 λ 的理论缺口走不到「无数据」行。
+            'correct_score': dict(jc),
         },
         'analysis_invalid': False,
     }
