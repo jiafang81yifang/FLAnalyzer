@@ -12,12 +12,11 @@
 2. **完场取分只写赛果** —— `update_match_result` → `update_feature_result_in_db`
    用 `INSERT ... ON CONFLICT` 只带赛果列，`feature_json` 为 NULL。于是库里
    有行（`--diagnose` 的 `match_features=118` 就是这类行）但没有任何特征列。
-3. **日志把「契约不收」说成「没有特征」** —— `blade_ml_engine` 的训练契约是四列
-   λ 回归（`lam_h/lam_a/ou_line/ah_line`），单场入口 `learn_match_after_result`
-   恒回 `feature_count: 0`。`_featureless = feature_count <= 0` 于是无论特征落没
-   落盘都印「特征0：本场没有可用的特征向量」。
+3. **日志把「契约不收」说成「没有特征」** —— 落盘的是分析特征向量，训练契约
+   仍是四列 λ。单场入口必须按这四列决定是否入训练集：四列齐全就入，缺列点名，
+   特征为空仍写「特征0」。
 
-这里钉住的是：特征能落盘、读得回、日志如实说明「已落盘 N 项但只收四列 λ」，
+这里钉住的是：特征能落盘、读得回；四列齐全的完场样本入训练集；缺列不编造；
 以及特征真的为空时仍然是「特征0」。
 """
 from __future__ import annotations
@@ -182,6 +181,9 @@ def test_missing_primary_key_is_named_not_silently_dropped(capsys) -> None:
 def test_empty_feature_vector_still_logs_feature_zero(capsys) -> None:
     fid = 'm-empty-B'
     record = _history_record(fid, {})
+    record['actual_score'] = '1-2'
+    for key in ('lam_h', 'lam_a', 'lambda_home', 'lambda_away', 'ou_line', 'asian_handicap'):
+        record.pop(key, None)
     app.save_json(app.HISTORY_FILE, {fid: record})
 
     app.learn_completed_match(fid, record, notify=False)
@@ -191,8 +193,8 @@ def test_empty_feature_vector_still_logs_feature_zero(capsys) -> None:
     assert '落盘0' in out
 
 
-def test_notification_body_never_claims_training_when_contract_only(capsys, monkeypatch) -> None:
-    """TG 正文是用户真正看到的那一段：特征已落盘时不许写「训练已完成」。"""
+def test_notification_body_admits_complete_contract_row(capsys, monkeypatch) -> None:
+    """四列齐全时，TG 正文写训练已完成，入训练集 4 列。"""
     sent = []
     monkeypatch.setattr(app, 'send_tg', lambda text, *a, **k: sent.append(text) or True)
     monkeypatch.setattr(app, '_ensure_deepseek_analyzer', lambda: None)
@@ -208,8 +210,9 @@ def test_notification_body_never_claims_training_when_contract_only(capsys, monk
     capsys.readouterr()
     body = '\n'.join(sent)
     assert body, 'notify=True 应该发一条学习消息'
-    assert '训练已完成' not in body
-    assert f'本次未入训练集（特征已落盘 {len(fv)} 项' in body
+    assert '训练已完成' in body
+    assert '本次未入训练集' not in body
+    assert '入训练集4列' in body.replace(' ', '')
     assert f'落盘{len(fv)}项' in body.replace('落盘 ', '落盘')
 
 
@@ -221,6 +224,8 @@ def test_notification_body_still_says_feature_zero_when_empty(capsys, monkeypatc
     fid = 'm-notify-empty'
     record = _history_record(fid, {})
     record['actual_score'] = '1-2'
+    for key in ('lam_h', 'lam_a', 'lambda_home', 'lambda_away', 'ou_line', 'asian_handicap'):
+        record.pop(key, None)
     app.save_json(app.HISTORY_FILE, {fid: record})
 
     app.learn_completed_match(fid, record, notify=True)
@@ -231,27 +236,48 @@ def test_notification_body_still_says_feature_zero_when_empty(capsys, monkeypatc
 
 
 # --------------------------------------------------------------------------- #
-# 用例 C 前置：特征非空但不进四列 λ 契约 → 日志必须写明落盘条数
+# 用例 C：特征落盘且四列齐全 → 入训练集 4 列；缺列才写未入
 # --------------------------------------------------------------------------- #
 def test_persisted_features_report_count_and_contract(capsys) -> None:
     fid = 'm-contract-C'
     fv = _analysis_feature_vector()
     record = _history_record(fid, fv)
+    record['actual_score'] = '1-2'
     app.save_json(app.HISTORY_FILE, {fid: record})
     assert app.save_features_to_db(record, fv) is True
 
     pack = app.learn_completed_match(fid, record, notify=False)
     out = capsys.readouterr().out
 
-    assert '未入训练集' in out
-    assert f'特征已落盘{len(fv)}项' in out
-    assert app._ML_TRAINING_CONTRACT in out
+    assert '未入训练集' not in out
+    assert '训练已完成' in out
     # 不许再把「已落盘的特征」说成「没有可用的特征向量」。
     assert '本场没有可用的特征向量' not in out
     assert pack['persisted_feature_count'] == len(fv)
     assert pack['training_contract_columns'] == app._ML_TRAINING_CONTRACT
-    # 训练器这一侧的事实不变：单场入口仍然是 0 列（四列契约没被改成 24 维）。
+    assert pack['feature_count'] == 4
+    assert pack['admitted'] is True
+
+
+def test_persisted_features_without_contract_columns_stay_out(capsys) -> None:
+    """特征落盘但四列缺盘口：不编造，报告写未入训练集。"""
+    fid = 'm-contract-missing'
+    fv = _analysis_feature_vector()
+    record = _history_record(fid, fv)
+    record['actual_score'] = '1-2'
+    record.pop('ou_line', None)
+    record.pop('asian_handicap', None)
+    app.save_json(app.HISTORY_FILE, {fid: record})
+    assert app.save_features_to_db(record, fv) is True
+
+    pack = app.learn_completed_match(fid, record, notify=False)
+    out = capsys.readouterr().out
+    assert '未入训练集' in out
+    assert f'特征已落盘{len(fv)}项' in out
+    assert '大小球盘口' in out and '亚盘盘口' in out
     assert pack['feature_count'] == 0
+    assert pack['admitted'] is False
+    assert 'ou_line' in pack['missing'] and 'ah_line' in pack['missing']
 
 
 def test_feature_store_broken_path_is_named(capsys) -> None:
@@ -307,6 +333,10 @@ def test_training_contract_is_still_four_lambda_columns() -> None:
     )
 
 
-def test_learn_match_after_result_stays_feature_count_zero() -> None:
-    """单场入口不假装训练：`feature_count` 恒 0 是契约，不许为了日志好看伪造样本。"""
-    assert engine.learn_match_after_result(_history_record('m-e', _analysis_feature_vector()))['feature_count'] == 0
+def test_learn_match_after_result_admits_complete_contract_row() -> None:
+    """四列齐全的完场样本入训练集，特征列数是契约的 4，不是落盘项数。"""
+    rec = _history_record('m-e', _analysis_feature_vector())
+    rec['actual_score'] = '1-2'
+    pack = engine.learn_match_after_result(rec, history={'m-e': rec}, save=False)
+    assert pack['admitted'] is True
+    assert pack['feature_count'] == 4

@@ -311,10 +311,11 @@ def test_c2_seal_hash_is_real_and_eight_chars() -> None:
 def test_c3_featureless_training_is_not_reported_as_complete(
     capsys, monkeypatch, tmp_path,
 ) -> None:
-    """`learn_match_after_result` 恒返回 feature_count=0：那是空特征，不是训练成功。"""
+    """缺四列契约的完场样本 feature_count=0：那是空特征，不是训练成功。"""
     import blade_ml_engine
     pack = blade_ml_engine.learn_match_after_result({'actual_score': '1-0'})
     assert pack['feature_count'] == 0
+    assert pack.get('admitted') is False
     # `learn_completed_match` 会落盘赛果，必须重定向到 tmp（否则写进仓库根）。
     monkeypatch.setattr(app, 'HISTORY_FILE', str(tmp_path / 'match_history.json'))
     app.learn_completed_match('m1', {'match': '甲 vs 乙', 'actual_score': '1-0', 'no': '周五001'},
@@ -326,8 +327,8 @@ def test_c3_featureless_training_is_not_reported_as_complete(
 
 def test_c3_complete_wording_survives_when_features_exist() -> None:
     """反向：有特征时仍然说「已完成」（修法不能把正常路径一起改掉）。"""
-    index = APP_SOURCE.index('_featureless = _feature_n <= 0')
-    window = APP_SOURCE[index: index + 900]
+    index = APP_SOURCE.index('_admitted = bool(pack.get(\'admitted\')) and _feature_n > 0')
+    window = APP_SOURCE[index: index + 1200]
     assert "state = '已完成' if pack.get('ok') else '未完成'" in window
 
 
