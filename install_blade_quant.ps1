@@ -300,7 +300,11 @@ try {
 #           + 31 表按真实市场报价计数，市场盘没有的格如实披露
 #           + 缺会话只跳过当次；用户「分析」等当前轮结束再执行
 #           针指这次合并，不指功能提交 06b5520，也不指改针提交
-$PinCommit = '000f487863d36bb41a83e0dae7b70285c48c5f2b'
+# 54b23d0 = PR #221 的合并提交：四层评分认全总进球档键，缺档点名披露
+#           + 复盘和 12:00 报告改读同一套完场与接口数据
+#           + 6 球只对 6 球档，7 球和 7+ 不并进 6 球档
+#           针指这次合并，不指功能提交 928cb28，也不指改针提交
+$PinCommit = '54b23d0666d725f08394cbc766dfc824049c10c2'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
