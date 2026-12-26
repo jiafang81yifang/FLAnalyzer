@@ -8240,18 +8240,16 @@ class DeepSeekAnalyzer:
             f" {short_lead.get('count', 0)}/{short_lead.get('total', 0)}"
         )
         if research['missing']:
-            # 「缺赔」整张清单已经在 `市短比分矩阵` 的 `缺赔：` 行逐项点名过
-            # （同一份 `split_hot_short` 结果、同一串比分、同一份报告）。这里再
-            # 印一遍就是同一事实的第二种说法，所以只留**数量**：读者仍知道
-            # 「②③④⑤ 的分母不包含某些项」，逐项核对去市短矩阵那一行。
+            # 市短比分矩阵已停发。这里只留缺赔数量，让读者知道 ②③④⑤ 的分母
+            # 不含这些项；不再指向已经不发的表，也不在研判里重列比分名单。
             _miss_label = '缺市均（整场市均未取到）' if research.get('market_missing') else '缺赔'
             lines.append(
-                f" {_miss_label} {len(research['missing'])} 项（不计入任何一侧，逐项见市短比分矩阵）"
+                f" {_miss_label} {len(research['missing'])} 项（不计入任何一侧）"
             )
         if research['edge_rows']:
-            # 同价同理：市短比分矩阵的 `同价（差为0…）` 行已经列全，这里不重复比分。
+            # 中性同样只留数量，不再指向已停发的市短比分矩阵。
             lines.append(
-                f" 中性 {len(research['edge_rows'])} 项（未过阈值，不计入任何一侧，逐项见市短比分矩阵）"
+                f" 中性 {len(research['edge_rows'])} 项（未过阈值，不计入任何一侧）"
             )
         lines.append(DeepSeekAnalyzer._hot_matrix_mean_line(
             research.get('市热矩阵均差'), label='胜平负均差',
@@ -9742,8 +9740,7 @@ class DeepSeekAnalyzer:
     OPTIONAL_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
         # 2026-12-26 停发：胜平负/总进球赔率对比、市短比分矩阵、
         # 市热·胜平负比分矩阵、市均***竞彩对比表。不再登记这些段名：
-        # 研判正文仍可能写「逐项见市短比分矩阵」，若按字面量切边界，
-        # 会把那句指针误当成段起点。
+        # 登记一个不会再出现的段名，只会让边界扫描为不存在的段切一刀。
         #
         # `市均前15·进球赔率矩阵` 已按用户 2026-12-06 的要求整段关闭（装配点
         # 删除），这里**不再登记它**：它不会再出现在正文里，留一个永不出现的
@@ -11207,7 +11204,7 @@ class DeepSeekAnalyzer:
 
     @staticmethod
     def _kept_tg_line_after_closed_matrix(line: Any) -> bool:
-        """关闭表之后下一节的起点。研判指针「逐项见市短比分矩阵」不是表头，也不是新节。"""
+        """关闭表之后下一节的起点。研判里若仍出现关闭表名，不能当成表头或新节。"""
         text = DeepSeekAnalyzer._plain_tg_line(line)
         if not text:
             return False

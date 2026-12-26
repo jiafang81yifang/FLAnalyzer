@@ -141,6 +141,7 @@ def test_assembled_tg_omits_the_five_tables_and_keeps_other_reports() -> None:
         assert marker in text, marker
     assert '本场已用 API-Football' in text
     assert '31项市均×竞彩对比表' in text
+    assert '逐项见市短比分矩阵' not in text
 
 
 def test_stale_caller_lines_cannot_put_the_tables_back() -> None:
@@ -210,6 +211,23 @@ def test_paginated_and_summary_copies_are_stripped_before_send() -> None:
         '【最终判定】',
     ):
         assert marker in cleaned, marker
+
+
+def test_research_keeps_missing_and_neutral_counts_without_closed_table_pointer() -> None:
+    pack = _pack()
+    payload = _used_payload(pack)
+    text = '\n'.join(DSA.format_hot_short_research_tg_lines(
+        pack, home='甲队', away='乙队', payload=payload,
+    ))
+    assert '逐项见市短比分矩阵' not in text
+    assert '【市短 / 市热 研判】' in text or text.startswith('🧠【市短 / 市热 研判】')
+    if '缺赔 ' in text or '缺市均' in text:
+        assert '项（不计入任何一侧）' in text
+    if '中性 ' in text:
+        assert '项（未过阈值，不计入任何一侧）' in text
+    assembled = _assembled(pack=pack, payload=payload)
+    assert '逐项见市短比分矩阵' not in assembled
+    assert '【市短 / 市热 研判】' in assembled
 
 
 def test_closed_tables_are_no_longer_required_or_registered() -> None:

@@ -282,6 +282,8 @@ def test_all_priced_table_still_reports_a_real_same_price_conclusion() -> None:
     ))
     assert '中性 ' in text, text
     assert '同价' not in text, text
+    assert '逐项见市短比分矩阵' not in text, text
+    assert f"中性 {len(research['edge_rows'])} 项（未过阈值，不计入任何一侧）" in text, text
     assert '赛果：' in text, text
 
 
