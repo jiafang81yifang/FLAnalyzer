@@ -1,8 +1,9 @@
 """完场样本按四列契约入训练集。
 
-用户贴出的周六001（接口赛事编号 1593726）接口数据齐全：胜平负、亚盘、大小球、
-总进球、波胆都取到了。贴文盘口是大小球 2.50、亚盘 -0.75。报告没有写出
-lam_h/lam_a，先前夹具却自带 λ，并把盘口写成 3.25 / -0.25。
+用户贴出的周六001 西悉尼对纽卡斯托（接口赛事编号 1593726）接口数据齐全。
+贴文数字：胜 1.70，平 4.00，负 3.90；亚盘 -0.75，主 1.91，客 2.00；
+大小球 2.50，大 1.34，小 3.37；总进球 0球 17.00 至 6球 4.60；波胆 28 项。
+报告没有写出 lam_h/lam_a。先前夹具自带 λ，并另编了赔率。
 
 本文件按分析落盘路径核对：接口盘口先写入记录，再用同一条 MLE 求解写出冻结
 λ，历史记录带上这些冻结值后，重跑学习应收 4 列。缺冻结 λ 时不从特征向量、
@@ -25,40 +26,58 @@ app = importlib.import_module('app_v84_hermes')
 engine = importlib.import_module('blade_ml_engine')
 
 FIXTURE_ID = '1593726'
-POSTED_OU_LINE = 2.50
+POSTED_HOME = '西悉尼'
+POSTED_AWAY = '纽卡斯托'
+POSTED_WDL = {'Home': 1.70, 'Draw': 4.00, 'Away': 3.90}
 POSTED_AH_LINE = -0.75
+POSTED_AH_ODDS = {'home': 1.91, 'away': 2.00}
+POSTED_OU_LINE = 2.50
+POSTED_OU_OVER = 1.34
+POSTED_OU_UNDER = 3.37
+POSTED_TOTAL_GOALS = {
+    '0球': 17.00, '1球': 9.50, '2球': 5.00, '3球': 4.33,
+    '4球': 4.40, '5球': 5.50, '6球': 4.60,
+}
+POSTED_CORRECT_SCORES = {
+    '1-0': 13.00, '2-0': 12.00, '2-1': 9.00, '3-0': 15.00, '3-1': 11.00,
+    '3-2': 15.00, '4-0': 23.00, '4-1': 17.00, '0-0': 17.00, '1-1': 9.00,
+    '2-2': 10.00, '0-1': 21.00, '0-2': 29.00, '0-3': 51.00, '1-2': 13.00,
+    '1-3': 26.00, '2-3': 23.00, '3-3': 23.00, '0-4': 91.00, '1-4': 56.00,
+    '2-4': 51.00, '4-2': 23.00, '0-5': 151.00, '1-5': 101.00, '2-5': 101.00,
+    '5-0': 46.00, '5-1': 34.00, '5-2': 41.00,
+}
+POSTED_OU_QUOTES = {
+    '1.50': {'over': 1.10, 'under': 7.75},
+    '2.50': {'over': 1.34, 'under': 3.37},
+    '3.00': {'over': 1.48, 'under': 2.76},
+    '3.25': {'over': 1.66, 'under': 2.31},
+    '3.50': {'over': 1.85, 'under': 2.05},
+    '3.75': {'over': 2.04, 'under': 1.84},
+    '4.00': {'over': 2.35, 'under': 1.64},
+    '4.50': {'over': 2.90, 'under': 1.44},
+    '5.50': {'over': 5.09, 'under': 1.18},
+}
 APP_SOURCE = (ROOT / 'app_v84_hermes.py').read_text(encoding='utf-8')
 
 
-def _correct_scores_28() -> dict[str, float]:
-    scores: dict[str, float] = {}
-    n = 0
-    for home in range(6):
-        for away in range(6):
-            if n >= 28:
-                return scores
-            scores[f'{home}-{away}'] = 7.5 + n * 0.1
-            n += 1
-    return scores
-
-
 def _posted_api_boards() -> dict:
-    """与用户贴文一致的盘口。胜平负报价贴文未写出数字，这里只作求解输入。"""
-    scores = _correct_scores_28()
+    """用户贴文里的接口数字，不另编赔率。贴文总进球没有 7+，这里也不补。"""
+    scores = dict(POSTED_CORRECT_SCORES)
     return {
-        'match_winner': {'Home': 1.95, 'Draw': 3.50, 'Away': 3.80},
+        'match_winner': dict(POSTED_WDL),
         'asian_handicap': POSTED_AH_LINE,
         'asian_handicap_label': '-0.75',
-        'asian_handicap_odds': {'home': 1.90, 'away': 1.94},
+        'asian_handicap_odds': dict(POSTED_AH_ODDS),
         'ou_line': POSTED_OU_LINE,
-        'ou_over': 1.88,
-        'ou_under': 1.96,
-        'total_goals': {
-            '0球': 12.0, '1球': 5.5, '2球': 3.6, '3球': 3.4,
-            '4球': 4.8, '5球': 8.0, '6球': 15.0, '7+': 21.0,
-        },
+        'ou_over': POSTED_OU_OVER,
+        'ou_under': POSTED_OU_UNDER,
+        'ou_quotes': {key: dict(val) for key, val in POSTED_OU_QUOTES.items()},
+        'ou_25_over': POSTED_OU_OVER,
+        'ou_35_under': 2.05,
+        'total_goals': dict(POSTED_TOTAL_GOALS),
         'correct_score': scores,
         'scores': scores,
+        'bookmaker': 'William Hill',
     }
 
 
@@ -80,9 +99,9 @@ def _analysis_persisted_record(*, nested_only: bool = False, freeze: bool = True
     """走分析落盘同一步：接口盘口写入记录，MLE 形成 λ，再按冻结点落盘。"""
     boards = _posted_api_boards()
     rec: dict = {
-        'match': '周六001 西悉尼 vs 纽卡斯尔',
-        'home_team': '西悉尼',
-        'away_team': '纽卡斯尔',
+        'match': '周六001 西悉尼 vs 纽卡斯托',
+        'home_team': POSTED_HOME,
+        'away_team': POSTED_AWAY,
         'fixture_id': FIXTURE_ID,
         'actual_score': '4-2',
         'predicted_score': '2-1',
@@ -94,8 +113,12 @@ def _analysis_persisted_record(*, nested_only: bool = False, freeze: bool = True
         None, None, {}, boards, rec,
     )
     assert '大小球' in filled and '亚盘' in filled and '胜平负' in filled
+    assert '总进球' in filled
     assert ou_line == pytest.approx(POSTED_OU_LINE)
     assert asian_handicap == pytest.approx(POSTED_AH_LINE)
+    rec['api_football_market']['correct_score'] = dict(POSTED_CORRECT_SCORES)
+    rec['api_football_market']['scores'] = dict(POSTED_CORRECT_SCORES)
+    rec['api_football_market']['bookmaker'] = 'William Hill'
     if freeze:
         lam_h, lam_a = app.calc_lambda_from_odds(
             odds_1x2, app.standardize_ah_line(asian_handicap), ou_line,
@@ -152,6 +175,28 @@ def test_analysis_history_persist_keeps_frozen_lambda_and_api_channels() -> None
         'api_football_market', 'api_football_usage', 'feature_vector',
     ):
         assert name in keys, f'分析落盘缺 {name}'
+
+
+def test_fixture_matches_posted_saturday_001_numbers() -> None:
+    rec = _analysis_persisted_record()
+    market = rec['api_football_market']
+    assert rec['home_team'] == POSTED_HOME
+    assert rec['away_team'] == POSTED_AWAY
+    assert '纽卡斯尔' not in rec['match']
+    assert market['match_winner']['Home'] == pytest.approx(1.70)
+    assert market['match_winner']['Draw'] == pytest.approx(4.00)
+    assert market['match_winner']['Away'] == pytest.approx(3.90)
+    assert market['asian_handicap'] == pytest.approx(-0.75)
+    assert market['asian_handicap_odds']['home'] == pytest.approx(1.91)
+    assert market['asian_handicap_odds']['away'] == pytest.approx(2.00)
+    assert market['ou_line'] == pytest.approx(2.50)
+    assert market['ou_over'] == pytest.approx(1.34)
+    assert market['ou_under'] == pytest.approx(3.37)
+    assert market['total_goals'] == POSTED_TOTAL_GOALS
+    assert '7+' not in market['total_goals']
+    assert market['correct_score'] == POSTED_CORRECT_SCORES
+    assert len(market['correct_score']) == 28
+    assert rec['lam_h'] is not None and rec['lam_a'] is not None
 
 
 def test_complete_api_finished_match_enters_four_column_contract() -> None:
