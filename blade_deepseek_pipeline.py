@@ -4039,16 +4039,9 @@ def build_final_judgement(arbitration_result: Any, ou_line: Any, *,
         detail['secondary_score'] = '陷阱门控拒判观望'
         detail['direction'] = '陷阱门控拒判观望'
     elif _regime == '高波动需校准':
-        judgement.update({
-            'primary_score': '',
-            'secondary_score': '',
-            'trap_hold': True,
-            'trap_hold_reason': '高波动需校准',
-        })
-        source['primary_score'] = ''
-        source['secondary_score'] = ''
-        detail['primary_score'] = '高波动需校准，只给区间'
-        detail['secondary_score'] = '高波动需校准，只给区间'
+        judgement['trap_hold'] = False
+        judgement['trap_hold_reason'] = '高波动需校准'
+        judgement['high_volatility_note'] = '高波动需校准'
 
     judgement['model_ou'] = ''
     judgement['expected_goals'] = _num_or_none(expected_goals)
@@ -4724,7 +4717,7 @@ def _funnel_score_tg_lines(
     judgement: Any = None,
     indent: str = ' ',
 ) -> list[str]:
-    """四层漏斗的比分结论。陷阱拒判或缺口时不出精确比分。"""
+    """四层漏斗的比分结论。拒判或缺口时不出精确比分。高波动仍出两个精确比分。"""
     holder = payload if isinstance(payload, dict) else {}
     record = rec if isinstance(rec, dict) else holder
     judged = judgement if isinstance(judgement, dict) else {}
@@ -4734,7 +4727,9 @@ def _funnel_score_tg_lines(
         or record.get('regime')
         or ''
     )
-    hold = bool(judged.get('trap_hold')) or regime in ('拒判观望', '高波动需校准')
+    hold = regime == '拒判观望' or (
+        bool(judged.get('trap_hold')) and regime != '高波动需校准'
+    )
     try:
         from four_layer_score_funnel import format_funnel_tg_lines, funnel_from_payload
         result = funnel_from_payload(

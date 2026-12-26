@@ -86,8 +86,8 @@ def test_probability_names_the_real_gap_when_theory_is_absent() -> None:
 
 def test_gate_conclusion_replaces_blank_scores() -> None:
     rec = {
-        'predicted_score': '',
-        'second_score': '',
+        'predicted_score': '1-0',
+        'second_score': '2-0',
         'regime': '高波动需校准',
         'score_interval': '1-0、2-0',
         'trap_gate': {'regime': '高波动需校准', 'interval': '1-0、2-0'},
@@ -96,13 +96,15 @@ def test_gate_conclusion_replaces_blank_scores() -> None:
             'ou_line': 2.5, 'ou_over': 1.90, 'ou_under': 1.95,
         },
     }
-    card = app._batch_result_card_from_payload(rec, {})
-    assert card['first'].startswith('高波动需校准')
-    assert card['second'].startswith('高波动需校准')
+    card = app._batch_result_card_from_payload(rec, {}, first_score='1-0', second_score='2-0')
+    assert card['first'] == '1-0'
+    assert card['second'] == '2-0'
+    assert card['first'] != card['second']
+    assert card.get('risk_note') == '高波动需校准'
     refused = dict(rec)
     refused['regime'] = '拒判观望'
     refused['trap_gate'] = {'regime': '拒判观望'}
-    held = app._batch_result_card_from_payload(refused, {})
+    held = app._batch_result_card_from_payload(refused, {}, first_score='1-0', second_score='2-0')
     assert held['first'] == '拒判观望'
     assert held['second'] == '拒判观望'
 

@@ -3,7 +3,7 @@
 临场市均波胆高于 50 且未跨线回捞的比分先剔除，再算最低市均。
 四层权重 0.30 / 0.25 / 0.25 / 0.20。市热且非市短再减 0.15。
 缺亚盘、大小球或胜平负时披露缺口，不编造盘口。总进球只进第二层，不顶替大小球。
-陷阱门控仍可降级或拒判。评分最高不等于可以下结论。
+拒判观望不出精确比分。高波动需校准仍按漏斗给出两个精确比分。评分最高不等于可以下结论。
 """
 from __future__ import annotations
 
@@ -735,7 +735,7 @@ def funnel_from_payload(
     if not trap and isinstance(record.get("trap_gate"), dict):
         trap = record.get("trap_gate") or {}
     regime = str(holder.get("regime") or record.get("regime") or trap.get("regime") or "")
-    hold = trap_hold or regime in ("拒判观望", "高波动需校准")
+    hold = regime == "拒判观望" or (trap_hold and regime != "高波动需校准")
     risk = _num(trap_risk)
     if risk is None:
         risk = _num(trap.get("trap_risk"))
@@ -763,7 +763,7 @@ def funnel_from_payload(
 
 
 def format_funnel_tg_lines(result: Any, *, indent: str = " ") -> list[str]:
-    """TG 全中文。数值两位，缺值写 —。陷阱或缺口时不出精确比分。"""
+    """TG 全中文。数值两位，缺值写 —。拒判或缺口时不出精确比分。"""
     pack = result if isinstance(result, dict) else {}
     pad = indent if indent is not None else ""
     lines = [f"{pad}【四层评分】"]

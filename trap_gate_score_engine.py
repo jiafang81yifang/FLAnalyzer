@@ -1002,14 +1002,19 @@ def apply_regime_route(
         logs.append("[陷阱门控] 状态 拒判观望；首选 —；次选 —")
     elif regime == REGIME_CALIBRATE:
         interval = str(gate.get("interval") or "")
-        out["primary_score"] = ""
-        out["secondary_score"] = ""
+        primary = str(out.get("primary_score") or "").strip()
+        secondary = str(out.get("secondary_score") or "").strip()
+        if secondary and secondary == primary:
+            secondary = ""
+            out["secondary_score"] = ""
         out["status"] = "calibrate_trap_gate"
         out["override_scores"] = True
         out["override_secondary"] = True
         out["score_interval"] = interval
-        notes.append("高波动需校准，只给风险提示与比分区间，不给精确首选")
-        logs.append(f"[陷阱门控] 状态 高波动需校准；区间 {interval or '—'}")
+        notes.append("高波动需校准，保留风险提示；首选与次选仍按四层漏斗给出两个精确比分")
+        logs.append(
+            f"[陷阱门控] 状态 高波动需校准；首选 {primary or '—'}；次选 {secondary or '—'}"
+        )
     else:
         logs.append("[陷阱门控] 状态 常规可算；执行资格通过")
     out["notes"] = notes
@@ -1112,7 +1117,7 @@ def format_trap_gate_tg_lines(gate: Any) -> list[str]:
     if regime == REGIME_REFUSE:
         lines.append(" 本场拒判观望，不出可执行首选比分与次选比分")
     elif regime == REGIME_CALIBRATE:
-        lines.append(" 本场高波动需校准，只给风险提示与区间，不给精确比分")
+        lines.append(" 本场高波动需校准，风险提示保留，首选与次选仍给两个精确比分")
     return lines
 
 
