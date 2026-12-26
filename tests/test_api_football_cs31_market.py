@@ -111,14 +111,17 @@ def test_retargeted_table_uses_api_quotes_and_leaves_missing_cells_empty() -> No
     assert '外比' in text
     assert '市均=外盘' in text
     assert '澳比' not in text
-    assert '【胜平负赔率对比】' in text
-    assert '【总进球赔率对比】' in text
+    assert '【胜平负赔率对比】' not in text
+    assert '【总进球赔率对比】' not in text
     assert '本场已用 API-Football' in text
     # 逐场拆解在这份只有一格市均的夹具上会点名缺度量。那是既有渲染，
-    # 本测试只守卫 31 表和两段新对照。
-    owned = text[text.index('📈【31项市均×竞彩对比表】'):text.index('市短比分矩阵')]
+    # 本测试只守卫 31 表。胜平负/总进球对照仍由直调渲染器核口径。
+    owned = text[text.index('📈【31项市均×竞彩对比表】'):]
     guard.assert_no_english(owned, extra_names=('曼城', '阿森纳'))
-    guard.assert_report_aligned(owned)
+    # 对照表已停发，正文里剩下的 `|` 网格在「本场已取数据」。
+    af_start = text.index('【本场已取数据】')
+    af_end = text.index('📈【31项市均×竞彩对比表】')
+    guard.assert_report_aligned(text[af_start:af_end])
 
 
 def test_one_x2_verdict_uses_unrounded_probability_not_the_displayed_odds() -> None:

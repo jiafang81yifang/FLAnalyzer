@@ -227,7 +227,9 @@ def test_title_emphasis_covers_only_the_title_line(
     assert '【31项市均×竞彩对比表】' in after, (
         f'31 表落在粗体里面（或整段丢了）：{body[:400]}'
     )
-    assert '市短比分矩阵' in after, f'市短比分矩阵落在粗体里面：{body[:400]}'
+    assert '【市热·市短分布｜冷门窗口】' in after, (
+        f'分布段落在粗体里面（或整段丢了）：{body[:400]}'
+    )
 
 
 def test_strip_judgment_tg_suppressed_sections_removes_the_whole_closed_section(

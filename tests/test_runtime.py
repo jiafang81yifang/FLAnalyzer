@@ -1732,7 +1732,9 @@ def test_tg_payload_contains_all_31_options_and_two_matrices() -> None:
     missing = [o for o in expected if o not in text]
     assert missing == [], f'missing from TG payload: {missing}'
     assert '31项市均×竞彩对比表' in text
-    assert '市短比分矩阵' in text
+    assert '市短比分矩阵' not in [
+        ln.strip() for ln in text.splitlines() if ln.strip().startswith('市短比分矩阵')
+    ]
     assert '市热矩阵' not in text
     assert 'Δ=市均%−理论%>0' not in text
 
@@ -1994,9 +1996,10 @@ def test_tg_sections_find_the_pack_inside_ds_payload() -> None:
     ))
     # 判据改成「两段都不是空的」，而不是「全文没有『未形成』」：31 表在没给队名时
     # 会合法地写「队名未形成（缺主队与客队名）」——那是抬头缺件，不是段落降级。
-    for name in ('31项市均×竞彩对比表', '市短比分矩阵'):
+    for name in ('31项市均×竞彩对比表',):
         assert name in text, name
         assert not pipe_mod.DeepSeekAnalyzer._section_is_empty(text, name), name
+    assert not any(ln.strip().startswith('市短比分矩阵') for ln in text.splitlines())
     assert '市热矩阵' not in text
 
 
@@ -2023,11 +2026,12 @@ def test_tg_sections_emit_pos_over_heat_in_reading_order() -> None:
     assert 'HEATMARK' in text
     assert 'DESCMARK' in text
     assert '市热矩阵' not in text
-    # reading order: 31表 → 市短 → 市热超理论 → heat
+    # reading order: 31表 → 市热超理论 → heat
     order = [text.find(m) for m in (
-        '31项市均×竞彩对比表', '市短比分矩阵', '市热超理论专表', 'HEATMARK',
+        '31项市均×竞彩对比表', '市热超理论专表', 'HEATMARK',
     )]
     assert order == sorted(order), order
+    assert not any(ln.strip().startswith('市短比分矩阵') for ln in text.splitlines())
 
 
 def test_production_shaped_tg_has_every_option_exactly_once() -> None:
@@ -2042,8 +2046,9 @@ def test_production_shaped_tg_has_every_option_exactly_once() -> None:
             mkt_over_theo_tg_lines=['📉【市热超理论专表】', '  条数: n'],
             heat_tg_lines=['HEATMARK'],
         ))
-        for header in ('31项市均×竞彩对比表', '市短比分矩阵', '市热超理论专表'):
+        for header in ('31项市均×竞彩对比表', '市热超理论专表'):
             assert header in text, (mid, header)
+        assert not any(ln.strip().startswith('市短比分矩阵') for ln in text.splitlines()), mid
         # 市热矩阵已整段关闭（用户 2026-12-06）：报告里不得出现这一段。
         assert '市热矩阵' not in text, mid
         # 31 表本体（到汇总行为止）里每个比分只出现一次；汇总之后的附注

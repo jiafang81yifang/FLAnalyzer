@@ -126,7 +126,6 @@ REGISTERED = tuple(DSA.REGISTERED_TG_SECTIONS)
 #:
 #: 段数恒等式的正确写法因此是「应出现的段**全部**出现」，不是「出现数 == 登记数」。
 _NOT_RENDERED_BY_DESIGN = {
-    '市均***竞彩对比表': '边界锚：段本身已删除，名字留着给 _section_is_empty 切边界',
     '市均前15·进球赔率矩阵': '整段下线：与 0球~7+ 表/市均前16 是同一批数字的第三种排法',
     '市热超理论专表': '无默认渲染分支：只渲染调用方显式传入的 mkt_over_theo_tg_lines',
 }
@@ -828,7 +827,7 @@ def check_caliber_consistency(text: str, pack: dict[str, Any],
                     f'分布段市短比分与 pack 不一致 多{sorted(reported - short)[:3]} 缺{sorted(short - reported)[:3]}',
                 ))
 
-    # 4.3 市热·胜平负比分矩阵 与 分布段 的项数一致
+    # 4.3 市热·胜平负比分矩阵已停发；若残留出现，仍核与分布段项数一致
     hot_matrix = _section_slice(text, '市热·胜平负比分矩阵')
     if hot_matrix and '<pre>' in hot_matrix:
         # 只取本段的 `<pre>` 表体。段为「未形成」时没有 `<pre>`，此时**跳过**

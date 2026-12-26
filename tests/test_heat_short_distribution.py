@@ -516,7 +516,6 @@ def test_section_reaches_the_report_after_the_fourth_section() -> None:
     order = [
         text.find(n) for n in (
             '31项市均×竞彩对比表',
-            '市短比分矩阵', '市热·胜平负比分矩阵',
             '【市热·市短分布｜冷门窗口】', '市热超理论专表',
         )
     ]

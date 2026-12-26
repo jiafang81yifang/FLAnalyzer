@@ -156,7 +156,7 @@ def test_send_tg_still_falls_back_when_telegram_rejects_anyway(monkeypatch, caps
 
 @pytest.mark.parametrize('marker', [
     '⚽【0球~7+ 均赔/比分表】',
-    '市短比分矩阵',
+    '31项市均×竞彩对比表',
 ])
 def test_every_preformatted_section_is_inside_its_own_pre(marker: str, monkeypatch) -> None:
     """每个等宽段都在自己的 `<pre>` 里，且分块之后仍然完整。"""
