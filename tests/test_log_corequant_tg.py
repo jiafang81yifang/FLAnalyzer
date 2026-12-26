@@ -57,10 +57,20 @@ def test_empty_heal_accepts_recognizer_scores_that_fit_direction() -> None:
     assert healed['secondary_choice'] == '0-3'
 
 
-def test_heal_clears_scores_that_conflict_with_away_direction() -> None:
+def test_heal_replaces_conflicting_scores_with_legal_recognizer_scores() -> None:
     healed = app.sanitize_routing_payload(
         {'first_choice': '1-0', 'secondary_choice': '2-0'},
         legal_scores={'first_choice': '0-2', 'secondary_choice': '0-3'},
+        direction='客胜',
+    )
+    assert healed['first_choice'] == '0-2'
+    assert healed['secondary_choice'] == '0-3'
+
+
+def test_heal_keeps_conflict_empty_when_no_legal_score() -> None:
+    healed = app.sanitize_routing_payload(
+        {'first_choice': '1-0', 'secondary_choice': '2-0'},
+        legal_scores={'first_choice': '', 'secondary_choice': ''},
         direction='客胜',
     )
     assert healed['first_choice'] == ''

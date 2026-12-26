@@ -18107,10 +18107,10 @@ def sanitize_routing_payload(
     legal_scores=None,
     direction='',
 ):
-    """空首选/次选只允许从系统识别器和四层漏斗回填。
+    """首选/次选只认系统识别器和四层漏斗。
 
-    名单过滤锚点、概率最高项、与本场方向冲突的比分一律不填。
-    没有合法出处就保持空，不拿 1-0 一类主胜比分去填客胜场。
+    空值或与本场方向冲突的比分，换成同一格的合法比分。
+    没有合法比分才保持空。名单锚点和概率最高项不填坑。
     """
     del true_iron_anchors
     if not isinstance(entropy_route_dict, dict):
@@ -18120,25 +18120,28 @@ def sanitize_routing_payload(
     try:
         for route_key in ['first_choice', 'secondary_choice']:
             val = entropy_route_dict.get(route_key)
-            if val not in empty_marks:
-                if not _score_fits_direction(val, direction):
-                    print(
-                        f"   💾 [空值自愈] {route_key}={val} 与本场方向"
-                        f"{direction or '未定'}冲突，已清空"
-                    )
-                    entropy_route_dict[route_key] = ''
-                continue
             candidate = str(legal.get(route_key) or '').replace(':', '-').strip()
-            if candidate and _score_fits_direction(candidate, direction):
-                entropy_route_dict[route_key] = candidate
+            legal_ok = bool(candidate) and _score_fits_direction(candidate, direction)
+            if val not in empty_marks and _score_fits_direction(val, direction):
+                continue
+            if val not in empty_marks:
                 print(
-                    f"   💾 [空值自愈] {route_key} 从系统识别/四层漏斗回填: {candidate}"
+                    f"   💾 [空值自愈] {route_key}={val} 与本场方向"
+                    f"{direction or '未定'}冲突"
+                    + (f"，改用合法比分 {candidate}" if legal_ok else "，且没有合法比分，保持空")
                 )
+            if legal_ok:
+                entropy_route_dict[route_key] = candidate
+                if val in empty_marks:
+                    print(
+                        f"   💾 [空值自愈] {route_key} 从系统识别/四层漏斗回填: {candidate}"
+                    )
             else:
                 entropy_route_dict[route_key] = ''
-                print(
-                    f"   💾 [空值自愈] {route_key} 仍空，不拿名单锚点或冲突比分填坑"
-                )
+                if val in empty_marks:
+                    print(
+                        f"   💾 [空值自愈] {route_key} 仍空，不拿名单锚点或冲突比分填坑"
+                    )
     except Exception as e:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
         print(f"   ⚠️ [空值自愈] 清洗异常(已降级): {e}")
     return entropy_route_dict
