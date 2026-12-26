@@ -308,7 +308,11 @@ try {
 #           + 主盘 ±0.08、中盘 ±0.14、尾盘 ±0.25，正好等于阈值记中性
 #           + 缺盘缺项保持既有缺口，不回退到旧绝对差
 #           针指这次合并，不指功能提交 54d290f，也不指改针提交
-$PinCommit = '6453018c03909b528de9479e0ac074582b460263'
+# bafc642 = PR #225 的合并提交：高波动需校准仍出两个精确比分
+#           + 竞彩让球只读已取到的让胜、让平、让负报价
+#           + 雷克斯汉姆等队名写入对照表，缺赔率仍判无效
+#           针指这次合并，不指功能提交 e23738e，也不指改针提交
+$PinCommit = 'bafc64218254f2ce27a9181907f8646934cbd762'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
