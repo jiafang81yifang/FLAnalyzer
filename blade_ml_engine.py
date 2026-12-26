@@ -106,6 +106,94 @@ def _constrained_bundle_path() -> Path:
     return path
 
 
+def _api_football_used(rec: dict[str, Any]) -> bool | None:
+    """本场是否已用接口。True/False 是明示；None 表示旧记录没有用量章。"""
+    usage = rec.get('api_football_usage')
+    if isinstance(usage, dict) and 'used' in usage:
+        return bool(usage.get('used'))
+    market = rec.get('api_football_market')
+    if isinstance(market, dict) and market:
+        return True
+    return None
+
+
+def _api_football_training_lines(rec: dict[str, Any]) -> tuple[float | None, float | None]:
+    """训练用的大小球、亚盘盘口只读本场已取到的 API-Football。
+
+    不读澳客、500，也不把总进球顶替大小球。接口三项不齐就回空，不编造。
+    """
+    try:
+        import ou_tension as _api_lines
+    except ImportError:
+        return None, None
+    ou = _api_lines.read_api_football_ou(rec, rec)
+    ah = _api_lines.read_api_football_ah(rec, rec)
+    ou_line = _safe_float(ou.get('line')) if ou.get('available') else None
+    ah_line = _safe_float(ah.get('line')) if ah.get('available') else None
+    return ou_line, ah_line
+
+
+def resolve_training_columns(rec: Any) -> dict[str, Any]:
+    """解析现行四列契约。缺列保持空，不用均值、零或赔率反推 λ 填。
+
+    * λ 只认本场冻结值 `lam_h/lam_a`、`lambda_home/lambda_away`，
+      以及冻结点写下的 `frozen_lambda.home/away`。
+    * 本场已用或未用接口时，大小球/亚盘只认 API-Football。
+    * 没有用量章的旧记录仍读顶层 `ou_line` / `asian_handicap`，兼容既有样本。
+    """
+    empty = {
+        'lam_h': None, 'lam_a': None, 'ou_line': None, 'ah_line': None,
+        'missing': ['lam_h', 'lam_a', 'ou_line', 'ah_line'],
+        'api_used': None,
+    }
+    if not isinstance(rec, dict):
+        return empty
+    lam_h = _safe_float(_line_or_none(rec.get('lam_h'), rec.get('lambda_home')))
+    lam_a = _safe_float(_line_or_none(rec.get('lam_a'), rec.get('lambda_away')))
+    frozen = rec.get('frozen_lambda') if isinstance(rec.get('frozen_lambda'), dict) else {}
+    if lam_h is None:
+        lam_h = _safe_float(frozen.get('home'))
+    if lam_a is None:
+        lam_a = _safe_float(frozen.get('away'))
+    used = _api_football_used(rec)
+    if used is True:
+        ou_line, ah_line = _api_football_training_lines(rec)
+        # 分析落盘会把接口盘口写到顶层。接口读数缺报价但顶层已是接口盘口时，
+        # 只收顶层已有的有限值，不回头去捡澳客/500。
+        if ou_line is None and str(rec.get('ou_channel') or '') == 'api_football':
+            ou_line = _safe_float(rec.get('ou_line'))
+        if ah_line is None and str(rec.get('ah_channel') or '') == 'api_football':
+            ah_line = _safe_float(_line_or_none(rec.get('asian_handicap'), rec.get('ah_line')))
+    elif used is False:
+        ou_line, ah_line = None, None
+    else:
+        ou_line = _safe_float(rec.get('ou_line'))
+        ah_line = _safe_float(_line_or_none(rec.get('asian_handicap'), rec.get('ah_line')))
+    missing = [
+        name for name, value in (
+            ('lam_h', lam_h), ('lam_a', lam_a), ('ou_line', ou_line), ('ah_line', ah_line),
+        ) if value is None
+    ]
+    return {
+        'lam_h': lam_h,
+        'lam_a': lam_a,
+        'ou_line': ou_line,
+        'ah_line': ah_line,
+        'missing': missing,
+        'api_used': used,
+    }
+
+
+def _parse_completed_score(rec: dict[str, Any]) -> tuple[int, int] | None:
+    score = str(rec.get('actual_score') or '').replace(' (进行中)', '').replace(':', '-')
+    if '-' not in score:
+        return None
+    left, right = [part.strip() for part in score.split('-', 1)]
+    if not (left.isdigit() and right.isdigit()):
+        return None
+    return int(left), int(right)
+
+
 def _extract_training_rows(history: Any) -> list[dict[str, Any]]:
     """只收「四项盘口都有」的样本行；缺任一项就整行跳过并在 skipped 里点名。
 
@@ -118,30 +206,23 @@ def _extract_training_rows(history: Any) -> list[dict[str, Any]]:
     for rec in source:
         if not isinstance(rec, dict):
             continue
-        score = str(rec.get('actual_score') or '').replace(' (进行中)', '').replace(':', '-')
-        if '-' not in score:
+        parsed = _parse_completed_score(rec)
+        if parsed is None:
             continue
-        left, right = [part.strip() for part in score.split('-', 1)]
-        if not (left.isdigit() and right.isdigit()):
-            continue
-        h, a = int(left), int(right)
-        lam_h = _safe_float(_line_or_none(rec.get('lam_h'), rec.get('lambda_home')))
-        lam_a = _safe_float(_line_or_none(rec.get('lam_a'), rec.get('lambda_away')))
-        ou_line = _safe_float(rec.get('ou_line'))
-        ah_line = _safe_float(_line_or_none(rec.get('asian_handicap'), rec.get('ah_line')))
-        missing = [
-            name for name, value in (
-                ('lam_h', lam_h), ('lam_a', lam_a), ('ou_line', ou_line), ('ah_line', ah_line),
-            ) if value is None
-        ]
+        h, a = parsed
+        cols = resolve_training_columns(rec)
+        missing = list(cols.get('missing') or [])
         if missing:
-            skipped.append({'actual_score': score, 'missing': missing})
+            skipped.append({
+                'actual_score': str(rec.get('actual_score') or ''),
+                'missing': missing,
+            })
             continue
         rows.append({
-            'lam_h': lam_h,
-            'lam_a': lam_a,
-            'ou_line': ou_line,
-            'ah_line': ah_line,
+            'lam_h': cols['lam_h'],
+            'lam_a': cols['lam_a'],
+            'ou_line': cols['ou_line'],
+            'ah_line': cols['ah_line'],
             'home_goals': h,
             'away_goals': a,
         })
@@ -971,13 +1052,91 @@ def format_learning_judgement_lines(matches: Any, indent: str = '  ') -> list[st
     return out
 
 
-def learn_match_after_result(info: Any) -> dict[str, Any]:
-    return {
+def _history_for_training(info: dict[str, Any], history: Any) -> dict[str, Any]:
+    """把本场并进训练历史。调用方没给历史时读 HISTORY_FILE，读不到就只训本场。"""
+    merged: dict[str, Any] = {}
+    if isinstance(history, dict):
+        merged = {str(key): value for key, value in history.items() if isinstance(value, dict)}
+    else:
+        hist_path = os.environ.get('HISTORY_FILE', 'match_history.json')
+        if os.path.exists(hist_path):
+            try:
+                with open(hist_path, encoding='utf-8') as fh:
+                    loaded = json.load(fh)
+                if isinstance(loaded, dict):
+                    merged = {
+                        str(key): value for key, value in loaded.items()
+                        if isinstance(value, dict)
+                    }
+            except (OSError, json.JSONDecodeError):
+                merged = {}
+    fid = str(info.get('fixture_id') or info.get('id') or '').strip() or '_current'
+    previous = merged.get(fid) if isinstance(merged.get(fid), dict) else {}
+    row = dict(previous)
+    row.update(info)
+    merged[fid] = row
+    return merged
+
+
+def learn_match_after_result(
+    info: Any,
+    history: Any = None,
+    save: bool = True,
+) -> dict[str, Any]:
+    """完场单场入口：四列齐全才入训练集，缺列点名，不填默认盘口或 λ。"""
+    if not isinstance(info, dict):
+        return {
+            'ok': False,
+            'sample_count': 0,
+            'feature_count': 0,
+            'actual_score': None,
+            'admitted': False,
+            'missing': ['lam_h', 'lam_a', 'ou_line', 'ah_line'],
+            'reason': '无比分记录',
+        }
+    cols = resolve_training_columns(info)
+    parsed = _parse_completed_score(info)
+    missing = list(cols.get('missing') or [])
+    pack: dict[str, Any] = {
         'ok': True,
-        'sample_count': 1 if isinstance(info, dict) else 0,
+        'sample_count': 1 if parsed is not None else 0,
         'feature_count': 0,
-        'actual_score': (info or {}).get('actual_score') if isinstance(info, dict) else None,
+        'actual_score': info.get('actual_score'),
+        'admitted': False,
+        'missing': missing,
+        'training_columns': {
+            'lam_h': cols.get('lam_h'),
+            'lam_a': cols.get('lam_a'),
+            'ou_line': cols.get('ou_line'),
+            'ah_line': cols.get('ah_line'),
+        },
+        'api_used': cols.get('api_used'),
     }
+    if parsed is None:
+        pack['ok'] = False
+        pack['reason'] = '无比分'
+        return pack
+    if cols.get('api_used') is False:
+        pack['reason'] = '本场未用接口，不入训练集'
+        pack['missing'] = missing or ['api_football']
+        return pack
+    if missing:
+        pack['reason'] = '训练契约缺列'
+        return pack
+    # 四列都是本场实测：写回记录，后续按同一契约复训时不再丢列。
+    info['lam_h'] = cols['lam_h']
+    info['lam_a'] = cols['lam_a']
+    info['ou_line'] = cols['ou_line']
+    info['ah_line'] = cols['ah_line']
+    info['asian_handicap'] = cols['ah_line']
+    bundle = train_from_history(_history_for_training(info, history), save=save)
+    pack['admitted'] = True
+    pack['feature_count'] = len(TRAINING_FEATURE_NAMES)
+    pack['trained'] = bool(bundle.get('trained'))
+    pack['train_rows'] = int(bundle.get('rows') or 0)
+    pack['model_type'] = bundle.get('model_type')
+    pack['reason'] = 'admitted'
+    return pack
 
 
 def train_daily_poisson(force: bool = True) -> tuple[bool, str, int, int]:
