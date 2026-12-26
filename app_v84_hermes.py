@@ -2714,6 +2714,54 @@ def _af_parse_ah_from_bets(bets):
     return None
 
 
+def _af_complete_match_winner(raw):
+    """胜平负必须同一家公司的胜、平、负都有有效报价。缺一侧就当没有。"""
+    winner = raw if isinstance(raw, dict) else {}
+    home = _af_odd_value(winner.get('Home'))
+    draw = _af_odd_value(winner.get('Draw'))
+    away = _af_odd_value(winner.get('Away'))
+    if home is None or draw is None or away is None:
+        return None
+    return {'Home': home, 'Draw': draw, 'Away': away}
+
+
+def _af_match_winner_from_bets(bets):
+    """只读这一家公司的 Match Winner。不把 Home/Away 两向盘当成胜平负。"""
+    winner = {}
+    for bet in bets if isinstance(bets, list) else []:
+        if not isinstance(bet, dict):
+            continue
+        if str(bet.get('name') or '').strip() != 'Match Winner':
+            continue
+        values = bet.get('values') if isinstance(bet.get('values'), list) else []
+        for item in values:
+            if not isinstance(item, dict):
+                continue
+            side = str(item.get('value') or '').strip()
+            odd = _af_odd_value(item.get('odd'))
+            if side in ('Home', 'Draw', 'Away') and odd is not None:
+                winner[side] = odd
+        break
+    return _af_complete_match_winner(winner)
+
+
+def _af_other_bookmakers(bookmakers, chosen, wanted):
+    """其余公司：白名单顺序在前，其余按响应顺序。不回头改首选公司。"""
+    ordered = []
+    rows = bookmakers if isinstance(bookmakers, list) else []
+    names = [str(name or '').strip().lower() for name in (wanted or [])]
+    for name in names:
+        for bookmaker in rows:
+            if not isinstance(bookmaker, dict) or bookmaker is chosen:
+                continue
+            if str(bookmaker.get('name') or '').strip().lower() == name:
+                ordered.append(bookmaker)
+    for bookmaker in rows:
+        if isinstance(bookmaker, dict) and bookmaker is not chosen and bookmaker not in ordered:
+            ordered.append(bookmaker)
+    return ordered
+
+
 def parse_api_football_markets(odds_payload, preferred_names=None):
     """把 `/odds?fixture=` 的响应解析成**一份**统一结构（全部四项市场）。
 
@@ -2836,6 +2884,14 @@ def parse_api_football_markets(odds_payload, preferred_names=None):
                 out['asian_handicap'] = standardize_ah_line(line_value)
                 out['asian_handicap_label'] = label
                 out['asian_handicap_odds'] = {'home': home_odd, 'away': away_odd}
+    # 首选公司缺完整胜平负时，按白名单顺序读其余公司同一场 Match Winner。
+    # 胜、平、负必须来自同一家，不跨公司拼一侧，也不改用澳客或 500。
+    if _af_complete_match_winner(out['match_winner']) is None:
+        for bookmaker in _af_other_bookmakers(bookmakers, chosen, wanted):
+            picked_wdl = _af_match_winner_from_bets(bookmaker.get('bets'))
+            if picked_wdl is not None:
+                out['match_winner'] = picked_wdl
+                break
     # 首选公司缺亚盘或大小球时，按白名单顺序扫其余公司，仍不编造。
     if (
         out['asian_handicap'] is None
@@ -2843,16 +2899,7 @@ def parse_api_football_markets(odds_payload, preferred_names=None):
         or out.get('ou_25_over') is None
         or out.get('ou_35_under') is None
     ):
-        ordered = []
-        for name in wanted:
-            for bookmaker in bookmakers:
-                if not isinstance(bookmaker, dict) or bookmaker is chosen:
-                    continue
-                if str(bookmaker.get('name') or '').strip().lower() == name:
-                    ordered.append(bookmaker)
-        for bookmaker in bookmakers:
-            if isinstance(bookmaker, dict) and bookmaker is not chosen and bookmaker not in ordered:
-                ordered.append(bookmaker)
+        ordered = _af_other_bookmakers(bookmakers, chosen, wanted)
         for bookmaker in ordered:
             bets = bookmaker.get('bets') if isinstance(bookmaker.get('bets'), list) else []
             if out['ou_line'] is None:
