@@ -136,7 +136,8 @@ def _api_football_training_lines(rec: dict[str, Any]) -> tuple[float | None, flo
 def resolve_training_columns(rec: Any) -> dict[str, Any]:
     """解析现行四列契约。缺列保持空，不用均值、零或赔率反推 λ 填。
 
-    * λ 只认本场冻结值 `lam_h/lam_a`（及 `lambda_home/lambda_away`）。
+    * λ 只认本场冻结值 `lam_h/lam_a`、`lambda_home/lambda_away`，
+      以及冻结点写下的 `frozen_lambda.home/away`。
     * 本场已用或未用接口时，大小球/亚盘只认 API-Football。
     * 没有用量章的旧记录仍读顶层 `ou_line` / `asian_handicap`，兼容既有样本。
     """
@@ -149,6 +150,11 @@ def resolve_training_columns(rec: Any) -> dict[str, Any]:
         return empty
     lam_h = _safe_float(_line_or_none(rec.get('lam_h'), rec.get('lambda_home')))
     lam_a = _safe_float(_line_or_none(rec.get('lam_a'), rec.get('lambda_away')))
+    frozen = rec.get('frozen_lambda') if isinstance(rec.get('frozen_lambda'), dict) else {}
+    if lam_h is None:
+        lam_h = _safe_float(frozen.get('home'))
+    if lam_a is None:
+        lam_a = _safe_float(frozen.get('away'))
     used = _api_football_used(rec)
     if used is True:
         ou_line, ah_line = _api_football_training_lines(rec)
