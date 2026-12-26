@@ -94,9 +94,11 @@ def _pack(profile: str = 'mixed', *, drop: tuple[str, ...] = (),
     tilts: dict[str, dict[str, tuple[float, float]]] = {
         # 分桶相对差比旧绝对差更宽。方向倾斜要大到三向都有本场市热或市短，
         # 否则渲染层把缺向记成未定。幅度仍让两侧赔率留在 50 以下。
+        # short_many 的胜、平必须是负的市场偏移：正偏移会把这两向判成市热。
+        # 负向倾斜保持较弱，避免归一化后把胜、平挤回市热。
         'mixed': {'胜': (0.18, -0.18), '平': (-0.14, 0.14), '负': (0.18, -0.18)},
         'hot_many': {'胜': (0.40, -0.40), '平': (0.20, -0.20), '负': (0.24, -0.24)},
-        'short_many': {'胜': (0.26, -0.26), '平': (0.26, -0.26), '负': (-0.50, 0.50)},
+        'short_many': {'胜': (-0.28, 0.28), '平': (-0.30, 0.30), '负': (-0.08, 0.08)},
         'draw_heavy': {'胜': (0.03, 0.03), '平': (0.36, -0.36), '负': (0.03, 0.03)},
     }
     tilt = tilts[profile]
@@ -692,6 +694,8 @@ def test_same_sums_can_hide_different_short_hot_split(v3_real: Any) -> None:
             for d in ('胜', '平', '负')
         )
     assert splits['hot_many'] != splits['short_many'], splits
+    short_win, short_draw, _short_lose = splits['short_many']
+    assert short_win[0] > 0 and short_draw[0] > 0, splits['short_many']
     for name, pack in packs.items():
         rendered = _sum_triple(_text(_lines(pack)))
         expected = tuple(short_n + hot_n for short_n, hot_n in splits[name])
@@ -1545,7 +1549,8 @@ def test_split_unavailable_keeps_direction_and_names_the_gap(v3_real: Any) -> No
     block = res.hints['draw_protection']
     assert block['available'] is True, '保护项应当可算'
     assert block['split_available'] is False, '分流项应当不可用'
-    assert res.predicted_direction == '胜', res.direction_reason
+    # short_many 的胜、平已改回市短倾斜；本夹具标定方向是负，不是平。
+    assert res.predicted_direction == '负', res.direction_reason
     assert res.draw_sub_pool is None
     assert res.likely_matrix == '市热'
     assert res.degraded is False
