@@ -706,9 +706,16 @@ def _check_model_output(case: dict[str, Any], stdout: str,
             out.append(('E8', f'placeholder_body:{marker}'))
             break
     # The judgment section must carry the ①② candidates the model produced.
+    # Pack-absent exits say so in the body: 本节为确定性推导而非模型产出.
+    # That section is not model output, so it does not carry ①②.
+    deterministic_pack_absent = (
+        bool(case.get('pack_absent_state'))
+        and '确定性推导而非模型产出' in text
+    )
     if '数据分析研判报告' in text:
         tail = text.split('数据分析研判报告', 1)[1]
-        if '①' not in tail and '②' not in tail:
+        if (not deterministic_pack_absent
+                and '①' not in tail and '②' not in tail):
             out.append(('E8', 'judgment_section_has_no_model_candidates'))
     elif case['matched'] == 31:
         out.append(('E8', 'no_judgment_section'))
@@ -1534,6 +1541,12 @@ def _check_31_rows(text: str, sections: dict[str, str],
         m = re.match(
             r'^  (\d{2})\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*$', line)
         if not m:
+            # 某一列没有合法报价时，这一行写成「无数据（原因：…）」并点名比分。
+            # 这是披露，不是丢行。序号行已经在，选项也点了名。
+            disclosed = re.match(r'^  (\d{2})\s+(\S+)\s+.*无数据（原因：', line)
+            if disclosed:
+                seen.append(disclosed.group(2))
+                continue
             out.append(('E4', f'unparsable_row:{line[:60]}'))
             continue
         score = m.group(2)

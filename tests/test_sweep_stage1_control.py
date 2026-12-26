@@ -8,9 +8,12 @@ from the class surface crashed every live match at the final-score landing while
   (empty scores, `analysis_invalid`) and is clean — that empty score is the rule;
 * with a fixture quote the same control still reaches the landing
   (`predicted_score` + `predicted_result` written) and is clean;
-* with `_score_wdl` removed from the class, the same control goes E1 on the
-  outer handler's `分析受阻`, the traceback, the TG `【分析异常】` body, the `None`
-  return and the empty first score;
+* with `_score_wdl` removed from the class, the quoted control still reaches
+  the remaining call (direction-lock check) and goes E1 on
+  `has no attribute '_score_wdl'`. The landing call that used to raise
+  `分析受阻` was removed with the ban on inferring the result from the first
+  score; the lock check still swallows its own AttributeError and does not
+  rewrite the score;
 * `analyze_match` raising, returning `None`, or returning an empty first score
   are each E1 on their own, not only when a log line happens to say so;
 * `_swallowed_exception_lines` counts the give-up markers (`分析受阻` / `分析异常`
@@ -66,6 +69,20 @@ def test_stage1_without_api_football_is_invalid_and_clean(S, tmp_path) -> None:
 
 def test_stage1_with_an_api_football_quote_still_lands(S, tmp_path, monkeypatch) -> None:
     """有报价时融合终裁仍要落盘首选和方向。报价是夹具，不走网络，也不含密钥。"""
+    _quote_api_football(S, monkeypatch)
+    result = S._run_stage1(_stage1_case(S), str(tmp_path / 'stage1-api'))
+    record = result['record']
+    assert result['raised'] == ''
+    assert record.get('analysis_invalid') is not True
+    assert record.get('api_football_usage', {}).get('used') is True
+    assert record.get('predicted_score'), 'a quoted match must still land a first score'
+    assert result['returned'] == record['predicted_score']
+    assert record.get('predicted_result') in ('胜', '平', '负'), record.get('predicted_result')
+    assert S._check_stage1(result) == []
+
+
+def _quote_api_football(S, monkeypatch) -> None:
+    """Same fixture quote as the landing test. Offline, stage 1 never calls `_score_wdl`."""
     monkeypatch.setattr(S.APP, 'API_FOOTBALL_ENABLED', True)
     monkeypatch.setattr(S.APP, 'api_football_announce_liveness', lambda *_a, **_k: {
         'ok': True, 'reason_code': 'ok', 'used': 1, 'limit': 100,
@@ -93,27 +110,28 @@ def test_stage1_with_an_api_football_quote_still_lands(S, tmp_path, monkeypatch)
         }
 
     monkeypatch.setattr(S.APP, 'fetch_api_football_odds', _pack)
-    result = S._run_stage1(_stage1_case(S), str(tmp_path / 'stage1-api'))
-    record = result['record']
-    assert result['raised'] == ''
-    assert record.get('analysis_invalid') is not True
-    assert record.get('api_football_usage', {}).get('used') is True
-    assert record.get('predicted_score'), 'a quoted match must still land a first score'
-    assert result['returned'] == record['predicted_score']
-    assert record.get('predicted_result') in ('胜', '平', '负'), record.get('predicted_result')
-    assert S._check_stage1(result) == []
 
 
 def test_stage1_control_is_red_without_the_class_attribute(S, tmp_path, monkeypatch) -> None:
+    """去掉类面 `_score_wdl` 后，有报价且有操作员锁的阶段1必须被控制组看见。
+
+    没有接口报价时阶段1按设计落成无效，走不到方向锁校验。比分落地也不再
+    调用 `_score_wdl`。现行唯一调用点在有操作员锁时才执行；缺属性的
+    AttributeError 由该处自己接住，日志里留下 `has no attribute`。
+    阶段1检查把这句算作代码缺陷，控制组因此仍能变红。
+    """
+    _quote_api_football(S, monkeypatch)
+    monkeypatch.setattr(
+        S.APP, 'lookup_direction_lock_payload',
+        lambda *_a, **_k: {
+            'direction_lock': {'locked': True, 'direction': '负', 'source': 'operator'},
+        },
+    )
     monkeypatch.delattr(S.PIPE.DeepSeekAnalyzer, '_score_wdl')
     result = S._run_stage1(_stage1_case(S), str(tmp_path / 'stage1'))
     details = _e1(S, result)
-    assert any('分析受阻' in d and '_score_wdl' in d for d in details), details
-    assert any('Traceback' in d for d in details), details
-    assert any(d.startswith('stage1_tg:') and '分析异常' in d for d in details), details
-    assert 'stage1_returned_none' in details, details
-    assert any(d.startswith('stage1_first_score_empty:') for d in details), details
-    assert not result['record'].get('predicted_score')
+    assert details, details
+    assert any('_score_wdl' in d and 'has no attribute' in d for d in details), details
 
 
 def test_stage1_raise_is_red(S, tmp_path, monkeypatch) -> None:
