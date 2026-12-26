@@ -1199,10 +1199,14 @@ def _audit_learning_judgement(audit: Audit, engine: Any, root: Path) -> None:
 
 
 def audit_score_attribution(audit: Audit, root: Path) -> None:
-    """实际比分出自市短还是市热：归因函数与本场机器学习正文。
+    """实际比分出自市短还是市热：归因函数与归因渲染正文。
 
     这批守卫盯的是「不知道 ≠ 失败」：缺赔或缺 31 全表时必须报 `no_odds` /
     `no_pack` 并写「无法归因」，绝不能把「在市短里命中」写成「未命中」。
+
+    2026-12-22 起机器学习 TG 只写接口赛果；比分归因 / 研判对照 / 批判复盘
+    仍由 `format_actual_score_attribution_lines` 写出。措辞守卫盯这条还在
+    用的渲染入口，并核对学习报告正文不再把已关闭的批判复盘段送进 TG。
     """
     sys.path.insert(0, str(root))
     try:
@@ -1256,7 +1260,7 @@ def audit_score_attribution(audit: Audit, root: Path) -> None:
     info = {'actual_score': '0-0', 'predicted_score': '1-2', 'second_score': '0-1',
             'theo_mkt_31_pack': pack,
             'hot_top8_result': {'available': True, 'in_hot8': False, 'rank': 0}}
-    body = '\n'.join(dsa.format_matrix_learning_tg_lines(info, '0-0'))
+    body = '\n'.join(dsa.format_actual_score_attribution_lines(pack, '0-0', info=info))
     audit.record(
         'attribution:body-says-short',
         '实际比分 0-0 出自市短' in body and '市均高于竞彩' not in body,
@@ -1264,10 +1268,20 @@ def audit_score_attribution(audit: Audit, root: Path) -> None:
     audit.record('attribution:body-never-says-missed', '未命中' not in body and '市热全列未中' not in body)
     audit.record('attribution:body-has-critical-review',
                  '批判复盘' in body and '研判对照' in body and '比分归因' in body)
-    unknown_body = '\n'.join(dsa.format_matrix_learning_tg_lines({'actual_score': '2-1'}, '2-1'))
+    unknown_body = '\n'.join(dsa.format_actual_score_attribution_lines({}, '2-1'))
     audit.record('attribution:no-pack-writes-unknown', '无法归因' in unknown_body)
     audit.record('attribution:no-pack-never-says-missed',
                  '未命中' not in unknown_body and '未中' not in unknown_body)
+    learning_body = '\n'.join(dsa.format_matrix_learning_tg_lines(info, '0-0'))
+    unknown_learning = '\n'.join(
+        dsa.format_matrix_learning_tg_lines({'actual_score': '2-1'}, '2-1'))
+    audit.record(
+        'attribution:learning-keeps-closed-review-off-tg',
+        '批判复盘' not in learning_body and '比分归因' not in learning_body
+        and '研判对照' not in learning_body
+        and '未命中' not in learning_body and '未中' not in learning_body
+        and '未命中' not in unknown_learning and '未中' not in unknown_learning,
+    )
     audit.check('attribution:hot-top8-keys-unchanged',
                 lambda: set(dsa.build_matrix_learning_report(info, '0-0')),
                 lambda v: {'available', 'actual_score', 'changes_first_score',
