@@ -276,8 +276,8 @@ def test_closed_market_hot_matrix_section_renderers_are_unassembled() -> None:
     assert CLOSED_MARKET_HOT_HEAD not in report
     assert '市热矩阵' not in report
     assert 'Δ=市均%−理论%>0' not in report
-    # 另外两段**不是**这次要关的东西：它们仍在报告里。
-    assert '市热·胜平负比分矩阵' in report
+    # 分布段仍在报告里。市热·胜平负比分矩阵已于 2026-12-26 停发。
+    assert not any(ln.strip().startswith('市热·胜平负比分矩阵') for ln in report.splitlines())
     assert '【市热·市短分布｜冷门窗口】' in report
 
     # 装配源码：两处调用都必须是历史注释，而不是活代码。

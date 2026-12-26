@@ -159,6 +159,11 @@ def test_item_counts_match_split_hot_short() -> None:
     ))
     assert '市短 ' in text and '市热 ' in text
     assert '赛果：' in text
+    assert '逐项见市短比分矩阵' not in text
+    if '缺赔 ' in text or '缺市均' in text:
+        assert '项（不计入任何一侧）' in text
+    if '中性 ' in text:
+        assert '项（未过阈值，不计入任何一侧）' in text
 
 
 def test_difference_sets_are_exact() -> None:
@@ -235,6 +240,7 @@ def test_research_text_has_no_score_line() -> None:
         assert '研判首选' not in text
         assert '研判次选' not in text
         assert '研判比分' not in text
+        assert '逐项见市短比分矩阵' not in text
 
 
 def test_deleted_rule_helpers_are_really_gone() -> None:

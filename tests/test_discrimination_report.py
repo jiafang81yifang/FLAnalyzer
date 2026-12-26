@@ -857,7 +857,7 @@ def test_v3_failure_does_not_break_the_tg_assembly(v3_absent: None) -> None:
     text = '\n'.join(sections)
     assert SDR.SECTION_HEAD not in text
     assert DA.JUDGMENT_SHELL_MARKER in text
-    assert '市短比分矩阵' in text
+    assert '【市短 / 市热 研判】' in text or '31项市均×竞彩对比表' in text
 
 
 # --------------------------------------------------------------------------- #

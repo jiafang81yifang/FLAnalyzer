@@ -344,8 +344,10 @@ def test_battle_review_and_daily_learning_drop_old_ledgers(monkeypatch) -> None:
     import datetime
     from unittest import mock
 
-    today = datetime.datetime.now().strftime('%Y-%m-%d')
-    yesterday = (datetime.datetime.now() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
+    # 复盘窗口按北京时间；机器钟是 UTC 时，16 点后本地日已经落后一天。
+    now = app._review_now()
+    today = now.strftime('%Y-%m-%d')
+    yesterday = (now - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
     review_row = _completed_api_match()
     learn_row = _completed_api_match(time=f'{yesterday} 20:00', match_time=f'{yesterday} 20:00')
     sent: list[str] = []

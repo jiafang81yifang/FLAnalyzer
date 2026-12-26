@@ -8240,18 +8240,16 @@ class DeepSeekAnalyzer:
             f" {short_lead.get('count', 0)}/{short_lead.get('total', 0)}"
         )
         if research['missing']:
-            # 「缺赔」整张清单已经在 `市短比分矩阵` 的 `缺赔：` 行逐项点名过
-            # （同一份 `split_hot_short` 结果、同一串比分、同一份报告）。这里再
-            # 印一遍就是同一事实的第二种说法，所以只留**数量**：读者仍知道
-            # 「②③④⑤ 的分母不包含某些项」，逐项核对去市短矩阵那一行。
+            # 市短比分矩阵已停发。这里只留缺赔数量，让读者知道 ②③④⑤ 的分母
+            # 不含这些项；不再指向已经不发的表，也不在研判里重列比分名单。
             _miss_label = '缺市均（整场市均未取到）' if research.get('market_missing') else '缺赔'
             lines.append(
-                f" {_miss_label} {len(research['missing'])} 项（不计入任何一侧，逐项见市短比分矩阵）"
+                f" {_miss_label} {len(research['missing'])} 项（不计入任何一侧）"
             )
         if research['edge_rows']:
-            # 同价同理：市短比分矩阵的 `同价（差为0…）` 行已经列全，这里不重复比分。
+            # 中性同样只留数量，不再指向已停发的市短比分矩阵。
             lines.append(
-                f" 中性 {len(research['edge_rows'])} 项（未过阈值，不计入任何一侧，逐项见市短比分矩阵）"
+                f" 中性 {len(research['edge_rows'])} 项（未过阈值，不计入任何一侧）"
             )
         lines.append(DeepSeekAnalyzer._hot_matrix_mean_line(
             research.get('市热矩阵均差'), label='胜平负均差',
@@ -9393,32 +9391,20 @@ class DeepSeekAnalyzer:
             ),
             space_table=True,
         )
-        if _af_market_fresh:
-            _af_compare = format_api_football_odds_compare_tg_lines(payload)
-            if _af_compare:
-                sections.append('\n'.join(_af_compare))
-
-        # 1b) 市均***竞彩对比表已按用户要求整段删除（不是隐藏开关）：报告里
-        #     不再出现这一段，装配侧也不再读 `market_vs_jingcai_tg_lines`——
-        #     kwargs 与 payload 两处入口一并摘掉（全仓原本没有任何产出点，
-        #     这两个键从来只有这里读，摘掉后不会留下「写进 payload 没人读」的
-        #     半截渲染）。
-        #     渲染器 `format_market_vs_jingcai_odds_tg_lines` **保留**：它仍是
-        #     31 项原始赔率差的唯一口径出口，八份测试直接调它验对齐网格、
-        #     市短清单项数、原始赔率差与跨表同值（见 tests/test_market_vs_
-        #     jingcai_table.py 等），连函数一起删会把那些守卫一并废掉。它只
-        #     渲染、不再挂载：本装配里没有任何调用点。
+        # 胜平负 / 总进球赔率对比：`compare_api_football_board` 与
+        # `format_api_football_odds_compare_tg_lines` 仍可计算、可直调；
+        # 2026-12-26 起不再挂进 TG。31 项对比表不是这两张对照表，继续发送。
+        #
+        # 1b) 📈【市均***竞彩对比表】此前已停发。2026-12-26 起同名的
+        #     📊【市均***竞彩对比表】合并表也不再进 TG。渲染器
+        #     `format_market_vs_jingcai_odds_tg_lines` 与
+        #     `sporttery_jc.format_merged_heat_jc_tg_lines` 保留，只是装配不再挂载。
         #
         # 注意：`📈【31项市均×竞彩对比表】`（上面 1 那段）是**另一张表**，
         # 给的是概率与来源，与本段无关，必须保留。
 
-        # 2) 市短比分矩阵：市短 = 市均赔率 − 竞彩赔率为负的比分，按胜平负分三行。
-        #    判据只有 `split_hot_short` 一份；取数就是 31 全表本身，不另算隐含概率。
-        _append_matrix(DeepSeekAnalyzer.format_short_score_matrix_tg_lines(
-            pack,
-            home=str(kwargs.get('home') or ''),
-            away=str(kwargs.get('away') or ''),
-        ))
+        # 2) 市短比分矩阵：判据仍是 `split_hot_short`，渲染器仍可直调；
+        #    2026-12-26 起不再挂进 TG。市短 / 市热 研判继续按同一份判据出结论。
 
         # 3) 市热矩阵已按用户要求整段关闭（不是隐藏开关）：装配点删除，
         #    `app_v84_hermes.py` 里那次直接调用一并删除，报告里不再出现
@@ -9427,15 +9413,8 @@ class DeepSeekAnalyzer:
         #    只是不再渲染进 TG 报告。渲染器 `format_mkt_hot_wdl_matrix_tg_lines`
         #    本体保留：引擎侧与多个测试仍直调它做口径校验。
 
-        # 3b) 市热·胜平负比分矩阵：市热项（原始赔率差 > 0），比分列按市均升序。
-        _hot_wdl = [] if _af_market_fresh else _as_lines(kwargs.get('jingcai_hot_wdl_tg_lines'))
-        if not _hot_wdl and not _af_market_fresh and isinstance(payload, dict):
-            _hot_wdl = _as_lines(payload.get('jingcai_hot_wdl_tg_lines'))
-        if not _hot_wdl:
-            _hot_wdl = DeepSeekAnalyzer.format_jingcai_hot_wdl_matrix_tg_lines(
-                pack, home=kwargs.get('home'), away=kwargs.get('away'),
-            )
-        _append_matrix(_hot_wdl)
+        # 3b) 市热·胜平负比分矩阵：渲染器仍可直调；2026-12-26 起不再挂进 TG。
+        #     调用方即便还塞 `jingcai_hot_wdl_tg_lines`，装配也不再读它。
 
         # 3d) 【市热·市短分布｜冷门窗口】：市热/市短两组、两个真差集、冷门候选。
         #     判据与市短比分矩阵、市热矩阵是同一份（`split_hot_short`），段与段之间不可能分叉。
@@ -9655,15 +9634,19 @@ class DeepSeekAnalyzer:
                 extra = _as_lines(payload.get(extra_key))
             if not extra:
                 continue
-            if extra_key == 'wdl_matrix_tg_lines' and any('市短比分矩阵' in ln for ln in extra):
+            extra_text = DeepSeekAnalyzer.strip_closed_tg_matrix_sections('\n'.join(extra))
+            if not extra_text.strip():
                 continue
-            sections.append('\n'.join(extra))
+            sections.append(extra_text)
         if title_pending:
             # 一份矩阵都没渲染出来（全缺数据）时，抬头仍必须出现：它是读者
             # 确认「这条消息是哪一场」的唯一依据。挂在最前面，与有矩阵时同位置。
             sections.insert(0, title_text)
         return _carry_page_breaks(
-            DeepSeekAnalyzer._drop_repeated_page_anchors(sections)
+            [
+                DeepSeekAnalyzer.strip_closed_tg_matrix_sections(section)
+                for section in DeepSeekAnalyzer._drop_repeated_page_anchors(sections)
+            ]
         )
 
     #: 「纯队名抬头」行的形态：整行只有 `主队 对 客队`，不含段名/表格符号。
@@ -9744,7 +9727,7 @@ class DeepSeekAnalyzer:
     # 报告里不再渲染这一节，因此它也从必备段清单里移除——留着会让每一份
     # 正常报告都被体检判成「缺段」。
     REQUIRED_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
-        '31项市均×竞彩对比表', '市短比分矩阵', '数据分析研判报告',
+        '31项市均×竞彩对比表', '数据分析研判报告',
     )
 
     # 所有**已登记**的段名（必备 + 可选）。两件事都读它：
@@ -9755,17 +9738,10 @@ class DeepSeekAnalyzer:
     # `市热矩阵` 不在其中：用户 2026-12-06 要求整段关闭后它不再渲染，
     # 登记一个不会出现的段名只会让边界扫描为一个不存在的段切一刀。
     OPTIONAL_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
-        # `市均***竞彩对比表` 这一**段**已按用户要求整段删除（2026-12-06），
-        # 但这个名字**仍然保留登记**——它不是为了那段，而是因为另一个还没删的
-        # 段用的是同一个字面量：`📊【市均***竞彩对比表】`（市热×竞彩合并表，
-        # `sporttery_jc.format_merged_heat_jc_tg_lines`，经 `jc_vs_hot_tg_lines`
-        # 挂在装配末尾）。两段同名，`_section_is_empty` 只按字面量找边界，所以
-        # 摘掉登记会让相邻段的边界一直吃到这张合并表里去——实测：
-        #   未登记 → 判空从 True 变 False
-        #   （「未形成」的段被合并表里的数字救了回来，缺数据不再被认出来）。
-        # 结论：登记留给边界判定，段本身（`📈【市均***竞彩对比表】`）已不再输出。
-        '市均***竞彩对比表',
-        '市热·胜平负比分矩阵',
+        # 2026-12-26 停发：胜平负/总进球赔率对比、市短比分矩阵、
+        # 市热·胜平负比分矩阵、市均***竞彩对比表。不再登记这些段名：
+        # 登记一个不会再出现的段名，只会让边界扫描为不存在的段切一刀。
+        #
         # `市均前15·进球赔率矩阵` 已按用户 2026-12-06 的要求整段关闭（装配点
         # 删除），这里**不再登记它**：它不会再出现在正文里，留一个永不出现的
         # 段名只会让边界扫描为不存在的段切一刀。
@@ -9781,8 +9757,6 @@ class DeepSeekAnalyzer:
         # 唯一判定块。它排在研判正文之前，不登记就会把上一节的边界
         # 算到判定的行上去。
         '【最终判定】',
-        '胜平负赔率对比',
-        '总进球赔率对比',
     )
     REGISTERED_TG_SECTIONS: ClassVar[tuple[str, ...]] = (
         REQUIRED_TG_SECTIONS + OPTIONAL_TG_SECTIONS
@@ -11200,6 +11174,82 @@ class DeepSeekAnalyzer:
         snapped = list(dict.fromkeys(snapped))
         return (snapped[0] if snapped else ''), (snapped[1] if len(snapped) > 1 else '')
 
+    #: 2026-12-26 停发的五张表。表头含分页续页 `（n/m）`，正文随表头整段走。
+    CLOSED_TG_MATRIX_HEADS: ClassVar[tuple[str, ...]] = (
+        '胜平负赔率对比',
+        '总进球赔率对比',
+        '市短比分矩阵',
+        '市热·胜平负比分矩阵',
+        '市均***竞彩对比表',
+    )
+    _CLOSED_TG_MATRIX_PAGE_RE: ClassVar[re.Pattern[str]] = re.compile(
+        r'（\d+/\d+）$'
+    )
+
+    @staticmethod
+    def _plain_tg_line(line: Any) -> str:
+        text = re.sub(r'<[^>]+>', '', str(line or ''))
+        return text.replace('\x0c', '').strip()
+
+    @staticmethod
+    def _is_closed_tg_matrix_header(line: Any) -> bool:
+        text = DeepSeekAnalyzer._plain_tg_line(line)
+        if not text:
+            return False
+        text = DeepSeekAnalyzer._CLOSED_TG_MATRIX_PAGE_RE.sub('', text).strip()
+        text = re.sub(r'^[📈📊]\s*', '', text).strip()
+        if text.startswith('【') and text.endswith('】'):
+            text = text[1:-1].strip()
+        return text in DeepSeekAnalyzer.CLOSED_TG_MATRIX_HEADS
+
+    @staticmethod
+    def _kept_tg_line_after_closed_matrix(line: Any) -> bool:
+        """关闭表之后下一节的起点。研判里若仍出现关闭表名，不能当成表头或新节。"""
+        text = DeepSeekAnalyzer._plain_tg_line(line)
+        if not text:
+            return False
+        if DeepSeekAnalyzer._is_closed_tg_matrix_header(line):
+            return False
+        if DeepSeekAnalyzer._section_title(text):
+            return True
+        if text.startswith('['):
+            return True
+        if text.startswith(('本场已用', '本场未用', '外部赛事接口')):
+            return True
+        for name in DeepSeekAnalyzer.REGISTERED_TG_SECTIONS:
+            if text.startswith(name) or name in text[: max(len(name) + 4, 24)]:
+                return True
+        return False
+
+    @staticmethod
+    def _closed_tg_matrix_body_continues(line: Any) -> bool:
+        """关闭表表头之后、下一节之前的行一律丢掉，避免 ` 绝对均市-竞` 这类尾行走漏。"""
+        if DeepSeekAnalyzer._is_closed_tg_matrix_header(line):
+            return True
+        return not DeepSeekAnalyzer._kept_tg_line_after_closed_matrix(line)
+
+    @staticmethod
+    def strip_closed_tg_matrix_sections(text: Any) -> str:
+        """整段剔除已停发的五张对照/矩阵表，含分页续页与汇总里的同一张表。"""
+        raw = str(text or '')
+        if not raw.strip():
+            return raw
+        lines = raw.split('\n')
+        drop: list[bool] = []
+        dropping = False
+        for line in lines:
+            if DeepSeekAnalyzer._is_closed_tg_matrix_header(line):
+                dropping = True
+                drop.append(True)
+                continue
+            if dropping:
+                if DeepSeekAnalyzer._closed_tg_matrix_body_continues(line):
+                    drop.append(True)
+                    continue
+                dropping = False
+            drop.append(False)
+        return '\n'.join(drop_tg_lines_keeping_tags(lines, drop))
+
     @staticmethod
     def strip_judgment_tg_suppressed_sections(text: Any) -> str:
         """整段剔除已关闭引擎的章节（标题 + 它的正文），纯文本过滤。
@@ -11211,8 +11261,11 @@ class DeepSeekAnalyzer:
 
         关闭名单只认引擎名，不认「模型偶尔这么写」的近似标题：名单里的每一
         个都对应一个已经删掉的引擎，它的输出对读者没有意义。
+
+        2026-12-26 起同一出口也整段剔除已停发的五张对照/矩阵表，防止旧包
+        或调用方残留把表头重新塞进电报。
         """
-        raw = str(text or '')
+        raw = DeepSeekAnalyzer.strip_closed_tg_matrix_sections(text)
         if not raw.strip():
             return raw
         lines = raw.split('\n')

@@ -392,9 +392,11 @@ def _check_case(pool_size, water, channel, source, stub_shape, gap_state) -> lis
     _missing_tg = [o for o in _jc31 if o not in _tg]
     if _missing_tg:
         fails.append(f'(xiii) TG payload missing options: {_missing_tg[:5]}')
-    for _hdr in ('31项市均×竞彩对比表', '市短比分矩阵'):
+    for _hdr in ('31项市均×竞彩对比表',):
         if _hdr not in _tg:
             fails.append(f'(xiii) TG payload missing section {_hdr}')
+    if any(ln.strip().startswith('市短比分矩阵') for ln in _tg.splitlines()):
+        fails.append('(xiii) TG payload still carries the 市短比分矩阵 section')
     # 市热矩阵（Δ=市均%−理论%>0）已按用户 2026-12-06 整段关闭：出现即算缺陷。
     if '市热矩阵' in _tg:
         fails.append('(xiii) TG payload still carries the 市热矩阵 section')
@@ -457,9 +459,11 @@ def _check_case(pool_size, water, channel, source, stub_shape, gap_state) -> lis
         mkt_over_theo_tg_lines=['📉MKT_OVER'],
         heat_tg_lines=['HEATM'],
     ))
-    for _h16 in ('31项市均×竞彩对比表', '市短比分矩阵', 'MKT_OVER', 'HEATM'):
+    for _h16 in ('31项市均×竞彩对比表', 'MKT_OVER', 'HEATM'):
         if _h16 not in _tg16:
             fails.append(f'(xvi) TG assembly missing {_h16}')
+    if any(ln.strip().startswith('市短比分矩阵') for ln in _tg16.splitlines()):
+        fails.append('(xvi) TG assembly still carries the 市短比分矩阵 section')
     # 市热矩阵（Δ=市均%−理论%>0）已整段关闭（用户 2026-12-06）：出现即算缺陷。
     if '市热矩阵' in _tg16:
         fails.append('(xvi) TG assembly still carries the 市热矩阵 section')
@@ -478,7 +482,7 @@ def _check_case(pool_size, water, channel, source, stub_shape, gap_state) -> lis
     # 分母随市热矩阵一起收窄到两张主表：段名删了却留着 3 这个阈值，
     # 这条守卫就永远打不出来（`_section_is_empty` 对不存在的段返回 True，
     # 但它最多只数得到 2 个）——那是把守卫改成永不触发的摆设。
-    _main_sections = ('31项市均×竞彩对比表', '市短比分矩阵')
+    _main_sections = ('31项市均×竞彩对比表',)
     _degraded = [
         _name for _name in _main_sections
         if pipe.DeepSeekAnalyzer._section_is_empty(_tg16, _name)

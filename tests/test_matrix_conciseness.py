@@ -292,9 +292,11 @@ def test_user_named_number_anchors_are_all_present() -> None:
     # 边界取**下一段**（`市热·胜平负比分矩阵`），不能再取 `🔥【市热矩阵`——
     # 那一段已按用户要求关闭（2026-12-06），拿它当哨兵会让本块一直吃到报告末尾，
     # 把市热·胜平负那三行也数进来（6 行而不是 3 行）。
-    short_block = body.split('市短比分矩阵', 1)[1].split('市热·胜平负比分矩阵', 1)[0]
+    # 市短比分矩阵已停发：项数与网格改在渲染器直调上核对，装配正文不再出现该表。
+    assert not any(ln.strip().startswith('市短比分矩阵') for ln in body.splitlines())
+    short_lines = DSA.format_short_score_matrix_tg_lines(pack, home='曼城', away='阿森纳')
     short_rows = [
-        ln for ln in short_block.splitlines()
+        ln for ln in short_lines
         if re.match(r'^\|【(胜|平|负)】', ln)
     ]
     assert len(short_rows) == 3, short_rows
@@ -312,8 +314,9 @@ def test_user_named_number_anchors_are_all_present() -> None:
     # `score_market_pairwise` 两个函数算出的「形态 / 落点 / 两两比对得分 / 对抗」。
     # 用户 2026-12-04 决定只保留研判引擎第五步那套博弈定性标签，这三个
     # token 随那两个函数一起删除，所以它们**不该**再出现在正文里。
+    short_text = '\n'.join(short_lines)
     for token in ('/13', '/5', '均市-竞'):
-        assert token in body, token
+        assert token in short_text, token
     # 用户 2026-12-10 逐字给定的两张目录清单里含「偏中低常规/中高对抗」——
     # 那里的「对抗」是**层级定性**的一个字，不是被删掉的 `score_market_pairwise`
     # 对抗得分字段。所以先剥掉这两行用户原文，再查遗留；不剥就是拿用户点名的
