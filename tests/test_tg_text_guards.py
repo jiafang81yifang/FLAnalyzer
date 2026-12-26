@@ -529,8 +529,8 @@ def _pack(profile: str = 'mixed', drop: tuple[str, ...] = ()) -> dict[str, Any]:
     base = 100.0 / len(options)
     missing = set(sdr.MISSING_DIRECTORY_SCORES) | set(drop)
     tilts = {
-        'hot_many': {'胜': (0.10, -0.10), '平': (0.05, -0.05), '负': (0.06, -0.06)},
-        'short_many': {'胜': (-0.10, 0.10), '平': (-0.05, 0.05), '负': (-0.12, 0.12)},
+        'hot_many': {'胜': (0.40, -0.40), '平': (0.20, -0.20), '负': (0.24, -0.24)},
+        'short_many': {'胜': (0.26, -0.26), '平': (0.26, -0.26), '负': (-0.50, 0.50)},
     }
     tilt = tilts[profile]
     shares: dict[str, float] = {}

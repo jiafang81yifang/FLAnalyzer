@@ -362,21 +362,21 @@ def test_combined_sum_varies_with_the_priced_set() -> None:
     仍要钉住的是：有价集合不同，这个和就必须不同，并且不是写死的 9/4/9。
     """
     m1 = v3.per_match_matrices(_rows([
-        ('1-0', '胜', 9.0, 10.0), ('0-0', '平', 11.0, 12.0), ('0-1', '负', 12.0, 13.0),
+        ('1-0', '胜', 6.0, 10.0), ('0-0', '平', 12.0, 8.0), ('0-1', '负', 14.0, 9.0),
     ]))
     m2 = v3.per_match_matrices(_rows([
-        ('1-0', '胜', 9.0, 10.0), ('2-0', '胜', 13.0, 14.0),
-        ('0-0', '平', 11.0, 12.0), ('0-1', '负', 12.0, 13.0),
+        ('1-0', '胜', 6.0, 10.0), ('2-0', '胜', 8.0, 12.0),
+        ('0-0', '平', 12.0, 8.0), ('0-1', '负', 14.0, 9.0),
     ]))
     c1 = v3.compare_short_vs_hot_counts(m1['short'], m1['hot'])
     c2 = v3.compare_short_vs_hot_counts(m2['short'], m2['hot'])
     s1 = [c1[d]['combined_sum'] for d in ('胜', '平', '负')]
     s2 = [c2[d]['combined_sum'] for d in ('胜', '平', '负')]
     assert s1 != s2, (s1, s2)
-    # 三场各一项时，0-0 落市短、1-0 落市热、0-1 落市短。加上 2-0 之后，
-    # 归一化把 0-0 推进中性，平向的和变成 0。这是分类结果，不是静态 9/4/9。
+    # 三向各有归属时和为 [1, 1, 1]。加上同向的 2-0 后胜向加一。
+    # 这是分桶相对差的分类结果，不是静态 9/4/9。
     assert s1 == [1, 1, 1], s1
-    assert s2 == [2, 0, 1], s2
+    assert s2 == [2, 1, 1], s2
 
 
 def test_combined_sum_equals_the_direction_total_when_all_31_are_priced() -> None:
@@ -393,7 +393,7 @@ def test_combined_sum_equals_the_direction_total_when_all_31_are_priced() -> Non
         m = v3.per_match_matrices(_rows_from_pack(built[fid]['pack']))
         c = v3.compare_short_vs_hot_counts(m['short'], m['hot'])
         sums.add(tuple(c[d]['combined_sum'] for d in ('胜', '平', '负')))
-    assert sums == {(5, 3, 9), (11, 3, 2), (11, 4, 5)}, sums
+    assert sums == {(5, 2, 9), (7, 3, 3), (10, 3, 2)}, sums
     assert (13, 5, 13) not in sums
     assert (9, 4, 9) not in sums
 

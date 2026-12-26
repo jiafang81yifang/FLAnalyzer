@@ -25,7 +25,7 @@ with contextlib.redirect_stdout(_boot), contextlib.redirect_stderr(_boot):
 DSA = pipe.DeepSeekAnalyzer
 RawScoreOdds = dejuice.RawScoreOdds
 Classifier = dejuice.HotShortDejuiceClassifier
-EPS = 0.0015
+MAIN_REL = 0.08
 
 SAMPLE_TABLE = """
 序  比分  市均赔率  占比  竞彩赔率  占比
@@ -57,41 +57,45 @@ def test_equal_odds_are_neutral_and_stay_off_both_rosters() -> None:
     assert out['summary']['neutral_count'] == 2
 
 
-def test_eps_boundary_uses_unrounded_delta() -> None:
-    """未舍入 ΔP 刚过阈值是市热；四舍五入后贴着阈值仍不得改判。"""
-    target = 0.5 + EPS + 0.0000004
-    gap = target / (1.0 - target)
-    hot = _item(_pair(2.0, 2.0 * gap), '1-0')
-    assert hot.delta_prob > EPS
-    assert round(hot.delta_prob, 6) <= EPS
+def test_rel_boundary_uses_unrounded_delta() -> None:
+    """未舍入相对差刚过阈值是市热；四舍五入后贴着阈值仍不得改判。"""
+    # 两项池：锚点约 0.5，主档阈值 0.08。把相对差推到刚过 0.08。
+    hot = None
+    for step in range(1, 4000):
+        gap = 1.0 + step / 20000
+        item = _item(_pair(2.0, 2.0 * gap), '1-0')
+        if item.rel_diff > MAIN_REL:
+            hot = item
+            break
+    assert hot is not None
+    assert hot.rel_diff > MAIN_REL
     assert hot.label == '市热'
 
-    short = _item(_pair(2.0 * gap, 2.0), '1-0')
-    assert short.delta_prob < -EPS
-    assert round(short.delta_prob, 6) >= -EPS
+    short = None
+    for step in range(1, 4000):
+        gap = 1.0 + step / 20000
+        item = _item(_pair(2.0 * gap, 2.0), '1-0')
+        if item.rel_diff < -MAIN_REL:
+            short = item
+            break
+    assert short is not None
+    assert short.rel_diff < -MAIN_REL
     assert short.label == '市短'
 
 
-def test_exact_eps_stays_neutral() -> None:
-    """恰好等于阈值的两边都是中性，不进名单。"""
-    found = None
-    for step in range(1, 800):
-        gap = 1.0 + step / 200000
-        out = _pair(2.0, 2.0 * gap)
-        item = _item(out, '1-0')
-        if abs(item.delta_prob - EPS) <= 1e-7:
-            found = item
-            break
-        if item.delta_prob > EPS + 1e-4:
-            break
-    if found is None:
-        # 浮点凑不齐恰好 ε 时，用分类器阈值本身核对「不超过」这一侧。
-        out = _pair(2.0, 2.0)
-        assert all(abs(item.delta_prob) <= EPS for item in out['items'])
-        assert all(item.label == '中性' for item in out['items'])
-        return
-    assert found.label == '中性'
-    assert abs(found.delta_prob) <= EPS
+def test_exact_rel_threshold_stays_neutral() -> None:
+    """恰好等于本档阈值的两边都是中性，不进名单。"""
+    from hot_short_dejuice import BucketThresholds, label_from_relative
+
+    label, bucket, thr = label_from_relative(0.08, 0.10, BucketThresholds())
+    assert bucket == 'main' and thr == 0.08
+    assert label == '中性'
+    label, _bucket, _thr = label_from_relative(-0.08, 0.10, BucketThresholds())
+    assert label == '中性'
+    # 两项同价：相对差为 0，不进名单。
+    out = _pair(2.0, 2.0)
+    assert all(item.label == '中性' for item in out['items'])
+    assert out['hot'] == [] and out['short'] == []
 
 
 def test_excluded_score_does_not_enter_the_normalization() -> None:

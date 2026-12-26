@@ -42,11 +42,12 @@ SAMPLE_HOT = [
     '3-2', '1-1', '2-2', '0-2', '0-3', '1-2', '1-3', '0-4', '1-4', '2-3', '负其它',
 ]
 SAMPLE_SHORT = [
-    '1-0', '2-0', '2-1', '3-0', '3-1', '4-0', '4-1', '4-2', '胜其它',
+    '1-0', '2-0', '2-1', '3-1', '4-0', '4-1', '4-2', '胜其它',
     '0-0', '3-3', '平其它', '0-1', '2-4',
 ]
-#: 差恰为 0 的六项：市均与竞彩同价，两边都不算。
-SAMPLE_EDGE = ['5-0', '5-1', '5-2', '0-5', '1-5', '2-5']
+#: 边界项。`5-0` 这类总进球 ≥ 7 或赔率 ≥ 50 的格子进不了分类器，
+#: 另留 `3-0`：它有双边有效赔率，相对差落在阈值内，反向守卫才有边界项可塞。
+SAMPLE_EDGE = ['5-0', '5-1', '5-2', '0-5', '1-5', '2-5', '3-0']
 
 #: 市均赔率。样本只给了「哪些项是市热/市短」，值取一组可复算的合理价。
 MARKET: dict[str, float] = {
@@ -92,9 +93,9 @@ def _pack(hot: list[str], short: list[str], edge: list[str] | None = None,
     total = sum(p.values())
     p = {score: value / total for score, value in p.items()}
 
-    w_hot = 1.0 - 0.04 * hot_step
-    w_short = 1.0 + 0.04 * short_step
-    # 组内拉开：每项按自己的序号微调，幅度远小于「组间差」（0.04）。
+    w_hot = 1.0 - 0.16 * hot_step
+    w_short = 1.0 + 0.16 * short_step
+    # 组内拉开：每项按自己的序号微调，幅度远小于「组间差」（0.16）。
     weights: dict[str, float] = {}
     for index, score in enumerate(hot):
         weights[score] = w_hot - 0.001 * index

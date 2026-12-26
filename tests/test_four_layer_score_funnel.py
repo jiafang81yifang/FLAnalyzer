@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib
+import math
 import sys
 from pathlib import Path
 
@@ -147,8 +148,8 @@ def test_06_layer_components_follow_the_weights() -> None:
 
 def test_07_hot_but_not_short_loses_015() -> None:
     plain = [
-        {"score": "1-0", "market_odds": 7.0, "jc_odds": 7.0, "delta_p": 0.0},
-        {"score": "2-0", "market_odds": 7.0, "jc_odds": 7.0, "delta_p": 0.01},
+        {"score": "1-0", "market_odds": 8.0, "jc_odds": 5.0},
+        {"score": "2-0", "market_odds": 5.0, "jc_odds": 8.0},
     ]
     result = _select(entries=plain, total_goals={"1球": 3.5, "2球": 3.5})
     cold = _by_score(result, "1-0")
@@ -161,26 +162,51 @@ def test_07_hot_but_not_short_loses_015() -> None:
 
 
 def test_08_equal_totals_sort_by_lower_market_odds() -> None:
-    # 让两名最终分相同：较低赔的一侧没有市短，较高赔的一侧用市短和折价补回差额。
-    left = {"score": "1-0", "market_odds": 8.0, "jc_odds": 8.0, "delta_p": 0.0}
-    right = {"score": "2-0", "market_odds": 8.4, "jc_odds": 6.0, "delta_p": -0.01}
-    probe = _select(entries=[left, right], total_goals={"1球": 3.4, "2球": 3.4})
-    a = _by_score(probe, "1-0")
-    b = _by_score(probe, "2-0")
-    # 用未舍入原值核对：若尚未同分，按公式把折价调到同分后再比赔率。
-    if a["total"] != b["total"]:
-        # 2-0 的 L3 更低。提高其竞彩折价，使加权后与 1-0 同分。
-        gap = a["total"] - (
-            0.30 * b["l1"] + 0.25 * b["l2"] + 0.25 * b["l3"]
-        )
-        # gap = 0.20 * l4，l4 = 0.65 + discount，discount 上限 0.35
-        need_l4 = gap / 0.20
-        discount = need_l4 - 0.65
-        assert 0.0 <= discount <= 0.35
-        right["jc_odds"] = 8.4 * (1.0 - discount)
-        probe = _select(entries=[left, right], total_goals={"1球": 3.4, "2球": 3.4})
+    # 两比分池会互相改标签。加平价填充项，让 1-0 保持中性、2-0 可以单独落成市短。
+    fillers = [
+        {"score": "0-0", "market_odds": 9.0, "jc_odds": 9.0},
+        {"score": "1-1", "market_odds": 7.5, "jc_odds": 7.5},
+        {"score": "2-1", "market_odds": 8.8, "jc_odds": 8.8},
+        {"score": "0-1", "market_odds": 11.0, "jc_odds": 11.0},
+    ]
+    left = {"score": "1-0", "market_odds": 8.0, "jc_odds": 8.0}
+    goals = {"1球": 3.4, "2球": 3.4}
+
+    def _probe(jc_odds: float):
+        trial = {"score": "2-0", "market_odds": 8.4, "jc_odds": jc_odds}
+        return _select(entries=[left, trial, *fillers], total_goals=goals)
+
+    # 竞彩越低，2-0 的折价越高。在市短区间里二分，再用相邻浮点对齐未舍入原值。
+    low, high = 8.4 * (1.0 - 0.34), 8.4 * (1.0 - 0.12)
+    for _ in range(80):
+        mid = (low + high) / 2.0
+        probe = _probe(mid)
         a = _by_score(probe, "1-0")
         b = _by_score(probe, "2-0")
+        if b["total"] < a["total"]:
+            high = mid
+        else:
+            low = mid
+    chosen = None
+    probe_jc = low
+    for _ in range(8):
+        for candidate in (probe_jc, math.nextafter(probe_jc, 0.0), math.nextafter(probe_jc, 20.0)):
+            probe = _probe(candidate)
+            a = _by_score(probe, "1-0")
+            b = _by_score(probe, "2-0")
+            if a["total"] == b["total"] and b["in_short"] and not a["in_hot"]:
+                chosen = candidate
+                break
+        if chosen is not None:
+            break
+        probe = _probe(probe_jc)
+        a = _by_score(probe, "1-0")
+        b = _by_score(probe, "2-0")
+        probe_jc = math.nextafter(probe_jc, 0.0 if b["total"] < a["total"] else 20.0)
+    assert chosen is not None
+    probe = _probe(chosen)
+    a = _by_score(probe, "1-0")
+    b = _by_score(probe, "2-0")
     assert a["total"] == b["total"]
     assert a["market_odds"] < b["market_odds"]
     assert probe["primary_score"] == "1-0"
@@ -242,7 +268,7 @@ def test_12_trap_risk_adds_draw_hedge() -> None:
 
 def test_13_top_two_rescue_is_marked_in_chinese() -> None:
     rows = [
-        {"score": "2-5", "market_odds": 12.0, "jc_odds": 11.0, "early_odds": 60.0, "in_short": True},
+        {"score": "2-5", "market_odds": 12.0, "jc_odds": 7.0, "early_odds": 60.0, "in_short": True},
         {"score": "1-4", "market_odds": 13.0, "jc_odds": 12.0, "early_odds": 18.0},
         {"score": "0-3", "market_odds": 14.0, "jc_odds": 13.5},
     ]
@@ -574,8 +600,8 @@ def test_31_earlier_snapshot_rescues_2_5(tmp_path, monkeypatch) -> None:
     )
     rows = [
         {"score": "2-5", "market_avg": 48.0, "lottery_odds": 44.0},
-        {"score": "1-4", "market_avg": 14.0, "lottery_odds": 13.2},
-        {"score": "0-3", "market_avg": 16.0, "lottery_odds": 15.4},
+        {"score": "1-4", "market_avg": 14.0, "lottery_odds": 10.0},
+        {"score": "0-3", "market_avg": 16.0, "lottery_odds": 18.0},
     ]
     judged = risk.judge_rows(
         rows,
@@ -589,11 +615,11 @@ def test_31_earlier_snapshot_rescues_2_5(tmp_path, monkeypatch) -> None:
     assert "2-5" in (judged["funnel"].get("rescued") or [])
     payload = {
         "api_football_market": _rescue_market(),
-        "jc_score_odds": {"2-5": 44.0, "1-4": 13.2, "0-3": 15.4},
+        "jc_score_odds": {"2-5": 44.0, "1-4": 10.0, "0-3": 18.0},
         "score_odds_rows": [
             {"score": "2-5", "market_odds": 48.0, "jc_odds": 44.0},
-            {"score": "1-4", "market_odds": 14.0, "jc_odds": 13.2},
-            {"score": "0-3", "market_odds": 16.0, "jc_odds": 15.4},
+            {"score": "1-4", "market_odds": 14.0, "jc_odds": 10.0},
+            {"score": "0-3", "market_odds": 16.0, "jc_odds": 18.0},
         ],
     }
     reported = funnel.funnel_from_payload(payload, payload)
