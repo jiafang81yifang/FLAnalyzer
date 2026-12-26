@@ -37,6 +37,9 @@ MODULES = [
     'api_football_slot_pipeline',
     # 归一化、陷阱门控、状态路由。risk_control.judge_rows 每场调用，须先于 risk_control。
     'trap_gate_score_engine',
+    # 31 项缺赔目录必须先于管道注册。管道审计在目录模块尚未进入
+    # sys.modules 时若拿到空集合，会把胜其它/平其它/负其它误报成市场缺项。
+    'score_matrix_attribution',
     'blade_deepseek_pipeline',
     'okooo_mobile_cs',
     'odds_index_math',
@@ -48,9 +51,6 @@ MODULES = [
     'unified_odds_evaluator',
     'tg_goal_table',
     'score_matrices',
-    # 31 项固定目录归属（市短矩阵 12 / 市热矩阵 10 / 缺赔 9）。无依赖、纯函数，
-    # 位置只需保证不在本模块 import 的任何模块之前被需要。
-    'score_matrix_attribution',
     # 核心判别逻辑逐场拆解段的渲染层（三处报告面共用）。它惰性 import
     # `score_direction_v3`（外部依赖），但**本模块自己**必须内嵌，否则单文件版
     # 走到这一段就是 ModuleNotFoundError。

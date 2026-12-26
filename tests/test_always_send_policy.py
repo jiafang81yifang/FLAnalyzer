@@ -472,6 +472,11 @@ def test_no_fabricated_value_appears_for_a_missing_board(
     这类形状——缺的位置只能是「无数据（原因：…）」。
     """
     rec = _record(_missing_six())
+    # 亚盘、大小球只读本场 API-Football。六盘口顶层空、接口也没有这两块，才算真缺。
+    rec['api_football_market'] = {
+        'match_winner': {'Home': 1.91, 'Draw': 3.86, 'Away': 2.80},
+        'total_goals': {'2球': 2.75, '3球': 3.10},
+    }
     _saved, lines = _run_emit(monkeypatch, tmp_path, rec)
     body = _bodies(telegram)
     # 六盘口事实板与缺口横幅都已整段删除：缺的盘口不再在正文里渲染成
