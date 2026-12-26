@@ -156,7 +156,7 @@ def test_tg_command_dispatcher_offline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(app, 'send_tg', lambda text, parse_mode=None: sent.append(str(text)))
     monkeypatch.setattr(app, 'load_json', lambda path: {})
     monkeypatch.setattr(app, 'format_system_diagnostics_text', lambda force_tg_check=False: 'diagnostics ok')
-    monkeypatch.setattr(app, 'auto_run', lambda: sent.append('auto_run ok'))
+    monkeypatch.setattr(app, 'auto_run', lambda wait_for_lock=False: sent.append('auto_run ok'))
     monkeypatch.setattr(app, 'post_match_review', lambda: sent.append('post_match_review ok'))
     monkeypatch.setattr(app, 'ai_furnace', lambda: sent.append('ai_furnace ok'))
     monkeypatch.setattr(app, 'compare_matches', lambda: sent.append('compare_matches ok'))
@@ -203,7 +203,12 @@ def test_send_tg_makes_no_request_without_chat_id(monkeypatch: pytest.MonkeyPatc
     app.send_tg('没有 chat_id 的消息')
 
     assert sent == [], sent
-    assert app.tg_delivery_disabled() is True
+    # 缺会话只跳过这一条，不把本轮后续发送永久关掉。
+    assert app.tg_delivery_disabled() is False
+    assert app.tg_last_delivery_reason() == '缺少 chat_id'
+    app.capture_tg_chat_id(123456789, persist=False)
+    assert app.current_tg_chat_id() == '123456789'
+    assert app.tg_delivery_disabled() is False
     app.reset_tg_delivery_state()
 
 

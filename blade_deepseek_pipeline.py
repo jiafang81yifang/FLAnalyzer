@@ -195,8 +195,10 @@ SUMMARY_SCORES: tuple[str, ...] = ('胜其它', '平其它', '负其它')
 #: 的「缺赔 9」）：6 个 5 球档 + 3 个「其它」。市均页从来没有这几项报价，
 #: 所以它们 market 为空是数据的固有形状，不是抓取失败。审计据此把
 #: 「本场没抓到」与「这条页本来就没有」分开，否则每场都会触发一次永远抓不到的
-#: 重抓。唯一出处是 `score_matrix_attribution.OTHER_MATRIX`——这里在 import 时
-#: 从它读，不另写一份字面量（两份清单迟早会分叉）。
+#: 重抓。优先从 `score_matrix_attribution.OTHER_MATRIX` 读；单文件版里本模块
+#: 可能先于该目录模块注册，import 失败时退回本文件已有的同一批
+#: `STRUCTURAL_NO_MARKET_CELLS`，不得退回空集合——空集合会把三个「其它」
+#: 误报成「市场概率缺3项」并触发永远补不齐的重抓。
 def _market_gap_directory() -> frozenset[str]:
     try:
         import score_matrix_attribution as _sma  # 无副作用、无反向依赖
@@ -205,9 +207,16 @@ def _market_gap_directory() -> frozenset[str]:
             for group in (_sma.OTHER_MATRIX or {}).values()
             for item in (group or [])
         }
-    except Exception:  # noqa: BLE001 - 模块不可用时退回空集合（审计按原口径）
-        return frozenset()
-    return frozenset(scores)
+        if scores:
+            return frozenset(scores)
+    except Exception:  # noqa: BLE001,S110 - 目录模块尚未注册或不可用时走同批常量
+        pass
+    return STRUCTURAL_NO_MARKET_CELLS
+
+
+def market_gap_directory() -> frozenset[str]:
+    """审计每次现取目录。单文件后注册成功后，不再沿用 import 时的空集合。"""
+    return _market_gap_directory()
 
 
 OTHER_SCORE_TO_DIR: frozenset[str] = _market_gap_directory()
@@ -5822,8 +5831,9 @@ class DeepSeekAnalyzer:
         # （市均页就没有这几项），重抓循环空转。所以只有**非结构性**的缺才让
         # `complete=False`；那 9 项仍逐项回传（`missing_market` 不缩水，另附
         # `market_absent_by_design`），报告面照实披露「市均无报价（9）」。
-        by_design = [s for s in missing_market if s in OTHER_SCORE_TO_DIR]
-        unexpected_market = [s for s in missing_market if s not in OTHER_SCORE_TO_DIR]
+        _gap_dir = market_gap_directory()
+        by_design = [s for s in missing_market if s in _gap_dir]
+        unexpected_market = [s for s in missing_market if s not in _gap_dir]
         missing: list[str] = []
         if missing_rows:
             missing.append('比分选项缺' + str(len(missing_rows)) + '项(' + '/'.join(missing_rows) + ')')
@@ -5855,17 +5865,39 @@ class DeepSeekAnalyzer:
         if missing_market:
             _page_n = src_map.get('market_page')
             _jc_n = src_map.get('jc_score_odds')
-            _bits = []
-            if not _page_n:
-                _bits.append('市均0项')
-            if not _jc_n:
-                _bits.append('竞彩31比分0项')
-            _why_mkt = (
-                '市均与竞彩31比分都没给这一项' if _bits
-                else f'市均{_page_n}项/竞彩31比分{_jc_n}项都不含这一项'
-            )
+            _jc_keys = src_map.get('jc_scores')
+            _market_keys = src_map.get('market_scores')
+            _jc_set = {
+                _norm_score(item).replace('其他', '其它')
+                for item in (_jc_keys or [])
+            } if isinstance(_jc_keys, (list, tuple, set, frozenset)) else set()
+            _market_set = {
+                _norm_score(item).replace('其他', '其它')
+                for item in (_market_keys or [])
+            } if isinstance(_market_keys, (list, tuple, set, frozenset)) else set()
             for option in missing_market:
-                missing_sources.setdefault(option, _why_mkt)
+                if option in _gap_dir and option not in _market_set:
+                    missing_sources.setdefault(
+                        option,
+                        '市场盘没有这一格，缺的比分不进表、不补零'
+                        + ('；竞彩31比分有这一项' if (not _jc_set or option in _jc_set) else ''),
+                    )
+                    continue
+                bits = []
+                if not _page_n:
+                    bits.append('市场0项')
+                elif _market_set and option not in _market_set:
+                    bits.append(f'市场{_page_n}项未含这一项')
+                elif not _market_set:
+                    bits.append(f'市场{_page_n}项这一格没有报价')
+                if not _jc_n:
+                    bits.append('竞彩31比分0项')
+                elif _jc_set and option not in _jc_set:
+                    bits.append('竞彩31比分未含这一项')
+                missing_sources.setdefault(
+                    option,
+                    '、'.join(bits) if bits else '市场这一格没有报价',
+                )
         return {
             'complete': complete,
             'missing': missing,
@@ -9811,7 +9843,29 @@ class DeepSeekAnalyzer:
                     out.setdefault(key, value)
                     continue
                 out[key] = value
-        return DeepSeekAnalyzer.absorb_jingcai_list_boards(out)
+        out = DeepSeekAnalyzer.absorb_jingcai_list_boards(out)
+        # 亚盘、大小球只读本场 API-Football。澳客六盘口顶层经常没有这两块，
+        # 接口读数写在 `api_football_boards` / `api_football_market`。只补空键，
+        # 不把澳客或 500 的线写进去。
+        af_boards = out.get('api_football_boards')
+        if not isinstance(af_boards, dict):
+            af_boards = {}
+        af_market = pay.get('api_football_market')
+        if not isinstance(af_market, dict):
+            af_market = {}
+        if out.get('asian_handicap') in (None, '', {}, []):
+            for holder in (af_boards, af_market):
+                value = holder.get('asian_handicap')
+                if value not in (None, '', {}, []):
+                    out['asian_handicap'] = value
+                    break
+        if out.get('ou_line') in (None, '', {}, []):
+            for holder in (af_boards, af_market):
+                value = holder.get('ou_line')
+                if value not in (None, '', {}, []):
+                    out['ou_line'] = value
+                    break
+        return out
 
     @staticmethod
     def absorb_jingcai_list_boards(source: Any) -> dict[str, Any]:

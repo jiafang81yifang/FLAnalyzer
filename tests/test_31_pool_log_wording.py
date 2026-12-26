@@ -41,7 +41,7 @@ def test_the_pending_line_names_which_sources_are_merged() -> None:
     """待建表那条必须点名三个来源各有几项，否则读者不知道该等哪一步。"""
     index = SOURCE.index('[31全表待建]')
     window = SOURCE[max(0, index - 200): index + 900]
-    assert '市均{' in window
+    assert '市场{' in window
     assert '竞彩31比分{' in window
     assert '冻结λ=' in window
 

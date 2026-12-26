@@ -61,6 +61,9 @@ def test_ml_engine_is_registered_before_the_pipeline() -> None:
         f'{PIPE}=#{modules.index(PIPE)}）。顺序反了单文件版会在类体求值时 '
         "ModuleNotFoundError。别把这个顺序「整理」回去。"
     )
+    # 管道审计要读缺赔目录。目录模块若后注册，单文件启动时会拿到空集合，
+    # 把胜其它/平其它/负其它误报成市场缺项。
+    assert modules.index('score_matrix_attribution') < modules.index(PIPE)
 
 
 def test_missing_pool_constants_raise_a_self_explaining_error(tmp_path: Path) -> None:
