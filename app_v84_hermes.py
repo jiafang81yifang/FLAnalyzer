@@ -9338,6 +9338,61 @@ def _match_kickoff_dt(info):
     return parse_match_time(ko)
 
 
+_FINISHED_SCORE_PLACEHOLDERS = frozenset({'➖', '⟖', '?', '', '无', '---', '⭕'})
+# 完场至少留到次日 12:00/12:30 复盘之后。按开赛起算 24 小时会在报告前被清掉。
+_FINISHED_REVIEW_KEEP = timedelta(hours=48)
+
+
+def _review_now():
+    """复盘日期窗口按北京时间。开赛时间落盘也是北京时间写法。"""
+    try:
+        return datetime.now(api_football_fixtures.SHANGHAI_TZ).replace(tzinfo=None)
+    except Exception:  # noqa: BLE001 - 时区模块不可用时退回本地钟
+        return datetime.now()
+
+
+def _finished_actual_score(info):
+    raw = str((info or {}).get('actual_score') or '')
+    if '进行中' in raw:
+        return ''
+    score = raw.replace(' (进行中)', '').strip()
+    if not score or score in _FINISHED_SCORE_PLACEHOLDERS:
+        return ''
+    return score
+
+
+def _in_daily_review_window(info, now=None):
+    """昨日开赛，或今日已经开赛的完场。今日尚未开赛的场次不进。"""
+    now = now or _review_now()
+    kickoff = _match_kickoff_dt(info)
+    if kickoff is None:
+        return bool(_finished_actual_score(info))
+    if kickoff > now:
+        return False
+    today = now.date()
+    yesterday = today - timedelta(days=1)
+    return kickoff.date() in (yesterday, today)
+
+
+def collect_finished_review_matches(history, now=None):
+    """每日学习报告和 12:00 准确率报告共用的完场集合。只读历史落盘。"""
+    now = now or _review_now()
+    if not isinstance(history, dict):
+        return {}
+    rows = []
+    for fid, info in history.items():
+        if not isinstance(info, dict):
+            continue
+        if not _finished_actual_score(info):
+            continue
+        if not _in_daily_review_window(info, now):
+            continue
+        kickoff = _match_kickoff_dt(info) or datetime.min
+        rows.append((kickoff, str(fid), info))
+    rows.sort(key=lambda item: (item[0], item[1]))
+    return {fid: info for _kickoff, fid, info in rows}
+
+
 def _kickoff_is_unconfirmed_daycut(info):
     """行内可见的 22:00 是竞彩日切，不是这场开赛。没读到「比赛时间」之前不能拿它取分。"""
     if not isinstance(info, dict):
@@ -10833,23 +10888,20 @@ class DeviationDrivenEngine:
 
 
 def clean_old_data():
-    """清理超过24小时的已完结数据。"""
+    """清理超过复盘保留期的已完结数据。开赛时间读本场全部开赛字段。"""
     history = load_json(HISTORY_FILE)
     cleaned = False
     new_history = {}
-    now = datetime.now()
+    now = _review_now()
     for fid, info in history.items():
         if not isinstance(info, dict):
             new_history[fid] = info
             continue
         if info.get('status') == 'completed':
-            time_str = info.get("time", "")
-            try:
-                if now > datetime.strptime(time_str, "%Y-%m-%d %H:%M") + timedelta(hours=24):
-                    cleaned = True
-                    continue
-            except Exception as _silent_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
-                print(f"   ⚠️ [异常已捕获·pass降级 L4801] {_silent_err}")
+            kickoff = _match_kickoff_dt(info)
+            if kickoff is not None and now > kickoff + _FINISHED_REVIEW_KEEP:
+                cleaned = True
+                continue
         new_history[fid] = info
     if cleaned:
         save_json(HISTORY_FILE, new_history)
@@ -47339,16 +47391,53 @@ def _api_football_aux_fact_lines(info):
     return lines
 
 
+def _review_api_record(info):
+    """复盘只读本场已经落盘的接口数据。顶层空时回读同一场研判包和接口盘口板。"""
+    info = dict(info) if isinstance(info, dict) else {}
+    bundle = info.get('pipeline_report_bundle') if isinstance(info.get('pipeline_report_bundle'), dict) else {}
+    payload = bundle.get('ds_payload') if isinstance(bundle.get('ds_payload'), dict) else {}
+    market = info.get('api_football_market') if isinstance(info.get('api_football_market'), dict) else {}
+    if not market and isinstance(payload.get('api_football_market'), dict):
+        info['api_football_market'] = dict(payload.get('api_football_market') or {})
+        market = info['api_football_market']
+    six = info.get('six_market_mobile') if isinstance(info.get('six_market_mobile'), dict) else {}
+    boards = six.get('api_football_boards') if isinstance(six.get('api_football_boards'), dict) else {}
+    if not market and boards:
+        info['api_football_market'] = dict(boards)
+        market = info['api_football_market']
+    usage = info.get('api_football_usage') if isinstance(info.get('api_football_usage'), dict) else {}
+    if not usage and isinstance(payload.get('api_football_usage'), dict):
+        info['api_football_usage'] = dict(payload.get('api_football_usage') or {})
+        usage = info['api_football_usage']
+    quote_keys = (
+        'match_winner', 'asian_handicap', 'asian_handicap_odds', 'ou_line',
+        'ou_over', 'ou_under', 'total_goals', 'scores', 'correct_score',
+    )
+    has_quotes = any(market.get(key) not in (None, '', {}, []) for key in quote_keys)
+    if (
+        has_quotes
+        and info.get('analysis_invalid') is not True
+        and usage.get('used') is not False
+        and usage.get('used') is not True
+    ):
+        stamped = dict(usage)
+        stamped['used'] = True
+        info['api_football_usage'] = stamped
+    return info
+
+
 def _review_match_facts(info, index=None):
     """单场完赛事实。只根据本场已取到的接口数据写出。未用接口则分析无效。"""
     del index
     info = info if isinstance(info, dict) else {}
     _persist_review_probability_share(info)
-    name = str(info.get('match') or '未知')
-    actual = str(info.get('actual_score') or '').replace(' (进行中)', '').strip()
+    view = _review_api_record(info)
+    name = str(view.get('match') or info.get('match') or '未知')
+    actual = _finished_actual_score(view) or _finished_actual_score(info)
+    kickoff = view.get('time') or view.get('match_time') or info.get('time') or info.get('match_time') or '未知'
     lines = [
         f"比赛: {name}",
-        f"开赛: {info.get('time') or info.get('match_time') or '未知'}",
+        f"开赛: {kickoff}",
         f"实际比分: {actual or '无'}",
     ]
     try:
@@ -47359,12 +47448,12 @@ def _review_match_facts(info, index=None):
             format_api_football_explicit_result_lines,
             format_api_football_fetched_detail_lines,
         )
-        _usage_line = api_football_match_usage_tg_line(info)
+        _usage_line = api_football_match_usage_tg_line(view)
         if _usage_line == API_FOOTBALL_USED_TG_LINE:
             lines.append(API_FOOTBALL_USED_TG_LINE)
-            lines.extend(format_api_football_explicit_result_lines(info, info, indent=''))
-            lines.extend(format_api_football_fetched_detail_lines(info, info, indent=''))
-            lines.extend(_api_football_aux_fact_lines(info))
+            lines.extend(format_api_football_explicit_result_lines(view, view, indent=''))
+            lines.extend(format_api_football_fetched_detail_lines(view, view, indent=''))
+            lines.extend(_api_football_aux_fact_lines(view))
             lines.append('方向预测: ' + next(
                 (item.split('：', 1)[-1] for item in lines if item.startswith('胜平负：')),
                 '接口胜平负未取到',
@@ -49415,11 +49504,11 @@ def handle_tg_command(msg_text):
 # ================= 10.5 每日赛果抓取 + 机器学习 + 学习报告模块（V84.x 新增） =================
 
 def _dl_fetch_yesterday_results():
-    """【每日学习-Step1】抓取昨日竞彩足球赛果并回写 match_history.json。
+    """【每日学习-Step1】抓取复盘窗口内的竞彩足球赛果并回写 match_history.json。
 
     只拉澳客完场比分。开赛未满 150 分钟、或开赛时间仍是日切 22:00 的场次不取。
-    仅处理昨日且尚无有效 actual_score 的比赛；已有赛果则跳过。
-    全程 try/except 降级，单场失败不影响其它场。
+    窗口与每日学习报告、12:00 准确率报告相同：昨日开赛，或今日已经开赛。
+    已有赛果则跳过。全程 try/except 降级，单场失败不影响其它场。
     返回统计 dict：{updated, skipped, failed, details:[...]}。
     """
     stat = {"updated": 0, "skipped": 0, "failed": 0, "details": []}
@@ -49433,28 +49522,23 @@ def _dl_fetch_yesterday_results():
             except Exception as _rep_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
                 print(f"   [开赛时间] 落盘失败: {_rep_err}")
 
-        # --- 计算"昨日"日期窗口（北京时间） ---
-        _yesterday = (datetime.now() - timedelta(days=1)).date()
+        _now = _review_now()
 
-        def _is_yesterday(_info):
+        def _in_fetch_window(_info):
             if _kickoff_is_unconfirmed_daycut(_info):
                 return False
-            _mt = _match_kickoff_dt(_info)
-            if _mt is None:
-                return False
-            return _mt.date() == _yesterday
+            return _in_daily_review_window(_info, _now)
 
         def _has_valid_score(_info):
-            _s = str(_info.get("actual_score", "") or "").replace(" (进行中)", "").strip()
-            return bool(_s) and _s not in ("➖", "⟖", "?", "", "无")
+            return bool(_finished_actual_score(_info))
 
-        # 收集昨日且无有效赛果的目标场次
+        # 收集复盘窗口内且无有效赛果的目标场次
         _targets = {}
         for _fid, _info in history.items():
             try:
                 if not isinstance(_info, dict):
                     continue
-                if not _is_yesterday(_info):
+                if not _in_fetch_window(_info):
                     continue
                 if _has_valid_score(_info):
                     stat["skipped"] += 1
@@ -49679,7 +49763,7 @@ def daily_result_learning_report():
         print("   ⚠️ daily_result_learning_report 已在运行中，跳过重复调用")
         return "已在运行中，跳过重复调用"
     try:
-        _now = datetime.now()
+        _now = _review_now()
         _report_date = (_now - timedelta(days=1)).strftime("%Y-%m-%d")
         _lines = []
         _lines.append("=" * 46)
@@ -49712,23 +49796,7 @@ def daily_result_learning_report():
         except Exception as _ml_train_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             print(f"   ⚠️ [每日学习] 训练未完成: {_ml_train_err}")
 
-        _yesterday = (_now - timedelta(days=1)).date()
-
-        def _is_yesterday_completed(_info):
-            try:
-                if not isinstance(_info, dict):
-                    return False
-                _mt = parse_match_time(_info.get("time", ""))
-                if _mt is None or _mt.date() != _yesterday:
-                    return False
-                _s = str(_info.get("actual_score", "") or "").replace(" (进行中)", "").strip()
-                return bool(_s) and _s not in ("➖", "⟖", "?", "", "无")
-            except Exception as _silent_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
-                print(f"   ⚠️ [异常已捕获·return False降级 L34303] {_silent_err}")
-                return False
-
-        _completed = {k: v for k, v in (history.items() if isinstance(history, dict) else [])
-                      if _is_yesterday_completed(v)}
+        _completed = collect_finished_review_matches(history, now=_now)
         _report_text = _api_football_review_report(
             _completed, '每日学习报告：机器学习与复盘只根据接口数据写出',
         )
@@ -49782,27 +49850,91 @@ def daily_result_learning_report():
 # ================= 11. 监听循环（含定时任务） =================
 
 
+def _daily_accuracy_report(completed):
+    """12:00 准确率报告。完场与接口字段和每日学习报告走同一套。"""
+    rows = completed if isinstance(completed, dict) else {}
+    if not rows:
+        return '暂无已完赛数据，无法生成准确率报告。'
+    used = 0
+    unused = 0
+    wdl_ready = 0
+    wdl_hit = 0
+    lines = [
+        f'完场 {len(rows)} 场',
+        '胜平负、亚盘、大小球只读本场接口数据。大小球不按总进球判定。',
+    ]
+    try:
+        from blade_deepseek_pipeline import (
+            API_FOOTBALL_USED_TG_LINE,
+            api_football_match_usage_tg_line,
+        )
+        from ou_tension import read_api_football_wdl
+    except Exception:  # noqa: BLE001 - 读不到接口模块时仍列出完场事实
+        api_football_match_usage_tg_line = None
+        read_api_football_wdl = None
+        API_FOOTBALL_USED_TG_LINE = '本场已用 API-Football'
+    for info in rows.values():
+        view = _review_api_record(info)
+        usage_line = ''
+        if api_football_match_usage_tg_line is not None:
+            usage_line = api_football_match_usage_tg_line(view)
+        if usage_line == API_FOOTBALL_USED_TG_LINE:
+            used += 1
+            actual_wdl = _actual_wdl_from_score(_finished_actual_score(view))
+            wdl = read_api_football_wdl(view, view) if read_api_football_wdl is not None else {}
+            direction = str((wdl or {}).get('direction') or '')
+            if (wdl or {}).get('available') and direction in ('胜', '平', '负') and actual_wdl in ('胜', '平', '负'):
+                wdl_ready += 1
+                if direction == actual_wdl:
+                    wdl_hit += 1
+        else:
+            unused += 1
+    lines.append(f'已用接口 {used} 场 | 未用接口、分析无效 {unused} 场')
+    if wdl_ready:
+        rate = (100.0 * wdl_hit / wdl_ready)
+        lines.append(f'胜平负核对 {wdl_hit}/{wdl_ready}，{rate:.2f}%')
+    else:
+        lines.append('胜平负核对 —')
+    lines.append('')
+    lines.append(_api_football_review_report(rows, '逐场复盘：只根据接口数据写出'))
+    return '\n'.join(lines)
+
+
+def _load_daily_review_bundle():
+    """抓取复盘窗口赛果后，载入与学习报告相同的完场集合。"""
+    fetch_stat = _dl_fetch_yesterday_results()
+    try:
+        history = load_json(HISTORY_FILE) if os.path.exists(HISTORY_FILE) else {}
+    except Exception as hist_err:  # noqa: BLE001 - 读失败当空历史，不编场次
+        print(f"   ⚠️ [每日复盘] 加载 history 失败: {hist_err}")
+        history = {}
+    if not isinstance(history, dict):
+        history = {}
+    completed = collect_finished_review_matches(history, now=_review_now())
+    return history, completed, fetch_stat
+
+
 def daily_noon_analysis_report():
     """【】每日12:00自动触发完整分析并发送报告（含各模块准确率对比）到TG。
     用于 schedule 定时任务，后台线程执行，不阻塞 Streamlit 主线程。
+    准确率报告与每日学习报告读取同一套完场和接口数据。
     """
     try:
         send_tg("🕔 【每日12:00定时任务】开始执行完整分析...")
-        # 执行完整分析流程（auto_run 内部已包含缓存清除和准确率分析）
+        # 执行完整分析流程（auto_run 内部已包含缓存清除）
         auto_run()
-        # 分析完成后，发送模块准确率对比报告（基于历史数据）
-        accuracy_report = ''
-        if accuracy_report:
-            send_tg(f"🕔 【每日12:00定时报告】\n{accuracy_report}")
-        else:
-            send_tg("🕔 【每日12:00定时报告】暂无已完赛数据，无法生成准确率报告。")
+        _history, completed, _fetch_stat = _load_daily_review_bundle()
+        accuracy_report = _daily_accuracy_report(completed)
+        send_tg(f"🕔 【每日12:00定时报告】\n{accuracy_report}")
         send_tg("✅ 【每日12:00定时任务】完成。")
+        return accuracy_report
     except Exception as e:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
         print(f"   ⚠️ [每日12:00定时任务] 异常: {e}")
         try:
             send_tg(f"⚠️ 【每日12:00定时任务】执行异常: {str(e)[:200]}")
         except Exception as _silent_err:  # noqa: BLE001 - intentional degraded-mode guard or structure-preserving fallback
             print(f"   ⚠️ [异常已捕获·pass降级 L34579] {_silent_err}")
+        return ''
 
 
 # =====================================================================
