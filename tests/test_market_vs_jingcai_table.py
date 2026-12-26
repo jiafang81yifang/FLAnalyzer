@@ -327,7 +327,9 @@ def test_hot_counts_and_rows_match_the_devig_split() -> None:
     by_dir = {r[0]: r for r in _grid_rows(lines)[1:]}
     # 渲染出的三向成员与判据逐项相等（不是另算一份）。
     for group in ('胜', '平', '负'):
-        assert set(by_dir[f'【{group}】'][2].split(' / ')) == set(expected[group]), group
+        cell = by_dir[f'【{group}】'][2]
+        got = set() if cell == '（无）' else set(cell.split(' / '))
+        assert got == set(expected[group]), group
 
 
 def test_hot_score_column_follows_the_shared_score_order() -> None:
@@ -347,10 +349,13 @@ def test_hot_score_column_follows_the_shared_score_order() -> None:
     lines = _lines(pack, 'format_jingcai_hot_wdl_matrix_tg_lines')
     rows = {r['score']: r for r in DSA._raw_odds_rows(pack)}
     for row in _grid_rows(lines)[1:]:
+        direction = row[0].strip('【】')
+        if row[2] == '（无）':
+            assert row[1] == '0'
+            continue
         seq = [s.strip() for s in row[2].split('/')]
         assert seq == pipe.sort_scores(seq), (row[0], seq)
         # 组内每一项确实属于该方向。
-        direction = row[0].strip('【】')
         assert all(rows[s]['wdl'] == direction for s in seq), (direction, seq)
 
 
@@ -359,8 +364,8 @@ def test_hot_caliber_line_names_the_devig_definition() -> None:
     text = '\n'.join(_lines(_sample_pack(), 'format_jingcai_hot_wdl_matrix_tg_lines'))
     assert '市均最低前15' not in text, text
     assert '前15' not in text, text
-    assert '千分之一点五' in text, text
-    assert '去水概率' in text, text
+    assert '分桶相对去水差' in text, text
+    assert '本档阈值' in text, text
     # 不许再出现旧符号定义（原始赔率差为正）。
     assert '市均−竞彩为正' not in text, text
 

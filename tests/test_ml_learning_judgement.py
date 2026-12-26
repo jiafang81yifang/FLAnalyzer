@@ -372,7 +372,7 @@ def test_summary_scores_are_classified_without_raising() -> None:
     这三个汇总格进球数按 99 计，分类器把它们剔出市热和市短，所以落在「不在池」，
     不能再按夹具里写下的那一侧去要求市热或市短。
     """
-    pack = _pack(['负其它', '1-1'], ['胜其它', '平其它'])
+    pack = _pack(['1-1', '0-0'], ['1-0', '0-1'])
     for score in ('胜其它', '平其它', '负其它'):
         out = ml.classify_score_pool(score, pack=pack)
         assert out['pool'] in ml.POOL_LABELS, (score, out)

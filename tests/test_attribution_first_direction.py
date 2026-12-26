@@ -130,14 +130,30 @@ def _pack(hot: list[str], short: list[str], *,
         if hot and short:
             mass_hot = sum(p[s] for s in hot)
             mass_short = sum(p[s] for s in short)
-            k = _SHIFT_RATIO * min(mass_hot, mass_short)
-            alpha = k / mass_hot
-            beta = k / mass_short
+            ratio = _SHIFT_RATIO
             q = dict(p)
-            for s in hot:
-                q[s] = p[s] * (1.0 - alpha)
-            for s in short:
-                q[s] = p[s] * (1.0 + beta)
+            # 相对分桶比旧的绝对差更宽。幅度不够时加大，直到点名项过本档阈值。
+            while ratio <= 0.90:
+                k = ratio * min(mass_hot, mass_short)
+                alpha = k / mass_hot
+                beta = k / mass_short
+                q = dict(p)
+                for s in hot:
+                    q[s] = p[s] * (1.0 - alpha)
+                for s in short:
+                    q[s] = p[s] * (1.0 + beta)
+                peak = max(1.0 / q[s] for s in pool)
+                # 整列缩放不改变去水概率。峰值顶到 50 时先压回封顶线内再判标签。
+                scale = (49.0 / peak) if peak >= 50 else 1.0
+                trial_jc = {s: (1.0 / q[s]) * scale for s in pool}
+                from hot_short_dejuice import HotShortDejuiceClassifier, RawScoreOdds
+                trial = HotShortDejuiceClassifier().classify([
+                    RawScoreOdds(s, float(market[s]), trial_jc[s]) for s in pool
+                ])
+                if ({item.score for item in trial['hot']} == set(hot)
+                        and {item.score for item in trial['short']} == set(short)):
+                    break
+                ratio = round(ratio + 0.05, 4)
         elif hot or short:
             raise AssertionError(
                 '去水口径下「只有市热」或「只有市短」的 31 表不存在：'

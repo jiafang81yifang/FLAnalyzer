@@ -1076,41 +1076,13 @@ def _devig_build(analyse: Any, options: list[str], hot: list[str], short: list[s
 
     （与 `tests/devig_fixtures.py` 同一份构造；两处都改过就必须同步。）
     """
-    p = {option: 1.0 / market[option] for option in options}
-    total = sum(p.values())
-    p = {option: value / total for option, value in p.items()}
-    if not hot and not short:
-        return analyse.build_theo_mkt_31_pack(
-            [], jc_score_odds=dict(market), extra_market_odds=market,
-            lam_home=1.45, lam_away=1.10,
-            market_provenance={k: 'desktop_cs' for k in market},
-        )
-    mass_hot = sum(p[s] for s in hot)
-    mass_short = sum(p[s] for s in short)
-    k = 0.04 * min(mass_hot, mass_short)
-    alpha = k / mass_hot
-    beta = k / mass_short
-
-    def _split(scores: list[str], total_delta: float) -> dict[str, float]:
-        raw_w = {s: 1.0 + 0.001 * (i - (len(scores) - 1) / 2.0)
-                 for i, s in enumerate(scores)}
-        denom = sum(p[s] * raw_w[s] for s in scores)
-        return {s: total_delta * raw_w[s] / denom for s in scores}
-
-    d_hot = _split(hot, alpha * mass_hot)
-    d_short = _split(short, beta * mass_short)
-    weights = {s: 1.0 for s in options}
-    for s in hot:
-        weights[s] = 1.0 - d_hot[s]
-    for s in short:
-        weights[s] = 1.0 + d_short[s]
-    raw = {s: p[s] * weights[s] for s in options}
-    raw_total = sum(raw.values())
-    jc = {s: raw_total / raw[s] for s in options}
-    return analyse.build_theo_mkt_31_pack(
-        [], jc_score_odds=jc, extra_market_odds=market,
-        lam_home=1.45, lam_away=1.10,
-        market_provenance={k2: 'desktop_cs' for k2 in market},
+    # 与 tests/devig_fixtures.py 同一份构造：相对分桶下会把幅度加到本档阈值。
+    tests_dir = str(Path(__file__).resolve().parents[1] / 'tests')
+    if tests_dir not in sys.path:
+        sys.path.insert(0, tests_dir)
+    import devig_fixtures
+    return devig_fixtures.build(
+        analyse, options, hot=hot, short=short, edge=edge, market=market,
     )
 
 
