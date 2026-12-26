@@ -296,7 +296,11 @@ try {
 #           + 只有一档快照或更早没有该比分报价时不回捞，报告写「早盘市均未取到」
 #           + 7 球和 7+ 不并进 6 球档
 #           针指这次合并，不指功能提交 03e24c7，也不指改针提交
-$PinCommit = '8c37a27978bf8b47de4109cdb2b74c3b7250121e'
+# 000f487 = PR #218 的合并提交：空值或冲突比分改回识别器合法比分
+#           + 31 表按真实市场报价计数，市场盘没有的格如实披露
+#           + 缺会话只跳过当次；用户「分析」等当前轮结束再执行
+#           针指这次合并，不指功能提交 06b5520，也不指改针提交
+$PinCommit = '000f487863d36bb41a83e0dae7b70285c48c5f2b'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
