@@ -312,7 +312,7 @@ try {
 #           + 竞彩让球只读已取到的让胜、让平、让负报价
 #           + 雷克斯汉姆等队名写入对照表，缺赔率仍判无效
 #           针指这次合并，不指功能提交 e23738e，也不指改针提交
-$PinCommit = '0be59d566372a90df7333315c889dd6483d9e99f'
+$PinCommit = '95f2f582bb7b282f3243ed72704bb1d7d0c81c26'
 $RepoSlug = 'jiafang81yifang/FLAnalyzer'
 $AppName = 'app_v84_hermes.py'
 $ConfigName = 'configure_blade_quant.ps1'
