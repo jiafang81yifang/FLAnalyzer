@@ -2324,7 +2324,7 @@ def test_old_record_table_labels_nine_and_says_it_inferred_them() -> None:
     A reader must be able to tell an inferred split from a recorded one.
 
     Revert tested: dropping the market_provenance_source plumbing -> the 汇总
-    line loses `出处:反推` and this fails (and with the fallback gone, the split
+    line loses `出处：推断` and this fails (and with the fallback gone, the split
     itself reads desktop_cs=31).
     """
     for mid in ('1347776', '1347778', '1347775', '1347780'):
@@ -2343,7 +2343,7 @@ def test_old_record_table_labels_nine_and_says_it_inferred_them() -> None:
         summary = next(ln for ln in lines if '汇总' in ln)
         assert '澳比=22' in summary, summary
         assert '竞比' not in summary, summary
-        assert '出处：反推' in summary, summary
+        assert '出处：推断' in summary, summary
         absent = next((ln for ln in lines if '市均无报价' in ln), '')
         for option in JC31_NINE:
             assert option in absent, (option, absent)
@@ -2356,13 +2356,13 @@ def test_recorded_provenance_is_not_labelled_as_derived() -> None:
     """The honesty marker must not appear when the split really was recorded.
 
     Revert tested: always appending the marker -> the a611106 shape gains
-    `出处:反推` and this fails.
+    `出处：推断` and this fails.
     """
     pack = _pack_from_record('1347776')
     assert pack['cs31_provenance_source'] == 'recorded'
     lines = pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack)
     summary = next(ln for ln in lines if '汇总' in ln)
-    assert '出处:反推' not in summary, summary
+    assert '出处：推断' not in summary, summary
 
 
 def test_no_provenance_and_no_books_invents_nothing() -> None:
@@ -2424,7 +2424,7 @@ def test_recorded_and_derived_counts_agree_for_any_jc_subset() -> None:
         assert recorded['cs31_counts'] == derived['cs31_counts'], (
             name, recorded['cs31_counts'], derived['cs31_counts'])
 
-        # 两种出处路径渲染出的汇总行逐字相同（只差「出处：反推」那个诚实标记）。
+        # 两种出处路径渲染出的汇总行逐字相同（只差「出处：推断」那个诚实标记）。
         rec_line = next(
             ln for ln in pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(recorded)
             if '汇总' in ln)
@@ -2433,7 +2433,7 @@ def test_recorded_and_derived_counts_agree_for_any_jc_subset() -> None:
             if '汇总' in ln)
         assert '澳比=22' in rec_line, rec_line
         assert '竞比' not in rec_line, rec_line
-        marker = '｜出处：反推（老记录无逐项来源记录）'
+        marker = '｜出处：推断（老记录无逐项来源记录）'
         assert rec_line.replace(marker, '') == der_line.replace(marker, ''), (
             name, rec_line, der_line)
 

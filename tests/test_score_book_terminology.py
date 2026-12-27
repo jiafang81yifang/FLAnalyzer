@@ -398,6 +398,6 @@ def test_closed_goal_odds_matrix_sections_are_unassembled() -> None:
     # 专表时，判空必须是 True（专表那两行不能被当成判定块的正文）。
     boundary = (
         '【最终判定】\n  未形成（缺判定块）\n'
-        '📉【市热超理论专表】\n  条数: 22'
+        '📉【市热超理论专表】\n  条数：22'
     )
     assert bd.DeepSeekAnalyzer._section_is_empty(boundary, '【最终判定】')

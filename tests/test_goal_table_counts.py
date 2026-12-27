@@ -51,7 +51,7 @@ def test_goal_payload_reports_unavailable_when_no_average_column_was_computed() 
     照样发出去。均赔是这张表的核心，一档都算不出来就不该判可用。
     """
     built = app.goal_table_payload(
-        rec={'correct_score_page_avg': {'1:0': 7.65, '2:1': 9.12}},
+        rec={'api_football_market': {'correct_score': {'1:0': 7.65, '2:1': 9.12}}},
         payload={},
     )
     assert built['available'] is False
@@ -85,15 +85,21 @@ def test_goal_payload_is_available_once_any_average_column_exists() -> None:
     assert built['data']['avg']['2球'] == '-'
 
 
-def test_goal_payload_dedupes_colon_and_dash_scores_from_record_and_payload() -> None:
-    """记录与 payload 各给一份同一比分（写法不同）时，只算一项。"""
+def test_goal_payload_puts_api_scores_first_and_skips_page_averages() -> None:
+    """比分先读接口波胆，竞彩补位；澳客页均不进表，冒号写法归一后只算一项。"""
     built = app.goal_table_payload(
-        rec={'correct_score_page_avg': {'1:0': 7.65, '2:1': 9.12}},
+        rec={'correct_score_page_avg': {'1:0': 7.65, '2:1': 9.12, '4:4': 80.0}},
         payload={
-            'api_football_market': {'total_goals': {'0球': 18.05}},
+            'api_football_market': {
+                'total_goals': {'0球': 18.05},
+                'correct_score': {'1:0': 7.40, '2-1': 9.30},
+            },
             'jc_score_odds': {'1-0': 7.10, '2-1': 9.40, '3-1': 12.00},
         },
     )
     assert built['available'] is True
-    # 3 个不同比分：1-0 / 2-1 / 3-1（1-0 与 2-1 只算一次）。
+    # 1-0 / 2-1 取接口价，3-1 由竞彩补位，4-4 只在澳客页均里，不进表。
     assert built['score_options'] == 3
+    data = built['data']
+    assert data['win_odds']['1球'] == '7.40'
+    assert data['win_odds']['3球'] == '9.30'
