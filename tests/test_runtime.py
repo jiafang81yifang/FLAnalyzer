@@ -2010,9 +2010,8 @@ def test_tg_sections_emit_pos_over_heat_in_reading_order() -> None:
     ('deepseek_section_lines','jc_vs_hot_tg_lines','wdl_matrix_tg_lines') ->
     neither sentinel appears.
 
-    市热矩阵已整段关闭（用户 2026-12-06），它不再是这条读取序里的一节。
-    市热超理论专表数的是同一套已关闭口径，2026-12-27 起也不进 TG；
-    调用方即便还传 `mkt_over_theo_tg_lines`，正文里也不出现。
+    市热矩阵已整段关闭（用户 2026-12-06），它不再是这条读取序里的一节；
+    序里保留的是 31表 → 市短 → 市热超理论 → heat 的相对位置。
     """
     pack = _pack_with_market()
     text = '\n'.join(pipe_mod.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
@@ -2023,13 +2022,13 @@ def test_tg_sections_emit_pos_over_heat_in_reading_order() -> None:
         heat_tg_lines=['HEATMARK'],
         desc_lines=['DESCMARK'],
     ))
-    assert '市热超理论专表' not in text
+    assert '📉【市热超理论专表】' in text
     assert 'HEATMARK' in text
     assert 'DESCMARK' in text
     assert '市热矩阵' not in text
-    # reading order: 31表 → heat → desc
+    # reading order: 31表 → 市热超理论 → heat
     order = [text.find(m) for m in (
-        '31项市均×竞彩对比表', 'HEATMARK', 'DESCMARK',
+        '31项市均×竞彩对比表', '市热超理论专表', 'HEATMARK',
     )]
     assert order == sorted(order), order
     assert not any(ln.strip().startswith('市短比分矩阵') for ln in text.splitlines())
@@ -2047,8 +2046,8 @@ def test_production_shaped_tg_has_every_option_exactly_once() -> None:
             mkt_over_theo_tg_lines=['📉【市热超理论专表】', '  条数: n'],
             heat_tg_lines=['HEATMARK'],
         ))
-        assert '31项市均×竞彩对比表' in text, mid
-        assert '市热超理论专表' not in text, mid
+        for header in ('31项市均×竞彩对比表', '市热超理论专表'):
+            assert header in text, (mid, header)
         assert not any(ln.strip().startswith('市短比分矩阵') for ln in text.splitlines()), mid
         # 市热矩阵已整段关闭（用户 2026-12-06）：报告里不得出现这一段。
         assert '市热矩阵' not in text, mid

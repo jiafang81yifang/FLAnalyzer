@@ -516,13 +516,11 @@ def test_section_reaches_the_report_after_the_fourth_section() -> None:
     order = [
         text.find(n) for n in (
             '31项市均×竞彩对比表',
-            '【市热·市短分布｜冷门窗口】', 'HEATM',
+            '【市热·市短分布｜冷门窗口】', '市热超理论专表',
         )
     ]
     assert all(i >= 0 for i in order), order
     assert order == sorted(order), order
-    # 市热超理论专表是已关闭市热矩阵那套口径的计数，不进 TG。
-    assert '市热超理论专表' not in text
     assert not DSA._section_is_empty(text, '【市热·市短分布｜冷门窗口】')
     # `市均前15·进球赔率矩阵` 2026-12-06 已下线（同一批数字的第三种排法）。
     assert '市均前15·进球赔率矩阵' not in text

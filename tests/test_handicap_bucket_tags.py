@@ -146,11 +146,11 @@ def test_two_five_under_is_not_three_five_under() -> None:
     anchors = ou.read_api_football_ou_anchors(rec, rec)
     assert anchors['ou_25_over'] == 1.39
     assert anchors['ou_35_under'] is None
-    assert '接口3.5小球未取到' in anchors['missing']
+    assert '接口三点五小球未取到' in anchors['missing']
     result = tags.tag_from_api_football(rec, rec)
     assert result.bucket == 'T1'
     assert 'conflict_ou35_under_vs_ou25_over' not in result.tags
-    assert '接口3.5小球未取到' in result.missing_reasons
+    assert '接口三点五小球未取到' in result.missing_reasons
     # 2.50 小球 2.90 不得被当成 3.50 小球去打跨盘口冲突。
     assert result.hedge_scores == ['1-2', '0-1', '2-2', '3-2']
 

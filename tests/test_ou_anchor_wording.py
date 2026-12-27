@@ -1,7 +1,6 @@
 """大小球盘口锚点展示：有报价写成「2.5大球  赔率」「3.5小球  赔率」。
 
-只改报告展示。大小球判定与不编赔率保持原样；缺值写「2.5大球  接口未取到」，
-不再写「二点五大球：」「三点五小球：」。
+只改报告展示。大小球判定、缺值缺口句、不编赔率都保持原样。
 """
 from __future__ import annotations
 
@@ -58,16 +57,16 @@ def test_quoted_anchors_use_line_number_side_two_spaces_odds() -> None:
     assert pipe.format_ou_anchor_quote_line(3.5, '小球', 1.95) == '3.5小球  1.95'
 
 
-def test_missing_anchors_use_the_same_wording_with_a_gap() -> None:
+def test_missing_anchors_keep_original_gap_sentences() -> None:
     text = '\n'.join(pipe.format_api_football_fetched_detail_lines(
         {'api_football_market': {'match_winner': {'Home': 1.70}}},
         {'api_football_market': {'match_winner': {'Home': 1.70}}},
         indent='',
     ))
-    assert '2.5大球  接口未取到' in text
-    assert '3.5小球  接口未取到' in text
-    assert '二点五' not in text
-    assert '三点五' not in text
+    assert '二点五大球：接口二点五大球未取到' in text
+    assert '三点五小球：接口三点五小球未取到' in text
+    assert '2.5大球' not in text
+    assert '3.5小球' not in text
     assert '1.33' not in text
     assert '1.95' not in text
 
@@ -115,7 +114,5 @@ def test_embedded_single_file_copy_uses_new_anchor_wording() -> None:
     assert '3.5小球' in embedded
     assert '二点五大球：{float(ou25):.2f}' not in embedded
     assert '三点五小球：{float(ou35):.2f}' not in embedded
-    assert '二点五大球：' not in embedded
-    assert '三点五小球：' not in embedded
-    assert "2.5大球  接口未取到" in embedded
-    assert "3.5小球  接口未取到" in embedded
+    assert '二点五大球：接口二点五大球未取到' in embedded
+    assert '三点五小球：接口三点五小球未取到' in embedded

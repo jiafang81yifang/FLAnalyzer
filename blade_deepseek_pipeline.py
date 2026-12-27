@@ -1865,6 +1865,15 @@ def reason_label(reason: Any) -> str:
 
 
 _LATIN_WORD_RE = re.compile(r'[A-Za-z]{2,}')
+_TG_ERROR_KINDS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (('timeout', 'timed out'), '请求超时错误'),
+    (('connection', 'connect', 'network', 'dns', 'ssl'), '网络连接错误'),
+    (('401', '403', 'unauthorized', 'forbidden'), '密钥被拒绝错误'),
+    (('429', 'rate limit', 'quota'), '调用额度错误'),
+    (('500', '502', '503', '504', 'server error', 'bad gateway'), '服务端错误'),
+    (('json', 'decode', 'parse'), '返回内容解析错误'),
+    (('empty',), '模型返回空正文'),
+)
 
 
 def tg_reason_text(reason: Any, fallback: str = '原因未登记，详情见运行日志') -> str:
@@ -1876,6 +1885,10 @@ def tg_reason_text(reason: Any, fallback: str = '原因未登记，详情见运�
     if known and not _LATIN_WORD_RE.search(known):
         return known
     if _LATIN_WORD_RE.search(token.replace('API-Football', '')):
+        lowered = token.lower()
+        for needles, label in _TG_ERROR_KINDS:
+            if any(needle in lowered for needle in needles):
+                return label
         return fallback
     return token
 
@@ -4849,11 +4862,11 @@ def format_api_football_fetched_detail_lines(
     ou35 = anchors.get('ou_35_under')
     lines.append(
         format_ou_anchor_quote_line(2.5, '大球', ou25, indent=pad)
-        if ou25 is not None else f'{pad}2.5大球  接口未取到'
+        if ou25 is not None else f'{pad}二点五大球：接口二点五大球未取到'
     )
     lines.append(
         format_ou_anchor_quote_line(3.5, '小球', ou35, indent=pad)
-        if ou35 is not None else f'{pad}3.5小球  接口未取到'
+        if ou35 is not None else f'{pad}三点五小球：接口三点五小球未取到'
     )
     return lines
 
@@ -6593,6 +6606,9 @@ class DeepSeekAnalyzer:
         """
         h = str(home or '').strip()
         a = str(away or '').strip()
+        # 「未形成（缺队名）」是上游写的缺件标注，不是队名。
+        h = '' if '未形成' in h else h
+        a = '' if '未形成' in a else a
         if h and a:
             return [f' {h} 对 {a}']
         if h or a:
@@ -9310,9 +9326,10 @@ class DeepSeekAnalyzer:
         _af_cs_quotes = api_football_cs31_market_quotes(payload)
         if (
             _af_cs_quotes is None
+            and (pack or kwargs.get('theo_mkt_31_tg_lines'))
             and api_football_match_usage_tg_line(payload) == API_FOOTBALL_UNUSED_TG_LINE
         ):
-            # 本场未用接口：市均列整列写缺口，不拿别家报价顶上。
+            # 本场未用接口：已有的 31 表市均列整列写缺口，不拿别家报价顶上。
             _af_cs_quotes = {}
         _af_market_fresh = _af_cs_quotes is not None
         if _af_market_fresh:
@@ -9428,10 +9445,17 @@ class DeepSeekAnalyzer:
         # 1) 31 项对比表：优先用调用方已渲染好的行，否则按 pack 现渲染。
         # 市均已改成外盘波胆时，旧行里的别家赔率不能再进这一段。
         _t31 = [] if _af_market_fresh else _as_lines(kwargs.get('theo_mkt_31_tg_lines'))
+        _t31_texts = (kwargs.get('cn_name'), payload.get('match'), payload.get('cn_name'))
+        _t31_only_id = '' if DeepSeekAnalyzer.match_text_or_empty(*_t31_texts) else (
+            DeepSeekAnalyzer.bare_match_id(
+                kwargs.get('match_id'), payload.get('match_id'), *_t31_texts,
+            )
+        )
         _append_matrix(
             _t31 or DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(
                 pack,
                 home=kwargs.get('home'), away=kwargs.get('away'),
+                match_id=_t31_only_id,
                 source_label=kwargs.get('source_label'),
                 channel_label=kwargs.get('channel_label'),
             ),
@@ -9470,6 +9494,7 @@ class DeepSeekAnalyzer:
         if not _dist:
             _dist = DeepSeekAnalyzer.format_hot_short_distribution_tg_lines(
                 pack, home=kwargs.get('home'), away=kwargs.get('away'),
+                match_id=_t31_only_id,
             )
         sections.append('\n'.join(_dist))
 
@@ -9477,6 +9502,7 @@ class DeepSeekAnalyzer:
         #     两个比分只在 3f 的【最终判定】里给一次。
         _research = DeepSeekAnalyzer.format_hot_short_research_tg_lines(
             pack, home=kwargs.get('home'), away=kwargs.get('away'),
+            match_id=_t31_only_id,
             payload=payload if isinstance(payload, dict) else {},
         )
         sections.append('\n'.join(_research))
@@ -9629,9 +9655,12 @@ class DeepSeekAnalyzer:
                 except Exception:
                     pass
 
-        # 4) 市热超理论专表不再进 TG：它数的是「市均占比高于理论」的项，是已关闭的
-        #    市热矩阵那套口径。同一份报告的市热只认分桶相对去水概率差那一套。
-        #    调用方即便还传 `mkt_over_theo_tg_lines`，装配也不再读它。
+        # 4) 市热超理论专表（生产传 mkt_over_theo_tg_lines；以前没读，整段消失）
+        _pos_lines = _as_lines(kwargs.get('mkt_over_theo_tg_lines'))
+        if not _pos_lines and isinstance(payload, dict):
+            _pos_lines = _as_lines(payload.get('mkt_over_theo_tg_lines'))
+        if _pos_lines:
+            sections.append('\n'.join(_pos_lines))
 
         # 4b) 0球~7+ 均赔/比分表：必须排在 31 项表与市短/市热之后、研判正文之前。
         #     缺数据时调用方传的是「未形成（原因）」那一行，不会静默消失。
@@ -10637,9 +10666,9 @@ class DeepSeekAnalyzer:
             '本场研判只根据事实数据里的「接口数据」「接口原始盘」「接口大小球盘」'
             '「接口盘口板」「接口槽位」和「接口辅助事实」写出。'
             '已取到的接口盘全部写入正文：胜平负、亚盘盘口与主客报价、大小球盘口与大小报价、'
-            '总进球、波胆、大小球分盘、2.5大球、3.5小球，以及接口公司名和赛事编号。'
-            '2.5大球有报价时写成「2.5大球  赔率」，3.5小球有报价时写成「3.5小球  赔率」，'
-            '赔率留两位。缺值写「2.5大球  接口未取到」或「3.5小球  接口未取到」，不编赔率。'
+            '总进球、波胆、大小球分盘、二点五大球、三点五小球，以及接口公司名和赛事编号。'
+            '二点五大球有报价时写成「2.5大球  赔率」，三点五小球有报价时写成「3.5小球  赔率」，'
+            '赔率留两位。缺值仍写接口二点五大球未取到或接口三点五小球未取到，不编赔率。'
             '积分、伤停、阵容、事件若已取到，只作辅助事实，不改胜平负、亚盘、大小球赛果。'
             '胜平负只读接口胜平负。亚盘只读接口盘口、主、客。大小球只读接口盘口、大、小。'
             '不得用澳客、五零零或本地规则另算这些盘，也不得用总进球顶替大小球。'

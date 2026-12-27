@@ -395,12 +395,17 @@ def test_english_markers_survive_in_the_delivered_report(
         竞比」，长名与 `desktop_cs` 留在 `SOURCE_LABELS` / 日志里）；
       * 英文令牌一个都不许出现在正文里（不是「只许在括号里」）。
     """
-    _payloads, texts = _emit(monkeypatch, tmp_path, _record())
+    rec = _record()
+    rec['api_football_market'] = {'correct_score': _page22()}
+    rec['api_football_usage'] = {'used': True, 'reason_code': 'ok', 'reason': ''}
+    _payloads, texts = _emit(monkeypatch, tmp_path, rec)
     body = _text(texts)
     assert '对理论差' in body, '差值列被删了'
     assert 'Δ' not in body, f'报告面不该再出现希腊字母 Δ：{body[:800]}'
     assert 'pp' not in body, f'市热矩阵已整段关闭，正文不该还有 pp 单位：{body[:800]}'
-    assert '澳比' in body, f'31 表的来源缩写不见了：{body[:800]}'
+    # 市均列只认接口波胆（2026-12-18），来源缩写是「外比」，澳客的「澳比」不再上表。
+    assert '外比' in body, f'31 表的来源缩写不见了：{body[:800]}'
+    assert '澳比' not in body, f'31 表市均列又用了澳客报价：{body[:800]}'
     # 来源的长名与英文标识都不再上表；长名这一层仍在常量里（不是删掉）。
     assert '澳客桌面比分均' not in body, f'来源长名又回到表里了：{body[:800]}'
     assert bare_token_present(body, 'desktop_cs') is False, (

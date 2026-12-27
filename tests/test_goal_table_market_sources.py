@@ -276,14 +276,14 @@ def test_score_option_count_is_asserted_against_the_embedded_goal_table() -> Non
     built = app.goal_table_payload(
         rec={
             'correct_score_page_avg': {'5-5': 30.0},
-            'correct_score_jc_official': {'5:5': 31.0},
+            'correct_score_jc_official': jc,
         },
         payload={'api_football_market': {
             'total_goals': EXPECTED_MARKET_AVG,
             'correct_score': dict(market),
         }},
     )
-    # 比分只读接口波胆：澳客均赔与竞彩比分不进表。
+    # 竞彩与接口同一批比分只算一次；澳客页均不进表。
     assert built['score_options'] == 16, built['score_options']
     # 换一种写法（同一份数据）结果不变。
     assert tgt.build_goal_table_data({'avg_0': 1.0}, market)['score_options'] == 16

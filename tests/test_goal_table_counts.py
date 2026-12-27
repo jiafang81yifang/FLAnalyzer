@@ -85,8 +85,8 @@ def test_goal_payload_is_available_once_any_average_column_exists() -> None:
     assert built['data']['avg']['2球'] == '-'
 
 
-def test_goal_payload_reads_only_api_football_scores() -> None:
-    """比分只读接口波胆。澳客均赔与竞彩比分都不进表，冒号写法归一后只算一项。"""
+def test_goal_payload_puts_api_scores_first_and_skips_page_averages() -> None:
+    """比分先读接口波胆，竞彩补位；澳客页均不进表，冒号写法归一后只算一项。"""
     built = app.goal_table_payload(
         rec={'correct_score_page_avg': {'1:0': 7.65, '2:1': 9.12, '4:4': 80.0}},
         payload={
@@ -98,7 +98,8 @@ def test_goal_payload_reads_only_api_football_scores() -> None:
         },
     )
     assert built['available'] is True
-    assert built['score_options'] == 2
+    # 1-0 / 2-1 取接口价，3-1 由竞彩补位，4-4 只在澳客页均里，不进表。
+    assert built['score_options'] == 3
     data = built['data']
     assert data['win_odds']['1球'] == '7.40'
     assert data['win_odds']['3球'] == '9.30'

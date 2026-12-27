@@ -3,11 +3,11 @@
 逐条钉住本轮查出的融合缺陷：
   1. 同名小标题去重越过所属章节，【最终判定】丢了首选比分、次选比分；
   2. 模型失败原因把英文原因码原样写进正文；
-  3. 2.5 大球、3.5 小球缺值仍写「二点五大球：」「三点五小球：」；
-  4. 市热超理论专表（已关闭市热矩阵那套口径）仍进 TG；
+  3. 2.5 大球、3.5 小球：有报价写「2.5大球  赔率」，缺值不写 2.5 这串数字；
+  4. 市热超理论专表不在五张停发表里，照常发送；
   5. 本场未用 API-Football 时，31 表市均列仍填别家报价；
   6. 研判把封顶剔除的项算成「缺赔」；
-  7. 0球~7+ 表比分读澳客、竞彩报价，赔率去掉尾随 0；
+  7. 0球~7+ 表比分读澳客页均，赔率去掉尾随 0；
   8. 外部赛事接口行夹英文、指向澳客。
 """
 from __future__ import annotations
@@ -154,28 +154,29 @@ def test_missing_ou_anchor_wording_in_every_report_surface() -> None:
     payload = _payload(theo_mkt_31_pack=_pack())
     text = _assembled(payload)
     assert '2.5大球  1.85' in text
-    assert '3.5小球  接口未取到' in text
-    assert '接口3.5小球未取到' in text
-    assert '二点五' not in text
-    assert '三点五' not in text
+    assert '三点五小球：接口三点五小球未取到' in text
+    assert '3.5小球  接口未取到' not in text
 
     bare = {'api_football_market': {'match_winner': {'Home': 1.70}}}
     gaps = '\n'.join(pipe.format_api_football_fetched_detail_lines(bare, bare))
-    assert '2.5大球  接口未取到' in gaps
-    assert '3.5小球  接口未取到' in gaps
+    assert '二点五大球：接口二点五大球未取到' in gaps
+    assert '三点五小球：接口三点五小球未取到' in gaps
+    assert '2.5' not in gaps
+    assert '3.5' not in gaps
 
 
 # --------------------------------------------------------------------------- #
-# 4. 市热超理论专表不进 TG
+# 4. 五张停发表不进 TG，31 表、研判、最终判定照常发
 # --------------------------------------------------------------------------- #
-def test_over_theory_table_is_not_sent_even_if_the_caller_passes_it() -> None:
+def test_closed_tables_stay_out_and_kept_sections_are_sent() -> None:
     payload = _payload(theo_mkt_31_pack=_pack())
-    text = _assembled(
-        payload,
-        mkt_over_theo_tg_lines=DSA.format_mkt_over_theo_tg_lines(_pack()),
-    )
-    assert '市热超理论' not in text
-    assert '31项市均×竞彩对比表' in text
+    text = _assembled(payload)
+    for closed in ('胜平负赔率对比矩阵', '总进球赔率对比矩阵', '市短比分矩阵',
+                   '市热·胜平负比分矩阵', '市热矩阵'):
+        assert closed not in text, closed
+    for kept in ('31项市均×竞彩对比表', '【市短 / 市热 研判】', '【最终判定】'):
+        assert kept in text, kept
+    assert '铁律' not in text
 
 
 # --------------------------------------------------------------------------- #
@@ -224,9 +225,9 @@ def test_research_counts_missing_odds_and_capped_items_separately() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 7. 0球~7+ 表只读接口，赔率两位
+# 7. 0球~7+ 表不读澳客页均，赔率两位
 # --------------------------------------------------------------------------- #
-def test_goal_table_reads_only_api_football_and_keeps_two_decimals() -> None:
+def test_goal_table_skips_page_averages_and_keeps_two_decimals() -> None:
     rec = {
         'correct_score_page_avg': {'3:3': 21.0, '1:0': 5.5},
         'correct_score_jc_official': {'4-4': 60.0},
@@ -239,7 +240,8 @@ def test_goal_table_reads_only_api_football_and_keeps_two_decimals() -> None:
         },
     }
     built = app.goal_table_payload(rec, {})
-    assert built['score_options'] == 2
+    # 接口 1-0、0-0，竞彩补位 4-4；澳客页均的 3-3、1-0 不进表。
+    assert built['score_options'] == 3
     assert built['avg_columns'] == 3
     text = '\n'.join(app.build_goal_table_tg_messages(built))
     assert '6.50' in text
@@ -262,3 +264,15 @@ def test_api_status_line_has_no_english_and_no_other_source() -> None:
         line = DSA.api_football_status_tg_line({'api_football_status': {'reason_code': code}})
         assert not LATIN.search(line), line
         assert '澳客' not in line, line
+
+
+# --------------------------------------------------------------------------- #
+# 9. 缺队名标注不当成队名
+# --------------------------------------------------------------------------- #
+def test_placeholder_team_names_render_as_missing_pair() -> None:
+    lines = DSA.format_theo_mkt_31_tg_lines(
+        _pack(), home='未形成（缺队名）', away='未形成（缺队名） 2026-12-06 20:00',
+    )
+    assert lines[1] == f' {pipe.TEAM_PAIR_NOT_FORMED}', lines[:2]
+    half = DSA.format_theo_mkt_31_tg_lines(_pack(), home='甲队', away='未形成（缺队名）')
+    assert half[1] == ' 甲队 对 未形成（缺客队名）', half[:2]

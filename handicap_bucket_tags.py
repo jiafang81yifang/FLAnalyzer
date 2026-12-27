@@ -19,8 +19,8 @@ from typing import Any, Literal
 FavSide = Literal["home", "away"]
 
 MISSING_AH = "接口亚盘未取到"
-MISSING_OU25 = "接口2.5大球未取到"
-MISSING_OU35 = "接口3.5小球未取到"
+MISSING_OU25 = "接口二点五大球未取到"
+MISSING_OU35 = "接口三点五小球未取到"
 MISSING_GOALS = "接口总进球未取到"
 MISSING_WDL = "接口胜平负未取到"
 MISSING_CS = "接口波胆未取到"
@@ -632,8 +632,8 @@ def _s4_cn(tag: str) -> str:
         "net_winerror_10054": "连接中断",
         SOURCE_NOT_COLLECTED: "采集缺口",
         MISSING_AH: "缺亚盘",
-        MISSING_OU25: "缺2.5大球",
-        MISSING_OU35: "缺3.5小球",
+        MISSING_OU25: "缺二点五大球",
+        MISSING_OU35: "缺三点五小球",
         MISSING_GOALS: "缺总进球",
         MISSING_WDL: "缺胜平负",
         MISSING_CS: "缺波胆",
@@ -1069,8 +1069,8 @@ def _tag_cn(tag: str) -> str:
         return "客让"
     mapping = {
         "ah_fav_high_water_drag": "让球方高水拖累",
-        "ou25_big_goal_lock": "2.5大球锁",
-        "conflict_ou35_under_vs_ou25_over": "3.5小球与2.5大球冲突",
+        "ou25_big_goal_lock": "二点五大球锁",
+        "conflict_ou35_under_vs_ou25_over": "三点五小球与二点五大球冲突",
         "goal_tail_inversion_6_lt_5": "六球赔率低于五球",
         "goal_dual_valley": "总进球双谷值",
         "deep_bucket_hedge_trimmed": "深盘防冷只留一个破蛋镜像",
