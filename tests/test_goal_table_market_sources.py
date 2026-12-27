@@ -208,7 +208,9 @@ def test_source_note_names_the_source_of_every_column() -> None:
     assert '0球市场' in note
     assert '1球竞比' not in note
     assert '2球缺' in note
-    assert '合计 市场 1 档、竞比 0 档、500均 0 档' in note
+    assert '合计 市场 1 档' in note
+    assert '竞比' not in note
+    assert '500均' not in note
 
 
 def test_unavailable_reason_names_how_many_columns_each_source_gave() -> None:
@@ -224,7 +226,7 @@ def test_unavailable_reason_names_how_many_columns_each_source_gave() -> None:
 # 3. 渲染：8 档逐值出现在三页里（比内容，不只比长度）
 # --------------------------------------------------------------------------- #
 def test_rendered_pages_carry_all_eight_true_values() -> None:
-    """三页合计 8 个真值全部出现，且 7+ 那一格是市场价 17.00（compact 下 17）。"""
+    """三页合计 8 个真值全部出现，且 7+ 那一格是市场价 17.00（TG 一律两位小数）。"""
     markets = app.parse_api_football_markets(_af_market_payload())
     built = app.goal_table_payload(
         rec={'api_football_market': {'total_goals': markets['total_goals']}}, payload={},
@@ -236,15 +238,16 @@ def test_rendered_pages_carry_all_eight_true_values() -> None:
     assert '3球~5球（2/3）' in second
     assert '6球~7+（3/3）' in third
     assert '0球~7+ 表出处:' in first
-    # 第 1 页的均赔行：15 / 6.5 / 4
+    assert '窄屏压缩' not in first
+    # 第 1 页的均赔行：15.00 / 6.50 / 4.00
     avg_row_1 = next(ln for ln in first.splitlines() if ln.strip().startswith('|   均'))
-    assert [cell.strip() for cell in avg_row_1.split('|')[2:-1]] == ['15', '6.5', '4']
-    # 第 2 页的均赔行：4 / 5 / 8
+    assert [cell.strip() for cell in avg_row_1.split('|')[2:-1]] == ['15.00', '6.50', '4.00']
+    # 第 2 页的均赔行：4.00 / 5.00 / 8.00
     avg_row_2 = next(ln for ln in second.splitlines() if ln.strip().startswith('|   均'))
-    assert [cell.strip() for cell in avg_row_2.split('|')[2:-1]] == ['4', '5', '8']
-    # 第 3 页的均赔行：15 / 17
+    assert [cell.strip() for cell in avg_row_2.split('|')[2:-1]] == ['4.00', '5.00', '8.00']
+    # 第 3 页的均赔行：15.00 / 17.00
     avg_row_3 = next(ln for ln in third.splitlines() if ln.strip().startswith('|   均'))
-    assert [cell.strip() for cell in avg_row_3.split('|')[2:-1]] == ['15', '17']
+    assert [cell.strip() for cell in avg_row_3.split('|')[2:-1]] == ['15.00', '17.00']
 
 
 def test_single_parser_only_one_definition_in_repo() -> None:
@@ -272,11 +275,15 @@ def test_score_option_count_is_asserted_against_the_embedded_goal_table() -> Non
     jc = {key.replace('-', ':'): 9.0 for key in market}
     built = app.goal_table_payload(
         rec={
-            'correct_score_page_avg': market,
-            'correct_score_jc_official': jc,
+            'correct_score_page_avg': {'5-5': 30.0},
+            'correct_score_jc_official': {'5:5': 31.0},
         },
-        payload={'api_football_market': {'total_goals': EXPECTED_MARKET_AVG}},
+        payload={'api_football_market': {
+            'total_goals': EXPECTED_MARKET_AVG,
+            'correct_score': dict(market),
+        }},
     )
+    # 比分只读接口波胆：澳客均赔与竞彩比分不进表。
     assert built['score_options'] == 16, built['score_options']
     # 换一种写法（同一份数据）结果不变。
     assert tgt.build_goal_table_data({'avg_0': 1.0}, market)['score_options'] == 16

@@ -2010,8 +2010,9 @@ def test_tg_sections_emit_pos_over_heat_in_reading_order() -> None:
     ('deepseek_section_lines','jc_vs_hot_tg_lines','wdl_matrix_tg_lines') ->
     neither sentinel appears.
 
-    市热矩阵已整段关闭（用户 2026-12-06），它不再是这条读取序里的一节；
-    序里保留的是 31表 → 市短 → 市热超理论 → heat 的相对位置。
+    市热矩阵已整段关闭（用户 2026-12-06），它不再是这条读取序里的一节。
+    市热超理论专表数的是同一套已关闭口径，2026-12-27 起也不进 TG；
+    调用方即便还传 `mkt_over_theo_tg_lines`，正文里也不出现。
     """
     pack = _pack_with_market()
     text = '\n'.join(pipe_mod.DeepSeekAnalyzer.build_deepseek_only_tg_sections(
@@ -2022,13 +2023,13 @@ def test_tg_sections_emit_pos_over_heat_in_reading_order() -> None:
         heat_tg_lines=['HEATMARK'],
         desc_lines=['DESCMARK'],
     ))
-    assert '📉【市热超理论专表】' in text
+    assert '市热超理论专表' not in text
     assert 'HEATMARK' in text
     assert 'DESCMARK' in text
     assert '市热矩阵' not in text
-    # reading order: 31表 → 市热超理论 → heat
+    # reading order: 31表 → heat → desc
     order = [text.find(m) for m in (
-        '31项市均×竞彩对比表', '市热超理论专表', 'HEATMARK',
+        '31项市均×竞彩对比表', 'HEATMARK', 'DESCMARK',
     )]
     assert order == sorted(order), order
     assert not any(ln.strip().startswith('市短比分矩阵') for ln in text.splitlines())
@@ -2046,8 +2047,8 @@ def test_production_shaped_tg_has_every_option_exactly_once() -> None:
             mkt_over_theo_tg_lines=['📉【市热超理论专表】', '  条数: n'],
             heat_tg_lines=['HEATMARK'],
         ))
-        for header in ('31项市均×竞彩对比表', '市热超理论专表'):
-            assert header in text, (mid, header)
+        assert '31项市均×竞彩对比表' in text, mid
+        assert '市热超理论专表' not in text, mid
         assert not any(ln.strip().startswith('市短比分矩阵') for ln in text.splitlines()), mid
         # 市热矩阵已整段关闭（用户 2026-12-06）：报告里不得出现这一段。
         assert '市热矩阵' not in text, mid
@@ -2324,7 +2325,7 @@ def test_old_record_table_labels_nine_and_says_it_inferred_them() -> None:
     A reader must be able to tell an inferred split from a recorded one.
 
     Revert tested: dropping the market_provenance_source plumbing -> the 汇总
-    line loses `出处:反推` and this fails (and with the fallback gone, the split
+    line loses `出处：推断` and this fails (and with the fallback gone, the split
     itself reads desktop_cs=31).
     """
     for mid in ('1347776', '1347778', '1347775', '1347780'):
@@ -2343,7 +2344,7 @@ def test_old_record_table_labels_nine_and_says_it_inferred_them() -> None:
         summary = next(ln for ln in lines if '汇总' in ln)
         assert '澳比=22' in summary, summary
         assert '竞比' not in summary, summary
-        assert '出处：反推' in summary, summary
+        assert '出处：推断' in summary, summary
         absent = next((ln for ln in lines if '市均无报价' in ln), '')
         for option in JC31_NINE:
             assert option in absent, (option, absent)
@@ -2356,13 +2357,13 @@ def test_recorded_provenance_is_not_labelled_as_derived() -> None:
     """The honesty marker must not appear when the split really was recorded.
 
     Revert tested: always appending the marker -> the a611106 shape gains
-    `出处:反推` and this fails.
+    `出处：推断` and this fails.
     """
     pack = _pack_from_record('1347776')
     assert pack['cs31_provenance_source'] == 'recorded'
     lines = pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(pack)
     summary = next(ln for ln in lines if '汇总' in ln)
-    assert '出处:反推' not in summary, summary
+    assert '出处：推断' not in summary, summary
 
 
 def test_no_provenance_and_no_books_invents_nothing() -> None:
@@ -2424,7 +2425,7 @@ def test_recorded_and_derived_counts_agree_for_any_jc_subset() -> None:
         assert recorded['cs31_counts'] == derived['cs31_counts'], (
             name, recorded['cs31_counts'], derived['cs31_counts'])
 
-        # 两种出处路径渲染出的汇总行逐字相同（只差「出处：反推」那个诚实标记）。
+        # 两种出处路径渲染出的汇总行逐字相同（只差「出处：推断」那个诚实标记）。
         rec_line = next(
             ln for ln in pipe_mod.DeepSeekAnalyzer.format_theo_mkt_31_tg_lines(recorded)
             if '汇总' in ln)
@@ -2433,7 +2434,7 @@ def test_recorded_and_derived_counts_agree_for_any_jc_subset() -> None:
             if '汇总' in ln)
         assert '澳比=22' in rec_line, rec_line
         assert '竞比' not in rec_line, rec_line
-        marker = '｜出处：反推（老记录无逐项来源记录）'
+        marker = '｜出处：推断（老记录无逐项来源记录）'
         assert rec_line.replace(marker, '') == der_line.replace(marker, ''), (
             name, rec_line, der_line)
 

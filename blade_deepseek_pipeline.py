@@ -1765,7 +1765,7 @@ SOURCE_LABELS: dict[str, str] = {
     'live500': '500 网',
     'fallback_1': '备用源一',
     'fallback_500': '备用 500 源',
-    'derived': '反推',
+    'derived': '推断',
     'directive': '人工指令',
     'model_market': '模型与市场一致',
     'pairwise': '两两投票',
@@ -1862,6 +1862,22 @@ def reason_label(reason: Any) -> str:
         if token.endswith(suffix) and len(suffix) >= 6:
             return f'{REASON_LABELS[suffix]}（{token}）'
     return UNKNOWN_REASON_TEMPLATE.format(token=token)
+
+
+_LATIN_WORD_RE = re.compile(r'[A-Za-z]{2,}')
+
+
+def tg_reason_text(reason: Any, fallback: str = '原因未登记，详情见运行日志') -> str:
+    """写进 TG 正文的原因：已登记的码换成中文，其余含英文的原文不进正文。"""
+    token = _clean_token(reason)
+    if not token:
+        return fallback
+    known = REASON_LABELS.get(token)
+    if known and not _LATIN_WORD_RE.search(known):
+        return known
+    if _LATIN_WORD_RE.search(token.replace('API-Football', '')):
+        return fallback
+    return token
 
 
 def field_label(field: Any) -> str:
@@ -4833,11 +4849,11 @@ def format_api_football_fetched_detail_lines(
     ou35 = anchors.get('ou_35_under')
     lines.append(
         format_ou_anchor_quote_line(2.5, '大球', ou25, indent=pad)
-        if ou25 is not None else f'{pad}二点五大球：接口二点五大球未取到'
+        if ou25 is not None else f'{pad}2.5大球  接口未取到'
     )
     lines.append(
         format_ou_anchor_quote_line(3.5, '小球', ou35, indent=pad)
-        if ou35 is not None else f'{pad}三点五小球：接口三点五小球未取到'
+        if ou35 is not None else f'{pad}3.5小球  接口未取到'
     )
     return lines
 
@@ -4867,7 +4883,7 @@ def format_data_analysis_api_tg_lines(
         return lines
     fail = str(failure or '').strip()
     if fail:
-        lines.append(f' 模型调用失败，赛果由接口数据判定。原因：{fail[:200]}')
+        lines.append(f' 模型调用失败，赛果由接口数据判定。原因：{tg_reason_text(fail)[:200]}')
     text = str(model_text or '').strip()
     if text and not fail:
         for raw in text.splitlines():
@@ -6273,10 +6289,10 @@ class DeepSeekAnalyzer:
             f'{source_short_label(k)}={v}' for k, v in sorted(counts.items()) if k != '-'
         )
         lines.append(
-            '  汇总：' + summary_counts + f'｜共{len(rows)}项'
-            # 出处是从 books_avg 反推的（老记录没有逐项来源记录）时必须写明，
+            '  汇总：' + (summary_counts + '｜' if summary_counts else '') + f'共{len(rows)}项'
+            # 出处是从 books_avg 推断的（老记录没有逐项来源记录）时必须写明，
             # 否则读者分不清「记录的」和「推断的」两种 22+9。
-            + ('｜出处：反推（老记录无逐项来源记录）'
+            + ('｜出处：推断（老记录无逐项来源记录）'
                if str(p.get('cs31_provenance_source') or '') == 'derived' else '')
         )
         if unaudited:
@@ -8100,6 +8116,10 @@ class DeepSeekAnalyzer:
         # jc 没有，会落进「市热市短分组为空」那条既有的缺项路径。）
         _priced_rows = [r for r in rows if r.get('market') is not None]
         market_missing = not _priced_rows
+        # 「不计入」有两种：真缺赔，或双方有价但属其它桶、总进球≥7、赔率≥50 被剔除。
+        _unpriced = {str(r.get('score') or '') for r in rows if r.get('missing')}
+        missing_odds = [score for score in missing if score in _unpriced]
+        capped = [score for score in missing if score not in _unpriced]
         # ---- 结论：三选一，四项一起判 -------------------------------------
         gaps: list[str] = []
         if market_missing:
@@ -8135,6 +8155,8 @@ class DeepSeekAnalyzer:
             'hot_rows': hot,
             'edge_rows': edge,
             'missing': missing,
+            'missing_odds': missing_odds,
+            'capped': capped,
             'hot_lead': hot_lead,
             'short_lead': short_lead,
             'hot_direction_share': round(hot_share * 100.0, 2),
@@ -8242,10 +8264,21 @@ class DeepSeekAnalyzer:
         if research['missing']:
             # 市短比分矩阵已停发。这里只留缺赔数量，让读者知道 ②③④⑤ 的分母
             # 不含这些项；不再指向已经不发的表，也不在研判里重列比分名单。
-            _miss_label = '缺市均（整场市均未取到）' if research.get('market_missing') else '缺赔'
-            lines.append(
-                f" {_miss_label} {len(research['missing'])} 项（不计入任何一侧）"
-            )
+            if research.get('market_missing'):
+                lines.append(
+                    f" 缺市均（整场市均未取到） {len(research['missing'])} 项（不计入任何一侧）"
+                )
+            else:
+                _odds_gap = research.get('missing_odds')
+                _capped = research.get('capped')
+                if _odds_gap is None or _capped is None:
+                    _odds_gap, _capped = research['missing'], []
+                if _odds_gap:
+                    lines.append(f" 缺赔 {len(_odds_gap)} 项（不计入任何一侧）")
+                if _capped:
+                    lines.append(
+                        f" 封顶剔除 {len(_capped)} 项（其它桶、总进球≥7 或赔率≥50，不计入任何一侧）"
+                    )
         if research['edge_rows']:
             # 中性同样只留数量，不再指向已停发的市短比分矩阵。
             lines.append(
@@ -9165,9 +9198,9 @@ class DeepSeekAnalyzer:
 
     #: TG 行里「未连通（…）」的短原因，键是 app `api_football_check_lines` 的 reason_code。
     _API_FOOTBALL_TG_REASONS: ClassVar[dict[str, str]] = {
-        'bad_key_shape': 'key 形态不合法',
+        'bad_key_shape': '密钥形态不合法',
         'network': '网络失败',
-        'unauthorized': '401 key 被拒绝',
+        'unauthorized': '401 密钥被拒绝',
         'quota_exhausted': '429 当日配额已用尽',
         'body_errors': '接口返回报错',
         'http_error': '接口状态异常',
@@ -9195,12 +9228,12 @@ class DeepSeekAnalyzer:
                 return f'外部赛事接口：已连通（今日 {used}/{limit}）'
             return '外部赛事接口：已连通'
         if code == 'missing_key':
-            return '外部赛事接口：未配置密钥 — 市场数据仅澳客'
+            return '外部赛事接口：未配置密钥 — 不改用其他来源'
         reason = DeepSeekAnalyzer._API_FOOTBALL_TG_REASONS.get(code, '原因未识别')
         http_status = status.get('http_status')
         if code == 'http_error' and isinstance(http_status, int) and http_status != 200:
             reason = f'接口状态码 {http_status}'
-        return f'外部赛事接口：未连通（{reason}）— 市场数据仅澳客'
+        return f'外部赛事接口：未连通（{reason}）— 不改用其他来源'
 
     @staticmethod
     def build_deepseek_only_tg_sections(*args: Any, **kwargs: Any) -> list[str]:
@@ -9275,6 +9308,12 @@ class DeepSeekAnalyzer:
             pack = {}
         # 已取到的波胆覆盖 31 表市均列。预先渲染好的旧行来自别的公司时不再沿用。
         _af_cs_quotes = api_football_cs31_market_quotes(payload)
+        if (
+            _af_cs_quotes is None
+            and api_football_match_usage_tg_line(payload) == API_FOOTBALL_UNUSED_TG_LINE
+        ):
+            # 本场未用接口：市均列整列写缺口，不拿别家报价顶上。
+            _af_cs_quotes = {}
         _af_market_fresh = _af_cs_quotes is not None
         if _af_market_fresh:
             _jc_side: dict[str, Any] = {}
@@ -9590,12 +9629,9 @@ class DeepSeekAnalyzer:
                 except Exception:
                     pass
 
-        # 4) 市热超理论专表（生产传 mkt_over_theo_tg_lines；以前没读，整段消失）
-        _pos_lines = _as_lines(kwargs.get('mkt_over_theo_tg_lines'))
-        if not _pos_lines and isinstance(payload, dict):
-            _pos_lines = _as_lines(payload.get('mkt_over_theo_tg_lines'))
-        if _pos_lines:
-            sections.append('\n'.join(_pos_lines))
+        # 4) 市热超理论专表不再进 TG：它数的是「市均占比高于理论」的项，是已关闭的
+        #    市热矩阵那套口径。同一份报告的市热只认分桶相对去水概率差那一套。
+        #    调用方即便还传 `mkt_over_theo_tg_lines`，装配也不再读它。
 
         # 4b) 0球~7+ 均赔/比分表：必须排在 31 项表与市短/市热之后、研判正文之前。
         #     缺数据时调用方传的是「未形成（原因）」那一行，不会静默消失。
@@ -10601,9 +10637,9 @@ class DeepSeekAnalyzer:
             '本场研判只根据事实数据里的「接口数据」「接口原始盘」「接口大小球盘」'
             '「接口盘口板」「接口槽位」和「接口辅助事实」写出。'
             '已取到的接口盘全部写入正文：胜平负、亚盘盘口与主客报价、大小球盘口与大小报价、'
-            '总进球、波胆、大小球分盘、二点五大球、三点五小球，以及接口公司名和赛事编号。'
-            '二点五大球有报价时写成「2.5大球  赔率」，三点五小球有报价时写成「3.5小球  赔率」，'
-            '赔率留两位。缺值仍写接口二点五大球未取到或接口三点五小球未取到，不编赔率。'
+            '总进球、波胆、大小球分盘、2.5大球、3.5小球，以及接口公司名和赛事编号。'
+            '2.5大球有报价时写成「2.5大球  赔率」，3.5小球有报价时写成「3.5小球  赔率」，'
+            '赔率留两位。缺值写「2.5大球  接口未取到」或「3.5小球  接口未取到」，不编赔率。'
             '积分、伤停、阵容、事件若已取到，只作辅助事实，不改胜平负、亚盘、大小球赛果。'
             '胜平负只读接口胜平负。亚盘只读接口盘口、主、客。大小球只读接口盘口、大、小。'
             '不得用澳客、五零零或本地规则另算这些盘，也不得用总进球顶替大小球。'
@@ -11083,14 +11119,30 @@ class DeepSeekAnalyzer:
         if current_lines:
             chunks.append((current_title, current_lines))
 
-        seen: set[str] = set()
+        # 缩进的标题是上一节里的小标题（如 ` 【四层评分】`）。研判、最终判定、
+        # 数据分析研判各挂一份，它们只在所属那一节之内去重；按全页去重会把
+        # 【最终判定】里的首选比分、次选比分整块删掉。
+        seen: set[Any] = set()
         kept: list[str] = []
+        parent = ''
+        parent_dropped = False
         for title, block in chunks:
             if title:
-                if title in seen:
-                    # 同名章节的第二段起：标题与它的正文一起丢弃。
-                    continue
-                seen.add(title)
+                nested = block[0][:1].isspace()
+                if not nested:
+                    parent = title
+                    parent_dropped = title in seen
+                    seen.add(title)
+                    if parent_dropped:
+                        # 同名章节的第二段起：标题与它的正文一起丢弃。
+                        continue
+                else:
+                    if parent_dropped:
+                        continue
+                    key = (parent, title)
+                    if key in seen:
+                        continue
+                    seen.add(key)
             kept.extend(block)
         return '\n'.join(kept)
 
