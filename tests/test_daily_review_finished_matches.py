@@ -48,6 +48,7 @@ def _used_row(**extra):
         'time': kickoff,
         'match_time': kickoff,
         'actual_score': '4-0',
+        'result_source': 'api_football',
         'status': 'completed',
         'api_football_usage': {'used': True, 'reason_code': 'ok', 'reason': ''},
         'api_football_market': dict(MARKET),

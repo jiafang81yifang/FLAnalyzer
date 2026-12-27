@@ -79,6 +79,7 @@ MODULES = [
     'fixture_id_map',
     'okooo_api_sniffer',
     'zero_sum_score',
+    'result_comparison',
 
 ]
 START = '# >>> FLANALYZER_EMBEDDED_RUNTIME_MODULES >>>'

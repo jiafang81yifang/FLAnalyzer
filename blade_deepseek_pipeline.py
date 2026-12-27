@@ -8817,6 +8817,10 @@ class DeepSeekAnalyzer:
         else:
             lines.append('  ' + API_FOOTBALL_UNUSED_TG_LINE)
             lines.append('  本场分析无效，学习报告不按其他来源补赛果')
+        import result_comparison
+        verified = result_comparison.actual_result(holder)
+        lines[1] = f"  完场比分 {verified['score'] if verified else '未形成'}"
+        lines.extend(result_comparison.text_lines(holder, indent='  '))
         return lines
 
     @staticmethod
@@ -8828,12 +8832,16 @@ class DeepSeekAnalyzer:
         不会因为这次新增而变红。
         """
         holder = info if isinstance(info, dict) else {}
+        import result_comparison
+        verified = result_comparison.actual_result(holder)
+        verified_score = verified['score'] if verified else ''
         att = DeepSeekAnalyzer.attribute_actual_score(
-            DeepSeekAnalyzer.record_31_pack(holder), score,
+            DeepSeekAnalyzer.record_31_pack(holder), verified_score,
         )
         return {
             'available': True,
-            'actual_score': _norm_score(score),
+            'actual_score': verified_score,
+            'comparison': result_comparison.compare(holder),
             'changes_first_score': False,
             'changes_direction': False,
             'score_attribution': att,

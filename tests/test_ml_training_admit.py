@@ -104,6 +104,7 @@ def _analysis_persisted_record(*, nested_only: bool = False, freeze: bool = True
         'away_team': POSTED_AWAY,
         'fixture_id': FIXTURE_ID,
         'actual_score': '4-2',
+        'result_source': 'api_football',
         'predicted_score': '2-1',
         'second_score': '3-2',
         'api_football_usage': {'used': True, 'reason_code': 'ok', 'reason': ''},
