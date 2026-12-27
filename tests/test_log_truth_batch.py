@@ -46,6 +46,7 @@ def _history(samples):
         out[str(idx)] = {
             'status': 'completed',
             'actual_score': actual,
+            'result_source': 'api_football',
             'weighted_goals': weighted,
         }
     return out

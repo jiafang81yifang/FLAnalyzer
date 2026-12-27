@@ -1110,20 +1110,20 @@ def _learning_golden_matches(engine: Any, pipe: Any) -> list[dict[str, Any]]:
         return _devig_build(dsa, list(market), hot, short, edge, market)
 
     return [
-        {'match': '周一001', 'actual_score': '2-1', 'predicted_score': '0-0',
+        {'match': '周一001', 'actual_score': '2-1', 'result_source': 'api_football', 'predicted_score': '0-0',
          'second_score': '1-0',
          'theo_mkt_31_pack': pack(['2-1', '0-0', '1-0', '1-1', '2-2'],
                                   ['3-1', '3-0', '0-1', '1-2'])},
-        {'match': '周一002', 'actual_score': '3-1', 'predicted_score': '1-1',
+        {'match': '周一002', 'actual_score': '3-1', 'result_source': 'api_football', 'predicted_score': '1-1',
          'second_score': '0-0',
          'theo_mkt_31_pack': pack(['3-1', '1-1', '2-1'], ['0-0', '1-0', '0-1'])},
-        {'match': '周一003', 'actual_score': '0-1', 'predicted_score': '0-0',
+        {'match': '周一003', 'actual_score': '0-1', 'result_source': 'api_football', 'predicted_score': '0-0',
          'second_score': '0-1',
          'theo_mkt_31_pack': pack(['0-1', '1-1', '2-1'], ['0-0', '1-0', '2-0'])},
-        {'match': '周一004', 'actual_score': '6-1', 'predicted_score': '0-0',
+        {'match': '周一004', 'actual_score': '6-1', 'result_source': 'api_football', 'predicted_score': '0-0',
          'second_score': '0-1',
          'theo_mkt_31_pack': pack(['0-0', '1-1'], ['0-1', '1-0'])},
-        {'match': '周一005', 'actual_score': '4-2', 'predicted_score': '0-0',
+        {'match': '周一005', 'actual_score': '4-2', 'result_source': 'api_football', 'predicted_score': '0-0',
          'second_score': '0-2',
          'theo_mkt_31_pack': pack(['1-1', '2-2'], ['4-2', '0-0', '0-2', '1-0'])},
     ]

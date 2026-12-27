@@ -185,13 +185,12 @@ def resolve_training_columns(rec: Any) -> dict[str, Any]:
 
 
 def _parse_completed_score(rec: dict[str, Any]) -> tuple[int, int] | None:
-    score = str(rec.get('actual_score') or '').replace(' (进行中)', '').replace(':', '-')
-    if '-' not in score:
+    """训练标签只取 API-Football 完场赛果。"""
+    import result_comparison
+    result = result_comparison.actual_result(rec)
+    if not result:
         return None
-    left, right = [part.strip() for part in score.split('-', 1)]
-    if not (left.isdigit() and right.isdigit()):
-        return None
-    return int(left), int(right)
+    return result_comparison.parse_score(result.get('score'))
 
 
 def _extract_training_rows(history: Any) -> list[dict[str, Any]]:
@@ -786,7 +785,8 @@ def build_learning_judgement(matches: Any) -> dict[str, Any]:
     for rec in items:
         if not isinstance(rec, dict):
             continue
-        actual = str(rec.get('actual_score') or '').replace(' (进行中)', '').replace(':', '-').strip()
+        import result_comparison
+        actual = (result_comparison.actual_result(rec) or {}).get('score', '')
         if not actual or actual in ('➖', '⟖', '?', '无'):
             continue
         pack = _match_pack(rec)
@@ -1101,7 +1101,7 @@ def learn_match_after_result(
         'ok': True,
         'sample_count': 1 if parsed is not None else 0,
         'feature_count': 0,
-        'actual_score': info.get('actual_score'),
+        'actual_score': f'{parsed[0]}-{parsed[1]}' if parsed is not None else None,
         'admitted': False,
         'missing': missing,
         'training_columns': {
@@ -1114,7 +1114,7 @@ def learn_match_after_result(
     }
     if parsed is None:
         pack['ok'] = False
-        pack['reason'] = '无比分'
+        pack['reason'] = '接口实际赛果未取到'
         return pack
     if cols.get('api_used') is False:
         pack['reason'] = '本场未用接口，不入训练集'
@@ -1643,7 +1643,8 @@ def build_recall_layers(matches: Any) -> dict[str, Any]:
     for rec in items:
         if not isinstance(rec, dict):
             continue
-        actual = str(rec.get('actual_score') or '').replace(' (进行中)', '').replace(':', '-').strip()
+        import result_comparison
+        actual = (result_comparison.actual_result(rec) or {}).get('score', '')
         if not actual or actual in ('➖', '⟖', '?', '无'):
             continue
         first = _first_score(rec)
@@ -1773,7 +1774,8 @@ def build_ou_audit(matches: Any) -> dict[str, Any]:
     for rec in items:
         if not isinstance(rec, dict):
             continue
-        actual = str(rec.get('actual_score') or '').replace(' (进行中)', '').replace(':', '-').strip()
+        import result_comparison
+        actual = (result_comparison.actual_result(rec) or {}).get('score', '')
         if not actual:
             continue
         goals = _goals_of(actual)

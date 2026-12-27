@@ -182,6 +182,8 @@ def test_empty_feature_vector_still_logs_feature_zero(capsys) -> None:
     fid = 'm-empty-B'
     record = _history_record(fid, {})
     record['actual_score'] = '1-2'
+    record['status'] = 'completed'
+    record['result_source'] = 'api_football'
     for key in ('lam_h', 'lam_a', 'lambda_home', 'lambda_away', 'ou_line', 'asian_handicap'):
         record.pop(key, None)
     app.save_json(app.HISTORY_FILE, {fid: record})
@@ -203,6 +205,8 @@ def test_notification_body_admits_complete_contract_row(capsys, monkeypatch) -> 
     fv = _analysis_feature_vector()
     record = _history_record(fid, fv)
     record['actual_score'] = '1-2'
+    record['status'] = 'completed'
+    record['result_source'] = 'api_football'
     app.save_json(app.HISTORY_FILE, {fid: record})
     assert app.save_features_to_db(record, fv) is True
 
@@ -224,6 +228,8 @@ def test_notification_body_still_says_feature_zero_when_empty(capsys, monkeypatc
     fid = 'm-notify-empty'
     record = _history_record(fid, {})
     record['actual_score'] = '1-2'
+    record['status'] = 'completed'
+    record['result_source'] = 'api_football'
     for key in ('lam_h', 'lam_a', 'lambda_home', 'lambda_away', 'ou_line', 'asian_handicap'):
         record.pop(key, None)
     app.save_json(app.HISTORY_FILE, {fid: record})
@@ -243,6 +249,8 @@ def test_persisted_features_report_count_and_contract(capsys) -> None:
     fv = _analysis_feature_vector()
     record = _history_record(fid, fv)
     record['actual_score'] = '1-2'
+    record['status'] = 'completed'
+    record['result_source'] = 'api_football'
     app.save_json(app.HISTORY_FILE, {fid: record})
     assert app.save_features_to_db(record, fv) is True
 
@@ -265,6 +273,8 @@ def test_persisted_features_without_contract_columns_stay_out(capsys) -> None:
     fv = _analysis_feature_vector()
     record = _history_record(fid, fv)
     record['actual_score'] = '1-2'
+    record['status'] = 'completed'
+    record['result_source'] = 'api_football'
     record.pop('ou_line', None)
     record.pop('asian_handicap', None)
     app.save_json(app.HISTORY_FILE, {fid: record})
@@ -323,6 +333,8 @@ def test_training_contract_is_still_four_lambda_columns() -> None:
     """`_extract_training_rows` 只取四列；`fund_*`/`zs_*` 不在契约里（设计如此）。"""
     row = {
         'actual_score': '1-2',
+        'status': 'completed',
+        'result_source': 'api_football',
         'lam_h': 1.95, 'lam_a': 1.19, 'ou_line': 2.5, 'asian_handicap': -0.5,
         'feature_vector': _analysis_feature_vector(),
     }
@@ -337,6 +349,8 @@ def test_learn_match_after_result_admits_complete_contract_row() -> None:
     """四列齐全的完场样本入训练集，特征列数是契约的 4，不是落盘项数。"""
     rec = _history_record('m-e', _analysis_feature_vector())
     rec['actual_score'] = '1-2'
+    rec['status'] = 'completed'
+    rec['result_source'] = 'api_football'
     pack = engine.learn_match_after_result(rec, history={'m-e': rec}, save=False)
     assert pack['admitted'] is True
     assert pack['feature_count'] == 4

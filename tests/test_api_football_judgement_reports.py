@@ -266,7 +266,10 @@ def test_review_batch_facts_are_api_football_only() -> None:
     assert '赛果：胜；客赢盘；大球' in facts
     assert '分析无效' in facts
     assert '方向锁台账' not in facts
-    assert '首选' not in facts
+    # 2026-12-27 起复盘必须逐项比对实际比分与预测；未用接口的场次仍不给出预测。
+    assert '比对·首选比分：预测 未预测｜实际 —｜未预测' in facts
+    assert '预测 2-1' not in facts
+    assert '🟢' not in facts
     task = app._model_performance_task()
     assert '接口数据' in task
     assert '方向锁全场数据报告' not in task
