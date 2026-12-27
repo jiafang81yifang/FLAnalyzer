@@ -4232,6 +4232,7 @@ def _fj_field_line(judgement: Any, field: str, label: str, ou_line: Any = None) 
 #: 每场 TG 报告都必须有的用量行。产品名按用户指定保留，其余是中文。
 API_FOOTBALL_USED_TG_LINE = '本场已用 API-Football'
 API_FOOTBALL_UNUSED_TG_LINE = '本场未用 API-Football，分析无效'
+MKT_OVER_THEO_UNUSED_GAP = '— 本场未用 API-Football'
 
 
 def api_football_match_usage_tg_line(payload: Any) -> str:
@@ -8798,9 +8799,12 @@ class DeepSeekAnalyzer:
         return lines
 
     @staticmethod
-    def format_mkt_over_theo_tg_lines(pack: Any) -> list[str]:
+    def format_mkt_over_theo_tg_lines(pack: Any, *, api_football_used: Any = None) -> list[str]:
+        """条数只按接口市均算；本场未用 API-Football 时写缺口，不拿别家报价数，也不写 0。"""
+        if api_football_used is False:
+            return ['📉【市热超理论专表】', f'  条数：{MKT_OVER_THEO_UNUSED_GAP}']
         p = pack if isinstance(pack, dict) else {}
-        return ['📉【市热超理论专表】', f"  条数: {int(p.get('pos_count') or 0)}"]
+        return ['📉【市热超理论专表】', f"  条数：{int(p.get('pos_count') or 0)}"]
 
     @staticmethod
     def format_discrimination_lines_for_info(info: Any, score: Any = None) -> list[str]:
@@ -9660,6 +9664,17 @@ class DeepSeekAnalyzer:
         if not _pos_lines and isinstance(payload, dict):
             _pos_lines = _as_lines(payload.get('mkt_over_theo_tg_lines'))
         if _pos_lines:
+            # 预先渲染的条数可能来自别家报价：未用接口写缺口，市均已换成接口
+            # 波胆时按换过的 31 表重数。
+            if _af_usage_line == API_FOOTBALL_UNUSED_TG_LINE:
+                _pos_lines = DeepSeekAnalyzer.format_mkt_over_theo_tg_lines(
+                    pack, api_football_used=False,
+                )
+            elif _af_market_fresh:
+                _pos_lines = DeepSeekAnalyzer.format_mkt_over_theo_tg_lines(pack)
+            _pos_lines = [
+                ln.replace('条数: ', '条数：').replace('条数:', '条数：') for ln in _pos_lines
+            ]
             sections.append('\n'.join(_pos_lines))
 
         # 4b) 0球~7+ 均赔/比分表：必须排在 31 项表与市短/市热之后、研判正文之前。

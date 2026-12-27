@@ -276,3 +276,53 @@ def test_placeholder_team_names_render_as_missing_pair() -> None:
     assert lines[1] == f' {pipe.TEAM_PAIR_NOT_FORMED}', lines[:2]
     half = DSA.format_theo_mkt_31_tg_lines(_pack(), home='甲队', away='未形成（缺队名）')
     assert half[1] == ' 甲队 对 未形成（缺客队名）', half[:2]
+
+
+# --------------------------------------------------------------------------- #
+# 10. 市热超理论专表：未用接口写缺口，用了接口按接口市均数，冒号全角
+# --------------------------------------------------------------------------- #
+def _over_theo_line(text: str) -> str:
+    head = text.index('📉【市热超理论专表】')
+    return text[head:].splitlines()[1]
+
+
+def test_over_theory_count_is_a_gap_when_api_football_was_not_used() -> None:
+    okooo = {score: odd + 0.37 for score, odd in AF_SCORES.items()}
+    payload = _payload(
+        api_football_usage={'used': False, 'reason_code': 'no_fixture', 'reason': ''},
+        analysis_invalid=True,
+        theo_mkt_31_pack=_pack(okooo),
+    )
+    payload.pop('api_football_market')
+    text = _assembled(
+        payload,
+        mkt_over_theo_tg_lines=['📉【市热超理论专表】', '  条数: 17'],
+    )
+    line = _over_theo_line(text)
+    assert line == '  条数：— 本场未用 API-Football', line
+    assert '17' not in line
+    assert '0' not in line
+    assert '条数:' not in text
+
+
+def test_over_theory_count_follows_api_football_quotes_when_used() -> None:
+    okooo = {score: odd + 0.37 for score, odd in AF_SCORES.items()}
+    payload = _payload(theo_mkt_31_pack=_pack(okooo))
+    text = _assembled(
+        payload,
+        mkt_over_theo_tg_lines=['📉【市热超理论专表】', '  条数: 99'],
+    )
+    rebuilt = pipe.cs31_pack_with_api_football_market(
+        _pack(okooo), pipe.api_football_cs31_market_quotes(payload) or {}, jc_score_odds=JC,
+    )
+    assert _over_theo_line(text) == f"  条数：{rebuilt['pos_count']}"
+    assert '条数:' not in text
+
+
+def test_over_theory_renderer_uses_full_width_colon_and_gap() -> None:
+    assert DSA.format_mkt_over_theo_tg_lines({'pos_count': 5}) == [
+        '📉【市热超理论专表】', '  条数：5',
+    ]
+    assert DSA.format_mkt_over_theo_tg_lines({'pos_count': 5}, api_football_used=False) == [
+        '📉【市热超理论专表】', '  条数：— 本场未用 API-Football',
+    ]
