@@ -122,7 +122,7 @@ def ledger_records() -> list[dict]:
     out = []
     for tag, actual, adiff, first, second, ou, line, top8 in LEDGER:
         out.append({
-            'match': tag, 'actual_score': actual,
+            'match': tag, 'actual_score': actual, 'result_source': 'api_football',
             'predicted_score': first, 'second_score': second,
             'big_small': ou, 'ou_line': line,
             'top15_scores': [(s, {'prob': 0.1}) for s in top8],
@@ -393,7 +393,7 @@ def test_knockout_pool_is_read_from_its_own_key() -> None:
     该字段不再由引擎产出，改由仲裁候选序落盘）。
     """
     rec = {
-        'match': 'X', 'actual_score': '2-1',
+        'match': 'X', 'actual_score': '2-1', 'result_source': 'api_football',
         'predicted_score': '1-1', 'second_score': '0-0',
         'top15_scores': [('1-1', {}), ('2-1', {})],
         'candidate_pool_ranking': [('1-1', 90.0, ''), ('0-0', 80.0, ''), ('2-1', 70.0, '')],

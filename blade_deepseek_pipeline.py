@@ -8841,7 +8841,6 @@ class DeepSeekAnalyzer:
         return {
             'available': True,
             'actual_score': verified_score,
-            'comparison': result_comparison.compare(holder),
             'changes_first_score': False,
             'changes_direction': False,
             'score_attribution': att,

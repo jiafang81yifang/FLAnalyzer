@@ -97,7 +97,7 @@ def test_main_causes_are_not_padded() -> None:
     反证：若无条件补第三条，`len(causes) == 2` 会变成 3 而红。
     """
     pack = GOLDEN._pack(['1-0', '0-0'], ['0-1'])
-    hits = [{'match': 'X', 'actual_score': '1-0', 'predicted_score': '1-0',
+    hits = [{'match': 'X', 'actual_score': '1-0', 'result_source': 'api_football', 'predicted_score': '1-0',
              'second_score': '0-0', 'theo_mkt_31_pack': pack}]
     out = _diagnosis(hits)
     assert out['main_causes'], out
@@ -121,7 +121,7 @@ def test_missing_pack_leaves_rank_and_diff_empty() -> None:
 
     反证：把缺源场次补一个 `rank=1` 或 `diff=0.0`，本条立刻红。
     """
-    out = _diagnosis([{'match': 'X', 'actual_score': '2-1',
+    out = _diagnosis([{'match': 'X', 'actual_score': '2-1', 'result_source': 'api_football',
                        'predicted_score': '0-0', 'second_score': '1-0'}])
     entry = out['critical_causes'][0]
     assert entry['rank'] is None, entry
@@ -164,8 +164,8 @@ def test_every_match_is_one_line_with_both_picks_written_separately() -> None:
 def test_all_missing_sources_prints_the_bottom_line_note() -> None:
     """全部场次都缺源时，段首加一句「底稿无可用 31 项赔率差」。"""
     matches = [
-        {'match': 'A', 'actual_score': '2-1', 'predicted_score': '0-0', 'second_score': '1-0'},
-        {'match': 'B', 'actual_score': '1-1', 'predicted_score': '0-0', 'second_score': '0-1'},
+        {'match': 'A', 'actual_score': '2-1', 'result_source': 'api_football', 'predicted_score': '0-0', 'second_score': '1-0'},
+        {'match': 'B', 'actual_score': '1-1', 'result_source': 'api_football', 'predicted_score': '0-0', 'second_score': '0-1'},
     ]
     text = '\n'.join(_diagnosis(matches)['lines'])
     assert '底稿无可用 31 项赔率差' in text, text
@@ -179,7 +179,7 @@ def test_boundary_odds_alone_does_not_claim_the_whole_table_is_missing() -> None
     「底稿无 31 项赔率差」是假话。两种原因码必须分开。
     """
     matches = [{
-        'match': 'B', 'actual_score': '6-1',
+        'match': 'B', 'actual_score': '6-1', 'result_source': 'api_football',
         'predicted_score': '0-0', 'second_score': '0-1',
         'theo_mkt_31_pack': GOLDEN.golden_matches()[3]['theo_mkt_31_pack'],
     }]
@@ -195,9 +195,9 @@ def test_boundary_odds_alone_does_not_claim_the_whole_table_is_missing() -> None
 def test_mixed_missing_reasons_are_named_separately() -> None:
     """一半场次没整表、一半场次只是比分缺价：两类原因分开点名，不合并成一句。"""
     matches = [
-        {'match': 'A 无表', 'actual_score': '2-1',
+        {'match': 'A 无表', 'actual_score': '2-1', 'result_source': 'api_football',
          'predicted_score': '0-0', 'second_score': '1-0'},
-        {'match': 'B 有表缺价', 'actual_score': '6-1', 'predicted_score': '0-0',
+        {'match': 'B 有表缺价', 'actual_score': '6-1', 'result_source': 'api_football', 'predicted_score': '0-0',
          'second_score': '0-1',
          'theo_mkt_31_pack': GOLDEN.golden_matches()[3]['theo_mkt_31_pack']},
     ]
@@ -267,7 +267,7 @@ def test_ml_comparison_counts_only_records_that_really_carry_an_ml_pick() -> Non
 def test_ml_agreement_without_divergence_says_zero_divergence() -> None:
     """全部一致时写「0 场分歧记录」，不强行判谁更接近。"""
     pack = GOLDEN._pack(['1-0', '0-0'], ['0-1'])
-    hits = [{'match': 'X', 'actual_score': '1-0', 'predicted_score': '1-0',
+    hits = [{'match': 'X', 'actual_score': '1-0', 'result_source': 'api_football', 'predicted_score': '1-0',
              'second_score': '0-0', 'theo_mkt_31_pack': pack,
              'ml_prediction': {'preferred_score': '1-0'}}]
     comp = _diagnosis(hits)['ml_comparison']

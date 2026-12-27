@@ -313,12 +313,12 @@ def test_c3_featureless_training_is_not_reported_as_complete(
 ) -> None:
     """缺四列契约的完场样本 feature_count=0：那是空特征，不是训练成功。"""
     import blade_ml_engine
-    pack = blade_ml_engine.learn_match_after_result({'actual_score': '1-0'})
+    pack = blade_ml_engine.learn_match_after_result({'actual_score': '1-0', 'result_source': 'api_football'})
     assert pack['feature_count'] == 0
     assert pack.get('admitted') is False
     # `learn_completed_match` 会落盘赛果，必须重定向到 tmp（否则写进仓库根）。
     monkeypatch.setattr(app, 'HISTORY_FILE', str(tmp_path / 'match_history.json'))
-    app.learn_completed_match('m1', {'match': '甲 vs 乙', 'actual_score': '1-0', 'no': '周五001'},
+    app.learn_completed_match('m1', {'match': '甲 vs 乙', 'actual_score': '1-0', 'result_source': 'api_football', 'no': '周五001'},
                              notify=False)
     out = capsys.readouterr().out
     assert '训练已完成' not in out
