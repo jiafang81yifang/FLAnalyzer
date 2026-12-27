@@ -176,7 +176,7 @@ def test_closed_tables_stay_out_and_kept_sections_are_sent() -> None:
         assert closed not in text, closed
     for kept in ('31项市均×竞彩对比表', '【市短 / 市热 研判】', '【最终判定】'):
         assert kept in text, kept
-    assert '铁律' not in text
+    assert '\u94c1\u5f8b' not in text
 
 
 # --------------------------------------------------------------------------- #
