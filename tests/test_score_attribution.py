@@ -589,7 +589,7 @@ def test_hot_top8_result_semantics_are_the_hot_group_not_the_cheapest() -> None:
 def test_build_matrix_learning_report_adds_score_attribution_without_touching_keys() -> None:
     """新增独立键 `score_attribution`；既有三个键与其值一个不改。"""
     pack = _build(HOT, SHORT)
-    info = {'actual_score': '0-0', 'theo_mkt_31_pack': pack}
+    info = {'actual_score': '0-0', 'result_source': 'api_football', 'theo_mkt_31_pack': pack}
     report = DSA.build_matrix_learning_report(info, '0-0')
     assert report['available'] is True
     assert report['actual_score'] == '0-0'
