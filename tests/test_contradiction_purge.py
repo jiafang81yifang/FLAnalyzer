@@ -445,7 +445,7 @@ def test_ml_predict_reports_unavailable_without_lambda() -> None:
 def test_ml_training_skips_rows_missing_market_inputs() -> None:
     """A history row without λ/OU/AH used to be trained as 1.2 / 0.9 / 2.5 / 0.0."""
     engine = _module('blade_ml_engine')
-    bundle = engine.train_from_history({'a': {'actual_score': '2-1'}}, save=False)
+    bundle = engine.train_from_history({'a': {'actual_score': '2-1', 'result_source': 'api_football'}}, save=False)
     assert bundle['trained'] is False
     assert bundle['rows'] == 0
     assert 'home_mean' not in bundle and 'away_mean' not in bundle
@@ -457,7 +457,7 @@ def test_ml_training_keeps_rows_that_have_every_input() -> None:
     """Hand-computed means: one row 2-1 -> home_mean 2.0, away_mean 1.0."""
     engine = _module('blade_ml_engine')
     bundle = engine.train_from_history({'a': {
-        'actual_score': '2-1', 'lam_h': 1.5, 'lam_a': 1.0,
+        'actual_score': '2-1', 'result_source': 'api_football', 'lam_h': 1.5, 'lam_a': 1.0,
         'ou_line': 2.5, 'asian_handicap': -0.5,
     }}, save=False)
     assert bundle['trained'] is True

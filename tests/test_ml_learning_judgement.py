@@ -85,24 +85,24 @@ def golden_matches() -> list[dict]:
     """001~005。每场的市热/市短按**该场自己的**赔率表切，与原文逐项对齐。"""
     return [
         # 周一001 威尼斯 对 萨索洛：实际 2-1 市热；首选 0-0 市热、次选 1-0 市热。
-        {'match': '周一001 威尼斯 对 萨索洛', 'actual_score': '2-1',
+        {'match': '周一001 威尼斯 对 萨索洛', 'actual_score': '2-1', 'result_source': 'api_football',
          'predicted_score': '0-0', 'second_score': '1-0',
          'theo_mkt_31_pack': _pack(['2-1', '0-0', '1-0', '1-1', '2-2'],
                                    ['3-1', '3-0', '0-1', '1-2'])},
         # 周一002 佛罗伦萨 对 卡利亚里：实际 3-1 市热；首选 1-1 市热、次选 0-0 市短。
-        {'match': '周一002 佛罗伦萨 对 卡利亚里', 'actual_score': '3-1',
+        {'match': '周一002 佛罗伦萨 对 卡利亚里', 'actual_score': '3-1', 'result_source': 'api_football',
          'predicted_score': '1-1', 'second_score': '0-0',
          'theo_mkt_31_pack': _pack(['3-1', '1-1', '2-1'], ['0-0', '1-0', '0-1'])},
         # 周一003 罗德兹 对 兰斯：实际 0-1 市热；首选 0-0 市短、次选 0-1 市热（次选一致）。
-        {'match': '周一003 罗德兹 对 兰斯', 'actual_score': '0-1',
+        {'match': '周一003 罗德兹 对 兰斯', 'actual_score': '0-1', 'result_source': 'api_football',
          'predicted_score': '0-0', 'second_score': '0-1',
          'theo_mkt_31_pack': _pack(['0-1', '1-1', '2-1'], ['0-0', '1-0', '2-0'])},
         # 周一004 塞维利亚 对 马拉加：实际 6-1 是缺赔边界（不在竞彩 31 项里）。
-        {'match': '周一004 塞维利亚 对 马拉加', 'actual_score': '6-1',
+        {'match': '周一004 塞维利亚 对 马拉加', 'actual_score': '6-1', 'result_source': 'api_football',
          'predicted_score': '0-0', 'second_score': '0-1',
          'theo_mkt_31_pack': _pack(['0-0', '1-1'], ['0-1', '1-0'])},
         # 周一005 艾华卡 对 摩雷伦斯：实际 4-2 市短；首选 0-0 市短、次选 0-2 市短。
-        {'match': '周一005 艾华卡 对 摩雷伦斯', 'actual_score': '4-2',
+        {'match': '周一005 艾华卡 对 摩雷伦斯', 'actual_score': '4-2', 'result_source': 'api_football',
          'predicted_score': '0-0', 'second_score': '0-2',
          'theo_mkt_31_pack': _pack(['1-1', '2-2'], ['4-2', '0-0', '0-2', '1-0'])},
     ]
@@ -324,7 +324,7 @@ def test_both_pools_empty_counts_as_missing_source_not_a_direction() -> None:
     assert out['pool'] == '缺源', out
     assert out['missing_source'] == ml.MISSING_EMPTY_POOLS, out
     report = ml.build_learning_judgement([
-        {'match': 'E1', 'actual_score': '0-0', 'predicted_score': '0-0',
+        {'match': 'E1', 'actual_score': '0-0', 'result_source': 'api_football', 'predicted_score': '0-0',
          'second_score': '1-0', 'theo_mkt_31_pack': flat},
     ])
     assert report['boundary_or_missing'] == 1, report

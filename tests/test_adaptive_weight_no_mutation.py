@@ -48,7 +48,7 @@ LISTING = '名单过滤模块'
 def _match(actual: str, votes: dict) -> dict:
     """一场已完赛的复盘记录，带逐模块票型。"""
     return {
-        'status': 'completed',
+        'status': 'completed', 'result_source': 'api_football',
         'actual_score': actual,
         'unified_arbitration': {'module_votes': {'module_directions': dict(votes)}},
     }
@@ -175,11 +175,11 @@ def test_dps_outranks_listing_only_when_its_own_votes_are_right():
 def test_overall_rate_alone_cannot_move_module_ranking():
     """整体命中率只作统计：没有逐模块投票时，权重一律不动。"""
     high = _history(*[
-        {'status': 'completed', 'actual_score': '1-0', 'predicted_result': 'home'}
+        {'status': 'completed', 'result_source': 'api_football', 'actual_score': '1-0', 'predicted_result': 'home'}
         for _ in range(5)
     ])
     low = _history(*[
-        {'status': 'completed', 'actual_score': '0-1', 'predicted_result': 'home'}
+        {'status': 'completed', 'result_source': 'api_football', 'actual_score': '0-1', 'predicted_result': 'home'}
         for _ in range(5)
     ])
     for history in (high, low):
@@ -192,7 +192,7 @@ def test_overall_stat_kept_as_real_data():
     """整体方向命中率与样本数仍是真数据，独立于模块命中率保留。"""
     history = _history(*[
         {
-            'status': 'completed',
+            'status': 'completed', 'result_source': 'api_football',
             'actual_score': '1-0' if i < 2 else '0-1',
             'predicted_result': 'home',
         }
@@ -212,7 +212,7 @@ def test_aggregate_direction_probs_is_not_misread_as_module_votes():
     """
     aggregate = _history(*[
         {
-            'status': 'completed',
+            'status': 'completed', 'result_source': 'api_football',
             'actual_score': '1-0',
             'unified_arbitration': {
                 'module_votes': {'direction_probs': {'home': 0.6, 'draw': 0.1, 'away': 0.3}},
@@ -248,7 +248,7 @@ def test_module_directions_recorded_by_arbitrate_are_per_module():
 def test_no_per_module_votes_falls_back_to_static():
     """3 场历史但没有任何逐模块投票 → source='static'，日志不出现「动态权重生效」。"""
     history = _history(*[
-        {'status': 'completed', 'actual_score': score}
+        {'status': 'completed', 'result_source': 'api_football', 'actual_score': score}
         for score in ('1-0', '0-1', '2-1')
     ])
     blended, source = Learner.compute_blended_weights(STATIC, history)

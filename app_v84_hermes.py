@@ -52473,7 +52473,11 @@ if not _CLI_HEADLESS:
         _z_col1, _z_col2, _z_col3, _z_col4 = st.columns(4)
         _z_col1.metric('首选波胆', pred1)
         _z_col2.metric('次选波胆', pred2)
-        _z_col3.metric('实际比分', actual_score if actual_score and actual_score not in ['⟖', '?'] else '未开赛')
+        _z_col3.metric(
+            '实际比分',
+            actual_score if actual_score and actual_score not in ['⟖', '?']
+            else ('接口实际赛果未取到' if str(info.get('status') or '').lower() == 'completed' else '未开赛'),
+        )
         _z_col4.metric('置信度', conf)
         if str(info.get('status') or '').lower() == 'completed':
             st.markdown(result_comparison.html_table(info), unsafe_allow_html=True)
